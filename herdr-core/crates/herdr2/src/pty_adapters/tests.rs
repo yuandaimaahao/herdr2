@@ -595,3 +595,21 @@ fn codex_internal_title_helper_prompt_is_ignored_by_checkpoint_hook() {
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn codex_rebuild_preserves_flags_before_resume_session_id_and_extracts_sid() {
+    let orig: Vec<String> = vec![
+        "codex".into(),
+        "resume".into(),
+        "--dangerously-bypass-approvals-and-sandbox".into(),
+        "01a26f14-9798-7ac3-8ed4-50bce0a2c4b3".into(),
+    ];
+    let saved = extract_saved_cli_from_argv(&orig, None, None, None).expect("codex saved cli");
+    assert_eq!(saved.session_id.as_deref(), Some("01a26f14-9798-7ac3-8ed4-50bce0a2c4b3"));
+
+    let dir = std::path::PathBuf::from("/tmp/herdr-codex-rebuild");
+    let rebuilt = build_rollback_argv(PtyCliKind::Codex, &orig, &dir, "/usr/bin/h2", 2, Some("new-fork-sid"));
+    assert_eq!(&rebuilt[..3], ["codex", "resume", "new-fork-sid"]);
+    assert!(rebuilt.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox"));
+    assert!(!rebuilt.iter().any(|a| a == "01a26f14-9798-7ac3-8ed4-50bce0a2c4b3"));
+}

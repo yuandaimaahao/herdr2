@@ -1861,7 +1861,12 @@ async fn ai_summarize_agent(
     core: Ctx<'_>,
     p: crate::ai::SummarizeAgentParams,
 ) -> Result<crate::ai::AgentDigestResult, RpcError> {
-    let is_zh = p.language.as_deref().is_some_and(|l| l.to_ascii_lowercase().starts_with("zh"));
+    let resolved_lang = {
+        let mut st = core.lock();
+        core.remember_digest_language(&mut st, p.language.as_deref());
+        core.resolve_digest_language(&st, p.language.as_deref())
+    };
+    let is_zh = resolved_lang.as_deref().is_some_and(|l| crate::ai::prompt_lang_code(l) == "zh");
     match resolve_any(core, &p.target)? {
         TargetKey::Agent(id) => {
             let (addr, program, status, turn, pending, existing, entries) = {
@@ -1882,37 +1887,56 @@ async fn ai_summarize_agent(
                     entries,
                 )
             };
+            let eff_zh = if resolved_lang.is_some() { is_zh } else { crate::ai::digest::entries_prefer_zh(&entries) };
             let det = crate::ai::build_deterministic_acp_digest(
                 &status,
                 turn,
                 pending.as_ref(),
                 &entries,
                 existing.as_deref(),
-                is_zh,
+                eff_zh,
             );
+            let lock_title = {
+                let mut st = core.lock();
+                Core::should_lock_title_mut(&mut st, TargetKey::Agent(id), existing.as_deref(), &det)
+            };
             let result = if p.include_ai {
-                crate::ai::refine_agent_digest(
+                crate::ai::refine_agent_digest_with_lock(
                     &core.ai,
                     &addr,
                     &program,
                     &status,
                     &det,
                     existing.as_deref(),
-                    p.language.as_deref(),
+                    resolved_lang.as_deref(),
+                    lock_title,
                 )
                 .await
             } else {
                 crate::ai::AgentDigestResult {
                     address: addr,
-                    semantic_title: det.semantic_title,
-                    micro_summary: det.micro_summary,
+                    semantic_title: if lock_title { existing.clone() } else { det.semantic_title.clone() },
+                    micro_summary: det.micro_summary.clone(),
                     used_ai: false,
                     from_cache: false,
                 }
             };
             {
                 let mut st = core.lock();
-                core.apply_digest(&mut st, id, result.semantic_title.clone(), result.micro_summary.clone(), false);
+                let stale_turn = st.reg.agents.get(&id).is_some_and(|a| a.turn != turn);
+                let had_title = st.reg.agents.get(&id).is_some_and(|a| a.semantic_title.is_some());
+                let preserve_title = lock_title || stale_turn || (p.include_ai && !result.used_ai && had_title);
+                core.apply_digest(
+                    &mut st,
+                    id,
+                    result.semantic_title.clone(),
+                    result.micro_summary.clone(),
+                    preserve_title,
+                );
+                if !stale_turn {
+                    let has_title = st.reg.agents.get(&id).is_some_and(|a| a.semantic_title.is_some());
+                    Core::record_title_anchor(&mut st, TargetKey::Agent(id), &det, result.used_ai, has_title);
+                }
             }
             Ok(result)
         }
@@ -1985,10 +2009,9 @@ async fn ai_summarize_agent(
             };
             let (entries, _) = blocking(move || Ok(crate::pty_transcript::extract_transcript(&snap))).await?;
             let det = if !entries.is_empty() {
-                let eff_zh = p
-                    .language
+                let eff_zh = resolved_lang
                     .as_deref()
-                    .map(|l| l.to_ascii_lowercase().starts_with("zh"))
+                    .map(|l| crate::ai::prompt_lang_code(l) == "zh")
                     .unwrap_or_else(|| crate::ai::digest::entries_prefer_zh(&entries));
                 crate::ai::build_deterministic_acp_digest(&status, turn, None, &entries, existing.as_deref(), eff_zh)
             } else if let Some(ref screen) = screen_fallback {
@@ -2020,22 +2043,29 @@ async fn ai_summarize_agent(
                     from_cache: false,
                 });
             }
+            let (cur_existing, lock_title) = {
+                let mut st = core.lock();
+                let cur_title = st.pty_reg.terminals.get(&id).and_then(|cur| cur.semantic_title.clone()).or(existing);
+                let locked = Core::should_lock_title_mut(&mut st, TargetKey::Terminal(id), cur_title.as_deref(), &det);
+                (cur_title, locked)
+            };
             let result = if p.include_ai {
-                crate::ai::refine_agent_digest(
+                crate::ai::refine_agent_digest_with_lock(
                     &core.ai,
                     &addr,
                     &program,
                     &status,
                     &det,
-                    existing.as_deref(),
-                    p.language.as_deref(),
+                    cur_existing.as_deref(),
+                    resolved_lang.as_deref(),
+                    lock_title,
                 )
                 .await
             } else {
                 crate::ai::AgentDigestResult {
                     address: addr,
-                    semantic_title: det.semantic_title,
-                    micro_summary: det.micro_summary,
+                    semantic_title: if lock_title { cur_existing.clone() } else { det.semantic_title.clone() },
+                    micro_summary: det.micro_summary.clone(),
                     used_ai: false,
                     from_cache: false,
                 }
@@ -2048,13 +2078,17 @@ async fn ai_summarize_agent(
                         && cur.program_started_ms == orig_started_ms
                 });
                 if still_same_cli {
+                    let had_title = st.pty_reg.terminals.get(&id).is_some_and(|cur| cur.semantic_title.is_some());
+                    let preserve_title = lock_title || (p.include_ai && !result.used_ai && had_title);
                     core.apply_pty_digest(
                         &mut st,
                         id,
                         result.semantic_title.clone(),
                         result.micro_summary.clone(),
-                        false,
+                        preserve_title,
                     );
+                    let has_title = st.pty_reg.terminals.get(&id).is_some_and(|cur| cur.semantic_title.is_some());
+                    Core::record_title_anchor(&mut st, TargetKey::Terminal(id), &det, result.used_ai, has_title);
                 } else {
                     return Ok(crate::ai::AgentDigestResult {
                         address: result.address,

@@ -6,6 +6,7 @@
 //! - Local zero-token LRU deduplication, endpoint capability memory, reasoning-token tiering,
 //!   and full cache-hit / token-saving observability.
 
+pub mod agent_digest;
 pub mod bisect;
 pub mod briefing;
 pub mod cache;
@@ -35,6 +36,7 @@ pub use digest::{
     PolishPromptParams, PolishPromptResult, PolishSessionContext, PredictPromptParams, PredictPromptResult,
     PromptSuggestion, SummarizeAgentParams, build_deterministic_acp_digest, build_polish_session_context,
     generate_commit_message, optimize_cron_schedule, polish_prompt, predict_prompt, refine_agent_digest,
+    refine_agent_digest_with_lock,
 };
 pub use handoff_ai::{
     HandoffRecommendParams, HandoffRecommendResult, distill_merge_back, distill_omitted_turns,

@@ -1080,3 +1080,122 @@ fn grok_hint_and_structured_transcript_discovery_and_parsing_work() {
     );
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn codex_resume_session_id_parses_across_leading_flags_and_ignores_last() {
+    let bypass: Vec<String> = vec![
+        "/usr/local/bin/codex".into(),
+        "resume".into(),
+        "--dangerously-bypass-approvals-and-sandbox".into(),
+        "01a26f14-9798-7ac3-8ed4-50bce0a2c4b3".into(),
+    ];
+    assert_eq!(
+        explicit_cli_session_id_from_argv(&bypass, Some("codex")).as_deref(),
+        Some("01a26f14-9798-7ac3-8ed4-50bce0a2c4b3")
+    );
+
+    let with_value_flags: Vec<String> = vec![
+        "codex".into(),
+        "resume".into(),
+        "-m".into(),
+        "gpt-5.4".into(),
+        "-c".into(),
+        "notify=['h2']".into(),
+        "--no-daemon".into(),
+        "01a26f14-9798-7ac3-8ed4-50bce0a2c4b3".into(),
+        "continue fixing tests".into(),
+    ];
+    assert_eq!(
+        explicit_cli_session_id_from_argv(&with_value_flags, Some("codex")).as_deref(),
+        Some("01a26f14-9798-7ac3-8ed4-50bce0a2c4b3")
+    );
+
+    let last_only: Vec<String> = vec!["codex".into(), "resume".into(), "--last".into(), "continue".into()];
+    assert_eq!(explicit_cli_session_id_from_argv(&last_only, Some("codex")), None);
+}
+
+#[test]
+fn populate_session_affinity_overrides_poisoned_checkpoint_with_live_explicit_resume_sid() {
+    let root = tmp_dir("codex-affinity-selfheal");
+    let paths = crate::paths::Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core =
+        crate::runtime::Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let mut st = core.lock();
+
+    let id62 = st
+        .pty_reg
+        .create(
+            crate::terminals::NewTerminal {
+                argv: vec!["/usr/bin/zsh".into()],
+                cwd: "/repo/herdr2".into(),
+                cols: 120,
+                rows: 40,
+                ..Default::default()
+            },
+            100,
+        )
+        .unwrap();
+    let addr62 = crate::terminals::address(id62);
+    if let Some(t) = st.pty_reg.terminals.get_mut(&id62) {
+        t.foreground = Some(crate::foreground::Foreground {
+            pid: 7634,
+            name: "codex".into(),
+            argv: vec![
+                "codex".into(),
+                "resume".into(),
+                "--dangerously-bypass-approvals-and-sandbox".into(),
+                "01a26f14-9798-7ac3-8ed4-50bce0a2c4b3".into(),
+            ],
+            cwd: "/repo/herdr2".into(),
+        });
+    }
+
+    let id64 = st
+        .pty_reg
+        .create(
+            crate::terminals::NewTerminal {
+                argv: vec!["/usr/bin/zsh".into()],
+                cwd: "/repo/herdr2".into(),
+                cols: 120,
+                rows: 40,
+                ..Default::default()
+            },
+            200,
+        )
+        .unwrap();
+    if let Some(t) = st.pty_reg.terminals.get_mut(&id64) {
+        t.saved_cli = Some(crate::terminals::SavedCliResume {
+            kind: "codex".into(),
+            session_id: Some("01a2703b-c7e8-75c1-b920-b8b5f3311023".into()),
+            transcript_path: None,
+            cli_argv: vec!["codex".into()],
+            wrapper_shell: None,
+        });
+    }
+
+    // Poison t62's checkpoints with t64's session ID and no matching cli_fg_pid.
+    st.checkpoints.insert(
+        addr62.clone(),
+        crate::checkpoint::TargetCheckpoints {
+            addr: addr62.clone(),
+            cli_kind: Some("codex".into()),
+            cli_session_id: Some("01a2703b-c7e8-75c1-b920-b8b5f3311023".into()),
+            cli_fg_pid: None,
+            ..Default::default()
+        },
+    );
+
+    let t62 = st.pty_reg.terminals.get(&id62).unwrap().clone();
+    let mut snap = snapshot_from_terminal(&t62, None);
+    populate_session_affinity(&mut snap, &addr62, &core, &mut st);
+    assert_eq!(snap.pinned_session_id.as_deref(), Some("01a26f14-9798-7ac3-8ed4-50bce0a2c4b3"));
+    assert!(snap.excluded_session_ids.contains("01a2703b-c7e8-75c1-b920-b8b5f3311023"));
+    drop(st);
+    fs::remove_dir_all(root).ok();
+}

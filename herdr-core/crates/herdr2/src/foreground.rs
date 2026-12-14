@@ -20,13 +20,69 @@ pub struct Foreground {
 }
 
 /// The facts about `pid`, if it is still there to read.
+/// Falls back through ancestor `/proc/<ppid>/cwd` (and explicit `-C`/`--cd` flags) when a process
+/// hardened itself with `PR_SET_DUMPABLE=0` (as Codex CLI does on Linux) so `/proc/<pid>/cwd`
+/// returns `EACCES` while `comm`/`cmdline` remain readable.
 #[cfg(target_os = "linux")]
 pub fn about(pid: i32) -> Option<Foreground> {
+    fn proc_ppid(pid: i32) -> Option<i32> {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("PPid:") {
+                let ppid = rest.trim().parse::<i32>().ok()?;
+                return (ppid > 1 && ppid != pid).then_some(ppid);
+            }
+        }
+        None
+    }
+    fn explicit_cd_arg(argv: &[String]) -> Option<String> {
+        for (idx, arg) in argv.iter().enumerate() {
+            if matches!(arg.as_str(), "-C" | "--cd")
+                && let Some(val) = argv.get(idx + 1).map(String::as_str).map(str::trim).filter(|s| !s.is_empty())
+            {
+                return Some(val.to_string());
+            }
+            if let Some(val) = arg.strip_prefix("--cd=").map(str::trim).filter(|s| !s.is_empty()) {
+                return Some(val.to_string());
+            }
+        }
+        None
+    }
+
     let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end().to_string();
     let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-    let argv =
+    let argv: Vec<String> =
         cmdline.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
-    let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?.display().to_string();
+    let cwd = match std::fs::read_link(format!("/proc/{pid}/cwd")) {
+        Ok(path) => path.display().to_string(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => {
+            let mut parent_cwd: Option<std::path::PathBuf> = None;
+            let mut cur = pid;
+            for _ in 0..4 {
+                let Some(ppid) = proc_ppid(cur) else {
+                    break;
+                };
+                if let Ok(path) = std::fs::read_link(format!("/proc/{ppid}/cwd")) {
+                    parent_cwd = Some(path);
+                    break;
+                }
+                cur = ppid;
+            }
+            if let Some(explicit_cd) = explicit_cd_arg(&argv) {
+                let p = std::path::Path::new(&explicit_cd);
+                if p.is_absolute() {
+                    p.display().to_string()
+                } else if let Some(base) = parent_cwd {
+                    base.join(p).display().to_string()
+                } else {
+                    String::new()
+                }
+            } else {
+                parent_cwd.map(|p| p.display().to_string()).unwrap_or_default()
+            }
+        }
+    };
     Some(Foreground { pid, name, argv, cwd })
 }
 
@@ -492,8 +548,18 @@ impl Core {
             }
         }
 
-        let now_is_shell_root = now.as_ref().is_some_and(|n| (Some(n.pid as u32) == t_pid || windows) && is_shell_root(n));
-        let prev_was_shell_root = prev_fg.as_ref().is_some_and(|p| (Some(p.pid as u32) == t_pid || windows) && is_shell_root(p));
+        if let Some(ref mut fg) = now
+            && fg.cwd.is_empty()
+            && let Some(fallback) =
+                reported_cwd.as_deref().filter(|s| !s.is_empty()).or((!t_cwd.is_empty()).then_some(t_cwd.as_str()))
+        {
+            fg.cwd = fallback.to_owned();
+        }
+
+        let now_is_shell_root =
+            now.as_ref().is_some_and(|n| (Some(n.pid as u32) == t_pid || windows) && is_shell_root(n));
+        let prev_was_shell_root =
+            prev_fg.as_ref().is_some_and(|p| (Some(p.pid as u32) == t_pid || windows) && is_shell_root(p));
         let at_shell = crate::platform::foreground_tracks_jobs() && now_is_shell_root;
         let respawning = st.pty_respawning.contains(&id);
 
@@ -656,7 +722,9 @@ impl Core {
         let mut argv_updated = false;
         let mut saved_cli_changed = false;
         if let Some(f) = &now {
-            t.last_cwd = Some(f.cwd.clone());
+            if !f.cwd.is_empty() {
+                t.last_cwd = Some(f.cwd.clone());
+            }
             // Same foreground process as the previous poll: its static startup argv may carry a
             // stale `--conversation`/`--resume` ID (e.g. after an in-process `/clear` or a
             // hook-updated session), so preserve the runtime `saved_cli` values over argv-derived ones.
@@ -727,6 +795,7 @@ impl Core {
             self.emit_pty(st, "turn", id, serde_json::json!({ "turn": 0 }));
         }
         if digest_cleared {
+            st.title_anchors.remove(&crate::runtime::TargetKey::Terminal(id));
             self.emit_pty(
                 st,
                 "digest",

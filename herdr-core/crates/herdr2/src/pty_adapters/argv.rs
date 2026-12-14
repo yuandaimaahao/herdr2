@@ -455,12 +455,13 @@ pub(super) fn build_direct_cli_argv(
         }
         PtyCliKind::Codex => {
             let bin = orig_argv.first().cloned().unwrap_or_else(|| "codex".into());
+            let old_resume_sid_idx = crate::pty_transcript::parse_codex_resume_id_pos(orig_argv).map(|(idx, _)| idx);
             let mut flags = Vec::new();
             let mut i = 1usize;
             while i < orig_argv.len() {
                 let arg = &orig_argv[i];
-                if arg == "resume" {
-                    i += 2;
+                if arg == "resume" || arg == "--last" || Some(i) == old_resume_sid_idx {
+                    i += 1;
                     continue;
                 }
                 if arg == "-c"

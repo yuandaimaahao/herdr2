@@ -87,7 +87,7 @@ pub struct Core {
     registry_writer: RegistryWriter,
     pty_registry_writer: RegistryWriter,
     pub(crate) checkpoint_writer: CheckpointWriter,
-    self_ref: std::sync::OnceLock<std::sync::Weak<Core>>,
+    pub(crate) self_ref: std::sync::OnceLock<std::sync::Weak<Core>>,
 }
 
 #[derive(Default)]
@@ -154,6 +154,10 @@ pub struct State {
     pub digest_last_ai: HashMap<u32, Instant>,
     /// Per-terminal throttle timestamp for background AI semantic digest refreshes.
     pub pty_digest_last_ai: HashMap<u32, Instant>,
+    /// Substantive user-intent anchors that lock established `semantic_title` values against churn.
+    pub title_anchors: HashMap<TargetKey, crate::runtime_digest::TitleAnchor>,
+    /// Remembered UI language tag (`zh-CN` / `en`) for consistent background digest generation.
+    pub preferred_digest_language: Option<String>,
     /// Last OSC title observed while a CLI agent was running in the terminal,
     /// used to clear stale CLI titles when exiting back to a shell without title hooks.
     pub pty_cli_titles: HashMap<u32, String>,
@@ -577,116 +581,6 @@ impl Core {
         }
     }
 
-    /// Updates an ACP agent's adaptive `semantic_title` / `micro_summary` and emits a `"digest"` event if changed.
-    pub fn apply_digest(
-        &self,
-        st: &mut State,
-        id: u32,
-        semantic_title: Option<String>,
-        micro_summary: Option<String>,
-        preserve_title: bool,
-    ) {
-        let payload = {
-            let Some(a) = st.reg.agents.get_mut(&id).filter(|a| a.is_live()) else {
-                return;
-            };
-            let next_title = if preserve_title && a.semantic_title.is_some() {
-                a.semantic_title.clone()
-            } else {
-                semantic_title.or_else(|| a.semantic_title.clone())
-            };
-            let next_summary = micro_summary.or_else(|| a.micro_summary.clone());
-            if a.semantic_title == next_title && a.micro_summary == next_summary {
-                return;
-            }
-            a.semantic_title = next_title.clone();
-            a.micro_summary = next_summary.clone();
-            serde_json::json!({
-                "semantic_title": next_title,
-                "micro_summary": next_summary,
-            })
-        };
-        self.emit(st, "digest", id, payload);
-        self.save_soon();
-    }
-
-    /// Synchronously computes and applies a 0ms deterministic digest for an ACP agent.
-    pub fn refresh_agent_digest_deterministic(&self, st: &mut State, id: u32, preserve_title: bool) {
-        let Some(a) = st.reg.agents.get(&id).filter(|a| a.is_live()) else {
-            return;
-        };
-        let status = a.status.as_ref().map(|s| s.state.as_str()).unwrap_or("idle");
-        let turn = a.turn;
-        let pending = a.pending_permission.clone();
-        let existing_title = a.semantic_title.clone();
-        let entries = st.transcripts.get(&id).map(|t| t.entries()).unwrap_or(&[]);
-        let is_zh = crate::ai::digest::entries_prefer_zh(entries);
-        let det = crate::ai::build_deterministic_acp_digest(
-            status,
-            turn,
-            pending.as_ref(),
-            entries,
-            existing_title.as_deref(),
-            is_zh,
-        );
-        self.apply_digest(st, id, det.semantic_title, det.micro_summary, preserve_title);
-    }
-
-    /// Spawns a throttled, lock-free background Core AI digest refinement for an ACP agent.
-    pub fn spawn_agent_digest_ai(&self, id: u32, min_interval: Duration) {
-        let Some(core) = self.self_ref.get().and_then(std::sync::Weak::upgrade) else {
-            return;
-        };
-        let cfg = self.ai.config_snapshot();
-        if !cfg.enabled || !cfg.semantic_summary || cfg.base_url.trim().is_empty() || self.ai.is_circuit_open() {
-            return;
-        }
-        let snapshot = {
-            let mut st = self.lock();
-            let now = Instant::now();
-            if st.digest_last_ai.get(&id).is_some_and(|last| now.saturating_duration_since(*last) < min_interval) {
-                return;
-            }
-            let Some(a) = st.reg.agents.get(&id).filter(|a| a.is_live()).cloned() else {
-                return;
-            };
-            st.digest_last_ai.insert(id, now);
-            let status = a.status.as_ref().map(|s| s.state.clone()).unwrap_or_else(|| "idle".into());
-            let program = a.agent.clone().unwrap_or_else(|| "acp".into());
-            let existing = a.semantic_title.clone();
-            let pending = a.pending_permission.clone();
-            let turn = a.turn;
-            let entries = st.transcripts.get(&id).map(|t| t.entries().to_vec()).unwrap_or_default();
-            (a.address, program, status, turn, pending, existing, entries)
-        };
-        tokio::spawn(async move {
-            let (addr, program, status, turn, pending, existing, entries) = snapshot;
-            let is_zh = crate::ai::digest::entries_prefer_zh(&entries);
-            let det = crate::ai::build_deterministic_acp_digest(
-                &status,
-                turn,
-                pending.as_ref(),
-                &entries,
-                existing.as_deref(),
-                is_zh,
-            );
-            let refined = crate::ai::refine_agent_digest(
-                &core.ai,
-                &addr,
-                &program,
-                &status,
-                &det,
-                existing.as_deref(),
-                if is_zh { Some("zh") } else { None },
-            )
-            .await;
-            if refined.used_ai {
-                let mut st = core.lock();
-                core.apply_digest(&mut st, id, refined.semantic_title, refined.micro_summary, false);
-            }
-        });
-    }
-
     /// Spawns a background Core AI arbitration pass after an ACP turn ends to verify or refine
     /// whether the assistant's final response is `done`/`idle` vs `blocked` (question/choice).
     pub fn spawn_acp_status_ai(&self, id: u32, turn_num: u64, fallback_question: Option<String>) {
@@ -815,166 +709,6 @@ impl Core {
                     );
                 }
                 _ => {}
-            }
-        });
-    }
-
-    /// Updates a live PTY terminal's `semantic_title` / `micro_summary` and emits a `"digest"` event.
-    pub fn apply_pty_digest(
-        &self,
-        st: &mut State,
-        id: u32,
-        semantic_title: Option<String>,
-        micro_summary: Option<String>,
-        preserve_title: bool,
-    ) {
-        let payload = {
-            let Some(t) = st.pty_reg.terminals.get_mut(&id).filter(|t| t.is_live()) else {
-                return;
-            };
-            let next_title = if preserve_title && t.semantic_title.is_some() {
-                t.semantic_title.clone()
-            } else {
-                semantic_title.or_else(|| t.semantic_title.clone())
-            };
-            let next_summary = micro_summary.or_else(|| t.micro_summary.clone());
-            if t.semantic_title == next_title && t.micro_summary == next_summary {
-                return;
-            }
-            t.semantic_title = next_title.clone();
-            t.micro_summary = next_summary.clone();
-            serde_json::json!({
-                "semantic_title": next_title,
-                "micro_summary": next_summary,
-            })
-        };
-        self.emit_pty(st, "digest", id, payload);
-        self.save_pty_soon();
-    }
-
-    /// Spawns a throttled, lock-free background Core AI digest refinement for a live PTY terminal.
-    /// Safe to invoke while holding `&mut State` (does not re-acquire `self.lock()` synchronously).
-    pub fn spawn_pty_digest_ai_locked(
-        &self,
-        st: &mut State,
-        id: u32,
-        min_interval: Duration,
-        language: Option<String>,
-    ) {
-        let Some(core) = self.self_ref.get().and_then(std::sync::Weak::upgrade) else {
-            return;
-        };
-        let Ok(rt_handle) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let cfg = self.ai.config_snapshot();
-        let ai_ready =
-            cfg.enabled && cfg.semantic_summary && !cfg.base_url.trim().is_empty() && !self.ai.is_circuit_open();
-        let now = Instant::now();
-        if st.pty_digest_last_ai.get(&id).is_some_and(|last| now.saturating_duration_since(*last) < min_interval) {
-            return;
-        }
-        let Some(t) = st.pty_reg.terminals.get(&id).filter(|t| t.is_live()).cloned() else {
-            return;
-        };
-        if crate::foreground::is_at_shell_root(&t) {
-            return;
-        }
-        // Skip bare shells that have never reported status, completed a turn, or received prompts.
-        let has_prompts = st.pty_prompts.get(&id).is_some_and(|p| !p.is_empty());
-        let has_cli_fg = t.foreground.as_ref().is_some_and(crate::foreground::is_cli_foreground);
-        if t.turn == 0 && !t.reported && !has_prompts && !has_cli_fg {
-            return;
-        }
-        st.pty_digest_last_ai.insert(id, now);
-        let orig_started_ms = t.program_started_ms;
-        let live_title = t.title.clone();
-        let screen_fallback = self.screen_text(st, id);
-        let mut snap = crate::pty_transcript::snapshot_from_terminal(&t, st.pty_prompts.get(&id));
-        let addr = t.address.clone();
-        crate::pty_transcript::populate_session_affinity(&mut snap, &addr, &core, st);
-        let program = t
-            .foreground
-            .as_ref()
-            .map(|f| f.name.clone())
-            .filter(|s| !s.is_empty())
-            .or_else(|| t.argv.first().cloned())
-            .unwrap_or_else(|| "terminal".into());
-        let status = t.status.as_ref().map(|s| s.state.clone()).unwrap_or_else(|| "idle".into());
-        let raw_turn = t.turn;
-        let turn = raw_turn.max(1);
-        let existing = t.semantic_title;
-        let has_sent_prompts = !snap.sent_prompts.is_empty();
-
-        rt_handle.spawn(async move {
-            let Ok((entries, _)) =
-                tokio::task::spawn_blocking(move || crate::pty_transcript::extract_transcript(&snap)).await
-            else {
-                return;
-            };
-            let det = if !entries.is_empty() {
-                let is_zh = language
-                    .as_deref()
-                    .map(|l| l.to_ascii_lowercase().starts_with("zh"))
-                    .unwrap_or_else(|| crate::ai::digest::entries_prefer_zh(&entries));
-                crate::ai::build_deterministic_acp_digest(&status, turn, None, &entries, existing.as_deref(), is_zh)
-            } else if let Some(ref screen) = screen_fallback {
-                crate::ai::digest::build_deterministic_screen_digest_with_title(
-                    screen,
-                    existing.as_deref(),
-                    Some(&live_title),
-                    Some(&program),
-                )
-            } else {
-                crate::ai::digest::build_deterministic_screen_digest_with_title(
-                    "",
-                    existing.as_deref(),
-                    Some(&live_title),
-                    Some(&program),
-                )
-            };
-            if entries.is_empty()
-                && raw_turn == 0
-                && !has_sent_prompts
-                && status == "idle"
-                && det.semantic_title.is_none()
-            {
-                return;
-            }
-            if det.task_hint.is_empty() && det.recent_steps.is_empty() && det.semantic_title.is_none() {
-                return;
-            }
-            let refined = if ai_ready {
-                crate::ai::refine_agent_digest(
-                    &core.ai,
-                    &addr,
-                    &program,
-                    &status,
-                    &det,
-                    existing.as_deref(),
-                    language.as_deref(),
-                )
-                .await
-            } else {
-                crate::ai::AgentDigestResult {
-                    address: addr,
-                    semantic_title: det.semantic_title,
-                    micro_summary: det.micro_summary,
-                    used_ai: false,
-                    from_cache: false,
-                }
-            };
-            if refined.semantic_title.is_some() || refined.micro_summary.is_some() {
-                let mut st = core.lock();
-                let still_same_cli = st.pty_reg.terminals.get(&id).is_some_and(|cur| {
-                    cur.is_live()
-                        && !crate::foreground::is_at_shell_root(cur)
-                        && cur.program_started_ms == orig_started_ms
-                });
-                if !still_same_cli {
-                    return;
-                }
-                core.apply_pty_digest(&mut st, id, refined.semantic_title, refined.micro_summary, false);
             }
         });
     }

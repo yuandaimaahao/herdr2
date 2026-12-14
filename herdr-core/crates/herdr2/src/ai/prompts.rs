@@ -46,7 +46,7 @@ Rules:
 - Set "blocked" ONLY when the agent genuinely asks the user a question or awaits approval to proceed; if the agent already finished the requested task, ALWAYS return "done" (never "blocked"), even if it ends with an optional courtesy offer or numbered summary, or if older resolved prompts appear higher in scrollback above an idle prompt.
 - Distinguish actual prompts at the bottom from code snippets or documentation quoted earlier in the screen.
 - Keep `summary` under 20 characters (Chinese) or 40 characters (English), stating what question/approval is awaited (`blocked`), what failed (`error`), current step (`working`), or completed outcome (`done`); set null when `idle`.
-- Optionally include `semantic_title` (<= 12 zh / <= 24 en chars) and `micro_summary` (<= 42 zh / <= 90 en chars) for an active or completed task; null when `idle` on a welcome screen or "Recent activity" list.
+- Optionally include `semantic_title` (<= 12 zh / <= 24 en chars) and `micro_summary` (<= 42 zh / <= 90 en chars) ONLY when the user's concrete task objective is unmistakably visible (null on welcome screens, "Recent activity" lists, raw logs/diffs/test output, or idle prompts).
 - When `state` is `"blocked"` and `kind` is `"permission"` on an unambiguous bottom prompt (`[y/n]`, `[Y/n]`, `1. Yes / 2. No`), set `approve_key` (`"y"`, `"1"`, `"enter"`) and `deny_key` (`"n"`, `"2"`, `"esc"`); otherwise set both to null.
 Output JSON: {"state":"working|blocked|done|error|idle","kind":"permission|question|auth|null","confidence":0.0,"summary":"...|null","semantic_title":"...|null","micro_summary":"...|null","approve_key":"y|1|enter|null","deny_key":"n|2|esc|null"}
 
@@ -118,7 +118,7 @@ Purpose: Inspect candidate turn incremental `patch` diffs to pinpoint which sing
 Output JSON: {"suspect_turn":4,"confidence":0.0,"reason":"evidence-backed explanation","evidence_files":["path"],"alternatives":[{"turn":5,"confidence":0.0,"reason":"..."}]}
 
 [OP: agent_digest]
-From `program`, `status`, `recent_user_turns` (oldest->newest), `recent_steps`, `existing_title`, synthesize `semantic_title` (<=12 zh/<=24 en chars: true underlying intent, never raw snippets/CLI args/meta-commands like "continue"; update on topic shift) and `micro_summary` (<=42 zh/<=90 en chars: factual stage/result/blocker). Both `null` if `recent_user_turns` is empty and `recent_steps` only show welcome/history.
+From `program`, `status`, optional `initial_task`, `recent_user_turns` (oldest->newest), optional `task_hint`, `recent_steps`, `existing_title`, and optional `keep_existing_title`, synthesize `semantic_title` (<=12 zh/<=24 en chars: overall user goal, never raw snippets/CLI flags/tool names/status words/meta-commands like "continue" or "/compact") and `micro_summary` (<=42 zh/<=90 en chars: factual current stage/result/blocker). STABILITY: if `existing_title` is non-null, keep it VERBATIM when `keep_existing_title` is true OR when recent turns continue/debug/verify/build/refine the same task; change `semantic_title` ONLY on a clear switch to an unrelated new task. Return `null` for `semantic_title` if no real task exists yet (welcome/history/idle).
 JSON: {"semantic_title":"...","micro_summary":"..."}
 
 [OP: catchup_briefing]
@@ -245,7 +245,7 @@ pub fn compact_system_for_op(op: &str) -> &'static str {
             "Pure text JSON analyzer (no tools). Identify which candidate turn patch introduced the bug: {\"suspect_turn\":4,\"confidence\":0.0,\"reason\":\"...\",\"evidence_files\":[],\"alternatives\":[]}. Reply JSON only."
         }
         "agent_digest" => {
-            "Pure text JSON summarizer (no tools). Return {\"semantic_title\":\"<=12 zh / <=24 en chars\",\"micro_summary\":\"<=42 zh / <=90 en chars\"}. Reply JSON only."
+            "Pure text JSON summarizer (no tools). Return {\"semantic_title\":\"<=12 zh / <=24 en chars\",\"micro_summary\":\"<=42 zh / <=90 en chars\"}. Keep `existing_title` verbatim unless `keep_existing_title` is absent/false and the user clearly switched to an unrelated new task; never rename for sub-steps, tests, or follow-ups. Reply JSON only."
         }
         "catchup_briefing" => {
             "Pure text JSON briefer (no tools). Write a 1-2 sentence priority catch-up headline: {\"headline\":\"...\"}. Reply JSON only."

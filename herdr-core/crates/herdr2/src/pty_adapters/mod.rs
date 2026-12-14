@@ -285,6 +285,8 @@ pub async fn process_pty_checkpoint_job(
         needs_baseline,
         needs_discover,
         hook_already_done,
+        explicit_sid,
+        excluded,
     ) = {
         let mut st = core.lock();
         if st.pty_respawning.contains(&id) {
@@ -327,6 +329,26 @@ pub async fn process_pty_checkpoint_job(
                     .is_some_and(|c| c.turn > 0 && c.ts_ms.saturating_add(5_000) >= crate::runtime::now_ms()));
         let expected_turn = tc.active_turn_num.unwrap_or(max_ckpt_turn + 1).max(1);
         let needs_baseline = !tc.checkpoints.iter().any(|c| c.turn == 0);
+        let explicit_sid = crate::pty_transcript::terminal_known_session_id(&t, Some(cli_kind.as_str()));
+        let mut excluded = std::collections::HashSet::new();
+        for other in st.pty_reg.terminals.values() {
+            if other.id() == id || !other.is_live() {
+                continue;
+            }
+            if let Some(s) = other.saved_cli.as_ref().and_then(|sc| sc.session_id.as_deref()) {
+                excluded.insert(s.to_string());
+            }
+            if let Some(s) = st.checkpoints.get(&other.address).and_then(|c| c.cli_session_id.as_deref()) {
+                excluded.insert(s.to_string());
+            }
+        }
+        for other_agent in st.reg.agents.values() {
+            if other_agent.is_live()
+                && let Some(s) = other_agent.acp_session_id.as_deref()
+            {
+                excluded.insert(s.to_string());
+            }
+        }
         // For clean (non-resumed) CLI sessions, defer transcript discovery until `turn_ended` so we
         // never race ahead of the new session's JSONL creation and accidentally bind an older session.
         let needs_discover = resumed && tc.cli_transcript_path.is_none() && cli_kind != PtyCliKind::Generic;
@@ -342,6 +364,8 @@ pub async fn process_pty_checkpoint_job(
             needs_baseline,
             needs_discover,
             hook_already_done,
+            explicit_sid,
+            excluded,
         )
     };
 
@@ -353,11 +377,24 @@ pub async fn process_pty_checkpoint_job(
             let kind_str = cli_kind.as_str().to_string();
             let cwd_c = cwd.clone();
             let discover_pid = (cli_kind == PtyCliKind::Agy).then_some(fg_pid).flatten();
-            if let Some(found) =
-                tokio::task::spawn_blocking(move || discover_cli_transcript(&kind_str, &cwd_c, 0, discover_pid, true))
-                    .await
-                    .ok()
-                    .flatten()
+            let explicit_c = explicit_sid.clone();
+            let excluded_c = excluded.clone();
+            if let Some(found) = tokio::task::spawn_blocking(move || {
+                if let Some(ref sid) = explicit_c {
+                    return crate::pty_transcript::resolve_transcript_for_sid(&kind_str, &cwd_c, sid);
+                }
+                crate::pty_transcript::discover_cli_transcript_excluding(
+                    &kind_str,
+                    &cwd_c,
+                    0,
+                    discover_pid,
+                    true,
+                    &excluded_c,
+                )
+            })
+            .await
+            .ok()
+            .flatten()
             {
                 let mut st = core.lock();
                 let mut tc = core.target_checkpoints(&mut st, &addr);
@@ -422,19 +459,36 @@ pub async fn process_pty_checkpoint_job(
         let kind_str = cli_kind.as_str().to_string();
         let cwd_c = cwd.clone();
         let tpath_c = cached_tpath.clone();
+        let explicit_c = explicit_sid.clone();
+        let excluded_c = excluded.clone();
         let res = tokio::task::spawn_blocking(move || -> (Option<PathBuf>, Option<u64>, Option<String>) {
             // For non-resumed sessions, verify against the foreground process start time so an older
             // session's transcript can never hijack this turn's prompt/session_id.
             // For `agy`, always pass `fg_pid` so `/proc/<pid>/fd` presence-lock probing detects
             // in-process `/clear` or `/new` conversation switches even on resumed terminals.
             let is_agy = kind_str == "agy";
-            let probe_pid = if is_agy || !resumed { fg_pid } else { None };
-            let discovered =
-                discover_cli_transcript(&kind_str, &cwd_c, if resumed { 0 } else { started_ms }, probe_pid, resumed);
-            let path = if (!resumed || is_agy) && discovered.is_some() {
-                discovered
+            let path = if let Some(ref sid) = explicit_c {
+                crate::pty_transcript::resolve_transcript_for_sid(&kind_str, &cwd_c, sid).or_else(|| {
+                    tpath_c
+                        .as_deref()
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_file() && session_id_from_transcript(&kind_str, p).as_deref() == Some(sid.as_str()))
+                })
             } else {
-                tpath_c.as_deref().map(PathBuf::from).filter(|p| p.is_file()).or(discovered)
+                let probe_pid = if is_agy || !resumed { fg_pid } else { None };
+                let discovered = crate::pty_transcript::discover_cli_transcript_excluding(
+                    &kind_str,
+                    &cwd_c,
+                    if resumed { 0 } else { started_ms },
+                    probe_pid,
+                    resumed,
+                    &excluded_c,
+                );
+                if (!resumed || is_agy) && discovered.is_some() {
+                    discovered
+                } else {
+                    tpath_c.as_deref().map(PathBuf::from).filter(|p| p.is_file()).or(discovered)
+                }
             };
             let Some(ref p) = path else {
                 return (None, None, None);

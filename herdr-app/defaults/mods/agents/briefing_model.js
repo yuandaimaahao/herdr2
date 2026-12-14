@@ -80,16 +80,30 @@ function isLaunchCommandTitle(live, { programName, programKey } = {}) {
   return false;
 }
 
+const NOISY_TITLES = new Set([
+  "thinking", "working", "running", "loading", "starting", "connecting", "generating",
+  "searching", "editing", "reading", "writing", "streaming", "processing", "analyzing", "executing",
+  "idle", "ready", "done", "waiting", "blocked", "error", "unknown", "untitled",
+  "new chat", "new session", "welcome",
+  "空闲", "空闲中", "运行中", "执行中", "思考中", "处理中", "加载中", "启动中",
+  "等待输入", "等待指令", "待确认", "已完成", "无任务", "暂无任务", "新对话", "新会话", "未知",
+  "node", "python", "python3", "cargo", "rustc", "git", "npm", "pnpm", "yarn", "bun",
+  "make", "cmake", "vim", "nvim", "nano", "less", "more", "ssh", "tmux", "screen",
+  "docker", "kubectl", "sudo", "grep", "rg", "cat", "tail", "head", "top", "htop", "watch", "curl", "wget",
+]);
+
 export function isTellingTitle(rawTitle, { address, programName, programKey } = {}) {
   const live = cleanTitle(rawTitle);
   if (!live) return false;
   const lower = live.toLowerCase();
+  const normalized = lower.replace(/[.…:\s]+$/g, "");
   const addrLower = String(address ?? "").trim().toLowerCase();
   const shortAddrLower = shortAddress(address).toLowerCase();
   if (live === address || (addrLower && lower === addrLower) || (shortAddrLower && lower === shortAddrLower)) return false;
   if (programName && lower === String(programName).trim().toLowerCase()) return false;
   if (isPathLike(rawTitle) || live.includes("@")) return false;
   if (programKey && lower === String(programKey).trim().toLowerCase()) return false;
+  if (AUTO_TAB_NAMES.has(normalized) || NOISY_TITLES.has(normalized)) return false;
   if (isLaunchCommandTitle(live, { programName, programKey })) return false;
   return true;
 }
@@ -165,12 +179,6 @@ export function resolveSemanticLabel(agent, rec, tab, lead, { manyInTab = false 
     agent?.micro_summary ?? rec?.micro_summary ?? (!manyInTab ? lead?.micro_summary : null) ?? "",
   ).trim();
   if (micro) return micro;
-
-  const manual = Boolean(agent?.manual_status || rec?.manual_status);
-  const aiSummary = !manual
-    ? String(agent?.ai_status_summary ?? rec?.ai_status_summary ?? (!manyInTab ? lead?.ai_status_summary : null) ?? "").trim()
-    : "";
-  if (aiSummary) return aiSummary;
 
   if (tab && !tab.named && tab.name) return tab.name;
   return prog || tab?.name || cleanTitle(agent?.title) || addr || "";

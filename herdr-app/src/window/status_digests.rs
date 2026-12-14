@@ -259,9 +259,11 @@ impl AppWindow {
             } else {
                 (None, None, None)
             };
-            let title = view_title.unwrap_or_else(|| {
+            let raw_title = view_title.unwrap_or_else(|| {
                 rec.get("title").and_then(Value::as_str).unwrap_or_default().to_owned()
             });
+            // Strip spinner/status prefix glyphs so OSC spinner animations never look like title changes.
+            let title = crate::terminal::shown_title(&raw_title).into_owned();
 
             let should_refresh = match self.ai_digest_attempted.get(addr) {
                 None => missing || (!is_acp && (output_at.is_some() || typed_at.is_some() || turn > 0 || !title.is_empty())),
@@ -283,18 +285,18 @@ impl AppWindow {
                         }
                     } else if is_acp {
                         // Core pushes deterministic + AI digest events on ACP turns; app only refreshes
-                        // as a safety net when transcript/turn/status/title moved and enough time passed.
-                        (turn_changed || seq_changed || status_changed || title_changed) && since_last >= Duration::from_secs(10)
+                        // as a quiet safety net when a new turn starts.
+                        turn_changed && since_last >= Duration::from_secs(15)
                     } else if title_changed {
-                        since_last >= Duration::from_secs(2)
+                        since_last >= Duration::from_secs(6)
                     } else if status_changed || turn_changed {
-                        since_last >= Duration::from_secs(3)
+                        since_last >= Duration::from_secs(6)
                     } else if activity_changed {
-                        (output_quiet && since_last >= Duration::from_secs(5))
-                            || since_last >= Duration::from_secs(12)
+                        (output_quiet && since_last >= Duration::from_secs(12))
+                            || since_last >= Duration::from_secs(25)
                     } else if matches!(status.as_deref(), Some("working" | "done" | "blocked")) && output_at.is_none() {
                         // Background/structured-view PTY CLI with no local TerminalView timestamps.
-                        since_last >= Duration::from_secs(12)
+                        since_last >= Duration::from_secs(25)
                     } else {
                         false
                     }
@@ -335,6 +337,7 @@ impl AppWindow {
                     let Ok(val) = res else {
                         return;
                     };
+                    let used_ai = val.get("usedAi").and_then(Value::as_bool) == Some(true);
                     let semantic_title = val
                         .get("semanticTitle")
                         .and_then(Value::as_str)
@@ -361,7 +364,13 @@ impl AppWindow {
                         if !still_agent {
                             return;
                         }
-                        if let Some(st) = semantic_title {
+                        let has_existing_sem = obj
+                            .get("semantic_title")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty());
+                        if let Some(st) = semantic_title
+                            && (used_ai || !has_existing_sem)
+                        {
                             if obj.get("semantic_title").and_then(Value::as_str) != Some(st.as_str()) {
                                 obj.insert("semantic_title".into(), Value::String(st));
                                 updated = true;

@@ -779,3 +779,59 @@ fn windows_git_bash_exec_zsh_subshell_clears_grok_and_cursor_status_on_exit() {
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn apply_foreground_preserves_cwd_and_extracts_codex_resume_sid_when_fg_cwd_is_empty() {
+    let root = crate::test_tmp().join(format!("h2-fg-codex-nodump-{}-{}", std::process::id(), crate::platform::random_hex()));
+    let paths = crate::paths::Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core =
+        crate::runtime::Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let mut st = core.lock();
+    let id = st
+        .pty_reg
+        .create(
+            crate::terminals::NewTerminal {
+                argv: vec!["/usr/bin/zsh".into()],
+                cwd: "/repo/herdr2".into(),
+                cols: 120,
+                rows: 40,
+                ..Default::default()
+            },
+            100,
+        )
+        .unwrap();
+    if let Some(t) = st.pty_reg.terminals.get_mut(&id) {
+        t.pid = Some(7324);
+    }
+
+    // Simulate Linux `PR_SET_DUMPABLE=0` Codex process where cwd fell back to empty.
+    core.apply_foreground_update(
+        &mut st,
+        id,
+        Some(Foreground {
+            pid: 7634,
+            name: "codex".into(),
+            argv: vec![
+                "codex".into(),
+                "resume".into(),
+                "--dangerously-bypass-approvals-and-sandbox".into(),
+                "01a26f14-9798-7ac3-8ed4-50bce0a2c4b3".into(),
+            ],
+            cwd: String::new(),
+        }),
+    );
+
+    let t = st.pty_reg.terminals.get(&id).unwrap();
+    assert_eq!(t.foreground.as_ref().map(|f| f.cwd.as_str()), Some("/repo/herdr2"));
+    let saved = t.saved_cli.as_ref().expect("saved_cli should be populated");
+    assert_eq!(saved.kind, "codex");
+    assert_eq!(saved.session_id.as_deref(), Some("01a26f14-9798-7ac3-8ed4-50bce0a2c4b3"));
+    drop(st);
+    let _ = std::fs::remove_dir_all(root);
+}

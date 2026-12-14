@@ -1922,7 +1922,10 @@ fn begin_turn(core: &Core, id: u32, prompt: &QueuedPrompt) -> u64 {
         ts_ms: crate::runtime::now_ms(),
     };
     core.record_transcript(&mut st, id, entry);
-    let preserve_title = crate::ai::digest::is_followup_meta_prompt(&prompt.text);
+    let ai_cfg = core.ai.config_snapshot();
+    let ai_ready =
+        ai_cfg.enabled && ai_cfg.semantic_summary && !ai_cfg.base_url.trim().is_empty() && !core.ai.is_circuit_open();
+    let preserve_title = ai_ready || crate::ai::digest::is_followup_meta_prompt(&prompt.text);
     core.apply_status(&mut st, id, &StatusReport::root("working"));
     core.refresh_agent_digest_deterministic(&mut st, id, preserve_title);
     drop(st);

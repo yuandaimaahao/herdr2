@@ -195,6 +195,84 @@ pub fn snapshot_from_terminal(t: &Terminal, sent_prompts: Option<&Vec<(u64, u64,
     }
 }
 
+/// Options accepted by `codex resume` that consume a separate following value token.
+const CODEX_RESUME_VALUE_FLAGS: &[&str] = &[
+    "-c",
+    "--config",
+    "--enable",
+    "--disable",
+    "--remote",
+    "--remote-auth-token-env",
+    "--env",
+    "-i",
+    "--image",
+    "-m",
+    "--model",
+    "--local-provider",
+    "-p",
+    "--profile",
+    "-s",
+    "--sandbox",
+    "-C",
+    "--cd",
+    "--add-dir",
+    "-a",
+    "--ask-for-approval",
+    "--output-schema",
+    "--color",
+];
+
+/// Parses the explicit `[SESSION_ID]` positional argument (and its argv index) from a
+/// `codex resume [OPTIONS] [SESSION_ID] [PROMPT]` invocation, correctly skipping flags such as
+/// `--dangerously-bypass-approvals-and-sandbox` or `-m <model>` placed before the session ID.
+pub(crate) fn parse_codex_resume_id_pos(argv: &[String]) -> Option<(usize, String)> {
+    let pos = argv.iter().position(|a| a == "resume")?;
+    let mut i = pos + 1;
+    let mut after_double_dash = false;
+    let mut saw_last = false;
+    while i < argv.len() {
+        let arg = argv[i].trim();
+        if arg.is_empty() {
+            i += 1;
+            continue;
+        }
+        if !after_double_dash {
+            if arg == "--" {
+                after_double_dash = true;
+                i += 1;
+                continue;
+            }
+            if arg == "--last" {
+                saw_last = true;
+                i += 1;
+                continue;
+            }
+            if CODEX_RESUME_VALUE_FLAGS.contains(&arg) {
+                i += 2;
+                continue;
+            }
+            if arg.starts_with('-') {
+                i += 1;
+                continue;
+            }
+        }
+        // With `--last`, any trailing positional argument is `[PROMPT]`, not `[SESSION_ID]`.
+        if saw_last {
+            return None;
+        }
+        // Reject multi-word free-text prompts if ever passed without a UUID/name token.
+        if arg.contains(char::is_whitespace) {
+            return None;
+        }
+        return Some((i, arg.to_string()));
+    }
+    None
+}
+
+pub(crate) fn parse_codex_resume_id(argv: &[String]) -> Option<String> {
+    parse_codex_resume_id_pos(argv).map(|(_, sid)| sid)
+}
+
 pub(super) fn explicit_cli_session_id_from_argv(argv: &[String], agent_hint: Option<&str>) -> Option<String> {
     let mut i = 0;
     while i < argv.len() {
@@ -219,12 +297,9 @@ pub(super) fn explicit_cli_session_id_from_argv(argv: &[String], agent_hint: Opt
         i += 1;
     }
     if agent_hint == Some("codex")
-        && let Some(pos) = argv.iter().position(|a| a == "resume")
-        && let Some(val) = argv.get(pos + 1).map(String::as_str).map(str::trim)
-        && !val.is_empty()
-        && !val.starts_with('-')
+        && let Some(sid) = parse_codex_resume_id(argv)
     {
-        return Some(val.to_string());
+        return Some(sid);
     }
     None
 }
@@ -310,12 +385,40 @@ pub fn populate_session_affinity(
     } else {
         None
     };
+    let mut other_live_sids: HashSet<String> = HashSet::new();
+    for other in st.pty_reg.terminals.values() {
+        if other.address == target_addr || !other.is_live() {
+            continue;
+        }
+        let other_hint = detect_agent_hint(other);
+        if let Some(sid) = terminal_known_session_id(other, other_hint.as_deref()) {
+            other_live_sids.insert(sid);
+        }
+    }
     let own_tc = core.target_checkpoints(st, target_addr);
+    let known_sid = target.as_ref().and_then(|t| terminal_known_session_id(t, snap.agent_hint.as_deref()));
+    let live_explicit_argv_sid = (!is_agy)
+        .then(|| {
+            target
+                .as_ref()
+                .and_then(|t| t.foreground.as_ref())
+                .and_then(|fg| explicit_cli_session_id_from_argv(&fg.argv, snap.agent_hint.as_deref()))
+        })
+        .flatten();
+    let own_ckpt_sid = own_tc.cli_session_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let ckpt_collides = own_ckpt_sid.is_some_and(|sid| other_live_sids.contains(sid))
+        && known_sid.as_deref().is_some_and(|ks| !other_live_sids.contains(ks) && Some(ks) != own_ckpt_sid);
+    let ckpt_pid_stale = snap.fg_pid.is_some()
+        && own_tc.cli_fg_pid != snap.fg_pid
+        && live_explicit_argv_sid
+            .as_deref()
+            .is_some_and(|es| !acp_sids.contains(es) && Some(es) != own_ckpt_sid);
+    let effective_ckpt_sid = if ckpt_collides || ckpt_pid_stale { None } else { own_ckpt_sid };
     snap.pinned_session_id = resolve_pinned_session_id(
         is_agy,
         agy_probe,
-        own_tc.cli_session_id.as_deref(),
-        || target.as_ref().and_then(|t| terminal_known_session_id(t, snap.agent_hint.as_deref())),
+        effective_ckpt_sid,
+        || if ckpt_pid_stale { live_explicit_argv_sid.clone().or_else(|| known_sid.clone()) } else { known_sid.clone() },
         &acp_sids,
     );
     for (addr, tc) in &st.checkpoints {
@@ -329,14 +432,8 @@ pub fn populate_session_affinity(
             snap.excluded_session_ids.insert(sid.to_string());
         }
     }
-    for other in st.pty_reg.terminals.values() {
-        if other.address == target_addr || !other.is_live() {
-            continue;
-        }
-        let other_hint = detect_agent_hint(other);
-        if let Some(sid) = terminal_known_session_id(other, other_hint.as_deref())
-            && snap.pinned_session_id.as_deref() != Some(sid.as_str())
-        {
+    for sid in other_live_sids {
+        if snap.pinned_session_id.as_deref() != Some(sid.as_str()) {
             snap.excluded_session_ids.insert(sid);
         }
     }
@@ -668,12 +765,37 @@ pub(crate) fn user_home_dir() -> Option<PathBuf> {
     home_dir()
 }
 
+/// Resolves an on-disk transcript file directly from an explicit CLI session ID.
+pub(crate) fn resolve_transcript_for_sid(kind: &str, cwd: &str, sid: &str) -> Option<PathBuf> {
+    let sid = sid.trim();
+    if sid.is_empty() {
+        return None;
+    }
+    match kind {
+        "claude" => find_claude_session_file(cwd, sid),
+        "codex" => find_codex_rollout_by_sid(cwd, sid),
+        "agy" => find_agy_transcript_by_cid(sid),
+        _ => None,
+    }
+}
+
 pub(crate) fn discover_cli_transcript(
     kind: &str,
     cwd: &str,
     min_mtime_ms: u64,
     fg_pid: Option<u32>,
     allow_older_fallback: bool,
+) -> Option<PathBuf> {
+    discover_cli_transcript_excluding(kind, cwd, min_mtime_ms, fg_pid, allow_older_fallback, &HashSet::new())
+}
+
+pub(crate) fn discover_cli_transcript_excluding(
+    kind: &str,
+    cwd: &str,
+    min_mtime_ms: u64,
+    fg_pid: Option<u32>,
+    allow_older_fallback: bool,
+    excluded_session_ids: &HashSet<String>,
 ) -> Option<PathBuf> {
     let home = home_dir()?;
     let fg_started = (!allow_older_fallback).then(|| fg_pid.and_then(proc_started_ms)).flatten();
@@ -688,6 +810,11 @@ pub(crate) fn discover_cli_transcript(
         "agy" => discover_agy(&home, scan_min_mtime, fg_pid),
         _ => return None,
     };
+    if !excluded_session_ids.is_empty() {
+        candidates.retain(|c| {
+            candidate_session_id(c).as_deref().is_none_or(|sid| !excluded_session_ids.contains(sid))
+        });
+    }
     if !allow_older_fallback && let Some(fg_ms) = fg_started {
         // A clean non-resumed CLI session can only own transcripts created once that foreground
         // CLI process started (2s slack for filesystem/clock jitter), never a previous session.

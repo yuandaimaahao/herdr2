@@ -46,6 +46,7 @@ pub mod resume;
 pub mod review;
 pub mod rpc;
 pub mod runtime;
+pub mod runtime_digest;
 pub mod server;
 pub mod ssh_auth;
 pub mod status;

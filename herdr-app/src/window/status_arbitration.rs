@@ -893,7 +893,8 @@ impl AppWindow {
                             "ai_status_summary".into(),
                             if summary.is_empty() { Value::Null } else { Value::String(summary) },
                         );
-                        if !semantic_title.is_empty() {
+                        let has_sem = obj.get("semantic_title").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+                        if !has_sem && !semantic_title.is_empty() {
                             obj.insert("semantic_title".into(), Value::String(semantic_title));
                         }
                         if !micro_summary.is_empty() {

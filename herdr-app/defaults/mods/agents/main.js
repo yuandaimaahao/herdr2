@@ -362,6 +362,7 @@ export default class Agents extends View {
     if (this.digestInflight?.has(addr)) return;
     const now = Date.now();
     const last = this.digestLastFetch?.get(addr) ?? 0;
+    if (rec.semantic_title && rec.micro_summary && now - last < 60000) return;
     if (rec.micro_summary && now - last < 30000) return;
     if (now - last < 15000) return;
     if (typeof cx?.spawn !== "function") return;

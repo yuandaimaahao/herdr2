@@ -377,8 +377,7 @@ pub(super) fn extract_flag_value(argv: &[String], flags: &[&str]) -> Option<Stri
 }
 
 pub(super) fn extract_codex_resume_id(argv: &[String]) -> Option<String> {
-    let pos = argv.iter().position(|a| a == "resume")?;
-    argv.get(pos + 1).filter(|s| !s.starts_with('-')).cloned()
+    crate::pty_transcript::parse_codex_resume_id(argv)
 }
 
 /// Extracts a stable CLI session ID from a discovered transcript file path.
@@ -452,7 +451,7 @@ pub(crate) fn needs_resumed_reattach(tc: &crate::checkpoint::TargetCheckpoints, 
 /// Re-attaches archived checkpoints when a user resumes a previous CLI conversation
 /// (e.g. `claude --dangerously-skip-permissions -c`, `claude --resume <id>`, `codex resume`).
 pub async fn reattach_resumed_cli_checkpoints(core: &Arc<Core>, id: u32) -> bool {
-    let (addr, cwd, fg_pid, cli_kind, argv, only_anonymous_or_empty, current_sid) = {
+    let (addr, cwd, fg_pid, cli_kind, argv, only_anonymous_or_empty, current_sid, excluded) = {
         let mut st = core.lock();
         if st.pty_respawning.contains(&id) {
             return false;
@@ -479,13 +478,32 @@ pub async fn reattach_resumed_cli_checkpoints(core: &Arc<Core>, id: u32) -> bool
             .unwrap_or(&t.cwd)
             .to_string();
         let fg_pid = t.foreground.as_ref().and_then(|f| u32::try_from(f.pid).ok());
+        let mut excluded = std::collections::HashSet::new();
+        for other in st.pty_reg.terminals.values() {
+            if other.id() == id || !other.is_live() {
+                continue;
+            }
+            if let Some(s) = other.saved_cli.as_ref().and_then(|sc| sc.session_id.as_deref()) {
+                excluded.insert(s.to_string());
+            }
+            if let Some(s) = st.checkpoints.get(&other.address).and_then(|c| c.cli_session_id.as_deref()) {
+                excluded.insert(s.to_string());
+            }
+        }
+        for other_agent in st.reg.agents.values() {
+            if other_agent.is_live()
+                && let Some(s) = other_agent.acp_session_id.as_deref()
+            {
+                excluded.insert(s.to_string());
+            }
+        }
         let tc = core.target_checkpoints(&mut st, &t.address);
         if !needs_resumed_reattach(&tc, fg_pid) {
             return false;
         }
         let only_anonymous_or_empty =
             tc.checkpoints.is_empty() || (tc.cli_session_id.is_none() && tc.checkpoints.iter().all(|c| c.turn == 0));
-        (t.address, cwd, fg_pid, cli_kind, active_argv, only_anonymous_or_empty, tc.cli_session_id)
+        (t.address, cwd, fg_pid, cli_kind, active_argv, only_anonymous_or_empty, tc.cli_session_id, excluded)
     };
 
     let kind_str = cli_kind.as_str().to_string();
@@ -506,7 +524,7 @@ pub async fn reattach_resumed_cli_checkpoints(core: &Arc<Core>, id: u32) -> bool
             ("claude", Some(s)) => find_claude_session_file(&cwd_c, s),
             ("codex", Some(s)) => find_codex_rollout_by_sid(&cwd_c, s),
             ("agy", Some(s)) => find_agy_transcript_by_cid(s),
-            _ => discover_cli_transcript(&kind_c, &cwd_c, 0, None, true),
+            _ => crate::pty_transcript::discover_cli_transcript_excluding(&kind_c, &cwd_c, 0, None, true, &excluded),
         };
         let resolved_sid =
             explicit_c.or_else(|| transcript_path.as_deref().and_then(|p| session_id_from_transcript(&kind_c, p)));
@@ -540,9 +558,10 @@ pub async fn reattach_resumed_cli_checkpoints(core: &Arc<Core>, id: u32) -> bool
 
     let Some(mut restored) = archived_opt else {
         // No archived checkpoints exist for this resumed session, but bind its discovered
-        // `cli_session_id` & `cli_transcript_path` when the target is blank/anonymous so we don't
-        // re-scan on every poll and future turns archive under the right session ID.
-        if only_anonymous_or_empty && (resolved_sid.is_some() || transcript_path.is_some()) {
+        // `cli_session_id` & `cli_transcript_path` when the target is blank/anonymous OR when
+        // the live process explicitly resumed a different session ID (self-healing stale bindings).
+        let explicit_mismatch = explicit_sid.as_deref().is_some_and(|es| current_sid.as_deref() != Some(es));
+        if (only_anonymous_or_empty || explicit_mismatch) && (resolved_sid.is_some() || transcript_path.is_some()) {
             let mut st = core.lock();
             if st.pty_reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
                 let mut tc = core.target_checkpoints(&mut st, &addr);
@@ -552,11 +571,31 @@ pub async fn reattach_resumed_cli_checkpoints(core: &Arc<Core>, id: u32) -> bool
                 }
                 if let Some(p) = transcript_path {
                     tc.cli_transcript_path = Some(p.to_string_lossy().to_string());
+                } else if explicit_mismatch {
+                    tc.cli_transcript_path = None;
                 }
                 if let Some(pid) = fg_pid {
                     tc.cli_fg_pid = Some(pid);
                 }
                 core.save_target_checkpoints(&mut st, tc);
+                if explicit_mismatch {
+                    let mut digest_cleared = false;
+                    if let Some(t) = st.pty_reg.terminals.get_mut(&id)
+                        && (t.semantic_title.take().is_some() | t.micro_summary.take().is_some())
+                    {
+                        digest_cleared = true;
+                    }
+                    st.title_anchors.remove(&crate::runtime::TargetKey::Terminal(id));
+                    if digest_cleared {
+                        core.emit_pty(
+                            &mut st,
+                            "digest",
+                            id,
+                            json!({ "semantic_title": Value::Null, "micro_summary": Value::Null }),
+                        );
+                        core.save_pty_soon();
+                    }
+                }
             }
         }
         return false;
@@ -675,7 +714,14 @@ pub async fn discover_and_bind_cli_session(core: &Arc<Core>, id: u32) {
 
     let kind_c = kind_str.clone();
     let found = tokio::task::spawn_blocking(move || {
-        let path = discover_cli_transcript(&kind_c, &cwd, if resumed { 0 } else { started_ms }, fg_pid, resumed)?;
+        let path = crate::pty_transcript::discover_cli_transcript_excluding(
+            &kind_c,
+            &cwd,
+            if resumed { 0 } else { started_ms },
+            fg_pid,
+            resumed,
+            &excluded,
+        )?;
         let sid = session_id_from_transcript(&kind_c, &path)?;
         if excluded.contains(&sid) {
             return None;
