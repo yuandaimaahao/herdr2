@@ -224,6 +224,7 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
                         let kind = match error.code.as_str() {
                             "schema_validation_failed" => FailureKind::Schema,
                             "verify_failed"
+                            | "verify_zero_tests"
                             | "verify_isolation_unavailable"
                             | "verify_log_failed"
                             | "workspace_changed" => FailureKind::VerificationFailed,
@@ -232,7 +233,11 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
                             }
                             _ => FailureKind::AgentError,
                         };
-                        let msg = format!("{}: {}", error.code, error.message);
+                        let msg = if error.code == "verify_zero_tests" {
+                            error.message
+                        } else {
+                            format!("{}: {}", error.code, error.message)
+                        };
                         if let Some(c) = delivery.candidate.take() {
                             let _ = crate::worktree::drop_candidate_ref(std::path::Path::new(&run.cwd), &c);
                         }

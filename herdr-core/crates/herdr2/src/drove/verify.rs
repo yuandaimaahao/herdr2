@@ -92,9 +92,16 @@ async fn run_logged(
 ) -> Result<checkout::Checked, ApiErr> {
     let checked = checkout::run(core, run, source, cmd, seconds, cancel).await?;
     let res = &checked.output;
+    let verdict = crate::verify_quality::classify_verification(verification_snapshot(res));
+    let shown = crate::verify_quality::annotate_for_log(&res.combined_output, verdict);
     let log_body = format!(
-        "$ {cmd}\ncwd: {}\ntree: {}\nexit: {:?} timedOut: {}\n\n{}\n",
-        checked.cwd, checked.tree, res.exit_code, res.timed_out, res.combined_output
+        "$ {cmd}\ncwd: {}\ntree: {}\nexit: {:?} timedOut: {} reason: {}\n\n{}\n",
+        checked.cwd,
+        checked.tree,
+        res.exit_code,
+        res.timed_out,
+        verdict.as_str(),
+        shown
     );
     core.drove
         .store
@@ -122,6 +129,11 @@ pub(super) async fn verify_replay(
     let checked = run_logged(core, run, checkout::Source::Replay(&candidate.commit), cmd, secs, cancel, &id)
         .await
         .map_err(|e| e.message)?;
+    let verdict = crate::verify_quality::classify_verification(verification_snapshot(&checked.output));
+    if crate::verify_quality::blocks_automatic_code_repair(verdict) {
+        let note = crate::verify_quality::annotate_for_log(&checked.output.combined_output, verdict);
+        return Err(format!("combined verification rejected (log {id}): {}", tail_lines(&note, 500)));
+    }
     if !checked.output.success {
         return Err(format!(
             "combined verification failed (log {id}): {}",
@@ -129,6 +141,68 @@ pub(super) async fn verify_replay(
         ));
     }
     Ok(())
+}
+
+fn verification_snapshot(res: &CommandRunOutput) -> crate::verify_quality::VerifySnapshot<'_> {
+    crate::verify_quality::VerifySnapshot {
+        success: res.success,
+        exit_code: res.exit_code,
+        timed_out: res.timed_out,
+        cancelled: res.cancelled,
+        output: &res.combined_output,
+    }
+}
+
+fn filtered_zero_detail(output: &str) -> String {
+    let annotated = crate::verify_quality::annotate_for_log(output, crate::verify_quality::VerifyVerdict::FilteredZero);
+    tail_lines(&annotated, 1800)
+}
+
+/// A filter that matches nothing is a bad command, so the author is not asked to edit code.
+async fn reject_filtered_zero(
+    core: &Arc<Core>,
+    run: &Run,
+    task: &Task,
+    author: Option<Author<'_>>,
+    attempt: &Attempt,
+    artifact_id: String,
+    res: &CommandRunOutput,
+) -> Result<Option<String>, ApiErr> {
+    let next_n = attempt.verify_rejections.unwrap_or(0) + 1;
+    let detail = filtered_zero_detail(&res.combined_output);
+    let _ = core.drove.store.update_attempt(&attempt.id, |a| {
+        a.verify_rejections = Some(next_n);
+        a.last_verify_hash = Some(res.output_hash.clone());
+        a.verify_log_artifact_id = Some(artifact_id);
+    });
+    core.drove.store.append_daemon_event(NewDaemonEvent {
+        run_id: Some(run.id.clone()),
+        task_id: Some(task.id.clone()),
+        attempt_id: Some(attempt.id.clone()),
+        worker_id: author.as_ref().map(|a| a.worker.id.clone()),
+        message_id: None,
+        category: "verify".into(),
+        kind: "task_verify".into(),
+        status: "rejected".into(),
+        title: format!("Task `{}` verify matched no tests", task.key),
+        detail: Some(detail.clone()),
+        duration_ms: None,
+        tokens: None,
+        cost: None,
+    });
+    let _ = core.drove.store.update_task(&task.id, |t| t.exec_phase = None);
+    let message = format!("verify_zero_tests: {detail}");
+    if let Some(Author { worker, .. }) = author {
+        let _ = core.drove.store.update_attempt(&attempt.id, |a| {
+            a.outcome = Some(Outcome::Failed);
+            a.ended_at = Some(now_iso());
+            a.failure = Some(AttemptFailure { kind: FailureKind::VerificationFailed, message: message.clone() });
+        });
+        mark_worker_idle(core, &worker.id);
+        super::fail_or_retry_task(core, &run.id, &task.id, &attempt.id, FailureKind::VerificationFailed, &message, 0)
+            .await;
+    }
+    Err(ApiErr::new(422, "verify_zero_tests", message))
 }
 
 fn tail_lines(text: &str, max_chars: usize) -> String {
@@ -186,6 +260,10 @@ pub(super) async fn run_task_verify_gate(
     let checked =
         run_logged(core, run, checkout::Source::Task(delivery), cmd_str, timeout_sec, cancel, &artifact_id).await?;
     let res = checked.output;
+    let verdict = crate::verify_quality::classify_verification(verification_snapshot(&res));
+    if crate::verify_quality::blocks_automatic_code_repair(verdict) {
+        return reject_filtered_zero(core, run, task, author, attempt, artifact_id, &res).await;
+    }
 
     if res.success {
         let _ = core.drove.store.update_attempt(&attempt.id, |a| {
@@ -286,8 +364,26 @@ pub(super) async fn run_level_verify_gate(
         run_logged(core, run, checkout::Source::Run, cmd_str, timeout_sec, cancel.clone(), &artifact_id).await?;
     let res = checked.output;
     let command_id = sha256_hex(cmd_str.as_bytes());
-    if res.success {
+    let verdict = crate::verify_quality::classify_verification(verification_snapshot(&res));
+    if verdict == crate::verify_quality::VerifyVerdict::Passed {
         return Ok((Some(RunProof { log_id: artifact_id, tree: checked.tree, command_id }), None));
+    }
+    if crate::verify_quality::blocks_automatic_code_repair(verdict) {
+        let detail = filtered_zero_detail(&res.combined_output);
+        core.drove.store.finish_verification(run, Some(tasks), None, |r| {
+            r.verified_at = None;
+            r.finalization = Some(RunFinalization {
+                state: "verify_failed".into(),
+                generation,
+                tree_sha: Some(checked.tree),
+                verified_tree_sha: None,
+                command_id: Some(command_id),
+                repairs_used: run.finalization.as_ref().map(|f| f.repairs_used).unwrap_or(0),
+                last_failure: Some(detail.clone()),
+                log_artifact_id: Some(artifact_id),
+            });
+        })?;
+        return Err(ApiErr::new(422, "run_verify_zero_tests", format!("Run verification rejected: {detail}")));
     }
 
     let tail = tail_lines(&res.combined_output, 1800);

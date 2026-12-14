@@ -9,6 +9,8 @@ mod plan;
 mod snapshot;
 #[path = "common/provider.rs"]
 mod workspace;
+#[path = "drove/zero_tests.rs"]
+mod zero_tests;
 
 use common::*;
 use serde_json::{Value, json};

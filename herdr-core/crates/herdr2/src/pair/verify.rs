@@ -137,55 +137,10 @@ pub(super) fn head_and_tail_truncate_utf8(s: &str, max_bytes: usize) -> (String,
     (format!("{}{}{}", &s[..head], MARKER, &s[tail_start..]), true)
 }
 
-/// Parses the `N <label>` counter on a libtest `test result:` summary line (e.g. `"0 passed;"`,
-/// `"43 filtered out;"`) — the number immediately preceding the label, anywhere in the line.
-/// `None` when the label has no numeric counter.
-fn libtest_count(line: &str, label: &str) -> Option<u64> {
-    let needle = format!(" {label}");
-    let mut best: Option<u64> = None;
-    let mut from = 0usize;
-    while let Some(rel) = line[from..].find(&needle) {
-        let at = from + rel;
-        let num_start = line[..at].rfind(|c: char| !c.is_ascii_digit()).map_or(0, |i| i + 1);
-        if num_start < at
-            && let Ok(n) = line[num_start..at].parse()
-        {
-            best = Some(n);
-        }
-        from = at + needle.len();
-    }
-    best
-}
-
-/// True when a passing test-command output actually ran zero tests because the filter matched
-/// nothing: contains `running 0 tests`, EVERY `test result:` summary reports `0 passed`, and at
-/// least one summary has `N filtered out` with `N > 0`. Never fires when any target ran `>= 1`
-/// passing test or when no libtest summary lines are present.
-pub(crate) fn detect_zero_tests_filtered(output: &str) -> bool {
-    if !output.contains("running 0 tests") {
-        return false;
-    }
-    let summaries: Vec<&str> = output.lines().filter(|l| l.contains("test result:")).collect();
-    if summaries.is_empty() {
-        return false;
-    }
-    summaries.iter().all(|l| libtest_count(l, "passed") == Some(0))
-        && summaries.iter().any(|l| libtest_count(l, "filtered out").unwrap_or(0) > 0)
-}
-
-/// Flips an exit-0 verify to a failure when the test filter matched nothing, appending an
-/// explicit `[zero-tests]` note so the failure reason (and the no-auto-retry policy) stays visible.
+/// Pair keeps the shared exit-0 filter guard, including the `[zero-tests]` note that
+/// disables auto-retry. A code edit cannot repair a filter that matched nothing.
 pub(super) fn zero_tests_guard(combined: &str, ok: bool) -> (String, bool) {
-    if ok && detect_zero_tests_filtered(combined) {
-        (
-            format!(
-                "{combined}\n[zero-tests] verify command exited 0 but ran 0 tests (filter matched nothing); check test filter syntax"
-            ),
-            false,
-        )
-    } else {
-        (combined.to_string(), ok)
-    }
+    crate::verify_quality::apply_zero_tests_guard(combined, ok)
 }
 
 pub(crate) fn compute_unhinted_files(files: &[CheckpointFileStat], hints: &[String]) -> Vec<String> {
@@ -811,23 +766,25 @@ mod tests {
     fn zero_tests_detected_only_when_every_target_ran_zero_and_filter_matched() {
         // Single target: 0 passed + filtered out -> detected.
         let single = "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s";
-        assert!(detect_zero_tests_filtered(single), "{single}");
+        assert!(crate::verify_quality::detect_zero_tests_filtered(single), "{single}");
 
         // Multi-target where one target actually ran 3 tests -> never detected.
         let multi = "running 3 tests\n...\ntest result: ok. 3 passed; 0 failed; 0 filtered out; finished in 0.01s\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s";
-        assert!(!detect_zero_tests_filtered(multi), "{multi}");
+        assert!(!crate::verify_quality::detect_zero_tests_filtered(multi), "{multi}");
 
         // Normal non-test command output -> never detected.
-        assert!(!detect_zero_tests_filtered("Build finished: 42 targets compiled\nwarning: unused variable"));
-        assert!(!detect_zero_tests_filtered(""));
+        assert!(!crate::verify_quality::detect_zero_tests_filtered(
+            "Build finished: 42 targets compiled\nwarning: unused variable"
+        ));
+        assert!(!crate::verify_quality::detect_zero_tests_filtered(""));
 
         // `running 0 tests` but nothing filtered out (genuinely empty suite) -> not a filter mismatch.
         let no_filter = "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
-        assert!(!detect_zero_tests_filtered(no_filter), "{no_filter}");
+        assert!(!crate::verify_quality::detect_zero_tests_filtered(no_filter), "{no_filter}");
 
         // Summary lines without a parseable passed count must not be treated as zero.
         let odd = "running 0 tests\ntest result: ok. NO-COUNT passed; 5 filtered out";
-        assert!(!detect_zero_tests_filtered(odd), "{odd}");
+        assert!(!crate::verify_quality::detect_zero_tests_filtered(odd), "{odd}");
     }
 
     #[test]

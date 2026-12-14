@@ -343,7 +343,7 @@ features:
       Drove worker OS process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS,
       `restricted-token` on Windows) protecting `secrets/` and `drove.json`, `roles.rs`
       `readonly`/`scoped_write` diff violation (`422 role_scope_violation`), `verify.rs` gate &
-      stagnant output hash tracking, disposable Git verification checkouts, batch-scoped Git snapshots, candidate-bound Git/AOSP worktree integration, downstream rollback invalidation, multi-round
+      stagnant output hash tracking, shared libtest zero-tests rejection (`[zero-tests]`, no auto-repair, Breaker ignores invalid verification), disposable Git verification checkouts, batch-scoped Git snapshots, candidate-bound Git/AOSP worktree integration, downstream rollback invalidation, multi-round
       workspace provider v1 with per-repository reverts,
       adversarial `review.rs` (R1 full diff, R2+ delta diff), and three-stage Review Circuit
       Breaker (`handoff_to_coordinator` -> single `post_handoff_review` 1/1 ->
@@ -354,6 +354,7 @@ features:
       - "herdr-core/crates/herdr2/src/drove/roles.rs"
       - "herdr-core/crates/herdr2/src/drove/verify.rs"
       - "herdr-core/crates/herdr2/src/drove/verify/checkout.rs"
+      - "herdr-core/crates/herdr2/src/verify_quality.rs"
       - "herdr-core/crates/herdr2/src/drove/delivery.rs"
       - "herdr-core/crates/herdr2/src/worktree/provider.rs"
       - "herdr-core/crates/herdr2/src/worktree/provider/**/*.rs"
@@ -757,13 +758,14 @@ features:
       Background and synchronous failures retire the active dispatch and retain diagnostics.
       External batches retain repository identity and content hashes. Restricted ACP review requires
       Linux bwrap and rejects non-read permission requests. Default review uses prompts and local checks.
-      Verify runs in a disposable checkout at a specific commit. Main takeover keeps idle worker and reviewer sessions visible for reuse while Main verifies and integrates changes. Pending candidates require owner
+      Verify runs in a disposable checkout at a specific commit. The libtest zero-tests guard is shared with Drove. Main takeover keeps idle worker and reviewer sessions visible for reuse while Main verifies and integrates changes. Pending candidates require owner
       integration or rework. Discard confirmations check the live checkout fingerprint.
       Revert previews run owner checks. Detached workers keep their checkout until exit. Legacy records support
       hash-bound patch reversal and explicit full-snapshot restoration.
     tiers: [L0-static, L1-core-isolated, L2-app-sandbox]
     source_globs:
       - "herdr-core/crates/herdr2/src/pair/**/*.rs"
+      - "herdr-core/crates/herdr2/src/verify_quality.rs"
       - "herdr-core/crates/herdr2/src/worktree/**/*.rs"
       - "herdr-core/crates/herdr2/src/api/pair.rs"
       - "herdr-core/crates/herdr2/src/cli/pair.rs"

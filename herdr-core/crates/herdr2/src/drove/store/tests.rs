@@ -485,3 +485,55 @@ fn authorized_repair_and_split_preserve_gates_and_stop_after_replan() {
     assert!(store.drive_failure(&run, &cfg).unwrap().is_none());
     assert!(store.has_pending_action(&run.id));
 }
+
+#[test]
+fn zero_tests_filter_failure_is_not_requeued_by_recovery() {
+    let store = temp_store();
+    let (task, mut attempt) = cancel_test_fixture(&store);
+    let cfg = DroveConfig::default();
+    let run = store
+        .update_run(&task.run_id, |r| {
+            r.goal = Some(
+                serde_json::from_value(json!({"recovery":{"t":{"idempotent":true,"retryOnce":true,
+                    "repairHint":"do not edit the filter"}}}))
+                .unwrap(),
+            );
+        })
+        .unwrap();
+    let fail = |a: &mut Attempt, i: u64, message: &str| {
+        store.update_task(&task.id, |t| t.status = TaskStatus::Failed);
+        a.id = format!("attempt_{i}");
+        a.started_at = format_ms_iso(4102444800000 + i);
+        a.ended_at = Some(a.started_at.clone());
+        a.outcome = Some(Outcome::Failed);
+        a.failure = Some(AttemptFailure { kind: FailureKind::VerificationFailed, message: message.into() });
+        store.insert_attempt(a.clone());
+        store.post_message(PostMessageInput {
+            run_id: run.id.clone(),
+            kind: MessageType::Failed,
+            from: "drove".into(),
+            to: "coordinator".into(),
+            thread_id: None,
+            task_id: Some(task.id.clone()),
+            attempt_id: Some(a.id.clone()),
+            subject: "failed".into(),
+            body: None,
+            options: None,
+            recommend: None,
+            why: None,
+            raised_by: Some("scheduler".into()),
+            raised_by_worker: None,
+            tag: None,
+            ai_draft: None,
+            needs_action: true,
+        });
+    };
+    let before = store.get_task(&task.id).unwrap().spec.change;
+    fail(&mut attempt, 1, "verify_zero_tests: [zero-tests] filter matched nothing");
+    assert!(store.drive_failure(&run, &cfg).unwrap().is_none());
+    assert_eq!(store.get_task(&task.id).unwrap().spec.change, before);
+    assert_eq!(store.get_task(&task.id).unwrap().status, TaskStatus::Failed);
+    fail(&mut attempt, 2, "verify_failed: 1 failed");
+    assert_eq!(store.drive_failure(&run, &cfg).unwrap().as_deref(), Some(task.id.as_str()));
+    assert!(store.get_task(&task.id).unwrap().spec.change.contains("do not edit the filter"));
+}

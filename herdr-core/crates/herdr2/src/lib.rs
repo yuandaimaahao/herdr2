@@ -54,6 +54,7 @@ pub mod sweep;
 pub mod templates;
 pub mod terminals;
 pub mod transcript;
+pub mod verify_quality;
 pub mod viewers;
 pub mod wait;
 pub mod wire;

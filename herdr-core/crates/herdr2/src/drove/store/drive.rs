@@ -25,11 +25,19 @@ pub(in crate::drove) fn validate_rules(rules: &BTreeMap<String, RecoveryRule>) -
     Ok(())
 }
 
-fn decide(rule: &RecoveryRule, task: &Task, kind: FailureKind, history: &[Value]) -> Option<&'static str> {
+fn decide(
+    rule: &RecoveryRule,
+    task: &Task,
+    kind: FailureKind,
+    message: &str,
+    history: &[Value],
+) -> Option<&'static str> {
     use FailureKind::*;
+    // A bad test filter is not a code defect. Opt-in recovery must not requeue it.
     if !rule.idempotent
         || matches!(kind, Cancelled | MergeConflict | QuotaExhausted | ReviewRejected)
         || (kind == WorkerReported && task.retry_on_worker_reported != Some(true))
+        || crate::verify_quality::failure_is_bad_filter(message)
     {
         return None;
     }
@@ -217,7 +225,7 @@ impl PersistedState {
             if history.iter().any(|d| d["attemptId"] == a.id) {
                 continue;
             }
-            let Some(action) = decide(rule, task, f.kind, history) else { continue };
+            let Some(action) = decide(rule, task, f.kind, &f.message, history) else { continue };
             let Ok(edited) = revised(&tasks, task, action, rule, cfg) else { continue };
             let decision = json!({"taskId":task.id,"attemptId":a.id,"action":action,"failure":f.kind,"at":now_iso(),
                 "created":edited.iter().take_while(|t|t.id!=task.id).map(|t|&t.id).collect::<Vec<_>>()});
