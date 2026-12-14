@@ -1,9 +1,9 @@
-//! Settle an in-flight worker, verify its candidate and record the result.
+//! Settle an in-flight worker, pin its candidate and record the result.
 use super::*;
 
 /// Waits for the worker's current turn to settle. The steerable window opens AND closes
-/// atomically inside `wait_while_sub_working` (initial turn, auto-answer turn, auto-fix turn)
-/// and is always closed before pin/verify/review ever run (N2, findings 1-3). The post-steer
+/// atomically inside `wait_while_sub_working` (initial turn, auto-answer turn, patch reminder)
+/// and is always closed before pin/review ever run (N2, findings 1-3). The post-steer
 /// turn watermark is written back into `ctx.after_turn` (#2).
 async fn settle_turn(ctx: &mut DispatchFinalizeCtx) -> (crate::wait::WaitResult, bool) {
     let wait_res = meter::worker_wait(ctx).await;
@@ -249,7 +249,7 @@ pub(super) async fn finalize_dispatch(
     let mut unhinted_files = compute_unhinted_files(&files, &ctx.files_hint);
     let mut reverted_unhinted_files: Vec<String> = Vec::new();
 
-    // v2: pin the single candidate from the full isolated tree BEFORE independent verification,
+    // v2: pin the single candidate from the full isolated tree before review,
     // so the reviewed and merged artifact is exactly what the sub-agent produced. `None` means
     // the worktree matches its base (no local change this round).
     let mut scoped = scope::Scoped::default();
@@ -259,139 +259,19 @@ pub(super) async fn finalize_dispatch(
         unhinted_files = std::mem::take(&mut scoped.unhinted);
         reverted_unhinted_files = std::mem::take(&mut scoped.reverted);
     }
-    // Run optional independent verification when the turn completed without block/timeout/cancelled/error:
-    // revert collateral files (legacy shared-owner mode only), then allow ONE auto-fix retry round.
-    // Core always executes the verify command itself — a sub-agent transcript run is never trusted
-    // as a substitute. Use a disposable checkout per check.
-
-    let verify = if !is_blocked && !is_timeout && !is_error && !is_cancelled {
-        if let Some(cmd) = ctx.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string) {
-            if ctx.isolation.is_none() {
-                revert_collateral(
-                    &ctx,
-                    &mut post_ref,
-                    &mut files,
-                    &mut raw_local_patch,
-                    &mut diff_excerpt,
-                    &mut diff_truncated,
-                    &mut unhinted_files,
-                    &mut reverted_unhinted_files,
-                )
-                .await;
-            }
-            let iso =
-                ctx.isolation.clone().ok_or_else(|| RpcError::internal("verify requires an isolated checkout"))?;
-            let parent = ctx.core.pair.state_dir().join("verify");
-            let mut v =
-                verify_env::run(&iso, parent.clone(), scoped.candidate.as_ref(), &cmd, ctx.verify_timeout_secs).await;
-            if !v.ok {
-                v.digest = distill_verify_failure(&ctx.core.ai, &cmd, &v.output).await;
-                // Capture the reply/entry slice floor BEFORE the fix prompt is sent so entries
-                // appended by the fix turn itself are never missed (N6, N9). The CLI follow-up
-                // re-anchors its send boundary so the original turn's tokens/entries are not
-                // re-counted (findings 5/6).
-                let fix_start_cursor = match ctx.sub_target {
-                    TargetKey::Agent(sub_id) => acp_transcript_cursor(&ctx.core, sub_id),
-                    TargetKey::Terminal(_) => 0,
-                };
-                let fix_turn_floor = ctx.after_turn;
-                if ctx.auto_fix
-                    && sub_live
-                    && should_auto_retry_verify(&v)
-                    // Never fold changes left by Verify into the repair candidate.
-                    && isolation::check_drift(ctx.isolation.as_ref(), scoped.candidate.as_ref()).await.is_none()
-                {
-                    // Re-anchor the CLI follow-up's pre-send boundary right before the prompt goes
-                    // out so the original turn's tokens/entries/flush markers never overlap.
-                    if let TargetKey::Terminal(sub_tid) = ctx.sub_target {
-                        ctx.cli_boundary =
-                            cli_telemetry::capture_cli_turn_boundary(&ctx.core, sub_tid, &ctx.sub_agent_name).await;
-                    }
-                    if let Some(new_after_turn) = send_self_fix_prompt(&ctx, &cmd, &v).await {
-                        ctx.after_turn = new_after_turn;
-                        ctx.start_transcript_cursor = fix_start_cursor;
-                        let (fix_wait, timeout) = settle_turn(&mut ctx).await;
-                        is_timeout = timeout;
-                        let mut fix_reply_receipt: Option<patch_file::SubResultReceipt> = None;
-                        is_cancelled = merge_fix_reply_and_usage(
-                            &ctx,
-                            &fix_wait,
-                            is_timeout,
-                            fix_turn_floor,
-                            &mut sub_reply,
-                            &mut turn_usage,
-                            &mut acp_turns,
-                            &mut sub_live,
-                            &mut turn_entries,
-                            &mut post_ctx_usage,
-                            &mut pending_permission,
-                            &mut pending_question,
-                            &mut fix_reply_receipt,
-                        )
-                        .await;
-                        if let Some(r) = fix_reply_receipt {
-                            sub_receipt = Some(patch_file::merge_sub_receipts(sub_receipt.take(), r));
-                        }
-                        is_blocked = !is_timeout
-                            && !is_cancelled
-                            && (fix_wait.status.as_deref() == Some("blocked")
-                                || pending_permission.is_some()
-                                || pending_question.is_some());
-                        is_error = !is_cancelled
-                            && (fix_wait.status.as_deref() == Some("error")
-                                || (!sub_live && fix_wait.exit_code != Some(0)));
-                        // v2 repairs land in the SAME pending worktree: repin the candidate after
-                        // the fix so review/merge see the repaired tree.
-                        if let Some(ref iso) = ctx.isolation {
-                            scoped = scope::pin(iso, &start, &ctx.files_hint, ctx.strict_files).await?;
-                            files = scoped.candidate.as_ref().map(isolation::candidate_file_stats).unwrap_or_default();
-                            unhinted_files = std::mem::take(&mut scoped.unhinted);
-                            reverted_unhinted_files.append(&mut scoped.reverted);
-                        } else if let Some(ref pre) = ctx.pre_ref
-                            && let Some((post, fl, raw_patch, excerpt, trunc)) =
-                                capture_post_checkpoint(&ctx, pre).await
-                        {
-                            post_ref = Some(post);
-                            files = fl;
-                            raw_local_patch = raw_patch;
-                            diff_excerpt = excerpt;
-                            diff_truncated = trunc;
-                            unhinted_files = compute_unhinted_files(&files, &ctx.files_hint);
-                        }
-                        if ctx.isolation.is_none() {
-                            revert_collateral(
-                                &ctx,
-                                &mut post_ref,
-                                &mut files,
-                                &mut raw_local_patch,
-                                &mut diff_excerpt,
-                                &mut diff_truncated,
-                                &mut unhinted_files,
-                                &mut reverted_unhinted_files,
-                            )
-                            .await;
-                        }
-                        if !is_blocked && !is_cancelled && !is_error && !is_timeout {
-                            let mut v2 =
-                                verify_env::run(&iso, parent, scoped.candidate.as_ref(), &cmd, ctx.verify_timeout_secs)
-                                    .await;
-                            v2.auto_retried = true;
-                            if !v2.ok {
-                                v2.digest = distill_verify_failure(&ctx.core.ai, &cmd, &v2.output).await;
-                            }
-                            v = v2;
-                        }
-                    }
-                }
-            }
-            Some(v)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
+    if ctx.isolation.is_none() {
+        revert_collateral(
+            &ctx,
+            &mut post_ref,
+            &mut files,
+            &mut raw_local_patch,
+            &mut diff_excerpt,
+            &mut diff_truncated,
+            &mut unhinted_files,
+            &mut reverted_unhinted_files,
+        )
+        .await;
+    }
     // Safety net in case a receipt survived inside the (already appended) reply text.
     if sub_reply.contains("<pair-result>") {
         let (cleaned2, rec2) = patch_file::extract_and_strip_sub_receipt(&sub_reply);
@@ -423,18 +303,21 @@ pub(super) async fn finalize_dispatch(
         || sub_receipt.as_ref().is_some_and(|r| r.changed)
         || !edit_tools.is_empty();
 
-    let verify_failed = verify.as_ref().is_some_and(|v| !v.ok);
-    let mut drift = isolation::check_drift(ctx.isolation.as_ref(), pinned.as_ref()).await;
-    if let Some(v) = verify.as_ref().filter(|v| !v.changed_files.is_empty()) {
-        drift = Some(format!(
-            "Verify modified {} in its temporary checkout. The edits were discarded",
-            v.changed_files.join(", ")
-        ));
+    let mut worker_check = sub_receipt.as_mut().and_then(|r| r.worker_check.take());
+    // Scope cleanup changed the tested tree. Never present a pass for the remaining candidate.
+    if !reverted_unhinted_files.is_empty()
+        && let Some(report) = &mut worker_check
+        && report.status == PairCheckStatus::Passed
+    {
+        report.status = PairCheckStatus::Skipped;
+        report.summary = "Worker checked a different tree before scope cleanup. Check the retained changes.".into();
     }
+    let check_failed = worker_check.as_ref().is_some_and(|r| r.status == PairCheckStatus::Failed);
+    let mut drift = isolation::check_drift(ctx.isolation.as_ref(), pinned.as_ref()).await;
     if ctx.strict_files
         && !scoped.has_attempt_changes
         && !reverted_unhinted_files.is_empty()
-        && !verify_failed
+        && !check_failed
         && !is_blocked
         && !is_timeout
         && !is_cancelled
@@ -449,7 +332,7 @@ pub(super) async fn finalize_dispatch(
         && !is_timeout
         && !is_cancelled
         && !is_error
-        && !verify_failed;
+        && !check_failed;
     let review_skipped_reason: Option<String> = if !review_applicable {
         None
     } else {
@@ -507,14 +390,11 @@ pub(super) async fn finalize_dispatch(
             ctx.start_transcript_cursor = nudge_start_cursor;
             let nudge_wait = meter::worker_wait(&mut ctx).await;
             let nudge_timeout = !nudge_wait.ended && nudge_wait.reason == "timeout";
-            let orig_reply = sub_reply.clone();
-            let mut nudge_receipt: Option<patch_file::SubResultReceipt> = None;
-            merge_fix_reply_and_usage(
+            if let Some(nr) = collect_patch_reply(
                 &ctx,
                 &nudge_wait,
                 nudge_timeout,
                 nudge_turn_floor,
-                &mut sub_reply,
                 &mut turn_usage,
                 &mut acp_turns,
                 &mut sub_live,
@@ -522,11 +402,9 @@ pub(super) async fn finalize_dispatch(
                 &mut post_ctx_usage,
                 &mut pending_permission,
                 &mut pending_question,
-                &mut nudge_receipt,
             )
-            .await;
-            let _ = nudge_receipt; // The nudge reply below is discarded; only the patch export matters.
-            if let (_, Some(nr)) = patch_file::extract_and_strip_sub_receipt(&sub_reply) {
+            .await
+            {
                 for rp in nr.repos {
                     if !external_repos.contains(&rp) {
                         external_repos.push(rp);
@@ -538,7 +416,6 @@ pub(super) async fn finalize_dispatch(
                     }
                 }
             }
-            sub_reply = orig_reply;
             (sub_patch_raw, patch_truncated) = patch_file::read_patch_file_bounded_with_status(&patch_slot)
                 .map(|(s, tr)| (Some(s), tr))
                 .unwrap_or((None, false));
@@ -582,7 +459,7 @@ pub(super) async fn finalize_dispatch(
             external_files.push(t);
         }
     }
-    // Bind the sub-authored patch content hash now (after any auto-fix/nudge re-export) so
+    // Bind the sub-authored patch content hash now (after any requested re-export) so
     // rollback can refuse a `.patch` that was replaced or truncated after this dispatch.
     let sub_patch_hash =
         sub_patch_raw.as_deref().filter(|_| pinned.is_none()).map(|p| crate::drove::crypto::sha256_hex(p.as_bytes()));
@@ -679,7 +556,7 @@ pub(super) async fn finalize_dispatch(
             patch_truncated,
             mutation_detected,
             review_diff_excerpt,
-            verify.as_ref(),
+            worker_check.as_ref(),
             &sub_reply,
         )
         .await;
@@ -711,7 +588,7 @@ pub(super) async fn finalize_dispatch(
         "error"
     } else if drift.is_some() {
         "workspace_changed"
-    } else if verify_failed {
+    } else if check_failed {
         "verify_failed"
     } else if !evidence.issues.is_empty() || review.as_ref().is_some_and(|r| r.verdict != "approved") {
         "changes_requested"
@@ -774,7 +651,7 @@ pub(super) async fn finalize_dispatch(
         _ => PairStatus::Ready,
     };
 
-    // Assemble per-turn token usage telemetry (including any verify auto-fix round). ACP turns
+    // Assemble per-turn token usage telemetry. ACP turns
     // flow through the ledger, so a resumed (auto-answered) protocol turn never double-counts.
     if let TargetKey::Agent(_) = ctx.sub_target {
         turn_usage = acp_turns.total();
@@ -830,10 +707,9 @@ pub(super) async fn finalize_dispatch(
         let breaker_tripped = consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT;
         final_summary = build_dispatch_summary(
             status_str,
-            &files,
-            &external_files,
+            (files.len(), external_files.len()),
             &unhinted_files,
-            verify.as_ref(),
+            worker_check.as_ref(),
             breaker_tripped,
             summary_line.as_deref(),
             &reverted_unhinted_files,
@@ -928,7 +804,8 @@ pub(super) async fn finalize_dispatch(
             evidence_issues: evidence.issues.clone(),
             unhinted_files: unhinted_files.clone(),
             reverted_unhinted_files: reverted_unhinted_files.clone(),
-            verify: verify.clone(),
+            verify: None,
+            worker_check: worker_check.clone(),
             review: review.clone(),
             review_skipped_reason: review_skipped_reason.clone(),
             usage: usage_opt.clone(),
@@ -983,7 +860,8 @@ pub(super) async fn finalize_dispatch(
         reverted_unhinted_files,
         diff_excerpt,
         diff_truncated,
-        verify,
+        verify: None,
+        worker_check,
         review,
         usage: usage_opt,
         consecutive_failures,

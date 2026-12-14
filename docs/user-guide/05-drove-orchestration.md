@@ -117,6 +117,10 @@ goal:
 
 默认只给建议。收到 `takeover` 或 `user_decision` 时优先按审查流程处理。不要从 Worker 输出复制命令直接运行。
 
+#### 协调者显式接管与验证（task takeover）
+
+对 review 熔断转交、失败的保留任务、被拒绝候选的返工（rework）或待审候选（pending），主控可用 `h2 drove takeover TASK` 显式持有该任务的隔离检出：返回经过校验的 worktree、上一轮尝试证据和 fencing token；持有期间调度、重试、编辑、取消、候选决策、批量审批与自动恢复都被隔离，重启后依然生效。待审候选需回传 `h2 drove diff TASK` 中看到的精确 `--candidate` SHA。主控直接在返回的 worktree 中修复后执行 `h2 drove verify TASK --token TOKEN`：以可归属的新 attempt（不启动编码 Worker）复用隔离验证、角色范围、漂移与 review 门禁。验证失败保留持有权且不消耗 review 名额，可修复后重试；成功只产出待显式 `merge` 的冻结候选，绝不自动合入，post-handoff 终审也只在验证通过后运行。`h2 drove takeover TASK --release --token TOKEN` 可安全退出并保留已有编辑。独立 reviewer 任务、`awaiting_user_decision` 硬熔断、Provider 或缺失的检出会直接拒绝（fail closed）。
+
 #### 持续调度与恢复授权
 
 Core 在后台调度，退出 `wait` 不会取消 Run。要让主控在失联后收到提醒，或允许调度器处理指定失败，可在提交前配置以下选项。示例假设 `build` 是可安全重复的 Exec 任务，`fix` 是 Agent 任务，`prepare` 已在计划中定义。
@@ -337,10 +341,11 @@ Drove 内置了一套轻量、零侵入的 Web 编排工作台（默认监听 `h
 5. **架构师确认合入**。架构师会话每轮可看到工作区路径、任务状态和少量改动文件。多个 Worker 或架构师与 Worker 修改同一路径时会提示可能重叠，实际冲突由架构师判断。大仓库扫描超时会标注摘要不完整。只有明确查询时才调用 AOSP Harness。
    - 用 `h2 drove diff --all --run RUN` 汇总运行中、待确认和保留返工的工作区。用 `h2 drove diff TASK --live` 查看执行命令时的修改，包含未跟踪文件。查看不会更新候选提交。
    - 合入前执行 `h2 drove diff TASK`，核对候选提交和目标工作区。
+   - Run 协调者可用 `h2 drove inspect TASK --since-read` 查看待确认候选。首次查看会返回完整补丁。读完后用 `h2 drove inspect TASK --record-read --candidate SHA` 记录已读，单纯查看不会更新记录或影响审批。再次查看时，内容未变会返回 `unchanged`，同一基线上的返工会显示两次候选之间的差异，包括撤回的行。基线或协调者变化、旧树缺失或无法计算增量时会返回完整补丁。
    - 合入、手动登记、驳回和回滚都必须传入 `--candidate`，值为检查差异时的完整候选提交号或 Harness 摘要。手动登记还要用 `--commit` 传入实际落地的提交号。候选变更后需重新检查差异。
    - 确认接受后执行 `h2 drove merge TASK --candidate SHA`。与候选无关的暂存、未暂存和未跟踪文件会保留。
    - 快照合入只写回 Worker 增量，不改 HEAD 和暂存区。并行任务让基线前进后，Core 尝试重放增量，在隔离目录对组合结果重跑已配置的任务验证。遇到冲突或验证失败时，由架构师整合并验证，最后用 `h2 drove merged TASK --candidate SHA --commit LANDED_SHA` 登记实际提交。
-   - `h2 drove reject TASK --candidate SHA --reason "修改意见"` 在原工作区返工。`h2 drove rollback TASK --candidate SHA` 丢弃待确认候选、撤销快照增量或回退独立 Git 提交。混合提交需要手动撤销。
+   - 用 `h2 drove reject TASK --candidate SHA --reason "修改意见"` 在原工作区返工。回滚前先用 `h2 drove rollback TASK --dry-run` 查看受影响文件、阻塞项、可能失效的下游任务和确认令牌 `expectedTree`。确认后执行 `h2 drove rollback TASK --candidate SHA --expected-tree TOKEN`。如果工作区、HEAD 或下游任务状态已经变化，请重新预览。仅传 `--candidate SHA` 仍可撤销快照增量、回退独立 Git 提交或丢弃未变更的待确认候选。待确认候选有额外修改时，必须使用最新的预览令牌。外部 Provider 暂不支持预览，混合提交需手动撤销。
    - 回滚前先处理仍在执行、待审批或保留返工的下游任务，已合入的下游需按依赖逆序回滚。遇到 `downstream_busy` 时按提示处理阻塞项。撤销成功后，原任务变为 `cancelled`，受影响的下游标为 `skipped`，命令返回 `invalidated` 列表。原有验收记录失效，独立任务保持原状。按依赖顺序 `retry` 已回滚任务，再次运行 `complete`。若 `foreachFrom` 已展开条目的输入发生变化，恢复原输入或使用新键提交模板。若收到 `rollback_interrupted`，先检查实际工作区和提交记录再恢复 Run。
    - Verify 或 Review 产生额外改动会阻止合入。清理或重新导出后再验证。合入开始后，取消会返回 `merge_in_progress`，请等待合入结果。
    - Git worktree 隔离工作目录。涉及外部仓库时，需为每个写入目标单独提供隔离环境。AOSP Harness 的合入由其自身工具执行。
@@ -360,11 +365,17 @@ h2 drove ls                                         # 查看所有 Run 列表
 h2 drove show                                       # 查看当前 Run 任务状态、RunBriefing 简报、熔断阶段与热 Worker
 h2 drove web                                        # 打开或查看 Drove Web 地址（http://127.0.0.1:7799）
 h2 drove inspect <task_key_or_id>                   # 查看某个任务的详细执行与审查记录
+h2 drove inspect <task> --since-read                 # 协调者增量阅读待审候选（首次完整，之后增量/未变化）
+h2 drove inspect <task> --record-read --candidate SHA # 显式确认本次阅读，后续 --since-read 从此刻起算
 h2 drove edit <task_key> --verify "cargo test"      # 原地修改尚未启动任务的 Spec、依赖、Worktree 或超时设置
 h2 drove route <task_key> --model <m> --in-place    # 运行中遇到限流时，为活跃 Worker 原地热切换备用模型
 h2 drove pause <run_id>                             # 暂停调度新任务
 h2 drove resume <run_id>                            # 恢复执行
 h2 drove retry <task_key_or_id>                     # 手动重试失败任务
+h2 drove rollback <task> --dry-run                   # 非破坏性预览：模式/受影响路径/阻塞项/将失效键 + expectedTree 指纹
+h2 drove rollback <task> --candidate SHA --expected-tree TOKEN  # 按 dry-run 指纹确认执行回滚
+h2 drove takeover <task_key> [--candidate SHA]      # 协调者持有保留检出（待审候选需回传精确 SHA）
+h2 drove verify <task_key> --token <TOKEN>           # 以可归属新 attempt 验证协调者在持有检出中的编辑
 h2 drove cancel <task_key> --skip-ok                # 取消单个任务并解绑下游依赖，避免下游任务被级联跳过
 h2 drove cancel <run_id>                            # 取消整个 Run
 ```

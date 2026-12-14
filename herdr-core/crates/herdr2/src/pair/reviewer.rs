@@ -1,4 +1,4 @@
-//! Pair Reviewer audits pinned changes and verify results. Rework is bounded by max_rounds.
+//! Pair Reviewer audits pinned changes and worker reports. Rework is bounded by max_rounds.
 
 use super::DispatchFinalizeCtx;
 pub(crate) use super::reviewer_parse::parse_review_reply;
@@ -34,7 +34,7 @@ pub(crate) struct ReviewTurnInput<'a> {
     pub prior_patch_files: &'a [String],
     pub mutation_expected: bool,
     pub diff_excerpt: &'a str,
-    pub verify: Option<&'a PairVerifyResult>,
+    pub worker_check: Option<&'a PairWorkerCheck>,
     pub sub_reply: &'a str,
     pub prior_review: Option<&'a PairReviewResult>,
 }
@@ -222,14 +222,14 @@ fn build_review_prompt_fields(
     if let Some(cons) = constraints.map(str::trim).filter(|s| !s.is_empty()) {
         body.push_str(&format!("\n\nConstraints:\n{}", clip(cons, MAX_REVIEW_PROMPT_TASK_BYTES)));
     }
-    if let Some(v) = input.verify {
-        let outcome = if v.ok { "PASS".to_string() } else { format!("FAIL (exit {:?})", v.exit_code) };
-        body.push_str(&format!("\n\nIndependent verify [{outcome}]: `{}`", v.cmd));
-        if !v.output.trim().is_empty() {
-            body.push_str(&format!("\nVerify output tail: {}", tail_clip(v.output.trim(), 600)));
-        }
+    if let Some(report) = input.worker_check {
+        body.push_str(&format!(
+            "\n\nWorker-reported checks ({:?}): {}",
+            report.status,
+            tail_clip(&report.summary, 1200)
+        ));
     } else {
-        body.push_str("\n\nIndependent verify: none configured for this dispatch.");
+        body.push_str("\n\nNo structured worker check report. Assess validation from the worker reply and diff.");
     }
     if !input.sub_reply.trim().is_empty() {
         body.push_str(&format!(
@@ -268,13 +268,13 @@ fn build_review_prompt_fields(
         }
     } else if input.mutation_expected {
         body.push_str(
-            "\n\n⚠ Note: sub-agent did NOT produce a `.patch` file even after a reminder (Core never fabricates `.patch` files on the sub-agent's behalf). Audit directly by reading the touched local/remote target files against the task spec, verify output, and sub-agent reply.",
+            "\n\n⚠ Note: sub-agent did NOT produce a `.patch` file even after a reminder (Core never fabricates `.patch` files on the sub-agent's behalf). Audit directly by reading the touched local/remote target files against the task spec, worker checks, and sub-agent reply.",
         );
     } else if input.files.is_empty() && input.external_files.is_empty() && input.round == 1 {
         body.push_str(
             "\n\nNote: no local git diff was captured for this dispatch (e.g. `--review force`, or the edits \
              live in an external/remote workspace). Audit using the task spec, \
-             the verify output, the sub-agent reply, and read-only tools as needed to inspect the affected code.",
+             the worker checks, the sub-agent reply, and read-only tools as needed to inspect the affected code.",
         );
     }
     if !input.unreported_workspace_files.is_empty() {
@@ -344,7 +344,7 @@ fn build_review_prompt_fields(
 /// unrelated repo scans or build-artifact inspection.
 fn audit_guidance_line(files: &[CheckpointFileStat], diff_excerpt: &str) -> &'static str {
     if files.is_empty() && diff_excerpt.trim().is_empty() {
-        "No patch excerpt was captured for this dispatch: audit from the task spec, verify output, and \
+        "No patch excerpt was captured for this dispatch: audit from the task spec, worker checks, and \
          sub-agent reply, using targeted read-only inspection of the affected implementation files \
          (local or remote) to verify full context, locking, and caller contracts — no broad unrelated repo scans or build artifacts."
     } else {
@@ -359,7 +359,7 @@ fn clip(s: &str, max_bytes: usize) -> String {
 }
 
 /// Last `max_bytes` of `s` (UTF-8 boundary safe, prefixed with `…` when clipped) so the
-/// `test result:` / failure summary lines at the end of verify output stay visible.
+/// `test result:` / failure summary lines at the end of worker checks stay visible.
 fn tail_clip(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_string();
@@ -459,7 +459,6 @@ pub(crate) async fn run_reviewer_turn(
         files_hint: Vec::new(),
         verify_cmd: None,
         strict_files: false,
-        auto_fix: false,
         acceptance: None,
         constraints: None,
         pre_ref: None,
@@ -469,7 +468,6 @@ pub(crate) async fn run_reviewer_turn(
         start_transcript_cursor: 0,
         cli_boundary: super::cli_telemetry::CliTurnBoundary { sent_ms: now_ms(), ..Default::default() },
         stall_timeout_secs: reviewer_stall,
-        verify_timeout_secs: super::VERIFY_TIMEOUT_SECS,
         created_ms: now_ms(),
         started_at: Instant::now(),
         reviewer: None,
@@ -782,7 +780,7 @@ pub(crate) async fn run_dispatch_review(
     patch_truncated: bool,
     mutation_expected: bool,
     diff_excerpt: &str,
-    verify: Option<&'_ PairVerifyResult>,
+    worker_check: Option<&'_ PairWorkerCheck>,
     sub_reply: &str,
 ) -> (PairReviewResult, Option<String>) {
     let started = Instant::now();
@@ -832,7 +830,7 @@ pub(crate) async fn run_dispatch_review(
         prior_patch_files: &prior_patch_files,
         mutation_expected,
         diff_excerpt,
-        verify,
+        worker_check,
         sub_reply,
         prior_review: ctx.prior_review.as_ref(),
     };
@@ -967,7 +965,7 @@ pub(crate) async fn run_dispatch_review(
         "changes_requested" if round >= rev.max_rounds => {
             result.handoff_to_main = true;
             result.summary = format!(
-                "[REVIEW HANDOFF {round}/{}] {} — audit these findings. Use pair takeover, fix valid issues in the retained checkout and run pair verify before explicit integration. Do NOT dispatch this subtask to the sub-agent again.",
+                "[REVIEW HANDOFF {round}/{}] {} — audit these findings. Use pair takeover, fix valid issues in the retained checkout and run pair finish. Do NOT dispatch this subtask to the sub-agent again.",
                 rev.max_rounds, result.summary
             );
         }
@@ -1064,7 +1062,7 @@ mod tests {
             prior_patch_files: &[],
             mutation_expected: true,
             diff_excerpt: "diff --git a/a.rs b/a.rs\n+x\n",
-            verify: None,
+            worker_check: None,
             sub_reply: "done",
             prior_review: None,
         };

@@ -326,23 +326,6 @@ pub(crate) fn action(root: &Path, op: &str, id: &str, dir: Option<&Path>) -> Res
     }
     Ok(())
 }
-pub(crate) fn verify_command(root: &Path, dir: &Path, id: &str) -> Result<(tokio::process::Command, bool), String> {
-    if record(dir).exists() && !declared(root) {
-        return Err("workspace provider disappeared".into());
-    }
-    if !declared(root) {
-        return legacy::verify_command(root, dir, id).map(|c| (c, false));
-    }
-    checkout(root, dir)?;
-    Ok((command(root, "verify", json!({"id":id,"worktree":dir}))?.into(), true))
-}
-pub(crate) fn verified(data: &str, v1: bool) -> bool {
-    if v1 {
-        decode::<Value>("verify", data.as_bytes()).is_ok()
-    } else {
-        serde_json::from_str::<Value>(data).is_ok_and(|v| v["ok"] == true)
-    }
-}
 #[derive(Deserialize)]
 pub(crate) struct Revert {
     pub receipt: String,
@@ -431,8 +414,6 @@ mod tests {
         ] {
             assert!(decode::<Value>("merge", invalid.as_bytes()).is_err(), "{invalid}");
         }
-        assert!(!verified(r#"{"ok":true}"#, true));
-        assert!(verified(r#"{"ok":true}"#, false));
     }
 
     #[test]

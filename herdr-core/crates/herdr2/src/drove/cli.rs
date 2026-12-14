@@ -133,8 +133,8 @@ pub enum DroveAction {
         #[arg(long)]
         reason: Option<String>,
     },
-    /// Discard an unmerged task or revert its isolated landing.
-    Rollback(CandidateArgs),
+    /// Discard an unmerged task or revert its isolated landing (preview with --dry-run).
+    Rollback(rollback::RollbackArgs),
 
     /// Show Drove web server, configured roles, AI status, and active runs.
     Status {
@@ -404,16 +404,11 @@ pub enum DroveAction {
         on: Option<String>,
     },
     /// Inspect structured diagnostics and recent items for a task or attempt.
-    Inspect {
-        target: String,
-        #[arg(long)]
-        run: Option<String>,
-        /// Number of recent transcript items to return (1..=200, default 30).
-        #[arg(long, default_value_t = 30)]
-        tail: usize,
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
+    Inspect(inspect::InspectArgs),
+    /// Hold a retained task checkout for direct coordinator edits (or release the hold).
+    Takeover(takeover::TakeoverArgs),
+    /// Verify coordinator edits on a held task as a new attributable attempt.
+    Verify(takeover::VerifyArgs),
     /// Retry a task with optional hint or new role/agent/model.
     Retry {
         task: String,
@@ -1639,10 +1634,7 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             }
             Ok((res, human))
         }
-        op @ (DroveAction::Merge(_)
-        | DroveAction::Merged { .. }
-        | DroveAction::Reject { .. }
-        | DroveAction::Rollback(_)) => {
+        op @ (DroveAction::Merge(_) | DroveAction::Merged { .. } | DroveAction::Reject { .. }) => {
             if std::env::var_os("H2_DROVE_WORKER_ID").is_some() {
                 return Err(RpcError::invalid_params("Only the coordinator can manage task deliveries"));
             }
@@ -1650,7 +1642,6 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
                 DroveAction::Merge(target) => ("merge", target, json!({})),
                 DroveAction::Merged { target, commit } => ("merged", target, json!({"commit":commit})),
                 DroveAction::Reject { target, reason } => ("reject", target, json!({"reason":reason})),
-                DroveAction::Rollback(target) => ("rollback", target, json!({})),
                 _ => unreachable!(),
             };
             let CandidateArgs { task, run, on, candidate } = target;
@@ -1676,13 +1667,14 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             }
             Ok((res, human))
         }
-        DroveAction::Inspect { target, run, tail, on } => {
-            let tid = resolve_task_id(paths, on.as_deref(), run, &target, ResolveMode::Read)?;
-            let query = format!("tail={}", tail.clamp(1, 200));
-            let res = proxy_call(paths, on.as_deref(), "GET", &format!("/api/tasks/{tid}/inspect"), &query, None)?;
-            let human = serde_json::to_string_pretty(&res).unwrap_or_else(|_| res.to_string());
-            Ok((res, human))
+        DroveAction::Inspect(a) => inspect::run_inspect(paths, &a),
+        DroveAction::Rollback(a) => {
+            rollback::run_rollback(paths, a.task, a.run, a.on, a.candidate, a.dry_run, a.expected_tree)
         }
+        DroveAction::Takeover(a) => {
+            takeover::run_takeover(paths, &a.task, a.release, a.token, a.candidate, a.run, a.on)
+        }
+        DroveAction::Verify(a) => takeover::run_verify(paths, &a.task, &a.token, a.summary, a.data, a.run, a.on),
         DroveAction::Retry {
             task,
             from_attempt,
@@ -2072,6 +2064,9 @@ fn compact_show_snapshot(mut snap: Value) -> Value {
 }
 
 mod coord;
+mod inspect;
+mod rollback;
+mod takeover;
 use coord::format_inbox_human;
 use coord::{format_wait_human, wait_loop};
 

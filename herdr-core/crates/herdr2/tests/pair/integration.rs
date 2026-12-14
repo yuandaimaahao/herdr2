@@ -237,11 +237,11 @@ fn compact_dispatch_retains_details_across_rework_and_explicit_merge() {
             task,
         ])
     };
-    let first = dispatch("SH:echo first >> hello.txt");
+    let first = dispatch(&reported("SH:echo first >> hello.txt", "passed"));
     assert_eq!(first["status"], "pending", "{first}");
     let id = first["dispatchId"].as_str().unwrap();
-    assert_eq!(first["verify"]["ok"], true);
-    assert_eq!(first["verify"]["verifiedCommit"], first["candidate"]["commit"]);
+    assert!(first["verify"].is_null());
+    assert_eq!(first["workerCheck"]["status"], "passed", "{first}");
     assert_eq!(first["filesChanged"], 1);
     assert!(first.get("subReply").is_none() && first.get("diffExcerpt").is_none());
     assert!(first["verify"].get("output").is_none());
@@ -256,8 +256,7 @@ fn compact_dispatch_retains_details_across_rework_and_explicit_merge() {
     let old = result("verify");
     assert_eq!(old["dispatchId"], id);
     assert_eq!(old["status"], "rejected");
-    assert!(old["verify"]["output"].as_str().unwrap().contains("verify-marker"));
-    assert_eq!(old["verify"]["verifiedCommit"], first["candidate"]["commit"]);
+    assert_eq!(old["workerCheck"], first["workerCheck"]);
     assert!(!s.h2(&["pair", "result", "--main", &main, "--id", "expired"]).status.success());
     let state = s.json(&["pair", "status", "--main", &main, "--compact"]);
     assert!(state["binding"].get("history").is_none());
@@ -295,7 +294,7 @@ fn compact_mcp_background_failure_can_be_inspected_without_redispatch() {
     };
     let start = mcp(serde_json::json!({
         "action":"dispatch", "compact":true, "wait":false, "sync_context":false,
-        "task":"SH:echo change >> hello.txt", "verify_cmd":"echo diagnostic && exit 1", "auto_fix":false
+        "task":reported("SH:echo change >> hello.txt","failed"),"verify_cmd":"echo diagnostic && exit 1"
     }));
     assert_eq!(start["status"], "dispatching");
     assert!(start.get("subReply").is_none());
@@ -307,11 +306,11 @@ fn compact_mcp_background_failure_can_be_inspected_without_redispatch() {
     assert!(state["binding"].get("history").is_none());
     let latest = &state["binding"]["latest"];
     assert_eq!(latest["dispatchId"], id);
-    assert_eq!(latest["verify"]["ok"], false);
+    assert_eq!(latest["workerCheck"]["status"], "failed");
     assert!(latest["verify"].get("output").is_none());
     let detail = mcp(serde_json::json!({"action":"result","dispatch_id":id,"section":"verify"}));
     assert_eq!(detail["dispatchId"], id);
-    assert!(detail["verify"]["output"].as_str().unwrap().contains("diagnostic"));
+    assert_eq!(detail["workerCheck"]["summary"], "diagnostic");
     assert_eq!(s.json(&["pair", "status", "--main", &main])["binding"]["totalDispatches"], 1);
     assert_eq!(std::fs::read_to_string(repo.join("hello.txt")).unwrap(), "initial\n");
 }

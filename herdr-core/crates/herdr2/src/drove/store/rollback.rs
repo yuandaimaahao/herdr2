@@ -11,7 +11,32 @@ impl PersistedState {
         })
     }
 
-    fn downstream(&self, root: &Task) -> Vec<String> {
+    /// One shared blocker predicate so preview, claim and the guarded discard cancel can
+    /// never drift apart: which descendants currently block a rollback of `downstream`.
+    pub(super) fn rollback_blockers(&self, downstream: &[String]) -> Vec<String> {
+        downstream
+            .iter()
+            .filter_map(|id| self.tasks.get(id))
+            .filter(|t| {
+                t.status == TaskStatus::Running
+                    || delivery::reserved(t)
+                    || t.exec_phase == Some(TaskPhase::Integrating)
+                    || (t.status == TaskStatus::Succeeded
+                        && t.delivery.as_ref().is_some_and(|d| d.landed.is_some() || d.provider_hash.is_some()))
+            })
+            .map(|t| t.key.clone())
+            .collect()
+    }
+
+    pub(super) fn rollback_downstream_state(&self, downstream: &[String]) -> Vec<(String, TaskStatus, u64)> {
+        downstream
+            .iter()
+            .filter_map(|id| self.tasks.get(id))
+            .map(|t| (t.id.clone(), t.status, t.execution_version.unwrap_or(0)))
+            .collect()
+    }
+
+    pub(super) fn downstream(&self, root: &Task) -> Vec<String> {
         // Consumers of a foreach group depend on every expanded child. Rolling
         // one child back must not invalidate its independent siblings.
         let mut edges: HashMap<&str, Vec<&Task>> = HashMap::new();
@@ -61,8 +86,110 @@ fn stale() -> ApiErr {
     ApiErr::new(409, "run_changed", "Run or delivery changed before rollback. Refresh and retry.")
 }
 
+fn stale_token() -> ApiErr {
+    ApiErr::new(
+        409,
+        "rollback_stale",
+        "The rollback fingerprint changed since the dry-run preview (checkout, task, run or downstream state). Re-run h2 drove rollback --dry-run and confirm the new token.",
+    )
+}
+
+/// Pure fingerprint shared by the preview and the guarded execution: task identity,
+/// candidate, execution version, run status and coordinator generation, downstream
+/// id/status/version, the blocker plan, and a caller-supplied Git fingerprint. The Git
+/// side is gathered outside the store; this helper never runs Git itself.
+pub(in crate::drove) fn rollback_token(
+    mode: &str,
+    task: &Task,
+    run: &Run,
+    downstream: &[(String, TaskStatus, u64)],
+    blockers: &[String],
+    git_fp: &str,
+) -> String {
+    let candidate = task
+        .delivery
+        .as_ref()
+        .and_then(|d| d.candidate.as_ref().map(|c| c.commit.as_str()).or(d.provider_hash.as_deref()));
+    crate::drove::crypto::sha256_hex(
+        json!({
+            "mode": mode,
+            "taskId": task.id,
+            "taskKey": task.key,
+            "candidate": candidate,
+            "executionVersion": task.execution_version.unwrap_or(0),
+            "runStatus": run.status,
+            "generation": run.coordinator.generation,
+            "downstream": downstream,
+            "blockers": blockers,
+            "git": git_fp,
+        })
+        .to_string()
+        .as_bytes(),
+    )
+}
+
+/// A non-mutating rollback plan: which downstream task keys a rollback would invalidate
+/// and which descendants currently block it. Computed under the store lock with the same
+/// run-level guard as `claim_rollback`, but without flipping any state.
+pub(in crate::drove) struct RollbackPlan {
+    pub would_invalidate: Vec<String>,
+    pub blockers: Vec<String>,
+    pub token: String,
+}
+
 impl Store {
-    pub(in crate::drove) fn claim_rollback(&self, run: &Run, task: &Task) -> Result<Vec<String>, ApiErr> {
+    /// Read-only preview of a rollback's downstream effects and confirmation token.
+    pub(in crate::drove) fn rollback_plan(
+        &self,
+        run: &Run,
+        task: &Task,
+        landed: bool,
+        mode: &str,
+        git_fp: &str,
+    ) -> Result<RollbackPlan, ApiErr> {
+        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let current = g.data.runs.get(&run.id).ok_or_else(stale)?;
+        if task.run_id != run.id
+            || task.exec_phase == Some(TaskPhase::Integrating)
+            || current.trashed_at.is_some()
+            || current.status == RunStatus::Archived
+            || current.coordinator.generation != run.coordinator.generation
+            || g.data.tasks.get(&task.id) != Some(task)
+            || (landed
+                && (task.status != TaskStatus::Succeeded
+                    || current.status != run.status
+                    || current.finalization != run.finalization
+                    || current.verified_at != run.verified_at))
+        {
+            return Err(stale());
+        }
+        let downstream = g.data.downstream(task);
+        let mut blockers = if landed { g.data.rollback_blockers(&downstream) } else { Vec::new() };
+        let downstream_state = g.data.rollback_downstream_state(&downstream);
+        // The token excludes the transient "another rollback in progress" note so it stays
+        // comparable with the one rebuilt inside `claim_rollback`.
+        let token = rollback_token(mode, task, run, &downstream_state, &blockers, git_fp);
+        if g.data.rolling_back(&run.id) {
+            blockers.push("another rollback is in progress".into());
+        }
+        // Cancelled descendants are skipped by the actual invalidation, never re-invalidated.
+        let would_invalidate = downstream
+            .iter()
+            .map(|id| &g.data.tasks[id])
+            .filter(|t| t.status != TaskStatus::Cancelled && !blockers.iter().any(|b| b == &t.key))
+            .map(|t| t.key.clone())
+            .collect();
+        Ok(RollbackPlan { would_invalidate, blockers, token })
+    }
+
+    pub(in crate::drove) fn claim_rollback(
+        &self,
+        run: &Run,
+        task: &Task,
+        mode: &str,
+        git_fp: &str,
+        expected_tree: Option<&str>,
+    ) -> Result<Vec<String>, ApiErr> {
         let mut flushed = self.flush_lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let current = g.data.runs.get(&run.id).ok_or_else(stale)?;
@@ -81,18 +208,16 @@ impl Store {
             return Err(stale());
         }
         let downstream = g.data.downstream(task);
-        let blockers: Vec<_> = downstream
-            .iter()
-            .map(|id| &g.data.tasks[id])
-            .filter(|t| {
-                t.status == TaskStatus::Running
-                    || delivery::reserved(t)
-                    || t.exec_phase == Some(TaskPhase::Integrating)
-                    || (t.status == TaskStatus::Succeeded
-                        && t.delivery.as_ref().is_some_and(|d| d.landed.is_some() || d.provider_hash.is_some()))
-            })
-            .map(|t| t.key.as_str())
-            .collect();
+        let blockers = g.data.rollback_blockers(&downstream);
+        // Rebuild the preview fingerprint from live state inside the claim lock: the Git
+        // half was gathered by the caller immediately before; this half cannot drift past
+        // the mutation below. No Git runs inside the store.
+        if let Some(expected) = expected_tree {
+            let downstream_state = g.data.rollback_downstream_state(&downstream);
+            if rollback_token(mode, task, run, &downstream_state, &blockers, git_fp) != expected {
+                return Err(stale_token());
+            }
+        }
         if !blockers.is_empty() {
             return Err(ApiErr::new(
                 409,

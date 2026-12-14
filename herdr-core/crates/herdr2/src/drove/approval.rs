@@ -45,6 +45,9 @@ fn conflict(msg: impl Into<String>) -> ApiErr {
 fn risk(t: &Task, attempt: Option<&Attempt>, patch: &str) -> (&'static str, &'static str) {
     let Some(d) = t.delivery.as_ref() else { return ("high", "missing_delivery") };
     let Some(c) = &d.candidate else { return ("high", "non_git") };
+    if t.takeover.is_some() {
+        return ("high", "held_by_coordinator_takeover");
+    }
     if d.refresh_required
         || t.exec_phase == Some(TaskPhase::Integrating)
         || t.failures > 0

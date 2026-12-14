@@ -71,8 +71,6 @@ pub struct PairBindParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_timeout_sec: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verify_timeout_sec: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_ttl_sec: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
@@ -199,9 +197,8 @@ pub struct PairDispatchParams {
     pub constraints: Option<String>,
     /// Optional lightweight syntax/type-check command the sub-agent may run before final `verify_cmd`.
     #[serde(default, alias = "check_cmd", skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
     pub check_cmd: Option<String>,
-    /// Optional shell command run independently by Core after the sub-agent finishes.
+    /// Optional check requested of the worker. Pair never executes this command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_cmd: Option<String>,
     /// Override whether to sync main-session context before this dispatch.
@@ -210,18 +207,12 @@ pub struct PairDispatchParams {
     /// Wait for the sub-agent turn to settle (default true).
     #[serde(default = "default_true")]
     pub wait: bool,
-    /// Require relative file hints and restore out-of-scope edits to their state at the start of this attempt before verification (default false).
+    /// Require relative file hints and restore out-of-scope edits to their state at the start of this attempt before publication (default false).
     #[serde(default)]
     pub strict_files: bool,
-    /// Allow Core one automatic self-fix prompt + re-verify round when independent verification fails (default true).
-    #[serde(default = "default_true")]
-    pub auto_fix: bool,
     /// Optional timeout override in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<f64>,
-    /// Optional timeout in seconds for independent `--verify` command execution (`0` = no hard cap; defaults to bound `verifyTimeoutSec`, 200s).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verify_timeout_sec: Option<u64>,
     /// Save unfinished edits and refresh the checkout for an unrelated task. Resolve pending candidates first.
     #[serde(default)]
     pub new_task: bool,
@@ -274,7 +265,7 @@ pub struct PairDispatchResult {
     /// Files modified outside the caller's `files_hint` scope, when `files_hint` was provided.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unhinted_files: Vec<String>,
-    /// Collateral files (outside `files_hint`) reverted by Core before independent verification.
+    /// Collateral files (outside `files_hint`) reverted by Core before candidate publication.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reverted_unhinted_files: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -283,6 +274,9 @@ pub struct PairDispatchResult {
     pub diff_truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<PairVerifyResult>,
+    /// Worker-reported checks. Missing means the worker supplied no structured report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_check: Option<PairWorkerCheck>,
     /// Independent reviewer audit for this dispatch (present when a reviewer is bound and eligible).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<PairReviewResult>,
@@ -466,7 +460,7 @@ pub struct PairMergeResult {
     pub main_addr: String,
     /// True after successful integration, including a working-tree application.
     pub merged: bool,
-    /// `"merged" | "applied" | "manual_required" | "rejected_stale"`.
+    /// `"merged" | "applied" | "manual_required" | "rejected_stale" | "done" (finish without changes)`.
     pub status: String,
     /// Present only when integration landed a commit on the owner branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -567,8 +561,8 @@ pub struct PairResetResult {
 pub struct PairTakeoverParams {
     pub main: Option<String>,
     pub caller: Option<String>,
-    /// Latest failed or rejected dispatch to take over.
-    pub dispatch_id: String,
+    /// Defaults to the latest failed or rejected dispatch.
+    pub dispatch_id: Option<String>,
     pub on: Option<String>,
 }
 
@@ -588,26 +582,13 @@ pub struct PairTakeoverResult {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct PairVerifyParams {
-    /// Match the dispatch observed by the caller before acting.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+pub struct PairFinishParams {
+    /// Optional guards for a previously observed takeover.
     pub dispatch_id: Option<String>,
     pub main: Option<String>,
     pub caller: Option<String>,
-    pub task_id: String,
-    /// Override the last verification command. Required if none exists.
-    pub verify_cmd: Option<String>,
-    pub verify_timeout_sec: Option<u64>,
+    pub task_id: Option<String>,
     pub on: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PairMainVerifyResult {
-    pub main_addr: String,
-    pub dispatch_id: String,
-    #[serde(flatten)]
-    pub record: PairDispatchRecord,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

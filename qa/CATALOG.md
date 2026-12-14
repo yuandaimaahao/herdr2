@@ -5,10 +5,10 @@
 ## Summary
 
 - **Features**: 22
-- **Test Cases**: 112
-- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 73, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
-- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 85
-- **By Priority**: `P0`: 65, `P1`: 39, `P2`: 8
+- **Test Cases**: 115
+- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 76, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
+- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 88
+- **By Priority**: `P0`: 67, `P1`: 40, `P2`: 8
 
 ## Feature Coverage
 
@@ -24,7 +24,7 @@
 | `F08` | `herdr-core` | 隐藏 Git Ref 检查点、纯增量 Diff 与回滚二分 | L1-core-isolated | 3 | 6 / 0 / 0 / 0 |
 | `F09` | `herdr-core` | 文件、文档、命令执行与跨机 SSH 联邦 | L1-core-isolated | 8 | 21 / 0 / 0 / 0 |
 | `F10` | `herdr-core` | Drove 单守护进程多智能体 DAG 编排与 Worker 协议 | L1-core-isolated, L4-live-llm | 4 | 1 / 0 / 0 / 0 |
-| `F11` | `herdr-core` | Drove 隔离沙盒、角色权限围栏、Worktree 合并与对抗评审 | L1-core-isolated | 4 | 0 / 0 / 0 / 0 |
+| `F11` | `herdr-core` | Drove 隔离沙盒、角色权限围栏、Worktree 合并与对抗评审 | L1-core-isolated | 7 | 0 / 0 / 0 / 0 |
 | `F12` | `herdr-core` | 共享 Core AI 运行时、KV-Cache 复用、提示词预测与 Drove 智能配置 | L1-core-isolated, L4-live-llm | 5 | 19 / 0 / 0 / 0 |
 | `F13` | `herdr-app` | 桌面工作区模型、布局引擎与 Core 文档同步 | L2-app-sandbox | 5 | 2 / 37 / 10 / 0 |
 | `F14` | `herdr-app` | Ghostty-sys GPU 终端渲染、输入选择与程序探测 | L2-app-sandbox | 4 | 4 / 20 / 3 / 0 |
@@ -33,7 +33,7 @@
 | `F17` | `herdr-app` | 桌面控制套接字、自检截图、设置与热更新链路 | L2-app-sandbox | 5 | 3 / 22 / 0 / 3 |
 | `F18` | `drove-web` | Drove Web 只读可观测工作台与 HTTP/SSE 联邦 | L1-core-isolated, L3-web-e2e | 6 | 3 / 0 / 0 / 0 |
 | `F19` | `cross-cutting` | 跨仓协议契约、OpenRPC/App Commands/Defaults 一致性与双版本隔离 | L0-static | 3 | 3 / 0 / 0 / 0 |
-| `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode，CLI/ACP 主副会话） | L0-static, L1-core-isolated, L2-app-sandbox | 7 | 26 / 1 / 5 / 0 |
+| `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode，CLI/ACP 主副会话） | L0-static, L1-core-isolated, L2-app-sandbox | 7 | 25 / 1 / 5 / 0 |
 | `F21` | `cross-cutting` | 原生 Cron 定时调度器、回收站生命周期与桌面 Cron 面板 | L0-static, L1-core-isolated, L2-app-sandbox | 4 | 18 / 3 / 1 / 0 |
 | `F22` | `herdr-core` | 多平台 IM 机器人桥接网关（飞书 / Telegram / 微信 / QQ） | L1-core-isolated, L2-app-sandbox | 2 | 16 / 0 / 0 / 0 |
 
@@ -184,9 +184,9 @@ Native Rust `DroveRuntime` orchestrator: atomic plan submission and additions, d
 
 ### F11: Drove 隔离沙盒、角色权限围栏、Worktree 合并与对抗评审
 
-Drove worker OS process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS, `restricted-token` on Windows) protecting `secrets/` and `drove.json`, `roles.rs` `readonly`/`scoped_write` diff violation (`422 role_scope_violation`), `verify.rs` gate & stagnant output hash tracking, shared libtest zero-tests rejection (`[zero-tests]`, no auto-repair, Breaker ignores invalid verification), disposable Git verification checkouts, batch-scoped Git snapshots, candidate-bound Git/AOSP worktree integration, downstream rollback invalidation, multi-round workspace provider v1 with per-repository reverts, adversarial `review.rs` (R1 full diff, R2+ delta diff), and three-stage Review Circuit Breaker (`handoff_to_coordinator` -> single `post_handoff_review` 1/1 -> `awaiting_user_decision` hard stop with `--user-override` & `complete --force`).
+Drove worker OS process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS, `restricted-token` on Windows) protecting `secrets/` and `drove.json`, `roles.rs` `readonly`/`scoped_write` diff violation (`422 role_scope_violation`), `verify.rs` gate & stagnant output hash tracking, shared libtest zero-tests rejection (`[zero-tests]`, no auto-repair, Breaker ignores invalid verification), disposable Git verification checkouts, batch-scoped Git snapshots, candidate-bound Git/AOSP worktree integration, downstream rollback invalidation, multi-round workspace provider v1 with per-repository reverts, adversarial `review.rs` (R1 full diff, R2+ delta diff), and three-stage Review Circuit Breaker (`handoff_to_coordinator` -> single `post_handoff_review` 1/1 -> `awaiting_user_decision` hard stop with `--user-override` & `complete --force`), plus explicit per-task coordinator takeover (`h2 drove takeover/verify TASK`) holding a retained Git delivery behind a fencing token with attributable no-worker verification, held-state fencing of scheduler/retry/edit/cancel/approval/recovery, and restart-safe hold recovery, plus non-mutating rollback preview (`h2 drove rollback --dry-run`) with an expectedTree fingerprint (checkout, task, run, downstream graph) re-verified under the graph claim and guarded pending cancel, plus coordinator-only incremental candidate inspection (`h2 drove inspect TASK --since-read/--record-read`) with per-task read receipts persisted outside tasks (never invalidating batch approvals or execution versions), previous-tree→current-tree deltas with reversions, and full fallback on base change, coordinator transfer/generation change, missing tree or unsupported delta.
 
-**Source globs**: `herdr-core/crates/herdr2/src/drove/sandbox.rs`, `herdr-core/crates/herdr2/src/drove/roles.rs`, `herdr-core/crates/herdr2/src/drove/verify.rs`, `herdr-core/crates/herdr2/src/drove/verify/checkout.rs`, `herdr-core/crates/herdr2/src/verify_quality.rs`, `herdr-core/crates/herdr2/src/drove/delivery.rs`, `herdr-core/crates/herdr2/src/worktree/provider.rs`, `herdr-core/crates/herdr2/src/worktree/provider/**/*.rs`, `herdr-core/crates/herdr2/src/drove/store/rollback.rs`, `herdr-core/crates/herdr2/src/drove/integrate.rs`, `herdr-core/crates/herdr2/src/drove/review.rs`
+**Source globs**: `herdr-core/crates/herdr2/src/drove/sandbox.rs`, `herdr-core/crates/herdr2/src/drove/roles.rs`, `herdr-core/crates/herdr2/src/drove/verify.rs`, `herdr-core/crates/herdr2/src/drove/verify/checkout.rs`, `herdr-core/crates/herdr2/src/verify_quality.rs`, `herdr-core/crates/herdr2/src/drove/delivery.rs`, `herdr-core/crates/herdr2/src/drove/takeover.rs`, `herdr-core/crates/herdr2/src/worktree/provider.rs`, `herdr-core/crates/herdr2/src/worktree/provider/**/*.rs`, `herdr-core/crates/herdr2/src/drove/store/rollback.rs`, `herdr-core/crates/herdr2/src/drove/integrate.rs`, `herdr-core/crates/herdr2/src/drove/review.rs`, `herdr-core/crates/herdr2/src/drove/inspect_read.rs`, `herdr-core/crates/herdr2/src/drove/store/read_receipt.rs`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -194,6 +194,9 @@ Drove worker OS process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS, `
 | `TC-CORE-051` | 角色权限围栏：readonly 与 scoped_write 越界拦截 (Role scope diff guard 422 role_scope_violation) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
 | `TC-CORE-052` | Verify Gate 门禁、Stagnant 输出哈希与并行 Worktree 合并互斥锁 (Verify gate, stagnant hash & worktree merge mutex) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
 | `TC-CORE-053` | 对抗式多轮 Review 与三段式熔断接管协议 (Adversarial review R1/R2+, circuit breaker & --user-override) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
+| `TC-CORE-062` | 协调者任务接管与可归属验证 (drove takeover/verify TASK with fencing and held-state guards) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
+| `TC-CORE-063` | Drove 回滚预览与指纹确认 (rollback --dry-run expectedTree stale guard) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
+| `TC-CORE-064` | 协调者增量阅读待审候选 (drove inspect --since-read/--record-read) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | - |
 
 ### F12: 共享 Core AI 运行时、KV-Cache 复用、提示词预测与 Drove 智能配置
 
@@ -311,13 +314,13 @@ Cross-repo static and contract invariants: `herdr-core/schema/h2.openrpc.json` (
 
 ### F20: 主从双 Agent 协同（Pair Mode，CLI/ACP 主副会话）
 
-1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command). CLI and MCP offer compact dispatch and status views plus ID-scoped result sections from retained history. Main delegates a verifiable outcome with constraints, acceptance criteria and a check. The worker locates implementation and tests. File hints are optional unless strict scope is enabled. Read-only investigation uses a fresh restricted ACP process. Read receipts retain candidate and evidence identity. Risk advice and task-level accounting use retained history. Shared turns and missing usage are explicit. Pair reads pinned Git diffs without local patch files. Workspace provider v1 requires trust and capability negotiation before preparing isolated checkouts. PairDialog separates worker state from activeTask, shows cumulative and per-attempt diffs, and pins steering and Main verification to dispatch IDs. Main and worker sessions support CLI and ACP. Workers and reviewers reuse one isolated Git checkout with refreshed workspace snapshots. Reuse checks live context usage and reports changed baseline paths. Failed dispatches retain eligible edits. Rework preserves taskId and limits strict cleanup to each attempt. Review handoff survives new turns. Background and synchronous failures retire the active dispatch and retain diagnostics. External batches retain repository identity and content hashes. Restricted ACP review requires Linux bwrap and rejects non-read permission requests. Default review uses prompts and local checks. Verify runs in a disposable checkout at a specific commit. The libtest zero-tests guard is shared with Drove. Main takeover keeps idle worker and reviewer sessions visible for reuse while Main verifies and integrates changes. Pending candidates require owner integration or rework. Discard confirmations check the live checkout fingerprint. Revert previews run owner checks. Detached workers keep their checkout until exit. Legacy records support hash-bound patch reversal and explicit full-snapshot restoration.
+1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command). Binding during planning keeps first-dispatch guidance active across discussion turns. CLI status and PairDialog distinguish waiting for a prompt hook from waiting for dispatch. Copying an implementation request does not send terminal input or change hook trust. CLI and MCP offer compact dispatch and status views plus ID-scoped result sections from retained history. Main delegates a verifiable outcome with constraints, acceptance criteria and optional check hints. The worker locates implementation and tests. File hints are optional unless strict scope is enabled. Read-only investigation uses a fresh restricted ACP process. Read receipts retain candidate and evidence identity. Risk advice and task-level accounting use retained history. Shared turns and missing usage are explicit. Pair reads pinned Git diffs without local patch files. Workspace provider v1 requires trust and capability negotiation before preparing isolated checkouts. PairDialog separates worker state from activeTask, shows cumulative and per-attempt diffs, and pins steering and Main integration to dispatch IDs. Main and worker sessions support CLI and ACP. Workers and reviewers reuse one isolated Git checkout with refreshed workspace snapshots. Reuse checks live context usage and reports changed baseline paths. Failed dispatches retain eligible edits. Rework preserves taskId and limits strict cleanup to each attempt. Review handoff survives new turns. Background and synchronous failures retire the active dispatch and retain diagnostics. External batches retain repository identity and content hashes. Restricted ACP review requires Linux bwrap and rejects non-read permission requests. Default review uses prompts and local checks. Workers report their own checks. Core never reruns them. Main takeover retains idle sessions and finishes directly without review. Pending candidates require owner integration or rework. Discard confirmations check the live checkout fingerprint. Revert previews run owner checks. Detached workers keep their checkout until exit. Legacy records support hash-bound patch reversal and explicit full-snapshot restoration.
 
-**Source globs**: `herdr-core/crates/herdr2/src/pair/**/*.rs`, `herdr-core/crates/herdr2/src/verify_quality.rs`, `herdr-core/crates/herdr2/src/worktree/**/*.rs`, `herdr-core/crates/herdr2/src/api/pair.rs`, `herdr-core/crates/herdr2/src/cli/pair.rs`, `herdr-core/crates/herdr2/src/cli/pair_args.rs`, `herdr-core/crates/herdr2/src/mcp.rs`, `herdr-core/crates/herdr2/tests/pair/**/*.rs`, `herdr-app/defaults/mods/pair/**/*`, `skills/pair/SKILL.md`
+**Source globs**: `herdr-core/crates/herdr2/src/pair/**/*.rs`, `herdr-core/crates/herdr2/src/worktree/**/*.rs`, `herdr-core/crates/herdr2/src/api/pair.rs`, `herdr-core/crates/herdr2/src/cli/pair.rs`, `herdr-core/crates/herdr2/src/cli/pair_args.rs`, `herdr-core/crates/herdr2/src/mcp.rs`, `herdr-core/crates/herdr2/tests/pair/**/*.rs`, `herdr-app/defaults/mods/pair/**/*`, `skills/pair/SKILL.md`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
-| `TC-PAIR-001` | CLI 主 Agent 绑定 ACP 副手（默认立即启动与 --lazy 懒启动）、热复用、增量安全回滚与快照 GC | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:25, mods:1 |
+| `TC-PAIR-001` | CLI 主 Agent 绑定 ACP 副手（默认立即启动与 --lazy 懒启动）、热复用、增量安全回滚与快照 GC | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:24, mods:1 |
 | `TC-PAIR-002` | ACP 主 Agent 经内置 MCP `h2_pair` 委托编码、Schema 隔离与防递归护栏 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:4 |
 | `TC-PAIR-003` | 跨端每轮无感协议注入（ACP 与 Claude/Codex/AGY/DSH 钩子）、/compact 重水合与 /clear 回收 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:2 |
 | `TC-PAIR-004` | 异常与质量护栏：异步派发收敛、超时自动中断、verify_failed、两轮熔断、越界审计与冲突回滚保护 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:3 |

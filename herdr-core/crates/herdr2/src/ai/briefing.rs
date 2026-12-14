@@ -829,6 +829,7 @@ mod tests {
             fork_from: None,
             fork_mode: None,
             channels: Vec::new(),
+            takeover: None,
         }
     }
 

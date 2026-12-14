@@ -25,8 +25,7 @@ cases:
         - pair.steer.active
         - pair.diff
         - pair.takeover
-        - pair.verify
-        - pair.verify.active
+        - pair.finish
         - pair.merge
         - pair.merged
         - pair.reject
@@ -50,7 +49,7 @@ cases:
         - "h2 pair steer"
         - "h2 pair diff"
         - "h2 pair takeover"
-        - "h2 pair verify"
+        - "h2 pair finish"
         - "h2 pair merge"
         - "h2 pair merged"
         - "h2 pair reject"
@@ -65,7 +64,7 @@ cases:
     steps:
       - "Configure default sub-agent with `h2 pair config-set --agent fake` and per-workspace override via `--workspace`."
       - "Launch a Pair-capable PTY main terminal (`t*` running `claude`), test `h2 pair bind --lazy` (`subAddr: null`) and eager `h2 pair bind` (`subAddr: a*`)."
-      - "Run `h2 pair dispatch` to mutate a tracked file with `--verify`, inspect returned `files`/`diffExcerpt`/`verify`/`usage`."
+      - "Run `h2 pair dispatch` to mutate a tracked file with `--verify`, inspect returned `files`/`diffExcerpt`/`workerCheck`/`usage`."
       - "Inspect the initial CLI and ACP instructions and the next turn reminder. Dispatch without file hints, with --files and with --strict-files --files. Inspect the worker transcript for each dispatch."
       - "Try pair plan across low and high risk, missing verification, pending, reviewer handoff and takeover. Compare pair stats against ACP main and worker usage, missing costs and repeated dispatch IDs."
       - "Run pair explore while a candidate is pending. Probe writes to both checkouts, forbidden tools and invalid citations. Repeat without sandbox or bwrap."
@@ -75,10 +74,10 @@ cases:
       - "Dispatch a local edit plus two --source imports sharing the same path. Append another batch and compare pair diff with --external-repo. Test missing and modified evidence, then successful local merge and rollback."
       - "After binding, edit tracked and untracked source files. Dispatch, merge, then cancel another task and dispatch again. Check stable worker and reviewer addresses, inherited inputs, delta-only diff and unchanged owner index."
       - "Check the owner checkout is unchanged. Reject the candidate, dispatch a repair in the same checkout and inspect the new diff."
-      - "Enable herdr2.workerCache before binding. Fail verification with a partial edit. Inspect its recovery ref, then compare retry and --new-task prompts and cache directories."
-      - "Run a verification that writes a file and exits zero. Compare the candidate SHA, worker checkout, verification checkout and owner. Repeat a clean check with the private cache enabled."
-      - "After review handoff, record both agent addresses, PIDs and transcripts. Take over and verify Main edits. Read both conversations again, merge and dispatch a new task with review."
-      - "Take over the latest failed or rejected dispatch, restart the isolated Core, edit the retained checkout and verify twice. Try a stale task, a non-owner caller and an old dispatch ID. Preview discard, edit again and try the old confirmation."
+      - "Enable herdr2.workerCache before binding. Report a failed check with a partial edit. Inspect its recovery ref, then compare retry and --new-task prompts and cache directories."
+      - "Use an absolute counter in --verify. Have the worker run it twice and report its outcome. Repeat with a missing, skipped and malformed report. Clean up strict-scope edits after a reported pass."
+      - "After review handoff, record both agent addresses, PIDs and transcripts. Take over, edit and finish directly. Read both conversations again and dispatch a new task with review."
+      - "Take over the latest failed or rejected dispatch, restart the isolated Core, edit the retained checkout and run finish. Cover empty changes, snapshot application, conflicting edits and rollback. Try a stale task, a non-owner caller and an old dispatch ID. Preview discard, edit again and try the old confirmation."
       - "Preview discard, edit an extra file, then confirm with the previous ID and expectedTree. Preview snapshot and fast-forward reversals after local edits and a branch switch."
       - "Use unbind --keep-sub with ACP and CLI workers. Close Main, restart the sandbox, rebind and finally close the detached worker. Repeat with an unavailable state file or a changed checkout marker."
       - "Stage an unrelated file, accept with h2 pair merge, check the index and preview rollback. Commit the unrelated work and roll back."
@@ -91,9 +90,9 @@ cases:
       - "Compact output omits the worker reply, logs, diff and history. Candidate SHA, check results, review handoff, pending requests and scope or evidence counts remain visible. Section reads use the exact ID, preserve history and never dispatch or merge. Missing IDs fail."
       - "Restricted mode allows the read probe, denies the other requests and protects both mounts. Unsupported configurations fail without fallback."
       - "External batches retain separate digests and paths. Missing or edited evidence prevents approval. Local merge and rollback list external repositories for manual checks."
-      - "Verify runs in a fresh checkout, reports its commit, removes the directory and rejects non-cache edits even on exit zero. The worker and owner retain their files."
-      - "Takeover preserves both live sessions and transcripts. Main verification sends neither agent a turn. The next task reuses both healthy processes and starts review at round one."
-      - "Main takeover blocks new dispatches. Only the matching task can be verified, only the latest verified candidate can be integrated, and a changed live tree invalidates discard confirmation."
+      - "Check command side effects occur only in the worker. Missing, malformed or skipped reports never count as passes. Cleanup invalidates a pass for the old tree."
+      - "Takeover preserves both live sessions and transcripts. Finish integrates directly without a pending approval or another agent turn. The next task reuses both healthy processes and starts review at round one."
+      - "Main takeover blocks new dispatches. Conflicts preserve ownership. Stale IDs and unauthorized callers fail, and a changed live tree invalidates discard confirmation."
       - "Default `h2 pair bind` eagerly allocates a headless ACP sub-agent (`a*`, `inject_mcp: false`, `H2_PAIR_ROLE=sub`), while `--lazy` defers spawn (`subAddr: null`) until first dispatch."
       - "Rollback previews use v2-discard-preview, v2-worktree-revert-preview or v2-revert-preview and leave both checkouts unchanged."
       - "Integration, rollback and cancellation retain the healthy sub-agent, reviewer and checkout path. New tasks start at review round one with refreshed content. Rework retains edits."
@@ -151,11 +150,13 @@ cases:
     preconditions:
       - "Isolated herdr2 daemon with bound ACP (`a*`) and PTY CLI (`t*`) main sessions."
     steps:
-      - "Send Turn 1 and Turn 2 prompts to an ACP main agent and inspect wire input vs transcript `Entry::User`."
+      - "Start planning before manually binding a worker. Discuss for two more turns, then approve the plan with a short reply. Inspect ACP wire input and CLI hooks, then dispatch and check the next reminder."
+      - "With an isolated Codex CLI profile and local test provider, compare untrusted and trusted fixture UserPromptSubmit hooks. Check h2 pair status and the Pair dialog before and after the next prompt. Copy the implementation request."
       - "Send `/compact`, `/clear`, and `pair.unbind` across turns and verify re-hydration, stale sub-agent termination, and one-shot unbound notice."
       - "Invoke `h2 checkpoint hook` for `claude`, `codex`, `agy`, and `dsh` (`dsh-tui` `--patch`), and verify PTY CLI exit-to-shell unbinds stale pair state."
     oracles:
-      - "Turn 1 receives full `<h2-pair event=\"bound\">` spec; Turn 2+ receives compact micro-anchor including 2-round breaker rule; `Entry::User` remains free of `<h2-pair` tags."
+      - "Turn 1 receives full `<h2-pair event=\"bound\">` spec; compact reminders retain the instruction to delegate the agreed plan until the first dispatch and switch to integration guidance while pending; `Entry::User` remains free of `<h2-pair` tags."
+      - "A missing hook stays in the waiting state. Returning Pair instructions changes the state to awaiting dispatch. Copying the request sends no terminal input, modifies no hook trust and creates no task."
       - "`/compact` preserves the warm sub-agent and re-injects full spec next turn; `/clear` or CLI session-ID change recycles the old sub-agent."
       - "Exiting an interactive CLI back to the root shell in a PTY terminal automatically cleans up its pair binding and sub-agent."
 
@@ -185,19 +186,19 @@ cases:
       - "Run workspace_provider_without_git_is_explicit_and_versioned. Attempt dispatch without trust, then with wrong version, missing capability and finally a valid provider."
       - "Run the ignored aosp_harness_commit_delivery test with HARNESS_TEMPLATE_DIR set. Edit two isolated repositories, change one after pinning, reject and repair before approving the new digest."
       - "Reject edits to A and B. Dispatch a strict B-only repair that also undoes A. Repeat with a subdirectory binding and a sibling containing the same file name."
-      - "Revert all edits in a strict round. Reach the review limit, change the file hints and advance the main turn. Simulate a recovery ref lock failure before switching tasks, release it, and retry. Run a failing Verify that generates a file before exiting."
+      - "Revert all edits in a strict round. Reach the review limit, change the file hints and advance the main turn. Simulate a recovery ref lock failure before switching tasks, release it, and retry. Send a failed worker report with a command hint that would create a file."
       - "Run a slow task with short `--timeout`, verifying `core.interrupt` stops the sub-agent before post-checkpoint."
-      - "Trigger two consecutive failing `--verify` dispatches with `--files` hints while touching an out-of-scope file."
+      - "Trigger two consecutive failed worker reports with `--files` hints while touching an out-of-scope file."
       - "For a legacy record, modify the same lines touched by a dispatch's sub-authored `.patch`, verify `h2 pair rollback --dry-run` reports the conflict and `h2 pair rollback` returns `conflict`, then succeed with `h2 pair rollback --force`."
       - "For a legacy record, delete or tamper with a dispatch `.patch` file and verify rollback refuses (`unavailable`, no fallback), and that `--dry-run --force` previews the full-snapshot restore against the current worktree."
     oracles:
-      - "Failed verification reports `status == \"verify_failed\"`, increments `consecutiveFailures`, trips `circuitBreakerTripped` at 2 failures, and lists out-of-scope edits in `unhintedFiles`."
+      - "A failed worker check reports `status == \"verify_failed\"`, increments `consecutiveFailures`, trips `circuitBreakerTripped` at 2 failures, and lists out-of-scope edits in `unhintedFiles`."
       - "Both wait modes clear activeDispatchId on pin failure and record the error. Reset and retry preserve partial edits without a stale busy state."
       - "The Git candidate has no patchFile and its diff survives a blocked patch directory. Two restarts retire the running dispatch once, preserve its edits and keep a single history entry."
-      - "Untrusted hooks never execute. Missing merge capability or wrong version prevents prepare. A trusted non-Git fixture supports verification, diff, merge, rollback and release."
+      - "Untrusted hooks never execute. Missing merge capability or wrong version prevents prepare. A trusted non-Git fixture supports manifest checks, diff, merge, rollback and release."
       - "Harness frozen and live diffs differ after drift. The first merge fails. Repair retains the checkout, the second merge lands both commits and rollback restores both trees."
       - "Strict repair restores A to its pre-round contents, preserves B and excludes the sibling. Repairs retain taskId across distinct dispatch IDs."
-      - "A fully reverted strict round cannot report done or pending. A failed recovery save preserves the task and its files. Neither disjoint paths nor another main turn clear review_handoff. An explicit new task refreshes the checkout and resets failures. Failed Verify with workspace drift cannot promote generated files via automatic repair."
+      - "A fully reverted strict round cannot report done or pending. A failed recovery save preserves the task and its files. Neither disjoint paths nor another main turn clear review_handoff. An explicit new task refreshes the checkout and resets failures. Core creates no file and initiates no automatic retry."
       - "Legacy post-dispatch edits are protected from silent loss unless `--force` is passed; missing, truncated, hash-mismatched, or ambiguous patches refuse rollback outright (CLI/MCP previews go through `pair.rollback.preview`)."
 
   - id: TC-PAIR-005
@@ -220,7 +221,7 @@ cases:
       - "Test `parsePairSlashCommand` on valid subcommands (`status`, `diff --path`, `rollback <id> --force`, `unbind --keep-sub`, `<preset> --lazy`) and typos (`/pair statu`, `--bogus`), and check `/` completion items."
       - "Render `pair-pending:<main>` in Agents sidebar with error/ready states and test click launch failure notification."
       - "Open `PairDialog` to verify workspace default saving, `autoBindNewSessions` toggle, token telemetry, and expandable dispatch history Diff/Verify inspection."
-      - "Run scripts/pair_task.test.ts. Check idle/pending, blocked, returned, Main verification, applied and merged in both languages. Switch tasks during a request, simulate an old Core and a rejected merge."
+      - "Run scripts/pair_task.test.ts. Check idle/pending, blocked, returned, worker checks, Main finish, applied and merged in both languages. Switch tasks during a request, simulate an old Core and a rejected merge."
       - "Open /pair rollback in Peek and compare its preview with the Pair dialog. Check conflicts before confirmation."
     oracles:
       - "Only the displayed dispatch is targeted. Stale or failed actions refresh status without repeating writes. Applied shows uncommitted edits and merged shows the landed SHA. Older targets omit unsupported actions."

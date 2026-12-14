@@ -51,6 +51,7 @@ pub(crate) fn summary(r: &Value) -> Value {
             "consecutiveFailures",
             "circuitBreakerTripped",
             "reviewSkippedReason",
+            "workerCheck",
             "patchTruncated",
         ],
     );
@@ -158,7 +159,10 @@ pub(crate) fn result(r: &Value, id: &str, section: Section) -> Result<Value, Str
     out["dispatchId"] = json!(id);
     match section {
         Section::Summary => return Ok(summary(record)),
-        Section::Verify => out["verify"] = record["verify"].clone(),
+        Section::Verify => {
+            out["verify"] = record["verify"].clone();
+            out["workerCheck"] = record["workerCheck"].clone();
+        }
         Section::Review => {
             out["review"] = record["review"].clone();
             out["reviewSkippedReason"] = record["reviewSkippedReason"].clone();

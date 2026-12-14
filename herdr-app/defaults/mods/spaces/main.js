@@ -62,23 +62,24 @@ function place(s, ps) {
   return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
 }
 
-// A Pair worker and its reviewer can share a checkout. Keep the space visible
-// if it also holds a regular pane or the terminal snapshot is incomplete.
-function pairSubSpaces(sp, ps) {
-  const roles = new Map();
+// A Pair worker, its reviewer or explorer, and a Drove worker can each hold a
+// dedicated space. Keep the space visible if it also holds a regular pane or
+// tab, if the terminal snapshot is incomplete, or once the pair/drove labels
+// are cleared (pair unbind --keep-sub).
+function managedWorkerSpaces(sp, ps) {
+  const workers = new Set();
   for (const t of terminals()) {
-    const role = t.labels?.["pair.role"];
-    if (role === "sub" || role === "reviewer") roles.set(t.address, role);
+    const labels = t.labels ?? {};
+    const role = labels["pair.role"];
+    const drove = [labels["drove.worker"], labels["drove.run"]].some(v => typeof v === "string" && v.trim());
+    if (role === "sub" || role === "reviewer" || role === "explorer" || drove) workers.add(t.address);
   }
-  const subTabs = new Set();
-  const pairPanes = new Map();
+  const workerPanes = new Map();
   for (const p of ps) {
-    const role = roles.get(p.terminal);
-    if (role === "sub") subTabs.add(p.tab);
-    if (role) pairPanes.set(p.tab, (pairPanes.get(p.tab) ?? 0) + 1);
+    if (workers.has(p.terminal)) workerPanes.set(p.tab, (workerPanes.get(p.tab) ?? 0) + 1);
   }
-  return new Set(sp.filter(s => s.tabs?.some(tab => subTabs.has(tab.id))
-    && s.tabs.every(tab => tab.panes > 0 && pairPanes.get(tab.id) === tab.panes)).map(s => s.id));
+  return new Set(sp.filter(s => (s.tabs?.length ?? 0) > 0
+    && s.tabs.every(tab => tab.panes > 0 && workerPanes.get(tab.id) === tab.panes)).map(s => s.id));
 }
 
 const rowHeight = ({ tree }) => (tree ? 28 : 30);
@@ -362,7 +363,7 @@ export default class Spaces extends View {
   // Spaces in order, each worktree space moved under its main checkout's.
   ordered() {
     const sp = spaces(), ps = panes();
-    const hidden = pairSubSpaces(sp, ps);
+    const hidden = managedWorkerSpaces(sp, ps);
     const ready = (w) => where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     const list = [];
     for (const [i, w] of sp.entries()) {

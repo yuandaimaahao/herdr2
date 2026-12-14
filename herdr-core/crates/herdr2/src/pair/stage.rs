@@ -1,7 +1,7 @@
 //! Per-dispatch worker stage: isolates steer bookkeeping per `(main, dispatch, target)` so a
 //! reviewer (or a later dispatch/worker) can never adopt another stage's turn floor, and marks
-//! exactly the worker-turn wait windows (initial / auto-answer / auto-fix) where `pair.steer`
-//! is accepted. Everything outside those windows — pin, verify, evidence, review — is rejected.
+//! exactly the worker-turn wait windows (initial / auto-answer / patch reminder) where `pair.steer`
+//! is accepted. Everything outside those windows — pin, evidence, review — is rejected.
 //! Admission (`try_begin_steer`), window opening (`stage_open_wait`) and closing
 //! (`try_close_steerable`) are each atomic under ONE `stages` acquisition, so a steer can never
 //! slip between a check and a reservation or past a concurrent close (review finding 1).
@@ -23,7 +23,7 @@ pub(crate) struct SteerSync {
 
 /// The single active worker stage per main binding. `steerable` is true ONLY while Pair is
 /// waiting on the worker's turn; it flips false the moment the wait closes, before
-/// `scope::pin` / `verify_env::run` / `evidence::collect` / the reviewer ever run.
+/// `scope::pin` / `evidence::collect` / the reviewer ever run.
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveStage {
     pub(super) bound_ms: u64,
@@ -196,7 +196,7 @@ impl PairRuntime {
         };
         if !stage.steerable {
             return Err(RpcError::invalid_params(
-                "worker turn is not steerable right now (verify/review in progress, worker idle, or dispatch changed); refresh before steering",
+                "worker turn is not steerable right now (delivery in progress, worker idle, or dispatch changed); refresh before steering",
             ));
         }
         if let Some(id) = dispatch_id
@@ -362,12 +362,12 @@ mod tests {
         let rt = rt();
         let main = "a-gate";
         let b = binding(main, 10, Some("dp_1"), Some("a7"));
-        // No stage at all (post-verify/review or after reset): rejected with or without id.
+        // No stage at all (post-review or after reset): rejected with or without id.
         assert!(!rt.stage_allows_steer(&b, None));
         assert!(!rt.stage_allows_steer(&b, Some("dp_1")));
 
         rt.stage_open(main, 10, "dp_1", TargetKey::Agent(7));
-        // Stage exists but the worker turn already settled (pin/verify/review): rejected (N2).
+        // Stage exists but the worker turn already settled (pin/review): rejected (N2).
         assert!(!rt.stage_allows_steer(&b, None));
         rt.stage_open_wait(main, "dp_1", &TargetKey::Agent(7));
         assert!(rt.stage_allows_steer(&b, None));

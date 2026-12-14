@@ -279,19 +279,12 @@ pub(super) async fn pair_takeover(core: Ctx<'_>, p: PairTakeoverParams) -> Resul
     core.pair.takeover(core.core, p).await
 }
 
-pub(super) async fn pair_verify_active(core: Ctx<'_>, p: PairVerifyParams) -> Result<PairMainVerifyResult, RpcError> {
-    if p.dispatch_id.as_ref().is_none_or(|id| id.trim().is_empty()) {
-        return Err(RpcError::invalid_params("dispatch ID required"));
-    }
-    pair_verify(core, p).await
-}
-
-pub(super) async fn pair_verify(core: Ctx<'_>, p: PairVerifyParams) -> Result<PairMainVerifyResult, RpcError> {
-    let method = if p.dispatch_id.is_some() { "pair.verify.active" } else { "pair.verify" };
+pub(super) async fn pair_finish(core: Ctx<'_>, p: PairFinishParams) -> Result<PairMergeResult, RpcError> {
+    let method = "pair.finish";
     if let Some(r) =
         forward_if_remote(core, p.on.as_deref(), method, serde_json::to_value(&p).unwrap_or_default()).await?
     {
         return Ok(r);
     }
-    core.pair.verify_main(core.core, p).await
+    core.pair.finish_takeover(core.core, p).await
 }

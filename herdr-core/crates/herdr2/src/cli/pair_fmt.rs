@@ -76,6 +76,24 @@ pub(super) fn format_config(r: &Value) -> String {
     lines.join("\n")
 }
 
+pub(super) fn first_turn_hint(b: &Value) -> Option<&'static str> {
+    if !b["mainAddr"].as_str()?.rsplit('/').next()?.starts_with('t')
+        || b["status"] != "ready"
+        || !b["activeDispatchId"].is_null()
+        || !b["takeover"].is_null()
+        || b["history"].as_array().is_some_and(|h| !h.is_empty())
+        || b["totalDispatches"].as_u64().unwrap_or(0) > 0
+    {
+        return None;
+    }
+    let injected = b["fullSpecInjectedEpoch"].as_u64()? >= b["bindingEpoch"].as_u64()?;
+    Some(if injected {
+        "Pair instructions returned to the CLI. Awaiting first dispatch."
+    } else {
+        "Waiting for the next prompt hook. If still waiting after a new message in Codex CLI, review the Herdr2 UserPromptSubmit command in /hooks."
+    })
+}
+
 pub(super) fn format_status(r: &Value) -> String {
     let main_a = r["mainAddr"].as_str().unwrap_or("?");
     if r["bound"].as_bool() != Some(true) {
@@ -100,6 +118,9 @@ pub(super) fn format_status(r: &Value) -> String {
         "{main_a} -> {}{model} [{kind}, sub={sub}, status={status}{phase_part}]",
         spec_display(&b["spec"])
     )];
+    if let Some(hint) = first_turn_hint(b) {
+        lines.push(hint.into());
+    }
     if let Some(exec_cwd) = b["execCwd"].as_str().filter(|s| !s.is_empty())
         && b["cwd"].as_str() != Some(exec_cwd)
     {
@@ -232,7 +253,7 @@ pub(super) fn format_dispatch(r: &Value) -> String {
     }
     if r["circuitBreakerTripped"].as_bool() == Some(true) {
         lines.push(format!(
-            "Circuit breaker: {} consecutive failed dispatches — use pair takeover and verify in main.",
+            "Circuit breaker: {} consecutive failed dispatches — use pair takeover, edit and run pair finish.",
             r["consecutiveFailures"].as_u64().unwrap_or(2)
         ));
     }
@@ -362,6 +383,13 @@ pub(super) fn format_dispatch(r: &Value) -> String {
             lines.push(format!("Patch file: {pf}"));
         }
     }
+    if let Some(check) = r.get("workerCheck") {
+        lines.push(format!(
+            "Worker checks [{}] {}",
+            check["status"].as_str().unwrap_or("unknown"),
+            check["summary"].as_str().unwrap_or("")
+        ));
+    }
     if let Some(v) = r.get("verify").filter(|v| !v.is_null()) {
         let pass = v["ok"].as_bool() == Some(true);
         let tag = if v["skippedDuplicate"].as_bool() == Some(true) {
@@ -397,6 +425,23 @@ pub(super) fn format_dispatch(r: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn cli_first_turn_distinguishes_missing_hook_from_waiting_for_dispatch() {
+        let mut v = json!({"bound":true, "mainAddr":"t2", "binding":{
+            "mainAddr":"t2", "status":"ready", "bindingEpoch":2, "fullSpecInjectedEpoch":1,
+            "history":[], "spec":{"agent":"fake"}
+        }});
+        assert!(format_status(&v).contains("/hooks"));
+        v["binding"]["fullSpecInjectedEpoch"] = json!(2);
+        assert!(format_status(&v).contains("Awaiting first dispatch"));
+        assert!(!format_status(&v).contains("/hooks"));
+        v["binding"]["mainAddr"] = json!("a2");
+        assert!(first_turn_hint(&v["binding"]).is_none());
+        v["binding"]["mainAddr"] = json!("t2");
+        v["binding"]["history"] = json!([{"id":"d1"}]);
+        assert!(first_turn_hint(&v["binding"]).is_none());
+    }
 
     #[test]
     fn format_status_shows_last_error_and_cache_hit_percentage() {

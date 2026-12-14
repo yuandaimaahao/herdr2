@@ -113,7 +113,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("pair inspect", "pair.inspect"),
     ("pair diff", "pair.diff"),
     ("pair takeover", "pair.takeover"),
-    ("pair verify", "pair.verify"),
+    ("pair finish", "pair.finish"),
     ("pair merge", "pair.merge"),
     ("pair merged", "pair.merged"),
     ("pair reject", "pair.reject"),
@@ -122,7 +122,6 @@ pub const COMMANDS: &[(&str, &str)] = &[
 ];
 /// Client/app methods not mapped 1:1 from a separate top-level CLI subcommand.
 pub const API_ONLY: &[&str] = &[
-    "pair.verify.active",
     "pair.steer.active",
     "pair.bind.restricted",
     "pair.unbind.keep",

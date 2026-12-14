@@ -41,7 +41,7 @@ Read the [shell installer](distribution/install.sh) or [PowerShell installer](di
 
 - **Core AI Prompt Polish (`Ctrl+Alt+P` / `Cmd+Alt+P`):** turns rough notes into structured engineering instructions using workspace and recent turn context — both in ACP chat / Flash Notes and **directly in-place inside live CLI terminal input boxes** (undo instantly with `Ctrl+Alt+U` / `Cmd+Alt+U`).
 - **Contextual Prompt Prediction (`Ctrl+Alt+G` / `Cmd+Alt+G`):** suggests next-step follow-up prompts or inline draft completions from recent conversation state (`prompt.predict`).
-- **1-to-1 Pair Mode (`+ Pair`):** bind a dedicated headless ACP sub-agent to any main CLI or ACP session right from the pane header, with automatic hidden Git Ref checkpoints, independent `--verify` checks, diff review, and one-click rollback.
+- **1-to-1 Pair Mode (`+ Pair`):** bind a dedicated headless ACP sub-agent to any main CLI or ACP session right from the pane header, with automatic hidden Git Ref checkpoints, worker-reported checks, diff review, direct integration after takeover, and one-click rollback.
 - **Context Handoff, Fork, Side-chat & Merge Back:** transfer or fork context across providers (optionally inside an isolated Git worktree), open a non-intrusive `side-chat`, or forward context to another live session (`agent.handoff`).
 
 ### Workspace panels, layouts, mods & settings

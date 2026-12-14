@@ -1,10 +1,10 @@
 //! Shared reading of a verification command's output.
 //!
-//! Pair and Drove both reject an exit-0 libtest run whose filter matched nothing.
+//! Drove rejects an exit-0 libtest run whose filter matched nothing.
 //! A timeout, cancellation, missing command, or that filtered-out run is not evidence
 //! of a code defect, so it must not start a repair or let a Breaker claim one.
 
-/// Appended when a filter matched nothing. Pair's no-auto-retry policy keys off this text.
+/// Appended when a filter matched nothing.
 pub(crate) const ZERO_TESTS_NOTE: &str =
     "[zero-tests] verify command exited 0 but ran 0 tests (filter matched nothing); check test filter syntax";
 
@@ -79,7 +79,8 @@ pub(crate) fn detect_zero_tests_filtered(output: &str) -> bool {
 }
 
 /// Flips an exit-0 verify to a failure when the test filter matched nothing.
-pub(crate) fn apply_zero_tests_guard(combined: &str, ok: bool) -> (String, bool) {
+#[cfg(test)]
+fn apply_zero_tests_guard(combined: &str, ok: bool) -> (String, bool) {
     if ok && detect_zero_tests_filtered(combined) {
         (annotate_for_log(combined, VerifyVerdict::FilteredZero), false)
     } else {

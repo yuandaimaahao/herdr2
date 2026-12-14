@@ -512,11 +512,8 @@ methods! { Ctx<'_>;
     "pair.takeover" => pair_takeover, crate::pair::types::PairTakeoverParams => crate::pair::types::PairTakeoverResult,
         "Main takes over a retained worker checkout after a failed or rejected dispatch.",
         errors ["not_found", "busy", "invalid_state", "invalid_params", "machine_unknown", "unavailable"];
-    "pair.verify.active" => pair_verify_active, crate::pair::types::PairVerifyParams => crate::pair::types::PairMainVerifyResult,
-        "Match the observed dispatch before running pair.verify.",
-        errors ["not_found","invalid_params","invalid_state","busy","machine_unknown","unavailable"];
-    "pair.verify" => pair_verify, crate::pair::types::PairVerifyParams => crate::pair::types::PairMainVerifyResult,
-        "Verify Main edits in a disposable checkout and pin a new candidate for explicit approval.",
+    "pair.finish" => pair_finish, crate::pair::types::PairFinishParams => crate::pair::types::PairMergeResult,
+        "Finish a Main takeover by directly integrating the retained checkout.",
         errors ["not_found", "busy", "invalid_state", "invalid_params", "machine_unknown", "unavailable"];
     "pair.merge" => pair_merge, crate::pair::types::PairMergeParams => crate::pair::types::PairMergeResult,
         "Owner-only: fast-forward a pinned pending candidate into the owner branch (drift-checked, preserving unrelated owner work).",

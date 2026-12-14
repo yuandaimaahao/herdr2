@@ -187,7 +187,7 @@ h2 config reviewer --id mode --value dangerously-skip-permissions
 h2 pair bind --agent codex --fast true
 h2 pair status
 
-# 委派编码任务（自动捕获前后隐藏 Git Ref 快照，跑独立 --verify，连续 2 轮不达标自动熔断回主会话）
+# 委派编码任务（副手自行验证，--verify 仅提供命令提示，连续 2 轮失败后可接管）
 h2 pair dispatch "补齐限流器并发单测并修复边界溢出" \
   --files src/rate_limit.rs,tests/rate_limit_test.rs \
   --verify "cargo test rate_limit"

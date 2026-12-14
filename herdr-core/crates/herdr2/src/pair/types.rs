@@ -25,11 +25,9 @@ pub struct PairExternalPatch {
 }
 
 pub const DEFAULT_DISPATCH_TIMEOUT_SEC: u64 = 0;
-pub const DEFAULT_VERIFY_TIMEOUT_SEC: u64 = 200;
 pub const DEFAULT_IDLE_TTL_SEC: u64 = 1800;
 pub const MAX_DISPATCH_HISTORY: usize = 20;
 pub const MAX_DIFF_EXCERPT_BYTES: usize = 16 * 1024;
-pub const MAX_VERIFY_OUTPUT_BYTES: usize = 4 * 1024;
 pub const MAX_SUB_REPLY_BYTES: usize = 12 * 1024;
 pub const REWORK_CIRCUIT_BREAKER_LIMIT: u32 = 2;
 pub const DEFAULT_REVIEWER_MAX_ROUNDS: u32 = 2;
@@ -69,10 +67,6 @@ pub fn is_pair_child_label(labels: &BTreeMap<String, String>) -> bool {
 
 fn default_timeout_sec() -> u64 {
     DEFAULT_DISPATCH_TIMEOUT_SEC
-}
-
-fn default_verify_timeout_sec() -> u64 {
-    DEFAULT_VERIFY_TIMEOUT_SEC
 }
 
 fn default_idle_ttl_sec() -> u64 {
@@ -258,9 +252,6 @@ pub struct PairSubSpec {
     /// Optional hard wall-clock timeout in seconds per dispatch (`0` = no hard time cap, waits as long as sub-agent is alive and working; default 0).
     #[serde(default = "default_timeout_sec")]
     pub dispatch_timeout_sec: u64,
-    /// Timeout in seconds for independent `--verify` shell execution (`0` = no hard cap; default 200).
-    #[serde(default = "default_verify_timeout_sec")]
-    pub verify_timeout_sec: u64,
     /// Idle TTL in seconds after which an unused paired sub-agent process hibernates (`0` disables hibernation; default 1800).
     #[serde(default = "default_idle_ttl_sec")]
     pub idle_ttl_sec: u64,
@@ -286,7 +277,6 @@ impl PairSubSpec {
             auto_checkpoint: true,
             auto_sync_context: true,
             dispatch_timeout_sec: DEFAULT_DISPATCH_TIMEOUT_SEC,
-            verify_timeout_sec: DEFAULT_VERIFY_TIMEOUT_SEC,
             idle_ttl_sec: DEFAULT_IDLE_TTL_SEC,
             system_prompt: None,
             reviewer: None,
@@ -303,7 +293,7 @@ impl PairSubSpec {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum PairReviewMode {
-    /// Review runs after a clean verify when local files changed (default).
+    /// Review runs after worker completion when local files changed (default).
     #[default]
     Auto,
     /// Always run review, even with no local file changes (e.g. remote/external workspace edits).
@@ -397,7 +387,23 @@ pub struct PairReviewResult {
     pub duration_ms: u64,
 }
 
-/// Result of an optional independent verification command executed after a dispatch.
+/// Self-report supplied by the worker. Core does not run the checks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PairWorkerCheck {
+    pub status: PairCheckStatus,
+    #[serde(default)]
+    pub summary: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PairCheckStatus {
+    Passed,
+    Failed,
+    Skipped,
+}
+
+/// Read-only compatibility with historical Core verification results.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairVerifyResult {
@@ -421,9 +427,7 @@ pub struct PairVerifyResult {
     /// `true` when Core sent one automatic self-fix prompt and re-ran verification after it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_retried: bool,
-    /// Legacy wire-compat field: `true` only on historical records where verification was skipped
-    /// because the sub-agent had already run this exact command cleanly. Core now always executes
-    /// the verify command itself, so new results always carry `false`.
+    /// Older Core versions could skip a duplicate worker check.
     #[serde(default, skip_serializing_if = "is_false")]
     pub skipped_duplicate: bool,
     /// Optional AI-distilled 1-2 sentence root cause of a failed verification.
@@ -465,7 +469,7 @@ pub struct PairDispatchRecord {
     /// Main verified this round directly after taking ownership.
     #[serde(default, skip_serializing_if = "is_false")]
     pub by_main: bool,
-    /// Requested check, retained even when the worker failed before verification.
+    /// Optional command hint sent to the worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_cmd: Option<String>,
     pub id: String,
@@ -506,11 +510,14 @@ pub struct PairDispatchRecord {
     /// Files modified outside the caller's `files_hint` scope, if `files_hint` was non-empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unhinted_files: Vec<String>,
-    /// Collateral files (outside `files_hint`) reverted by Core before independent verification.
+    /// Collateral files (outside `files_hint`) reverted by Core before candidate publication.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reverted_unhinted_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<PairVerifyResult>,
+    /// Worker-reported checks. Missing means the worker supplied no structured report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_check: Option<PairWorkerCheck>,
     /// Independent reviewer audit attached when a reviewer is bound and the dispatch was eligible.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<PairReviewResult>,

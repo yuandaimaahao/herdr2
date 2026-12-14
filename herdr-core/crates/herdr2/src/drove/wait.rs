@@ -214,6 +214,7 @@ fn next_actions(run: &Run, tasks: &[Task], pending: &[Message], settled: bool, v
             _ if t.review_circuit.as_ref().is_some_and(|c| c.stage == ReviewCircuitStage::AwaitingUserDecision) => {
                 "user_decision"
             }
+            _ if t.takeover.is_some() => "takeover_held",
             _ if t.review_circuit.as_ref().is_some_and(|c| c.stage == ReviewCircuitStage::HandoffToCoordinator) => {
                 "takeover"
             }

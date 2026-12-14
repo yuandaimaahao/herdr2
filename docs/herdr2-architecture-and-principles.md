@@ -79,7 +79,7 @@
 
 - **Pair Mode 主从 1v1 引擎（`pair.rs` / `h2 pair` / `h2_pair`）**：
   - 允许主会话（`claude`、`codex`、`antigravity`、`zcode`、`dsh-tui` 等 PTY 终端 `t*` 或无头 ACP `a*`）绑定一个专属无头 ACP 副手 `a*`（默认立即从 `WarmPool` 或新进程拉起，`--lazy` 延迟至首次 `dispatch`）。
-  - 每轮对话自动向主会话注入不可见的 `<h2-pair>` 实时状态与协议上下文；每次 `dispatch` 前后自动打下隐藏 Git Ref 快照（`refs/herdr2/...`），执行独立 `--verify <cmd>` 门禁（失败标为 `verify_failed`），实施 **2 轮返工自动熔断器**（超限自动升级回主 Agent 接管），支持一键 `rollback`、空闲满 `1800s` 自动休眠释放进程以及主会话关闭时联动回收，并持续累计副手 Token 与 USD 消耗。
+  - 主会话通过 `<h2-pair>` 获取状态和派单指引。副手探索代码、实现并自行验证，Core 保存 `workerCheck` 和候选快照。明确失败标为 `verify_failed`，连续两轮失败提示主 Agent 接管。副手交付可启用独立审查。主 Agent 接管后在原隔离目录修改，通过 `pair finish` 直接合入。Core 负责工作区保护、回滚、会话回收与用量统计。
 - **混合父子树与通知投递（`notes.rs`）**：
   - `h2 mcp` 与 `h2` CLI 通过 `client::agent_id().or_else(client::terminal_id)` 自动识别调用方是 `a*` 还是 `t*`；
   - `a*` -> `a*`：子状态变更通知直接排队入父 Agent 收件箱（带 `<h2 from="...">` 信封）；

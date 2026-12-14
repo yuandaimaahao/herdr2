@@ -6,6 +6,11 @@ use common::*;
 use serde_json::Value;
 use std::process::Command;
 
+fn reported(task: &str, status: &str) -> String {
+    let receipt = serde_json::json!({"changed":true,"workerCheck":{"status":status,"summary":"diagnostic"}});
+    format!("{task}\nSH:echo '<pair-result>{receipt}</pair-result>'")
+}
+
 fn init_git_repo(dir: &std::path::Path) {
     std::fs::create_dir_all(dir).unwrap();
     let run_git = |args: &[&str]| {
@@ -178,7 +183,7 @@ fn pair_cli_main_to_acp_sub_dispatch_diff_verify_and_rollback() {
     let sub_a = d1["subAddr"].as_str().unwrap().to_owned();
     assert_eq!(sub_a, bound_sub, "first dispatch must reuse eagerly bound sub-agent: {d1}");
     assert!(d1["subReply"].as_str().unwrap_or("").contains("ENV:H2_PAIR_ROLE=sub"), "{d1}");
-    assert_eq!(d1["verify"]["ok"], true, "{d1}");
+    assert!(d1["verify"].is_null());
     assert!(
         d1["files"].as_array().unwrap().iter().any(|f| f["path"] == "hello.txt"),
         "expected hello.txt in diff files: {d1}"
@@ -271,6 +276,8 @@ fn pair_acp_main_calls_h2_pair_mcp_and_blocks_recursion() {
     let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
     wait_until("main ACP ready", || get(&s, &main_a)["turn"].as_u64().is_some_and(|t| t >= 1));
 
+    // The conversation is already in progress when the user binds a worker.
+    s.json(&["send", "--wait", &main_a, "先讨论 middleware 方案"]);
     // Main ACP agent binds its sub-agent through MCP `h2_pair`.
     let bind_call = format!(
         "MCP_CALL:h2_pair:{}",
@@ -286,22 +293,40 @@ fn pair_acp_main_calls_h2_pair_mcp_and_blocks_recursion() {
     assert_eq!(st["bound"], true, "{st}");
     assert_eq!(st["binding"]["spec"]["agent"], "fake", "{st}");
 
+    // Discussion can consume onboarding. The compact instruction must still
+    // route a short approval of the earlier plan to the correct dispatch tool.
+    for prompt in ["先比较两个方案，不改代码", "再说下兼容性", "好，就按这个做"] {
+        s.json(&["send", "--wait", &main_a, prompt]);
+        let response = s.json(&["read", "--last", &main_a]);
+        let text = response["text"].as_str().unwrap();
+        assert!(text.contains("dispatch the agreed plan before local edits") && text.contains("h2_pair"), "{text}");
+        assert!(!s.json(&["pair", "status", "--main", &main_a])["binding"]["activeDispatchId"].is_string());
+    }
+
     // Main ACP agent delegates coding work through MCP `h2_pair(action="dispatch")`.
     let dispatch_call = format!(
         "MCP_CALL:h2_pair:{}",
         serde_json::json!({
             "action": "dispatch",
-            "task": "SH:echo via-mcp >> hello.txt",
+            "task": reported("SH:echo via-mcp >> hello.txt", "passed"),
             "files_hint": ["hello.txt"],
             "verify_cmd": "grep -q via-mcp hello.txt",
         })
     );
     s.json(&["send", "--wait", &main_a, &dispatch_call]);
     let reply = s.json(&["read", "--last", &main_a])["text"].as_str().unwrap().to_owned();
-    assert!(reply.contains("via-mcp") && reply.contains("\"ok\": true"), "unexpected MCP dispatch output: {reply}");
+    assert!(
+        reply.contains("via-mcp") && reply.contains("\"workerCheck\"") && reply.contains("\"status\": \"passed\""),
+        "unexpected MCP dispatch output: {reply}"
+    );
 
     let st_after = s.json(&["pair", "status", "--main", &main_a]);
     let sub_a = st_after["binding"]["subAddr"].as_str().unwrap().to_owned();
+
+    s.json(&["send", "--wait", &main_a, "查看交付结果"]);
+    let response = s.json(&["read", "--last", &main_a]);
+    let text = response["text"].as_str().unwrap();
+    assert!(!text.contains("No dispatch yet") && text.contains("merge or reject"), "{text}");
 
     // Anti-recursion: a paired sub-agent cannot bind a sub-agent or invoke pair mutations.
     let (_, err_main) = s.err(&["--json", "pair", "bind", "--main", &sub_a, "--agent", "fake"]);
@@ -692,25 +717,38 @@ fn pair_cli_hooks_inject_invisible_context_across_claude_codex_agy_and_support_s
         serde_json::from_slice(&out.stdout).unwrap()
     };
 
+    let helper = || {
+        run_hook(
+            "codex",
+            &["--phase", "pre"],
+            serde_json::json!({"session_id":"title-helper","prompt":"Generate a concise, single-line task title for this plan"}),
+        )
+    };
+    assert!(helper().get("hookSpecificOutput").is_none());
+
     // 1. Claude Code `UserPromptSubmit` hook (`phase=pre`): Turn 1 gets full spec in `hookSpecificOutput.additionalContext`.
-    let h1 = run_hook(
-        "claude",
-        &["--phase", "pre"],
-        serde_json::json!({ "session_id": "sid-1", "prompt": "implement feature X" }),
-    );
+    let h1 =
+        run_hook("claude", &["--phase", "pre"], serde_json::json!({ "session_id": "sid-1", "prompt": "继续聊下方案" }));
     let ctx1 = h1["hookSpecificOutput"]["additionalContext"].as_str().expect("claude additionalContext");
     assert_eq!(h1["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
     assert!(ctx1.contains("<h2-pair event=\"bound\""), "{ctx1}");
     assert!(ctx1.contains("h2 pair dispatch --stdin"), "{ctx1}");
+    assert!(ctx1.contains("Planning alone authorizes no edits"), "{ctx1}");
+
+    assert!(helper().get("hookSpecificOutput").is_none());
 
     // 2. Codex CLI `UserPromptSubmit` hook (`phase=pre`, same `sid-1`): Turn 2 gets compact per-turn micro-anchor!
     let h2 = run_hook(
         "codex",
         &["--phase", "pre"],
-        serde_json::json!({ "session_id": "sid-1", "prompt": "add unit tests" }),
+        serde_json::json!({ "session_id": "sid-1", "prompt": "按这个方案开始实现" }),
     );
     let ctx2 = h2["hookSpecificOutput"]["additionalContext"].as_str().expect("codex additionalContext");
     assert!(ctx2.contains(&format!("<h2-pair sub=\"{sub_a}\"")), "{ctx2}");
+    assert!(
+        ctx2.contains("dispatch the agreed plan before local edits") && ctx2.contains("h2 pair dispatch --stdin"),
+        "{ctx2}"
+    );
     assert!(!ctx2.contains("event=\"bound\""), "Turn 2 should emit compact micro-anchor: {ctx2}");
 
     // 3. Antigravity (`agy`) `PreInvocation` hook with a new conversationId (`sid-2`, simulating `/clear`):
@@ -753,7 +791,7 @@ fn pair_cli_hooks_inject_invisible_context_across_claude_codex_agy_and_support_s
     assert!(out.status.success(), "stdin dispatch failed: {}", String::from_utf8_lossy(&out.stderr));
     let dj: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(dj["status"], "pending", "{dj}");
-    assert_eq!(dj["verify"]["ok"], true, "{dj}");
+    assert!(dj["verify"].is_null());
 
     // 5. DeepSeek Harness (`dsh-tui`) PTY launch splices `--patch <hooks_dir>/dsh-herdr2.patch.yml`
     //    and its generated `dsh-herdr2-pair.mjs` plugin resolves per-turn Pair context cleanly
@@ -874,10 +912,10 @@ fn pair_async_dispatch_timeout_interrupt_verify_failed_breaker_and_scope_audit()
         .find(|r| r["id"] == async_id)
         .expect("settled async record");
     assert!(async_rec["candidate"]["commit"].is_string(), "async dispatch must capture postRef: {async_rec}");
-    assert_eq!(async_rec["verify"]["ok"], true, "async dispatch must run verify_cmd: {async_rec}");
+    assert!(async_rec["verify"].is_null());
 
     s.json(&["pair", "rollback", "--main", &main_t]);
-    // 2. Failing `verify_cmd` reports `status == "verify_failed"` (NOT `"done"`), audits `unhintedFiles`,
+    // 2. A failed worker check reports `status == "verify_failed"` (NOT `"done"`), audits `unhintedFiles`,
     //    and trips the 2-round rework circuit-breaker (`circuitBreakerTripped == true`) on failure #2.
     let f1 = s.json(&[
         "pair",
@@ -890,7 +928,7 @@ fn pair_async_dispatch_timeout_interrupt_verify_failed_breaker_and_scope_audit()
         "exit 1",
         "--sync-context",
         "false",
-        "USAGE:4096/200000\nSH:printf 'rogue\\n' > unhinted.txt",
+        &reported("USAGE:4096/200000\nSH:printf 'rogue\\n' > unhinted.txt", "failed"),
     ]);
     assert_eq!(f1["status"], "verify_failed", "{f1}");
     assert_eq!(f1["consecutiveFailures"], 1, "{f1}");
@@ -910,7 +948,7 @@ fn pair_async_dispatch_timeout_interrupt_verify_failed_breaker_and_scope_audit()
         "exit 2",
         "--sync-context",
         "false",
-        "ping-fail-2",
+        &reported("ping-fail-2", "failed"),
     ]);
     assert_eq!(f2["status"], "verify_failed", "{f2}");
     assert!(f2["summary"].as_str().unwrap().contains("refs/herdr2/recovery/"), "{f2}");

@@ -20,7 +20,7 @@
 
 - **原生 CLI Agent 平面（`t1, t2...`）**：内置 `libghostty-vt` GPU 真终端，**100% 保留 Claude Code / Codex / Antigravity (`agy`) / Grok / ZCode / TRAE CLI 等工具的原生 TUI 界面、斜杠命令与快捷键手感**；同时在窗口侧栏自动追踪运行状态（运行中 / 待确认 / 已完成 / 空闲），右侧 **5+1 研发面板（文件 · 变更 · 快照 · 会话 · 任务 + 旁路讨论）** 无缝联动。
 - **无头 ACP 智能体平面（`a1, a2...`）**：基于 ACP v1 纯 stdio NDJSON（零 PTY / 零 `TERM*` 污染），开箱支持 **14 种内置预设**（`claude`、`codex`、`agy`、`grok`、`opencode`、`copilot`、`kimi`、`qwen`、`pi`、`hermes`、`dsh`、`glm`、`zcode`、`trae`），并提供托管 ACP 适配器一键安装/升级（`h2 adapter`）与热备池（`WarmPool`）冷启动加速；支持结构化对话、串行收件箱（Inbox）、`--steer` 中途插话、四档权限审批、交互式提问卡片（`h2 answer`）、免重启热切模型/思考强度，以及内置 **11 工具 `h2 mcp`** 支撑父子智能体树。
-- **Pair Mode 主从 1v1 协同（`/pair` / `h2 pair` / 窗格顶栏 `+ 副手`）**：让任意主力 CLI（`claude`、`codex`、`antigravity`、`zcode`、`dsh-tui`）或 ACP 会话绑定一个专属无头 ACP 副手（折叠挂载于左侧 `Agents` 树主会话下方）。主 Agent 专注架构规划与 Diff 把关，将编码实现与单测修复委派（`dispatch`）给副手——每次派单自动留存前后隐藏 Git Ref 快照、独立执行 `--verify` 验收命令、内置 **2 轮返工自动熔断回交主 Agent**、支持外科手术式 `rollback`、空闲 `1800s` 自动休眠并在主会话关闭时联动回收。
+- **Pair Mode 主从 1v1 协同（`/pair` / `h2 pair` / 窗格顶栏 `+ 副手`）**：让任意主力 CLI（`claude`、`codex`、`antigravity`、`zcode`、`dsh-tui`）或 ACP 会话绑定一个专属无头 ACP 副手（折叠挂载于左侧 `Agents` 树主会话下方）。主 Agent 说明目标和验收标准，副手自行探索、实现并报告验证结果。主 Agent 决定是否合入副手成果。连续两轮失败后可用 `pair takeover` 接管，在原隔离目录修复并用 `pair finish` 直接合入。支持外科手术式 `rollback`、空闲 `1800s` 自动休眠并在主会话关闭时联动回收。
 - **CLI 与 GUI 同源**：桌面操作（108 条窗口命令）与 `h2`（130 个 OpenRPC 方法）完全互通；即使脱离桌面窗口，依然可用 `h2 ls / read / attach / send / approve / answer` 直接查看和操控同一批会话。
 
 <table>

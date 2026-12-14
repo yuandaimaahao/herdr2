@@ -288,7 +288,7 @@ fn cancel_task_atomic_rejects_succeeded_and_merging_and_is_idempotent() {
     let (task, attempt) = cancel_test_fixture(&store);
     let v0 = store.get_task(&task.id).unwrap().execution_version.unwrap_or(0);
 
-    let res = store.cancel_task_atomic(&task).unwrap();
+    let res = store.cancel_task_atomic(&task, None).unwrap();
     assert_eq!(res.status, CancelStatus::Done);
     assert_eq!(res.workers_to_stop, vec!["w1".to_string()]);
     let t = store.get_task(&task.id).unwrap();
@@ -300,8 +300,8 @@ fn cancel_task_atomic_rejects_succeeded_and_merging_and_is_idempotent() {
     assert_eq!(att.failure.unwrap().kind, FailureKind::Cancelled);
 
     // Idempotent.
-    assert!(store.cancel_task_atomic(&task).is_none());
-    assert_eq!(store.cancel_task_atomic(&t).unwrap().status, CancelStatus::AlreadyCancelled);
+    assert!(store.cancel_task_atomic(&task, None).is_none());
+    assert_eq!(store.cancel_task_atomic(&t, None).unwrap().status, CancelStatus::AlreadyCancelled);
     // Stale finish from the cancelled generation is refused (success and failure alike).
     assert!(
         store.transition_task_if_live(&task.id, Some(&attempt.id), v0, |t| t.status = TaskStatus::Succeeded).is_none()
@@ -317,13 +317,13 @@ fn cancel_task_atomic_rejects_succeeded_and_merging_and_is_idempotent() {
             t.status = TaskStatus::Succeeded;
         },
     );
-    assert_eq!(store.cancel_task_atomic(&ok_task).unwrap().status, CancelStatus::RejectedSucceeded);
+    assert_eq!(store.cancel_task_atomic(&ok_task, None).unwrap().status, CancelStatus::RejectedSucceeded);
 
     // Integrating (merge writeback started) refuses cancellation — the merge lock contract.
     let (merging, _) = cancel_test_fixture(&store);
     let mv = store.get_task(&merging.id).unwrap().execution_version.unwrap_or(0);
     store.mark_task_integrating_guarded(&merging.id, mv).expect("integrating");
-    assert_eq!(store.cancel_task_atomic(&merging).unwrap().status, CancelStatus::RejectedMerging);
+    assert_eq!(store.cancel_task_atomic(&merging, None).unwrap().status, CancelStatus::RejectedMerging);
     assert_eq!(store.get_task(&merging.id).unwrap().status, TaskStatus::Running, "merge refusal mutates nothing");
 }
 
@@ -356,7 +356,7 @@ fn cancel_vs_guarded_finish_race_100_iterations() {
             .is_some()
         });
         barrier.wait();
-        let cancel_status = store.cancel_task_atomic(&task).unwrap().status;
+        let cancel_status = store.cancel_task_atomic(&task, None).unwrap().status;
         let finish_won = finisher.join().unwrap();
         let t = store.get_task(&task.id).unwrap();
         match cancel_status {
@@ -393,9 +393,9 @@ fn rollback_claim_fences_dispatch_retry_and_completion_until_recovery() {
     child.deps = vec![root.id.clone()];
     child.status = TaskStatus::Running;
     store.inner.lock().unwrap().data.tasks.insert(child.id.clone(), child.clone());
-    assert_eq!(store.claim_rollback(&run, &root).unwrap_err().code, "downstream_busy");
+    assert_eq!(store.claim_rollback(&run, &root, "revert", "", None).unwrap_err().code, "downstream_busy");
     let child = store.update_task(&child.id, |t| t.status = TaskStatus::Ready).unwrap();
-    assert_eq!(store.claim_rollback(&run, &root).unwrap(), vec![child.id.clone()]);
+    assert_eq!(store.claim_rollback(&run, &root, "revert", "", None).unwrap(), vec![child.id.clone()]);
     assert!(store.mark_task_running_if_ready(&child, |_| {}).is_none());
     assert!(store.reactivate_task_new_generation(&root, None, |_| {}).is_none());
     assert!(store.cancel_open_tasks(&run.id, true).is_err());

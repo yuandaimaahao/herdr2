@@ -775,24 +775,6 @@ pub mod signal {
     pub const TERM: i32 = 15;
 }
 
-/// Merge diagnostics at the shell before capturing the output so that stdout
-/// and stderr retain the relative order in which a build emitted them.
-pub(crate) fn verification_shell(line: &str) -> tokio::process::Command {
-    #[cfg(unix)]
-    {
-        let mut command = bg_tokio_command("sh");
-        command.args(["-c", &format!("exec 2>&1\n{line}")]);
-        command
-    }
-    #[cfg(windows)]
-    {
-        let argv = shell_line(line);
-        let mut command = bg_tokio_command(&argv[0]);
-        command.args(&argv[1..4]).raw_arg(format!(r#""({line}) 2>&1""#));
-        command
-    }
-}
-
 #[cfg(test)]
 #[path = "environment_tests.rs"]
 mod environment_tests;

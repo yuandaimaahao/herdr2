@@ -22,6 +22,37 @@ fn report_output(json: Value) -> Out {
     Out { human: serde_json::to_string_pretty(&json).unwrap_or_else(|_| json.to_string()), json }
 }
 
+fn integration_output(r: Value) -> Out {
+    let human = if r["status"] == "done" {
+        "Finished takeover with no changes.".into()
+    } else if r["status"] == "applied" {
+        format!(
+            "Applied dispatch {} to the working tree. HEAD and index unchanged.",
+            r["dispatchId"].as_str().unwrap_or("?")
+        )
+    } else if r["merged"].as_bool() == Some(true) {
+        format!(
+            "Merged dispatch {} into {} (landed {})",
+            r["dispatchId"].as_str().unwrap_or("?"),
+            r["targetBranch"].as_str().unwrap_or("?"),
+            r["landedCommit"].as_str().unwrap_or("?"),
+        )
+    } else {
+        let mut out = format!(
+            "Manual integration required for dispatch {} ({}): {}",
+            r["dispatchId"].as_str().unwrap_or("?"),
+            r["status"].as_str().unwrap_or("?"),
+            r["reason"].as_str().unwrap_or("owner branch diverged"),
+        );
+        if let Some(h) = r["hint"].as_str() {
+            out.push_str(&format!("\n  hint: {h}"));
+        }
+        out
+    };
+    let human = external_reminder(&r, human);
+    Out { json: r, human }
+}
+
 fn external_reminder(r: &Value, mut text: String) -> String {
     if let Some(repos) = r["externalRepos"].as_array().filter(|rs| !rs.is_empty()) {
         let names = repos.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
@@ -160,7 +191,6 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             auto_checkpoint,
             auto_sync_context,
             timeout,
-            verify_timeout,
             idle_ttl,
             auto_bind,
             reviewer,
@@ -215,7 +245,6 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 || auto_checkpoint.is_some()
                 || auto_sync_context.is_some()
                 || timeout.is_some()
-                || verify_timeout.is_some()
                 || idle_ttl.is_some()
                 || !rev_flags.is_empty();
             if has_sub_fields {
@@ -280,9 +309,6 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 if let Some(t) = timeout {
                     spec.dispatch_timeout_sec = t;
                 }
-                if let Some(vt) = verify_timeout {
-                    spec.verify_timeout_sec = vt;
-                }
                 if let Some(ttl) = idle_ttl {
                     spec.idle_ttl_sec = ttl;
                 }
@@ -316,7 +342,6 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             auto_checkpoint,
             auto_sync_context,
             timeout,
-            verify_timeout,
             idle_ttl,
             system_prompt,
             reviewer,
@@ -394,9 +419,6 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             if let Some(t) = timeout {
                 params["dispatchTimeoutSec"] = json!(t);
             }
-            if let Some(vt) = verify_timeout {
-                params["verifyTimeoutSec"] = json!(vt);
-            }
             if let Some(ttl) = idle_ttl {
                 params["idleTtlSec"] = json!(ttl);
             }
@@ -433,6 +455,10 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                     rev["maxRounds"]
                 ));
             }
+            if let Some(hint) = super::pair_fmt::first_turn_hint(&r) {
+                human.push('\n');
+                human.push_str(hint);
+            }
             Ok(Out { json: r, human })
         }
         PairSub::Unbind { main, keep_sub, force, on } => {
@@ -467,9 +493,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             };
             Ok(Out { json: r, human })
         }
-        PairSub::Plan { main, on, risk, files, verify, new_task } => {
+        PairSub::Plan { main, on, risk, files, verify: _, new_task } => {
             let r = rpc_call(paths, "pair.get", json!({"main":main,"caller":caller,"on":on}))?;
-            Ok(report_output(crate::pair::insights::plan(&r, risk, &files, verify.as_deref(), new_task)))
+            Ok(report_output(crate::pair::insights::plan(&r, risk, &files, new_task)))
         }
         PairSub::Stats { main, on, task_id } => {
             let r = rpc_call(paths, "pair.get", json!({"main":main,"caller":caller,"on":on}))?;
@@ -523,12 +549,10 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             verify,
             sync_context,
             strict_files,
-            auto_fix,
             no_wait,
             new_task,
             review,
             timeout,
-            verify_timeout,
             on,
         } => {
             let resolved_task = if stdin || task.as_deref() == Some("-") {
@@ -589,9 +613,6 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             if strict_files {
                 params["strictFiles"] = json!(true);
             }
-            if let Some(af) = auto_fix {
-                params["autoFix"] = json!(af);
-            }
             if new_task {
                 params["newTask"] = json!(true);
             }
@@ -600,9 +621,6 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             if let Some(t) = timeout {
                 params["timeout"] = json!(t);
-            }
-            if let Some(vt) = verify_timeout {
-                params["verifyTimeoutSec"] = json!(vt);
             }
             if let Some(m) = on {
                 params["on"] = json!(m);
@@ -754,28 +772,21 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 json!({"main":main,"caller":caller,"dispatchId":dispatch_id,"on":on}),
             )?;
             let human = format!(
-                "Main owns task {}. Edit in {}. Inspect with h2 pair diff --live, then run h2 pair verify --task-id {}{}",
+                "Main owns task {}. Edit in {}. When ready, run h2 pair finish --task-id {} --id {}",
                 r["taskId"].as_str().unwrap_or("?"),
                 r["execCwd"].as_str().unwrap_or("?"),
                 r["taskId"].as_str().unwrap_or("?"),
-                if r["verifyCmd"].is_null() { " --verify '<command>'" } else { "" }
+                r["dispatchId"].as_str().unwrap_or("?")
             );
             Ok(Out { json: r, human })
         }
-        PairSub::Verify { dispatch_id, main, task_id, verify, verify_timeout_sec, on } => {
+        PairSub::Finish { dispatch_id, main, task_id, on } => {
             let r = rpc_call(
                 paths,
-                if dispatch_id.is_some() { "pair.verify.active" } else { "pair.verify" },
-                json!({"dispatchId":dispatch_id,"main":main,"caller":caller,"taskId":task_id,"verifyCmd":verify,"verifyTimeoutSec":verify_timeout_sec,"on":on}),
+                "pair.finish",
+                json!({"dispatchId":dispatch_id,"main":main,"caller":caller,"taskId":task_id,"on":on}),
             )?;
-            let human = format!(
-                "{} [{}] {}\n{}",
-                r["dispatchId"].as_str().unwrap_or("?"),
-                r["status"].as_str().unwrap_or("?"),
-                r["summary"].as_str().unwrap_or(""),
-                r["verify"]["output"].as_str().unwrap_or("")
-            );
-            Ok(Out { json: r, human })
+            Ok(integration_output(r))
         }
         PairSub::Merge { main, dispatch_id, candidate, on } => {
             let mut params = json!({});
@@ -795,32 +806,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 params["on"] = json!(m);
             }
             let r = rpc_call(paths, "pair.merge", params)?;
-            let human = if r["status"] == "applied" {
-                format!(
-                    "Applied dispatch {} to the working tree. HEAD and index unchanged.",
-                    r["dispatchId"].as_str().unwrap_or("?")
-                )
-            } else if r["merged"].as_bool() == Some(true) {
-                format!(
-                    "Merged dispatch {} into {} (landed {})",
-                    r["dispatchId"].as_str().unwrap_or("?"),
-                    r["targetBranch"].as_str().unwrap_or("?"),
-                    r["landedCommit"].as_str().unwrap_or("?"),
-                )
-            } else {
-                let mut out = format!(
-                    "Manual integration required for dispatch {} ({}): {}",
-                    r["dispatchId"].as_str().unwrap_or("?"),
-                    r["status"].as_str().unwrap_or("?"),
-                    r["reason"].as_str().unwrap_or("owner branch diverged"),
-                );
-                if let Some(h) = r["hint"].as_str() {
-                    out.push_str(&format!("\n  hint: {h}"));
-                }
-                out
-            };
-            let human = external_reminder(&r, human);
-            Ok(Out { json: r, human })
+            Ok(integration_output(r))
         }
         PairSub::Merged { main, dispatch_id, commit, on } => {
             let mut params = json!({ "commit": commit });

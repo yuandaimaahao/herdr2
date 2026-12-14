@@ -72,11 +72,11 @@ impl PairRuntime {
 async fn run(core: Arc<Core>, binding: PairBinding, question: String) -> Result<PairExploreResult, RpcError> {
     let start = Instant::now();
     let owner = binding.cwd.clone();
-    let parent = core.pair.state_dir().join("verify");
+    let parent = core.pair.state_dir().join("explore");
     let (checkout, cwd, base) = tokio::task::spawn_blocking(move || {
         let norm = worktree::normalize_owner(Path::new(&owner))?;
         let base = worktree::snapshot::current(&norm)?.commit;
-        let (checkout, cwd) = verify_env::prepare_at(&norm.repo_root, &norm.subdir, &parent, &base)?;
+        let (checkout, cwd) = explore_env::prepare_at(&norm.repo_root, &norm.subdir, &parent, &base)?;
         Ok::<_, String>((checkout, cwd, base))
     })
     .await

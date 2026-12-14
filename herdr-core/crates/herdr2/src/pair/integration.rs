@@ -34,7 +34,7 @@ fn resolve_v2_record(
         return Err(RpcError::invalid_params("stale dispatch"));
     }
     if rec.by_main && require_pending && dispatch_id != Some(rec.id.as_str()) {
-        return Err(RpcError::invalid_params("give the verified Main dispatch ID with --id"));
+        return Err(RpcError::invalid_params("give the Main dispatch ID with --id"));
     }
     if rec.candidate.is_none() {
         return Err(RpcError::new(
@@ -43,12 +43,12 @@ fn resolve_v2_record(
             "",
         ));
     }
-    if require_pending && rec.status != "pending" {
+    if require_pending && rec.status != "pending" && !(rec.by_main && rec.status == "manual_required") {
         return Err(RpcError::new(
             "invalid_state",
             format!("dispatch {} is `{}`, not `pending`", rec.id, rec.status),
             match rec.status.as_str() {
-                _ if b.takeover.is_some() => "fix the retained checkout and run pair verify".to_string(),
+                _ if b.takeover.is_some() => "fix the retained checkout and run pair finish".to_string(),
                 "changes_requested" if b.review_handoff_turn.is_some() => "use pair takeover for the current task".to_string(),
                 "verify_failed" => "re-dispatch so the sub-agent repairs the work, or run `h2 pair reject` to return it to the worker for edits".to_string(),
                 "changes_requested" => "re-dispatch the review findings, or run `h2 pair reject` to return the work to the worker".to_string(),
@@ -58,14 +58,13 @@ fn resolve_v2_record(
             },
         ));
     }
+    // Old takeover records may carry a Core check. Preserve their commit match on upgrade.
     if require_pending
         && rec.by_main
-        && !rec
-            .verify
-            .as_ref()
-            .is_some_and(|v| v.ok && v.verified_commit.as_ref() == rec.candidate.as_ref().map(|c| &c.commit))
+        && let Some(v) = &rec.verify
+        && (!v.ok || v.verified_commit.as_ref() != rec.candidate.as_ref().map(|c| &c.commit))
     {
-        return Err(RpcError::invalid_params("missing or outdated Main verification"));
+        return Err(RpcError::invalid_params("outdated legacy verification"));
     }
     Ok((b.cwd.clone(), rec.clone()))
 }
@@ -107,10 +106,7 @@ impl PairRuntime {
         }
         Ok(())
     }
-    /// Integrate a pinned candidate on behalf of its owner. Rechecks drift (verify-generated or reviewer edits beyond the cache policy
-    /// invalidate the approval), validates base/target/identity via the shared worktree API,
-    /// and preserves unrelated dirty/staged/untracked owner work. Overlap or divergence returns
-    /// an actionable manual handoff instead of mutating anything.
+    /// Integrate the pending worker candidate or a legacy Main candidate.
     pub async fn merge(&self, core: &Arc<Core>, p: PairMergeParams) -> Result<PairMergeResult, RpcError> {
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
         let (main_addr, _) = super::resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
@@ -118,14 +114,26 @@ impl PairRuntime {
         let _guard = lock_pair(self, &main_addr)?;
 
         let (cwd, record) = resolve_v2_record(self, &main_addr, p.dispatch_id.as_deref(), true)?;
+        self.integrate_locked(core, main_addr, cwd, record, p.candidate).await
+    }
+
+    /// The caller holds the per-Main lock from candidate selection through landing.
+    pub(super) async fn integrate_locked(
+        &self,
+        core: &Core,
+        main_addr: String,
+        cwd: String,
+        record: PairDispatchRecord,
+        expected: Option<String>,
+    ) -> Result<PairMergeResult, RpcError> {
         self.check_external(core, &main_addr, &record).await?;
         let dispatch_id = record.id;
         let worktree_dir = record.worktree.unwrap_or_default();
         let candidate = record.candidate.expect("validated candidate");
-        if record.by_main && p.candidate.as_deref().is_none_or(|v| v.trim().is_empty()) {
-            return Err(RpcError::invalid_params("give the verified Main candidate SHA with --candidate"));
+        if record.by_main && expected.as_deref().is_none_or(|v| v.trim().is_empty()) {
+            return Err(RpcError::invalid_params("give the Main candidate SHA with --candidate"));
         }
-        if let Some(explicit) = p.candidate.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        if let Some(explicit) = expected.as_deref().map(str::trim).filter(|s| !s.is_empty())
             && explicit != candidate.commit
         {
             return Err(RpcError::new(
@@ -139,11 +147,9 @@ impl PairRuntime {
         }
         let target_branch = candidate.target_branch.clone();
 
-        // Drift recheck: the approval applied to the pinned tree. If the live worktree moved
-        // after pinning (verify artifacts beyond the cache policy, reviewer edits, ...), the
-        // approval is stale and must be re-established before the owner is written.
+        // Check that the pinned tree still matches the checkout before writing the owner.
         let provider = !candidate.provider_repos.is_empty();
-        if provider && p.candidate.as_deref() != Some(&candidate.commit) {
+        if provider && expected.as_deref() != Some(&candidate.commit) {
             return Err(RpcError::invalid_params("confirm the Provider manifest with --candidate"));
         }
         if !provider && !worktree_dir.is_empty() {
@@ -154,11 +160,13 @@ impl PairRuntime {
                 .map_err(|e| RpcError::internal(format!("drift check failed: {e}")))?
                 .map_err(|e| RpcError::internal(format!("drift check failed: {e}")))?;
             if drift.drifted {
-                self.update_binding_state(core, &main_addr, |b| {
-                    if let Some(r) = b.history.last_mut() {
-                        r.status = "workspace_changed".into();
-                    }
-                });
+                if record.status != "dispatching" {
+                    self.update_binding_state(core, &main_addr, |b| {
+                        if let Some(r) = b.history.last_mut() {
+                            r.status = "workspace_changed".into();
+                        }
+                    });
+                }
                 let mut files = Vec::new();
                 files.extend(drift.added.iter().cloned());
                 files.extend(drift.modified.iter().cloned());
@@ -171,13 +179,10 @@ impl PairRuntime {
                     status: "rejected_stale".into(),
                     landed_commit: None,
                     target_branch,
-                    reason: Some(format!(
-                        "worktree drifted after the candidate was approved ({}); the approval is stale",
-                        files.join(", ")
-                    )),
+                    reason: Some(format!("worktree changed after pinning ({})", files.join(", "))),
                     files,
                     hint: Some(if record.by_main {
-                        "run pair verify again in the retained Main checkout".into()
+                        "run pair finish again in the retained Main checkout".into()
                     } else {
                         "re-dispatch the drift as a new round, or run `h2 pair reject`".into()
                     }),
@@ -246,7 +251,7 @@ impl PairRuntime {
                     landed_commit: None,
                     target_branch: landed_branch,
                     reason: Some(
-                        "snapshot baseline: the worker delta was applied to the working tree only; HEAD, the branch and the index are untouched — review and commit".into(),
+                        "snapshot baseline: the worker delta was applied to the working tree only; HEAD, the branch and the index are untouched".into(),
                     ),
                     files,
                     hint: Some("commit the applied delta when satisfied, or run `h2 pair rollback` to undo it".into()),
@@ -358,7 +363,7 @@ impl PairRuntime {
     /// intact and surface an actionable error so the landed commit is never silently lost (N5).
     async fn conclude_record(
         &self,
-        core: &Arc<Core>,
+        core: &Core,
         main_addr: &str,
         dispatch_id: &str,
         new_status: &str,
@@ -374,6 +379,24 @@ impl PairRuntime {
         let persisted = self
             .try_update_binding_state(core, main_addr, |b| {
                 if let Some(rec) = b.history.iter_mut().rev().find(|r| r.id == dispatch_id) {
+                    if rec.by_main {
+                        if let Some(m) = &mut rec.meter {
+                            m.delivery = Some(new_status.into());
+                        }
+                        rec.elapsed_ms = super::now_ms().saturating_sub(rec.created_ms);
+                        rec.summary = if landed.as_ref().is_some_and(|l| l.worktree_applied) {
+                            "Main changes applied to the working tree."
+                        } else {
+                            "Main changes merged."
+                        }
+                        .into();
+                        b.consecutive_failures = 0;
+                        if b.active_dispatch_id.as_deref() == Some(dispatch_id) {
+                            b.active_dispatch_id = None;
+                            b.status = PairStatus::Ready;
+                            b.total_dispatches = b.total_dispatches.saturating_add(1);
+                        }
+                    }
                     b.takeover = None;
                     b.review_handoff_turn = None;
                     b.review_round = 0;

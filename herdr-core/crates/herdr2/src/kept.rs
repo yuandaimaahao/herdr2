@@ -1049,6 +1049,7 @@ impl Core {
                 .filter(|a| {
                     a.is_live()
                         && a.keep
+                        && !crate::pair::is_pair_child_label(&a.labels)
                         && a.reason.as_deref() != Some("parked")
                         && a.labels.get("herdr.trashed").is_none_or(|s| s.is_empty())
                         && !st.sessions.contains_key(&a.id())
@@ -1311,6 +1312,7 @@ impl Core {
         let pending = self.lock().pty_reg.terminals.values().any(|t| {
             t.is_live()
                 && t.keep
+                && !crate::pair::is_pair_child_label(&t.labels)
                 && t.holder.is_none()
                 && t.reason.as_deref() != Some("parked")
                 && t.labels.get("herdr.trashed").is_none_or(|s| s.is_empty())
@@ -1367,6 +1369,7 @@ impl Core {
                 .filter(|t| {
                     t.is_live()
                         && t.keep
+                        && !crate::pair::is_pair_child_label(&t.labels)
                         && t.holder.is_none()
                         && t.reason.as_deref() != Some("parked")
                         && t.labels.get("herdr.trashed").is_none_or(|s| s.is_empty())

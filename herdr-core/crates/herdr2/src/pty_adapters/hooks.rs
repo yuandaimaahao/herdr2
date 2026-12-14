@@ -423,6 +423,11 @@ pub async fn handle_checkpoint_hook(
                     .and_then(Value::as_str);
                 let prompt =
                     payload.get("prompt").and_then(Value::as_str).map(strip_h2_envelope).filter(|s| !s.is_empty());
+                // A title helper is not a user turn. It must not consume Pair onboarding
+                // or switch the binding to a background conversation ID.
+                if source == "codex" && prompt.as_deref().is_some_and(is_codex_internal_helper_prompt) {
+                    return json!({});
+                }
                 if let Some(pair_ctx) = core.pair.take_turn_context(core, &addr, sid, false, prompt.as_deref()).await {
                     return json!({
                         "injectSteps": [{

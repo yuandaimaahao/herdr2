@@ -128,8 +128,11 @@ pub async fn tick_once(core: &Arc<Core>) {
             continue;
         }
 
-        let ready_tasks: Vec<Task> =
-            tasks.iter().filter(|t| t.status == TaskStatus::Ready && t.template != Some(true)).cloned().collect();
+        let ready_tasks: Vec<Task> = tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Ready && t.template != Some(true) && t.takeover.is_none())
+            .cloned()
+            .collect();
         let quotas = if !ready_tasks.is_empty() && cfg.magpie.enabled {
             core.drove.magpie.fetch_if_enabled(&cfg.magpie, false).await.0
         } else {

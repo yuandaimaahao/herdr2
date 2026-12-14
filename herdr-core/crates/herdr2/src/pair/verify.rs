@@ -1,8 +1,7 @@
-//! Pair Mode verification & dispatch bookkeeping: independent verify execution, output truncation,
-//! AI digests, collateral-file reverts, verify auto-retry policy, and summary formatting.
+//! Diff handling, scope enforcement and dispatch summaries.
 
 use super::types::*;
-use super::{DispatchFinalizeCtx, MAX_DIFF_EXCERPT_BYTES, MAX_SUB_REPLY_BYTES};
+use super::{DispatchFinalizeCtx, MAX_DIFF_EXCERPT_BYTES};
 use crate::checkpoint::{self, CheckpointFileStat};
 use serde_json::json;
 use std::io::Write as _;
@@ -135,12 +134,6 @@ pub(super) fn head_and_tail_truncate_utf8(s: &str, max_bytes: usize) -> (String,
         return (format!("{}\n…(truncated)…", &s[..head]), true);
     }
     (format!("{}{}{}", &s[..head], MARKER, &s[tail_start..]), true)
-}
-
-/// Pair keeps the shared exit-0 filter guard, including the `[zero-tests]` note that
-/// disables auto-retry. A code edit cannot repair a filter that matched nothing.
-pub(super) fn zero_tests_guard(combined: &str, ok: bool) -> (String, bool) {
-    crate::verify_quality::apply_zero_tests_guard(combined, ok)
 }
 
 pub(crate) fn compute_unhinted_files(files: &[CheckpointFileStat], hints: &[String]) -> Vec<String> {
@@ -277,7 +270,7 @@ pub(super) fn glob_matches(pat: &[u8], text: &[u8]) -> bool {
     dp[n]
 }
 
-/// Collateral to revert pre-verify: all unhinted under `strict_files`, else vendor/node_modules.
+/// Collateral to revert before pinning: all unhinted under `strict_files`, else vendor/node_modules.
 pub(crate) fn select_collateral_paths_to_revert(
     unhinted: &[String],
     hints: &[String],
@@ -359,54 +352,6 @@ pub(crate) fn restore_paths_from_pre_ref(
     Ok(())
 }
 
-/// Whether a self-fix retry can plausibly help: never for passing/empty output, exit 127,
-/// verify timeouts, zero-tests filter mismatches (a code edit cannot fix a bad test filter),
-/// or verify-command misuse errors no code edit can fix.
-pub(crate) fn should_auto_retry_verify(v: &PairVerifyResult) -> bool {
-    // A failed command may also mutate its disposable checkout. Keep the
-    // original failure reason, but never ask the worker to repair that output.
-    if !v.changed_files.is_empty() {
-        return false;
-    }
-    if v.reason.as_deref().is_some_and(|r| r != "failed")
-        || v.ok
-        || v.output.trim().is_empty()
-        || v.exit_code == Some(127)
-        || v.output.contains("[zero-tests]")
-    {
-        return false;
-    }
-    !(v.output.contains("timed out after ")
-        || v.output.contains("error: no library targets found")
-        || v.output.contains("error: unrecognized subcommand")
-        || v.output.contains("error: unexpected argument"))
-}
-
-/// AI-distill a failed verification into a 1-2 sentence root cause.
-pub(crate) async fn distill_verify_failure(ai: &crate::ai::AiRuntime, cmd: &str, output: &str) -> Option<String> {
-    if !ai.notes_digest_enabled() || output.trim().is_empty() {
-        return None;
-    }
-    let lang = ai.preferred_prompt_lang();
-    let user_prompt = crate::ai::prompts::format_op_user_message(
-        "verify_digest",
-        lang,
-        &json!({ "command": cmd, "tail": crate::ai::compact::strip_and_dedup_lines(output, 30, 200, 2400) }),
-    );
-    let req = crate::ai::AiCompleteRequest {
-        op: "verify_digest".into(),
-        tier: crate::ai::AiTaskTier::Nano,
-        mode: crate::ai::AiConversationMode::StatelessSharedPrefix,
-        user_prompt,
-        max_tokens: 96,
-        timeout: Duration::from_secs(4),
-        ..Default::default()
-    };
-    let resp = ai.complete(req).await.ok()?;
-    let text = resp.content.trim().to_string();
-    (!text.is_empty()).then_some(text)
-}
-
 /// First non-empty reply line that is not a pure intro header (e.g. `"……总结："`).
 pub(crate) fn pick_meaningful_reply_line(sub_reply: &str) -> Option<String> {
     sub_reply
@@ -458,10 +403,9 @@ pub(crate) async fn compact_sub_summary(
 
 pub(crate) fn build_dispatch_summary(
     status: &str,
-    files: &[CheckpointFileStat],
-    external_files: &[String],
+    (local_count, external_count): (usize, usize),
     unhinted_files: &[String],
-    verify: Option<&PairVerifyResult>,
+    worker_check: Option<&PairWorkerCheck>,
     breaker_tripped: bool,
     summary_line: Option<&str>,
     reverted_unhinted_files: &[String],
@@ -469,21 +413,21 @@ pub(crate) fn build_dispatch_summary(
     let mut parts = Vec::new();
     match status {
         "done" | "verify_failed" | "changes_requested" => {
-            if files.is_empty() && !external_files.is_empty() {
-                parts.push(format!("0 local, {} external file(s) changed", external_files.len()));
-            } else if !files.is_empty() && !external_files.is_empty() {
-                parts.push(format!("{} local + {} external file(s) changed", files.len(), external_files.len()));
+            if local_count == 0 && external_count != 0 {
+                parts.push(format!("0 local, {} external file(s) changed", external_count));
+            } else if local_count != 0 && external_count != 0 {
+                parts.push(format!("{} local + {} external file(s) changed", local_count, external_count));
             } else {
-                parts.push(format!("{} file(s) changed", files.len()));
+                parts.push(format!("{} file(s) changed", local_count));
             }
         }
         "pending" => {
-            if files.is_empty() && external_files.is_empty() {
+            if local_count == 0 && external_count == 0 {
                 parts.push("candidate pending owner integration".into());
             } else {
                 parts.push(format!(
                     "candidate pending owner integration ({} file(s); run `h2 pair merge` or `h2 pair merged --commit <sha>`)",
-                    files.len() + external_files.len()
+                    local_count + external_count
                 ));
             }
         }
@@ -498,19 +442,17 @@ pub(crate) fn build_dispatch_summary(
     if !reverted_unhinted_files.is_empty() {
         parts.push(format!("reverted {} collateral file(s)", reverted_unhinted_files.len()));
     }
-    if let Some(v) = verify {
-        parts.push(if v.ok && v.auto_retried {
-            "verify passed (after 1 auto-fix)".into()
-        } else if v.ok {
-            "verify passed".into()
-        } else if let Some(code) = v.exit_code {
-            format!("verify failed (exit {code})")
-        } else {
-            "verify failed".into()
-        });
+    if let Some(report) = worker_check {
+        parts.push(format!(
+            "worker checks {:?}: {}",
+            report.status,
+            report.summary.chars().take(160).collect::<String>()
+        ));
+    } else if matches!(status, "done" | "pending" | "changes_requested") {
+        parts.push("worker checks not reported".into());
     }
     if breaker_tripped {
-        parts.push("CIRCUIT BREAKER: >=2 consecutive failures — use pair takeover and verify in main".into());
+        parts.push("CIRCUIT BREAKER: >=2 consecutive failures — use pair takeover, edit and run pair finish".into());
     }
     if let Some(first) = summary_line.and_then(|s| s.lines().map(str::trim).find(|l| !l.is_empty())) {
         parts.push(first.chars().take(120).collect());
@@ -552,59 +494,27 @@ pub(crate) async fn send_sub_followup_prompt(ctx: &super::DispatchFinalizeCtx, p
     }
 }
 
-/// Send the ONE self-fix prompt (digest + verify output); returns the sub's new turn number.
-pub(crate) async fn send_self_fix_prompt(
-    ctx: &super::DispatchFinalizeCtx,
-    cmd: &str,
-    v: &PairVerifyResult,
-) -> Option<u64> {
-    let digest = v.digest.clone().unwrap_or_else(|| "unknown (AI digest unavailable)".into());
-    let prompt = format!(
-        "[Pair Dispatch {id} · verify auto-fix]\n\
-         The independent verification command `{cmd}` failed after your turn.\n\n\
-         Detected root cause: {digest}\n\n\
-         Verification output:\n{out}\n\n\
-         Fix ONLY what is needed to make `{cmd}` pass — stay within the original task scope, do not mass-edit unrelated files, work only inside the isolated checkout, and reply concisely with what you fixed.",
-        id = ctx.dispatch_id,
-        cmd = cmd,
-        digest = digest,
-        out = v.output.trim(),
-    );
-    send_sub_followup_prompt(ctx, &prompt).await
-}
-
-/// After a self-fix (or patch-nudge) round: merge the new turn's reply, span outcomes, token
-/// usage, liveness, pending prompts and any `<pair-result>` receipt. ACP usage goes through the
-/// per-turn ledger (same-protocol-turn reports merge, distinct turns sum — finding 7); the CLI
-/// branch is floored at `ctx.turn_started_ms` so the original turn's JSONL tokens are never
-/// re-counted (finding 5). Returns `cancelled` so an externally interrupted fix round stops
-/// before re-verify/review/pending (N6).
+/// Merge the patch reminder reply and usage within its own turn boundary.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn merge_fix_reply_and_usage(
+pub(crate) async fn collect_patch_reply(
     ctx: &super::DispatchFinalizeCtx,
-    fix_wait: &crate::wait::WaitResult,
+    wait: &crate::wait::WaitResult,
     is_timeout: bool,
-    fix_turn_floor: u64,
-    sub_reply: &mut String,
-    fix_usage: &mut PairTokenUsage,
+    turn_floor: u64,
+    usage: &mut PairTokenUsage,
     acp_turns: &mut super::acp_turn::AcpTurnLedger,
     sub_live: &mut bool,
     turn_entries: &mut Vec<crate::transcript::Entry>,
     post_ctx_usage: &mut Option<crate::acp::proto::AcpContextUsage>,
     pending_permission: &mut Option<crate::permissions::PublicPermission>,
     pending_question: &mut Option<crate::permissions::PublicQuestion>,
-    out_receipt: &mut Option<super::patch_file::SubResultReceipt>,
-) -> bool {
+) -> Option<super::patch_file::SubResultReceipt> {
     match ctx.sub_target {
         crate::runtime::TargetKey::Agent(sub_id) => {
-            let span = super::acp_turn::take_acp_turn_span_outcomes(&ctx.core, sub_id, fix_turn_floor, ctx.after_turn);
+            let span = super::acp_turn::take_acp_turn_span_outcomes(&ctx.core, sub_id, turn_floor, ctx.after_turn);
             acp_turns.merge_span(span.iter().map(|(t, o)| (*t, o.usage.clone())).collect());
-            let cancelled = span.last().is_some_and(|(_, o)| o.cancelled);
             let (reply_slice, entries_slice) =
-                super::extract_acp_turn_slice(&ctx.core, sub_id, ctx.start_transcript_cursor, fix_turn_floor);
-            if let Some(rec) = append_fix_reply(sub_reply, &reply_slice) {
-                *out_receipt = Some(super::patch_file::merge_sub_receipts(out_receipt.take(), rec));
-            }
+                super::extract_acp_turn_slice(&ctx.core, sub_id, ctx.start_transcript_cursor, turn_floor);
             turn_entries.extend(entries_slice);
             let st = ctx.core.lock();
             let a = st.reg.agents.get(&sub_id);
@@ -614,39 +524,22 @@ pub(crate) async fn merge_fix_reply_and_usage(
             }
             *pending_permission = a.and_then(|a| a.pending_permission.clone());
             *pending_question = a.and_then(|a| a.pending_question.clone());
-            cancelled
+            super::patch_file::extract_and_strip_sub_receipt(&reply_slice).1
         }
         crate::runtime::TargetKey::Terminal(sub_tid) => {
             let (r2, p2, q2, live2, u2, o2, e2) =
-                super::telemetry::extract_cli_sub_post_turn(ctx, sub_tid, fix_wait, is_timeout).await;
-            if let Some(rec) = append_fix_reply(sub_reply, &r2) {
-                *out_receipt = Some(super::patch_file::merge_sub_receipts(out_receipt.take(), rec));
-            }
+                super::telemetry::extract_cli_sub_post_turn(ctx, sub_tid, wait, is_timeout).await;
             *pending_permission = p2;
             *pending_question = q2;
             *sub_live = live2;
             if u2.is_some() {
                 *post_ctx_usage = u2;
             }
-            fix_usage.accumulate(&o2.usage);
+            usage.accumulate(&o2.usage);
             turn_entries.extend(e2);
-            o2.cancelled
+            super::patch_file::extract_and_strip_sub_receipt(&r2).1
         }
     }
-}
-
-/// Appends a follow-up turn's reply under the `[verify auto-fix reply]` marker. Any trailing
-/// `<pair-result>` receipt is stripped from the UNTRUNCATED fragment before the combined reply
-/// is head-truncated, so long replies never lose their receipt.
-fn append_fix_reply(sub_reply: &mut String, extra: &str) -> Option<super::patch_file::SubResultReceipt> {
-    let (cleaned, receipt) = super::patch_file::extract_and_strip_sub_receipt(extra);
-    let extra = cleaned.as_str().trim();
-    if extra.is_empty() || sub_reply.trim() == extra {
-        return receipt;
-    }
-    let combined = format!("{}\n\n[verify auto-fix reply]\n{extra}", sub_reply.trim());
-    *sub_reply = super::prompts::truncate_utf8(combined.trim(), MAX_SUB_REPLY_BYTES).0;
-    receipt
 }
 
 /// Revert collateral paths (strict: all unhinted; else vendor/node_modules) from the post
@@ -710,113 +603,16 @@ mod tests {
 
     #[test]
     fn build_dispatch_summary_does_not_misclassify_changes_requested_as_error() {
-        let files = vec![CheckpointFileStat {
-            path: "src/a.rs".into(),
-            status: Some("M".into()),
-            added: 5,
-            deleted: 1,
-            binary: false,
-        }];
-        let summary = build_dispatch_summary("changes_requested", &files, &[], &[], None, false, None, &[]);
+        let summary = build_dispatch_summary("changes_requested", (1, 0), &[], None, false, None, &[]);
         assert!(summary.contains("1 file(s) changed"), "{summary}");
         assert!(!summary.contains("encountered an error"), "{summary}");
     }
 
     #[test]
-    fn build_dispatch_summary_reports_breaker_and_exit_code_on_verify_failed() {
-        let files = vec![CheckpointFileStat {
-            path: "src/c.rs".into(),
-            status: Some("M".into()),
-            added: 7,
-            deleted: 3,
-            binary: false,
-        }];
-        let verify = PairVerifyResult {
-            cmd: "cargo test -p herdr2".into(),
-            exit_code: Some(101),
-            ok: false,
-            output: "error: test failed".into(),
-            truncated: false,
-            duration_ms: 9,
-            auto_retried: false,
-            skipped_duplicate: false,
-            digest: Some("off-by-one in loop bound".into()),
-            ..Default::default()
-        };
-        let summary = build_dispatch_summary(
-            "verify_failed",
-            &files,
-            &[],
-            &[],
-            Some(&verify),
-            true,
-            Some("  loop bound off by one\nignored second line  "),
-            &[],
-        );
-        assert!(summary.contains("1 file(s) changed"), "{summary}");
-        assert!(summary.contains("verify failed (exit 101)"), "{summary}");
-        assert!(
-            summary.contains("CIRCUIT BREAKER: >=2 consecutive failures — use pair takeover and verify in main"),
-            "{summary}"
-        );
-        assert!(summary.ends_with("loop bound off by one"), "{summary}");
-    }
-
-    #[test]
-    fn zero_tests_detected_only_when_every_target_ran_zero_and_filter_matched() {
-        // Single target: 0 passed + filtered out -> detected.
-        let single = "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.00s";
-        assert!(crate::verify_quality::detect_zero_tests_filtered(single), "{single}");
-
-        // Multi-target where one target actually ran 3 tests -> never detected.
-        let multi = "running 3 tests\n...\ntest result: ok. 3 passed; 0 failed; 0 filtered out; finished in 0.01s\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s";
-        assert!(!crate::verify_quality::detect_zero_tests_filtered(multi), "{multi}");
-
-        // Normal non-test command output -> never detected.
-        assert!(!crate::verify_quality::detect_zero_tests_filtered(
-            "Build finished: 42 targets compiled\nwarning: unused variable"
-        ));
-        assert!(!crate::verify_quality::detect_zero_tests_filtered(""));
-
-        // `running 0 tests` but nothing filtered out (genuinely empty suite) -> not a filter mismatch.
-        let no_filter = "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
-        assert!(!crate::verify_quality::detect_zero_tests_filtered(no_filter), "{no_filter}");
-
-        // Summary lines without a parseable passed count must not be treated as zero.
-        let odd = "running 0 tests\ntest result: ok. NO-COUNT passed; 5 filtered out";
-        assert!(!crate::verify_quality::detect_zero_tests_filtered(odd), "{odd}");
-    }
-
-    #[test]
-    fn zero_tests_guard_flips_ok_and_appends_note() {
-        let passing = "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 measured; 9 filtered out".to_string();
-        let (out, ok) = zero_tests_guard(&passing, true);
-        assert!(!ok, "exit-0 zero-test run must flip to failed: {out}");
-        assert!(out.contains("[zero-tests] verify command exited 0 but ran 0 tests (filter matched nothing); check test filter syntax"), "{out}");
-        assert!(out.starts_with("running 0 tests"), "original output preserved: {out}");
-
-        // Real passing output and failing runs pass through untouched.
-        let real = "running 4 tests\ntest result: ok. 4 passed; 0 filtered out".to_string();
-        assert_eq!(zero_tests_guard(&real, true), (real.clone(), true));
-        let failed = "running 0 tests\ntest result: ok. 0 passed; 3 filtered out".to_string();
-        assert_eq!(zero_tests_guard(&failed, false), (failed, false));
-    }
-
-    #[test]
-    fn zero_tests_failure_never_triggers_auto_retry() {
-        let v = PairVerifyResult {
-            cmd: "cargo test no_such_filter".into(),
-            exit_code: Some(0),
-            ok: false,
-            output: "running 0 tests\ntest result: ok. 0 passed; 7 filtered out\n[zero-tests] verify command exited 0 but ran 0 tests (filter matched nothing); check test filter syntax".into(),
-            truncated: false,
-            duration_ms: 1,
-            auto_retried: false,
-            skipped_duplicate: false,
-            digest: None,
- ..Default::default()
-        };
-        assert!(!should_auto_retry_verify(&v), "bad test filter must not waste an auto-fix round");
+    fn worker_failure_is_attributed_to_worker() {
+        let check = PairWorkerCheck { status: PairCheckStatus::Failed, summary: "cargo test failed".into() };
+        let summary = build_dispatch_summary("verify_failed", (0, 0), &[], Some(&check), true, None, &[]);
+        assert!(summary.contains("worker checks Failed") && summary.contains("CIRCUIT BREAKER"));
     }
 
     #[test]

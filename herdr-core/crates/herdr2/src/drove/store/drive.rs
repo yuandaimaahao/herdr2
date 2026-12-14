@@ -171,6 +171,7 @@ impl PersistedState {
         if tasks.iter().any(|t| {
             matches!(t.status, TaskStatus::Running | TaskStatus::Blocked | TaskStatus::AwaitingApproval)
                 || matches!(t.exec_phase, Some(TaskPhase::Rework | TaskPhase::Integrating))
+                || t.takeover.is_some()
                 || t.review_circuit.as_ref().is_some_and(|c| c.stage != ReviewCircuitStage::Cleared)
         }) {
             return None;

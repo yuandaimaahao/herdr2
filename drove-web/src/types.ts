@@ -474,6 +474,21 @@ export interface Task {
   forkFrom?: string;
   forkMode?: string;
   channels?: string[];
+  /** Active coordinator takeover hold on the retained delivery checkout. */
+  takeover?: TaskTakeover;
+}
+
+/** Coordinator takeover hold persisted on a task; fences scheduling, retry, edits and delivery decisions. */
+export interface TaskTakeover {
+  token: string;
+  by: string;
+  takenAt: string;
+  statusBefore: TaskStatus;
+  execPhaseBefore?: TaskPhase;
+  /** Delivery snapshot restored on release or failed verification. */
+  deliveryBefore?: { worktree: string; base: string; branch: string } | null;
+  expectedCandidate?: string | null;
+  attemptId?: string | null;
 }
 /** True when the corresponding figure was estimated rather than reported by the adapter. */
 export interface UsageEstimate { tokens?: boolean; cost?: boolean }

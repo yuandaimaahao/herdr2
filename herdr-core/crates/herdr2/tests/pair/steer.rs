@@ -78,7 +78,7 @@ fn pair_message_to_main_never_finalizes_the_worker_wait() {
     });
     let rec = history_record(&s, &main_a, &dp_id);
     assert_eq!(rec["status"], "pending", "{rec}");
-    assert_eq!(rec["verify"]["ok"], true, "worker edit must land before verify runs: {rec}");
+    assert!(rec["verify"].is_null());
     assert!(rec["files"].as_array().is_some_and(|f| f.iter().any(|x| x["path"] == "hello.txt")), "{rec}");
 }
 
@@ -130,10 +130,8 @@ fn pair_acp_interrupt_steer_accumulates_both_turns_and_reports_completed() {
     assert!(rec["files"].as_array().is_some_and(|f| f.iter().any(|x| x["path"] == "hello.txt")), "{rec}");
 }
 
-/// R03: `pair.steer` — with AND without `dispatch_id` — is rejected during the Verify and
-/// Reviewing stages, and the rejected steers never perturb the reviewer's turn tracking (#7, N2).
 #[test]
-fn pair_steer_rejected_during_verify_and_review_phases() {
+fn pair_steer_rejected_during_review() {
     let s = Session::new();
     let marker = s.root.join("phase-marker");
     let plan = write_review_plan(
@@ -151,40 +149,6 @@ fn pair_steer_rejected_during_verify_and_review_phases() {
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
     s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
 
-    // Phase 1 — Verify: the worker turn already settled (stage not steerable) while Core runs
-    // the verify command. Steer must be rejected with and without the dispatch id.
-    let verify_cmd = format!("touch {} && sleep 3 && grep -q x hello.txt", marker.display());
-    let d1 = s.json(&[
-        "pair",
-        "dispatch",
-        "--main",
-        &main_t,
-        "--no-wait",
-        "--sync-context",
-        "false",
-        "--verify",
-        &verify_cmd,
-        "SH:echo x >> hello.txt",
-    ]);
-    let dp1 = d1["dispatchId"].as_str().unwrap().to_owned();
-    wait_until("verify phase started (worker turn settled)", || marker.exists());
-    let st = s.json(&["pair", "status", "--main", &main_t]);
-    assert_eq!(st["binding"]["status"], "dispatching", "{st}");
-    let (_, err_no_id) = s.err(&["--json", "pair", "steer", "--main", &main_t, "mid-verify steer"]);
-    assert_eq!(err_no_id["error"]["kind"], "invalid_params", "steer during verify must be rejected: {err_no_id}");
-    let (_, err_id) = s.err(&["--json", "pair", "steer", "--main", &main_t, "--id", &dp1, "mid-verify steer"]);
-    assert_eq!(err_id["error"]["kind"], "invalid_params", "{err_id}");
-
-    wait_until("verify dispatch settles", || {
-        s.json(&["pair", "status", "--main", &main_t])["binding"]["status"] == "ready"
-    });
-    let rec1 = history_record(&s, &main_t, &dp1);
-    assert_eq!(rec1["status"], "pending", "rejected steers must not disturb the dispatch: {rec1}");
-    assert_eq!(rec1["verify"]["ok"], true, "{rec1}");
-
-    // Phase 2 — Reviewing: enable the scripted reviewer (its step sleeps 3s so the reviewing
-    // window is observable) and confirm steer stays rejected while the reviewer turn runs.
-    s.json(&["pair", "reject", "--main", &main_t]);
     s.json(&["pair", "bind", "--main", &main_t, "--reviewer", "fakerev"]);
     let _ = std::fs::remove_file(&marker);
     let d2 = s.json(&[
@@ -325,7 +289,7 @@ fn pair_back_to_back_steers_with_queued_inbox_prompt_do_not_finalize_early() {
     });
     let rec = history_record(&s, &main_a, &dp_id);
     assert_eq!(rec["status"], "pending", "both steered edits must land before pin/verify: {rec}");
-    assert_eq!(rec["verify"]["ok"], true, "verify runs after the queued steer finished: {rec}");
+    assert!(rec["verify"].is_null());
     let wt = std::path::Path::new(rec["worktree"].as_str().unwrap()).join("hello.txt");
     let content = std::fs::read_to_string(&wt).unwrap_or_default();
     assert!(content.contains("s1") && content.contains("s2"), "worktree must hold both edits: {content:?}");
@@ -374,7 +338,11 @@ fn pair_back_to_back_interrupt_steers_both_complete_before_finalize() {
     });
     let rec = history_record(&s, &main_a, &dp_id);
     assert_eq!(rec["status"], "pending", "latest interrupt-steered turn must finish: {rec}");
-    assert_eq!(rec["verify"]["ok"], true, "verify must see the second interrupt steer's edit: {rec}");
+    assert!(
+        std::fs::read_to_string(std::path::Path::new(rec["worktree"].as_str().unwrap()).join("hello.txt"))
+            .unwrap()
+            .contains("i2")
+    );
 }
 
 /// When an ACP turn blocks on a permission prompt while a non-interrupt steer is queued in the

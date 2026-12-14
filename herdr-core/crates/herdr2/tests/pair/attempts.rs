@@ -111,8 +111,8 @@ fn failed_pin_finishes_both_sync_and_background_attempts() {
 #[test]
 fn explicit_switch_resets_failures_and_preserves_recovery() {
     let (s, main) = setup("");
-    let a = dispatch(&s, &main, &["--verify", "false", "SH:echo partial >> hello.txt"]);
-    let b = dispatch(&s, &main, &["--new-task", "--verify", "false", "SH:echo next > b.txt"]);
+    let a = dispatch(&s, &main, &["--verify", "false", &reported("SH:echo partial >> hello.txt", "failed")]);
+    let b = dispatch(&s, &main, &["--new-task", "--verify", "false", &reported("SH:echo next > b.txt", "failed")]);
     assert_ne!(a["taskId"], b["taskId"]);
     assert_eq!(b["taskId"], b["dispatchId"]);
     assert_eq!(b["consecutiveFailures"], 1, "{b}");
@@ -126,27 +126,19 @@ fn explicit_switch_resets_failures_and_preserves_recovery() {
 }
 
 #[test]
-fn failed_verify_cannot_promote_generated_files_via_auto_fix() {
+fn worker_failure_is_retained_without_core_execution_or_retry() {
     let (s, main) = setup("");
+    let marker = s.root.join("core-executed");
     let r = dispatch(
         &s,
         &main,
-        &[
-            "--verify",
-            "if test -f generated.txt; then exit 0; fi; echo generated > generated.txt; echo failure; exit 1",
-            "SH:echo worker >> hello.txt",
-        ],
+        &["--verify", &format!("touch {}", marker.display()), &reported("SH:echo worker >> hello.txt", "failed")],
     );
-    assert_eq!(r["status"], "workspace_changed", "{r}");
-    assert_eq!(r["verify"]["ok"], false);
-    assert_eq!(r["verify"]["verifiedCommit"], r["candidate"]["commit"]);
-    assert_eq!(r["verify"]["changedFiles"], serde_json::json!(["generated.txt"]));
-    assert!(!Path::new(r["worktree"].as_str().unwrap()).join("generated.txt").exists());
-    assert_ne!(r["verify"]["autoRetried"], true);
-    assert_eq!(r["files"].as_array().unwrap().len(), 1);
-    assert_eq!(r["files"][0]["path"], "hello.txt");
+    assert_eq!(r["status"], "verify_failed", "{r}");
+    assert_eq!(r["workerCheck"]["status"], "failed");
+    assert!(r["verify"].is_null() && !marker.exists());
+    assert_eq!(s.json(&["pair", "status", "--main", &main])["binding"]["history"].as_array().unwrap().len(), 1);
     assert!(!s.h2(&["pair", "merge", "--main", &main]).status.success());
-    assert!(!s.root.join("repo/generated.txt").exists());
 }
 
 #[test]
@@ -171,7 +163,7 @@ fn strict_scope_reports_fully_reverted_attempts_and_keeps_the_previous_tree() {
 #[test]
 fn recovery_ref_failure_stops_a_task_switch_before_cleaning_the_checkout() {
     let (s, main) = setup("");
-    let failed = dispatch(&s, &main, &["--verify", "false", "SH:echo partial >> hello.txt"]);
+    let failed = dispatch(&s, &main, &["--verify", "false", &reported("SH:echo partial >> hello.txt", "failed")]);
     let repo = s.root.join("repo");
     let lock = repo.join(".git/refs/herdr2/recovery").join(format!("{}.lock", failed["dispatchId"].as_str().unwrap()));
     std::fs::write(&lock, "").unwrap();
@@ -257,35 +249,38 @@ fn isolated_daemon_restart_retires_a_running_attempt_exactly_once() {
 }
 
 #[test]
-fn verify_uses_a_fresh_subdirectory_checkout_and_removes_it() {
+fn check_hints_reach_the_worker_without_core_execution() {
     let (s, main) = setup("pkg");
-    for task in ["no local changes", "SH:echo code > source"] {
-        let r = dispatch(
-            &s,
-            &main,
-            &[
-                "--verify",
-                "pwd; git rev-parse HEAD; test ! -e stale && mkdir -p __pycache__ && touch __pycache__/cache.pyc",
-                task,
-            ],
-        );
-        assert_eq!(r["verify"]["ok"], true, "{r}");
-        let mut lines = r["verify"]["output"].as_str().unwrap().lines();
-        let cwd = Path::new(lines.next().unwrap());
-        assert!(cwd.ends_with("pkg") && !cwd.parent().unwrap().exists(), "{r}");
-        assert_eq!(lines.next().unwrap(), r["verify"]["verifiedCommit"]);
-        if r["status"] == "pending" {
-            assert_eq!(r["candidate"]["commit"], r["verify"]["verifiedCommit"]);
-        } else {
-            assert_eq!(r["status"], "done", "{r}");
-        }
-    }
+    let marker = s.root.join("core-executed");
+    let task = reported(
+        r#"SH:echo "$H2_TEST_PROMPT" | grep -q 'check-only-marker' && echo "$H2_TEST_PROMPT" | grep -q 'verify-only-marker' && touch source"#,
+        "passed",
+    );
+    let r = dispatch(
+        &s,
+        &main,
+        &[
+            "--verify",
+            &format!("touch {} verify-only-marker", marker.display()),
+            "--check",
+            &format!("touch {} check-only-marker", marker.display()),
+            &task,
+        ],
+    );
+    assert!(!marker.exists() && r["verify"].is_null());
+    assert_eq!(r["status"], "pending", "{r}");
+    assert_eq!(r["workerCheck"]["status"], "passed");
+    assert!(Path::new(r["worktree"].as_str().unwrap()).join("pkg/source").exists());
 }
 
 #[test]
-fn main_takes_over_retries_and_merges_only_the_reverified_candidate() {
+fn main_takes_over_and_finishes_in_one_step() {
     let (s, main) = setup("");
-    let failed = dispatch(&s, &main, &["--verify", "grep -q fixed hello.txt", "SH:echo broken >> hello.txt"]);
+    let failed = dispatch(
+        &s,
+        &main,
+        &["--verify", "grep -q fixed hello.txt", &reported("SH:echo broken >> hello.txt", "failed")],
+    );
     let id = failed["dispatchId"].as_str().unwrap();
     let task = failed["taskId"].as_str().unwrap();
     let owner = s.root.join("repo/hello.txt");
@@ -294,36 +289,30 @@ fn main_takes_over_retries_and_merges_only_the_reverified_candidate() {
     assert_eq!(take["worktree"], failed["worktree"]);
     assert!(take["recoveryRef"].is_string());
     assert!(!s.h2(&["pair", "dispatch", "--main", &main, "--new-task", "SH:touch bad"]).status.success());
-    assert!(!s.h2(&["pair", "verify", "--main", &main, "--task-id", "stale"]).status.success());
-    let verify = || s.json(&["pair", "verify", "--main", &main, "--task-id", task]);
+    assert!(!s.h2(&["pair", "finish", "--main", &main, "--task-id", "stale"]).status.success());
+    assert!(!s.h2(&["pair", "finish", "--main", &main, "--id", "stale"]).status.success());
     let view = s.json(&["pair", "status", "--main", &main]);
     let active = &view["binding"]["activeTask"];
     assert_eq!(active["phase"], "taken_over", "{active}");
-    assert!(active["nextActions"].as_array().unwrap().contains(&Value::from("verify")));
-    let retry = verify();
-    assert!(!s.h2(&["pair", "verify", "--main", &main, "--task-id", task, "--id", id]).status.success());
-    assert_eq!(retry["status"], "verify_failed", "{retry}");
+    assert!(active["nextActions"].as_array().unwrap().contains(&Value::from("finish")));
     let wt = Path::new(take["worktree"].as_str().unwrap());
     std::fs::write(wt.join("hello.txt"), "fixed\n").unwrap();
-    let result = verify();
-    assert_eq!(result["status"], "pending", "{result}");
+    let result = s.json(&["pair", "finish", "--main", &main]);
+    assert_eq!(result["status"], "merged", "{result}");
     assert_ne!(result["dispatchId"], id);
-    assert_eq!(result["taskId"], task);
-    assert!(result["review"].is_null());
-    assert_eq!(std::fs::read_to_string(&owner).unwrap(), "initial\n");
-    let sha = result["candidate"]["commit"].as_str().unwrap();
-    assert_eq!(result["verify"]["verifiedCommit"], sha);
-    assert!(!s.h2(&["pair", "merge", "--main", &main, "--id", id, "--candidate", sha]).status.success());
-    assert!(!s.h2(&["pair", "merge", "--main", &main]).status.success());
-    let merged =
-        s.json(&["pair", "merge", "--main", &main, "--id", result["dispatchId"].as_str().unwrap(), "--candidate", sha]);
-    assert_eq!(merged["merged"], true, "{merged}");
+    let view = s.json(&["pair", "status", "--main", &main]);
+    assert!(view["binding"]["takeover"].is_null());
+    let last = &view["binding"]["history"][1];
+    assert_eq!(last["taskId"], task);
+    assert_eq!(last["status"], "merged");
+    assert!(last["review"].is_null() && last["verify"].is_null() && last["workerCheck"].is_null());
+    assert!(!s.h2(&["pair", "finish", "--main", &main]).status.success());
     assert_eq!(std::fs::read_to_string(&owner).unwrap(), "fixed\n");
     assert_eq!(dispatch(&s, &main, &["new"])["status"], "done");
 }
 
 #[test]
-fn takeover_requires_a_command_and_a_fresh_rollback_preview() {
+fn takeover_requires_a_fresh_rollback_preview() {
     let (s, main) = setup("");
     let r = dispatch(&s, &main, &["SH:echo sub >> hello.txt"]);
     let id = r["dispatchId"].as_str().unwrap();
@@ -331,7 +320,6 @@ fn takeover_requires_a_command_and_a_fresh_rollback_preview() {
     s.json(&["pair", "reject", "--main", &main]);
     s.json(&["pair", "takeover", "--main", &main, "--id", id]);
     s.json(&["pair", "reset", "--main", &main]);
-    assert!(!s.h2(&["pair", "verify", "--main", &main, "--task-id", id]).status.success());
     let wt = Path::new(r["worktree"].as_str().unwrap());
     std::fs::write(wt.join("added.txt"), "first").unwrap();
     let preview = || s.json(&["pair", "rollback", "--main", &main, "--dry-run"]);
@@ -347,48 +335,45 @@ fn takeover_requires_a_command_and_a_fresh_rollback_preview() {
 }
 
 #[test]
-fn verify_timeout_reaps_the_group_and_does_not_retry() {
-    let (s, main) = setup("");
-    let marker = s.root.join("late");
-    let cmd = format!("(sleep 6; touch {}) & wait", marker.display());
-    let r = dispatch(&s, &main, &["--verify", &cmd, "--verify-timeout", "5", "SH:touch kept"]);
-    assert_eq!(r["status"], "verify_failed", "{r}");
-    assert_eq!(r["verify"]["reason"], "timeout", "{r}");
-    assert_ne!(r["verify"]["autoRetried"], true);
-    std::thread::sleep(std::time::Duration::from_millis(1300));
-    assert!(!marker.exists());
+fn skipped_and_malformed_checks_are_never_passes() {
+    for status in ["skipped", "invalid"] {
+        let (s, main) = setup("");
+        let r = dispatch(&s, &main, &[&reported("SH:touch worker", status)]);
+        assert_eq!(r["status"], "pending", "{r}");
+        if status == "skipped" {
+            assert_eq!(r["workerCheck"]["status"], status);
+        } else {
+            assert!(r["workerCheck"].is_null());
+        }
+        assert!(r["verify"].is_null());
+    }
 }
 
 #[test]
-fn verify_environment_failure_retains_worker_and_never_falls_back() {
+fn finish_without_remaining_changes_closes_takeover() {
     let (s, main) = setup("");
-    let r = dispatch(&s, &main, &["SH:echo sub >> hello.txt"]);
-    s.json(&["pair", "reject", "--main", &main]);
-    let wt = Path::new(r["worktree"].as_str().unwrap());
-    let verify_dir = wt.ancestors().nth(3).unwrap().join("verify");
-    std::fs::write(&verify_dir, "blocked").unwrap();
-    let failed = dispatch(&s, &main, &["--verify", "touch forbidden", "retry"]);
-    assert_eq!(failed["verify"]["reason"], "environment_error", "{failed}");
-    assert!(!wt.join("forbidden").exists());
-    assert_eq!(std::fs::read_to_string(wt.join("hello.txt")).unwrap(), "initial\nsub\n");
-    std::fs::remove_file(verify_dir).unwrap();
-    let retry = dispatch(&s, &main, &["--verify", "grep sub hello.txt", "retry"]);
-    assert_eq!(retry["status"], "pending", "{retry}");
+    let r = dispatch(&s, &main, &[&reported("SH:touch worker", "failed")]);
+    s.json(&["pair", "takeover", "--main", &main]);
+    std::fs::remove_file(Path::new(r["worktree"].as_str().unwrap()).join("worker")).unwrap();
+    let done = s.json(&["pair", "finish", "--main", &main]);
+    assert_eq!(done["status"], "done", "{done}");
+    assert_eq!(done["merged"], false);
+    assert!(s.json(&["pair", "status", "--main", &main])["binding"]["takeover"].is_null());
 }
 
 #[test]
-fn remote_takeover_and_verify_use_the_target_machine() {
+fn remote_takeover_and_finish_use_the_target_machine() {
     let (remote, main) = setup("");
     let mut local = Session::new();
     local.env.push(fake_ssh(&local, &[("rohan", &remote)]));
     local.json(&["machine", "add", "rohan"]);
-    let r = dispatch(&remote, &main, &["--verify", "false", "SH:echo work >> hello.txt"]);
+    let r = dispatch(&remote, &main, &["--verify", "false", &reported("SH:echo work >> hello.txt", "failed")]);
     let take =
         local.json(&["pair", "takeover", "--on", "rohan", "--main", &main, "--id", r["dispatchId"].as_str().unwrap()]);
     assert_eq!(take["worktree"], r["worktree"]);
     let result = local.json(&[
         "pair",
-        "verify",
+        "finish",
         "--on",
         "rohan",
         "--main",
@@ -397,82 +382,73 @@ fn remote_takeover_and_verify_use_the_target_machine() {
         take["taskId"].as_str().unwrap(),
         "--id",
         r["dispatchId"].as_str().unwrap(),
-        "--verify",
-        "grep work hello.txt",
     ]);
-    assert_eq!(result["status"], "pending", "{result}");
-    assert_eq!(result["verify"]["verifiedCommit"], result["candidate"]["commit"]);
-    assert_eq!(std::fs::read_to_string(remote.root.join("repo/hello.txt")).unwrap(), "initial\n");
+    assert_eq!(result["status"], "merged", "{result}");
+    assert_eq!(std::fs::read_to_string(remote.root.join("repo/hello.txt")).unwrap(), "initial\nwork\n");
 }
 
 #[test]
-fn verification_detects_live_drift_and_preserves_worker_cache() {
+fn finish_conflict_keeps_ownership_and_retry_can_be_rolled_back() {
     let (s, main) = setup("");
+    let r = dispatch(&s, &main, &[&reported("SH:echo change >> hello.txt", "failed")]);
+    s.json(&["pair", "takeover", "--main", &main]);
+    let owner = s.root.join("repo/hello.txt");
+    std::fs::write(&owner, "unrelated\n").unwrap();
+    let conflict = s.json(&["pair", "finish", "--main", &main]);
+    assert_eq!(conflict["status"], "manual_required", "{conflict}");
+    assert_eq!(std::fs::read_to_string(&owner).unwrap(), "unrelated\n");
+    let state = s.json(&["pair", "status", "--main", &main]);
+    assert_eq!(state["binding"]["takeover"]["taskId"], r["taskId"]);
+    assert!(!s.h2(&["pair", "finish", "--main", &main, "--id", r["dispatchId"].as_str().unwrap()]).status.success());
+    std::fs::write(&owner, "initial\n").unwrap();
+    let landed = s.json(&["pair", "finish", "--main", &main, "--id", conflict["dispatchId"].as_str().unwrap()]);
+    assert_eq!(landed["merged"], true, "{landed}");
+    assert_eq!(std::fs::read_to_string(&owner).unwrap(), "initial\nchange\n");
+    s.json(&["pair", "rollback", "--main", &main, "--id", landed["dispatchId"].as_str().unwrap()]);
+    assert_eq!(std::fs::read_to_string(owner).unwrap(), "initial\n");
+}
+
+#[test]
+fn finish_conflict_accepts_a_manual_landing_for_the_current_dispatch() {
+    let (s, main) = setup("");
+    dispatch(&s, &main, &[&reported("SH:echo worker >> hello.txt", "failed")]);
+    s.json(&["pair", "takeover", "--main", &main]);
     let repo = s.root.join("repo");
-    assert!(
-        Command::new("git")
-            .current_dir(&repo)
-            .args(["config", "herdr2.workerCache", "true"])
-            .status()
-            .unwrap()
-            .success()
-    );
-    let first = dispatch(
-        &s,
-        &main,
-        &[
-            "--verify",
-            "echo $GOCACHE; pwd; test -n \"$GOCACHE\" && mkdir -p \"$GOCACHE\" && touch \"$GOCACHE/retained\"",
-            "SH:echo worker >> hello.txt",
-        ],
-    );
-    assert_eq!(first["status"], "pending", "{first}");
-    let wt = Path::new(first["worktree"].as_str().unwrap());
-    s.json(&["pair", "reject", "--main", &main]);
-    let cmd = format!("echo $GOCACHE; pwd; test -f \"$GOCACHE/retained\" && echo changed > '{}/late'", wt.display());
-    let second = dispatch(&s, &main, &["--verify", &cmd, "recheck"]);
-    assert_eq!(second["verify"]["ok"], true, "{second}");
-    assert_eq!(second["status"], "workspace_changed", "{second}");
-    let lines =
-        |value: &Value| value["verify"]["output"].as_str().unwrap().lines().map(str::to_owned).collect::<Vec<_>>();
-    let (a, b) = (lines(&first), lines(&second));
-    assert_eq!(a[0], b[0]);
-    assert_ne!(a[1], b[1]);
-    assert!(!Path::new(&a[1]).exists() && !Path::new(&b[1]).exists());
-    assert!(!s.h2(&["pair", "merge", "--main", &main]).status.success());
+    let owner = repo.join("hello.txt");
+    std::fs::write(&owner, "owner\n").unwrap();
+    let conflict = s.json(&["pair", "finish", "--main", &main]);
+    assert_eq!(conflict["status"], "manual_required", "{conflict}");
+    let id = conflict["dispatchId"].as_str().unwrap();
+    let before = s.json(&["pair", "status", "--main", &main]);
+    let actions = before["binding"]["activeTask"]["nextActions"].as_array().unwrap();
+    assert!(actions.contains(&Value::from("merged")) && actions.contains(&Value::from("finish")));
+    assert!(!actions.contains(&Value::from("reject")) && !actions.contains(&Value::from("merge")));
+    std::fs::write(&owner, "owner\nworker\n").unwrap();
+    let commit = Command::new("git")
+        .current_dir(&repo)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-am", "resolve conflict"])
+        .output()
+        .unwrap();
+    assert!(commit.status.success());
+    let head = Command::new("git").current_dir(&repo).args(["rev-parse", "HEAD"]).output().unwrap();
+    let sha = std::str::from_utf8(&head.stdout).unwrap().trim();
+    let landed = s.json(&["pair", "merged", "--main", &main, "--id", id, "--commit", sha]);
+    assert_eq!(landed["landedCommit"], sha, "{landed}");
+    assert!(s.json(&["pair", "status", "--main", &main])["binding"]["takeover"].is_null());
 }
 
 #[test]
-fn zero_tests_and_post_verify_edits_cannot_authorize_main_merge() {
+fn finish_applies_snapshot_delta_without_overwriting_dirty_owner() {
     let (s, main) = setup("");
-    let r = dispatch(&s, &main, &["--verify", "false", "SH:echo worker >> hello.txt"]);
-    let id = r["dispatchId"].as_str().unwrap();
-    s.json(&["pair", "takeover", "--main", &main, "--id", id]);
-    let check = |cmd: &str| s.json(&["pair", "verify", "--main", &main, "--task-id", id, "--verify", cmd]);
-    let empty = check("echo 'running 0 tests'; echo 'test result: ok. 0 passed; 7 filtered out'");
-    assert_eq!(empty["verify"]["reason"], "zero_tests", "{empty}");
-    let dirty = check("echo unexpected >> hello.txt");
-    assert_eq!(dirty["status"], "workspace_changed", "{dirty}");
-    assert_eq!(dirty["verify"]["exitCode"], 0);
-    let good = check("grep worker hello.txt");
-    let wt = Path::new(good["worktree"].as_str().unwrap());
-    assert!(!std::fs::read_to_string(wt.join("hello.txt")).unwrap().contains("unexpected"));
-    std::fs::write(wt.join("after.txt"), "late").unwrap();
-    let stale = s.json(&[
-        "pair",
-        "merge",
-        "--main",
-        &main,
-        "--id",
-        good["dispatchId"].as_str().unwrap(),
-        "--candidate",
-        good["candidate"]["commit"].as_str().unwrap(),
-    ]);
-    assert_eq!(stale["status"], "rejected_stale", "{stale}");
-    let updated = check("grep late after.txt");
-    assert_ne!(updated["candidate"]["commit"], good["candidate"]["commit"]);
-    assert_eq!(updated["status"], "pending", "{updated}");
-    assert!(!s.root.join("repo/after.txt").exists());
+    let owner = s.root.join("repo/hello.txt");
+    std::fs::write(&owner, "local\n").unwrap();
+    dispatch(&s, &main, &[&reported("SH:echo change >> hello.txt", "failed")]);
+    s.json(&["pair", "takeover", "--main", &main]);
+    let result = s.json(&["pair", "finish", "--main", &main]);
+    assert_eq!(result["status"], "applied", "{result}");
+    assert_eq!(std::fs::read_to_string(&owner).unwrap(), "local\nchange\n");
+    s.json(&["pair", "rollback", "--main", &main, "--id", result["dispatchId"].as_str().unwrap()]);
+    assert_eq!(std::fs::read_to_string(owner).unwrap(), "local\n");
 }
 
 #[test]
@@ -561,7 +537,7 @@ fn reset_clears_steer_stage_so_the_next_dispatch_starts_clean() {
     });
     let rec = binding()["history"].as_array().unwrap().iter().find(|r| r["id"] == dp2).cloned().unwrap();
     assert_eq!(rec["status"], "pending", "stale steer state must not leak into the new dispatch: {rec}");
-    assert_eq!(rec["verify"]["ok"], true, "{rec}");
+    assert!(rec["verify"].is_null());
 }
 
 /// Supply a clean Harness template to exercise the real Python protocol without a server.

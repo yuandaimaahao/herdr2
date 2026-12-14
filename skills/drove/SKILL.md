@@ -108,8 +108,9 @@ For multiple approvals use `h2 drove candidates RUN --json` and continue with `-
 1. Run `h2 drove wait RUN` between decisions. After reconnect, use `h2 drove wait RUN --now --json` and follow `nextActions`. Answer `reply` by message ID, inspect failures and escalate `user_decision` to the user. At `awaiting_approval`, inspect `h2 drove diff TASK` and the coordinator branch. The task and its dependents remain unsettled. Choose one action and wait again.
    - `h2 drove merge TASK --candidate SHA` accepts the reviewed Git candidate. Unrelated dirty edits and staged changes stay intact.
    - Core can replay parallel candidates and rerun configured verification in isolation. On `manual_required`, resolve conflicts yourself and verify. Run `h2 drove merged TASK --candidate SHA --commit LANDED_SHA` with the real landed commit.
-   - `h2 drove reject TASK --candidate SHA --reason TEXT` requests edits in the retained checkout. `h2 drove rollback TASK --candidate SHA` discards pending work, reverses an applied snapshot delta or reverts a safe isolated Git landing. Mixed manual landings must be undone manually.
+   - `h2 drove reject TASK --candidate SHA --reason TEXT` requests edits in the retained checkout. `h2 drove rollback TASK --dry-run` previews the discard/revert without mutating anything: it returns the mode, affected paths, blockers, would-invalidate keys (deps/when/foreach edges) and an `expectedTree` fingerprint over the checkout, task, run and downstream state. Confirm with `h2 drove rollback TASK --candidate SHA --expected-tree TOKEN`; a drifted checkout, moved HEAD or changed downstream graph refuses with `rollback_stale` and mutates nothing. The plain `h2 drove rollback TASK --candidate SHA` form still discards pending work, reverses an applied snapshot delta or reverts a safe isolated Git landing — but a pending discard whose checkout drifted since its pin is refused until a fresh preview confirms it. Provider deliveries have no non-mutating preview (fail closed). Mixed manual landings must be undone manually.
    - Every decision requires the original candidate SHA or harness digest from the inspected diff. On `downstream_busy`, resolve active descendants and undo landed descendants first. After a revert, inspect `invalidated`, retry the reverted tasks in dependency order and run `complete` again. If a rollback was interrupted, inspect the checkout before resuming.
+   - Read pending candidates incrementally with `h2 drove inspect TASK --since-read` (coordinator only): first read returns the full patch, later reads return `unchanged`, and a same-base rework returns only the previous-tree→current-tree delta, reversions included. A changed base, coordinator transfer, missing tree or unsupported delta falls back to the full patch. Acknowledge what you read with `h2 drove inspect TASK --record-read --candidate SHA`; receipts are stored outside the task, so batch approvals and execution versions are never touched. Reading mutates nothing.
    - Verify or Review drift blocks approval. Restore the verified tree or explicitly refresh the patch and verify again. Cancellation during integration returns `merge_in_progress`. Wait for the merge result.
 2. Check unread coordinator mail at any time:
    ```bash
@@ -137,7 +138,17 @@ For multiple approvals use `h2 drove candidates RUN --json` and continue with `-
 
 为避免对抗式 Review 陷入无限打补丁与二阶故障注入的收益递减循环，Drove 对**所有 Review 流程**（含 `task.review` 对抗审查门禁与独立 `role: reviewer` 任务，覆盖自动修复与手动 `h2 drove retry`）强制执行三段式熔断状态机：
 
-接管修复时请使用通知中的隔离工作区，终审通过后再决定是否合入。
+接管修复时请使用通知中的隔离工作区，终审通过后再决定是否合入。推荐用显式接管协议：
+
+```bash
+h2 drove takeover <task> [--run RUN] [--candidate SHA]   # 持有保留的隔离检出，返回 worktree + 交接证据 + fencing token
+#   直接在返回的 worktree 中编辑修复（pending 候选必须回传 diff 中看到的精确 candidate SHA）
+h2 drove verify <task> --run RUN --token <TOKEN> [--summary "..."]   # 以可归属的新 attempt 验证协调者改动
+#   验证失败不消耗 review 名额，保留持有权，修好后可再次 verify
+h2 drove takeover <task> --release --run RUN --token <TOKEN>         # 安全退出（保留已有编辑）
+```
+
+`takeover` 之后 scheduler、retry、edit、cancel、候选决策、批量审批与自动恢复都被隔离；`verify` 复用隔离验证、角色范围、漂移与 review 门禁，成功只产出待显式 `merge` 的冻结候选，绝不自动合入；post-handoff 终审只在验证通过后消耗唯一名额。独立 reviewer 任务、`awaiting_user_decision` 熔断、Provider 或缺失检出均拒绝接管（fail closed）。
 
 1. **连续 2 轮 Review 未通过 → 熔断并转交主 Agent 亲自接管（`handoff_to_coordinator`）**：
    - 当某个审查任务或被审查节点连续 **2 轮** 未通过时，Drove 立即触发熔断并向 Coordinator 发送高优 `escalation` 通知，汇总前两轮的关键未通过项。

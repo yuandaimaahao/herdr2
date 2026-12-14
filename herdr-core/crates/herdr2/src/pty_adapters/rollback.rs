@@ -175,12 +175,23 @@ pub fn fork_codex_jsonl(src: &Path, to_turn: u64, fork_uuid: &str) -> Result<(Pa
     }
 
     let mut out_lines = Vec::new();
+    let mut meta_ts: Option<String> = None;
     for (raw_line, opt_v) in parsed_lines.into_iter().take(cut_idx) {
         if let Some(mut v) = opt_v {
-            if v.get("type").and_then(Value::as_str) == Some("session_meta")
-                && let Some(payload) = v.get_mut("payload").and_then(Value::as_object_mut)
-            {
-                payload.insert("id".into(), Value::String(fork_uuid.to_string()));
+            if v.get("type").and_then(Value::as_str) == Some("session_meta") {
+                if meta_ts.is_none() {
+                    meta_ts = v
+                        .pointer("/payload/timestamp")
+                        .or_else(|| v.get("timestamp"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                }
+                if let Some(payload) = v.get_mut("payload").and_then(Value::as_object_mut) {
+                    payload.insert("id".into(), Value::String(fork_uuid.to_string()));
+                    if payload.contains_key("session_id") {
+                        payload.insert("session_id".into(), Value::String(fork_uuid.to_string()));
+                    }
+                }
             }
             out_lines.push(serde_json::to_string(&v).unwrap_or(raw_line));
         } else {
@@ -189,10 +200,8 @@ pub fn fork_codex_jsonl(src: &Path, to_turn: u64, fork_uuid: &str) -> Result<(Pa
     }
 
     let parent = src.parent().ok_or_else(|| format!("{} has no parent directory", src.display()))?;
-    let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("rollout-fork");
-    // Preserve `rollout-YYYY-MM-DDTHH-MM-SS` prefix when present; strip trailing UUID if possible.
-    let prefix =
-        if let Some(pos) = stem.match_indices('-').nth(3).map(|(i, _)| i) { &stem[..pos] } else { "rollout-fork" };
+    let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let prefix = codex_rollout_prefix(stem, meta_ts.as_deref());
     let dest = parent.join(format!("{prefix}-{fork_uuid}.jsonl"));
     let mut out = out_lines.join("\n");
     if !out.is_empty() {
@@ -200,6 +209,55 @@ pub fn fork_codex_jsonl(src: &Path, to_turn: u64, fork_uuid: &str) -> Result<(Pa
     }
     crate::paths::write_atomic(&dest, out.as_bytes()).map_err(|e| format!("failed writing {}: {e}", dest.display()))?;
     Ok((dest, restored_prompt))
+}
+
+/// Returns a canonical `rollout-YYYY-MM-DDTHH-MM-SS` prefix required by Codex CLI's paginated
+/// rollout reader, preserving `src`'s timestamp prefix when present and falling back to
+/// `session_meta`'s timestamp or the current UTC clock.
+pub(super) fn codex_rollout_prefix(stem: &str, meta_ts: Option<&str>) -> String {
+    const PREFIX_LEN: usize = "rollout-YYYY-MM-DDTHH-MM-SS".len();
+    if let Some(rest) = stem.strip_prefix("rollout-")
+        && rest.len() >= 19
+        && (stem.len() == PREFIX_LEN || stem.as_bytes()[PREFIX_LEN] == b'-')
+        && is_codex_rollout_ts(&rest[..19], b'-')
+    {
+        return stem[..PREFIX_LEN].to_string();
+    }
+    if let Some(ts) = meta_ts
+        && ts.len() >= 19
+    {
+        let head = &ts[..19];
+        if is_codex_rollout_ts(head, b':') {
+            return format!("rollout-{}", head.replace(':', "-"));
+        }
+        if is_codex_rollout_ts(head, b'-') {
+            return format!("rollout-{head}");
+        }
+    }
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (year, month, day) = crate::cron::schedule::civil_from_days(days);
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+    format!("rollout-{year:04}-{month:02}-{day:02}T{hour:02}-{minute:02}-{second:02}")
+}
+
+fn is_codex_rollout_ts(s: &str, time_sep: u8) -> bool {
+    let b = s.as_bytes();
+    b.len() == 19
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b'-'
+        && b[8..10].iter().all(u8::is_ascii_digit)
+        && b[10] == b'T'
+        && b[11..13].iter().all(u8::is_ascii_digit)
+        && b[13] == time_sep
+        && b[14..16].iter().all(u8::is_ascii_digit)
+        && b[16] == time_sep
+        && b[17..19].iter().all(u8::is_ascii_digit)
 }
 
 pub(super) fn extract_codex_response_user_prompt(v: &Value) -> Option<String> {

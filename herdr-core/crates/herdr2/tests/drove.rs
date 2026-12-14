@@ -3,10 +3,16 @@
 mod common;
 #[path = "common/delivery.rs"]
 mod delivery;
+#[path = "drove/incremental_inspect.rs"]
+mod incremental_inspect;
 #[path = "drove/plan.rs"]
 mod plan;
+#[path = "drove/rollback_preview.rs"]
+mod rollback_preview;
 #[path = "drove/snapshot.rs"]
 mod snapshot;
+#[path = "drove/takeover.rs"]
+mod takeover;
 #[path = "common/provider.rs"]
 mod workspace;
 #[path = "drove/zero_tests.rs"]
@@ -3733,7 +3739,20 @@ fn drove_live_diff_and_coordinator_context_are_isolated() {
     assert!(hook(&owner).contains("awaiting_approval"));
     for row in rows {
         let id = row["id"].as_str().unwrap();
-        s.json(&["drove", "rollback", id, "--candidate", delivery::candidate(&s.json(&["drove", "diff", id]))]);
+        // The drifted checkout (late.txt arrived after the pin) requires the confirmed
+        // discard flow: preview first, then repeat the exact expectedTree token.
+        let preview = s.json(&["drove", "rollback", id, "--dry-run"]);
+        let token = preview["expectedTree"].as_str().unwrap_or("");
+        assert!(!token.is_empty(), "{preview}");
+        s.json(&[
+            "drove",
+            "rollback",
+            id,
+            "--candidate",
+            preview["candidate"].as_str().unwrap_or_default(),
+            "--expected-tree",
+            token,
+        ]);
         assert!(!s.h2(&["drove", "diff", id, "--live"]).status.success());
     }
     assert!(!hook(&owner).contains("h2-worktrees"));

@@ -237,8 +237,12 @@ export default class Peek extends View {
     this.reloadForceDetail = false;
     this.reloadEpoch = 0;
     this.lastCkptEpoch = "";
+    this.lastRollbackSync = null;
     this.lastReadStdout = "";
     this._itemsCache = null;
+    this._wasHidden = false;
+    this._lastObservedScrollY = null;
+    this.terminalViewCache = new Map();
     this.visibleItemLimit = DEFAULT_VISIBLE_ITEMS;
     this.expandedStepLimits = {};
     this.ptyPollTick = 0;
@@ -313,6 +317,9 @@ export default class Peek extends View {
     this.configFilterFocused = false;
     this.scroll = ScrollHandle.new();
     this.scroll.set_stick_to_bottom?.(true);
+    this.scroll.on_scroll?.((_e, scrollCx) => {
+      this.handleTranscriptScroll(scrollCx);
+    });
     this.menuFocus = cx.focus_handle();
     this.configFilter = InputState.new({
       value: "",
@@ -465,10 +472,18 @@ export default class Peek extends View {
         });
       }
       cx.timer.every(1000, (tcx) => {
+        if (!this.isViewCurrentlyShown()) {
+          this._wasHidden = true;
+          return;
+        }
         if (this.status() === "working") tcx?.notify?.();
       });
       if (this.isPtyMode() || this.ownProps()?.sidePanel) {
         cx.timer.every(1200, (tcx) => {
+          if (!this.isViewCurrentlyShown()) {
+            this._wasHidden = true;
+            return;
+          }
           const rec = this.term();
           if (!this.isPtyMode() || rec?.state !== "live") return;
           if (rec?.reason === "parked" && this.loadedOnce) return;
@@ -483,6 +498,26 @@ export default class Peek extends View {
     }
   }
 
+  isViewCurrentlyShown() {
+    const p = this.ownProps();
+    if (!p.tab) {
+      return !p.sidePanel || Boolean(this.activeTerminal());
+    }
+    const terminal = this.activeTerminal();
+    const allPanes = this.framePanes();
+    const myPane = (p.pane ? allPanes.find((x) => x.pane === p.pane) : null)
+      ?? (terminal ? allPanes.find((x) => (x.acp || x.structured || p.pty) && x.terminal === terminal) : null);
+    const activeTab = typeof focused === "function" ? focused()?.tab : null;
+    if (myPane?.tab && activeTab && myPane.tab !== activeTab) {
+      return false;
+    }
+    if (p.pty) {
+      const view = this.term()?.labels?.["herdr.view"];
+      if (view !== "peek" && view !== "split") return false;
+    }
+    return true;
+  }
+
   followBottom(lastIdx = -1) {
     this.autoFollow = true;
     this.scroll?.set_stick_to_bottom?.(true);
@@ -493,17 +528,105 @@ export default class Peek extends View {
     }
   }
 
-  syncAutoFollowFromScroll() {
+  handleTranscriptScroll(scrollCx = null) {
+    const off = this.scroll?.offset?.();
+    const max = this.scroll?.max_offset?.();
+    const prevY = this._lastObservedScrollY;
+    if (off && typeof off.y === "number" && Number.isFinite(off.y)) {
+      this._lastObservedScrollY = off.y;
+    }
     if (this.autoFollow && this.scroll?.is_stick_to_bottom?.() === false) {
       this.autoFollow = false;
-    } else if (!this.autoFollow) {
-      const off = this.scroll?.offset?.();
-      const max = this.scroll?.max_offset?.();
-      if (off && max && max.y > 0 && max.y + off.y <= 2) {
+      (scrollCx ?? this.cx)?.notify?.();
+      return;
+    }
+    if (!this.autoFollow && off && max && max.y > 0 && max.y + off.y <= 2) {
+      // Only re-engage autoFollow on actual downward user scrolling; gpui-shell
+      // suppresses on_scroll while remount_restore is active.
+      if (prevY != null && off.y < prevY - 0.5) {
         this.autoFollow = true;
         this.scroll?.set_stick_to_bottom?.(true);
+        (scrollCx ?? this.cx)?.notify?.();
       }
     }
+  }
+
+  syncAutoFollowFromScroll() {
+    // Only disengage autoFollow here; never re-enable from render() because
+    // temporary layout shrink during remount (async >4KB markdown re-parse)
+    // clamps offset to -max_offset and would wipe gpui-shell's remount_restore.
+    if (this.autoFollow && this.scroll?.is_stick_to_bottom?.() === false) {
+      this.autoFollow = false;
+    }
+  }
+
+  saveTerminalViewState(terminal) {
+    if (!terminal || !this.loadedOnce) return;
+    if (!this.terminalViewCache) this.terminalViewCache = new Map();
+    const off = this.scroll?.offset?.();
+    const scrollY = typeof off?.y === "number" && Number.isFinite(off.y) ? off.y : 0;
+    this.terminalViewCache.delete(terminal);
+    this.terminalViewCache.set(terminal, {
+      entries: this.entries,
+      fallbackText: this.fallbackText,
+      readHow: this.readHow,
+      sessionMeta: this.sessionMeta,
+      readAvailableCommands: this.readAvailableCommands,
+      agentDetail: this.agentDetail,
+      lastDetailTerminal: this.lastDetailTerminal,
+      lastDetailTurn: this.lastDetailTurn,
+      lastDetailInboxLen: this.lastDetailInboxLen,
+      loadedOnce: this.loadedOnce,
+      lastReadStdout: this.lastReadStdout,
+      lastCkptEpoch: this.lastCkptEpoch,
+      lastRollbackSync: this.lastRollbackSync,
+      visibleItemLimit: this.visibleItemLimit,
+      expandedGroups: { ...(this.expandedGroups || {}) },
+      expandedSteps: { ...(this.expandedSteps || {}) },
+      expandedStepLimits: { ...(this.expandedStepLimits || {}) },
+      autoFollow: Boolean(this.autoFollow),
+      scrollY,
+      revealedSig: this.revealedSig,
+    });
+    while (this.terminalViewCache.size > 8) {
+      const oldest = this.terminalViewCache.keys().next().value;
+      this.terminalViewCache.delete(oldest);
+    }
+  }
+
+  restoreTerminalViewState(terminal) {
+    if (!terminal || !this.terminalViewCache?.has(terminal)) return false;
+    const cached = this.terminalViewCache.get(terminal);
+    this.terminalViewCache.delete(terminal);
+    this.terminalViewCache.set(terminal, cached);
+    this.entries = cached.entries;
+    this.fallbackText = cached.fallbackText;
+    this.readHow = cached.readHow;
+    this.sessionMeta = cached.sessionMeta;
+    this.readAvailableCommands = cached.readAvailableCommands;
+    this.agentDetail = cached.agentDetail;
+    this.lastDetailTerminal = cached.lastDetailTerminal;
+    this.lastDetailTurn = cached.lastDetailTurn;
+    this.lastDetailInboxLen = cached.lastDetailInboxLen;
+    this.loadedOnce = cached.loadedOnce;
+    this.lastReadStdout = cached.lastReadStdout;
+    this.lastCkptEpoch = cached.lastCkptEpoch;
+    this.lastRollbackSync = cached.lastRollbackSync ?? null;
+    this.visibleItemLimit = cached.visibleItemLimit ?? DEFAULT_VISIBLE_ITEMS;
+    this.expandedGroups = { ...(cached.expandedGroups || {}) };
+    this.expandedSteps = { ...(cached.expandedSteps || {}) };
+    this.expandedStepLimits = { ...(cached.expandedStepLimits || {}) };
+    this.revealedSig = cached.revealedSig ?? "";
+    this._itemsCache = null;
+    this._lastObservedScrollY = cached.scrollY;
+    if (cached.autoFollow) {
+      this.followBottom();
+    } else {
+      this.autoFollow = false;
+      this.scroll?.set_stick_to_bottom?.(false);
+      this.scroll?.set_offset?.(0, cached.scrollY);
+    }
+    return true;
   }
 
   frameTerminals() {
@@ -4408,10 +4531,12 @@ export default class Peek extends View {
 
   mermaidTheme(t) {
     const dark = Boolean(readSettings()?.dark ?? true);
+    const codeBg = t.code_bg ?? t.popover ?? t.surface;
+    const diagramBg = t.surface ?? t.background ?? codeBg;
     return {
       dark,
-      background: t.background ?? t.surface,
-      surface: t.code_bg ?? t.popover ?? t.surface,
+      background: diagramBg,
+      surface: codeBg,
       foreground: t.foreground,
       muted: t.muted ?? t.dim,
       border: t.border,
@@ -4733,7 +4858,7 @@ export default class Peek extends View {
       .when(!showSource && Boolean(rendered?.ok), (el) => {
         const scrollKey = `acp-mermaid-${key}`;
         const viewportW = this.mermaidViewportWidths?.get(scrollKey) ?? 0;
-        const isWide = viewportW > 0 && rendered.width + 24 > viewportW;
+        const isWide = viewportW > 0 && rendered.width + 40 > viewportW;
         const isDraggingThis = Boolean(this.mermaidPan?.dragging && this.mermaidPan?.scrollKey === scrollKey);
         const scrollHandle = this.mermaidScrollHandles?.get(scrollKey) ?? null;
         const panAnchor = this.mermaidPanAnchor?.scrollKey === scrollKey ? this.mermaidPanAnchor : null;
@@ -4747,7 +4872,7 @@ export default class Peek extends View {
               const w = Math.round(size?.width ?? 0);
               if (w <= 0) return;
               const prev = this.mermaidViewportWidths.get(scrollKey);
-              const wideNow = rendered.width + 24 > w;
+              const wideNow = rendered.width + 40 > w;
               let changed = false;
               if (prev !== w) {
                 this.mermaidViewportWidths.set(scrollKey, w);
@@ -4772,7 +4897,7 @@ export default class Peek extends View {
               }
               const stageBounds = this.lastMermaidStageBounds?.scrollKey === scrollKey ? this.lastMermaidStageBounds.bounds : null;
               const vpW = vpBounds?.width ?? viewportW ?? 0;
-              const contentW = Math.max(stageBounds?.width ?? 0, rendered.width + 24);
+              const contentW = Math.max(stageBounds?.width ?? 0, rendered.width + 40);
               const maxScroll = vpW > 0 ? Math.max(0, contentW - vpW) : 0;
               if (maxScroll > 1) {
                 const startScrollLeft = stageBounds && vpBounds
@@ -4810,9 +4935,9 @@ export default class Peek extends View {
                   h_flex()
                     .id(`acp-mermaid-stage-${key}`)
                     .min_w_full()
-                    .px(12)
-                    .pt(12)
-                    .pb(isWide ? 20 : 12)
+                    .px(20)
+                    .pt(18)
+                    .pb(isWide ? 24 : 18)
                     .justify_center()
                     .on_mouse_down("left", (e) => {
                       this.lastMermaidStageBounds = { scrollKey, bounds: e?.bounds ?? null };
@@ -7354,6 +7479,7 @@ export default class Peek extends View {
     if (terminal !== this.loadedTerminal) {
       if (this.loadedTerminal) {
         this.writeSavedDraft(this.loadedTerminal, this.input?.value?.() ?? "");
+        this.saveTerminalViewState(this.loadedTerminal);
       }
       this.loadedTerminal = terminal;
       this.resetPromptHistoryNav();
@@ -7362,39 +7488,58 @@ export default class Peek extends View {
       this.polishSummary = null;
       this.polishApplied = false;
       this.polishingPrompt = false;
-      this.entries = [];
-      this.fallbackText = "";
-      this.readHow = null;
-      this.sessionMeta = null;
-      this.readAvailableCommands = [];
       this.completionIdx = 0;
       this.completionScroll = 0;
       this.completionDismissedKey = null;
       this.completionLastQueryKey = null;
-      this.agentDetail = null;
-      this.lastDetailTerminal = "";
-      this.loadedOnce = false;
       this.error = null;
       this.readError = null;
       this.lastKey = "";
-      this.lastCkptEpoch = "";
-      this.lastReadStdout = "";
-      this._itemsCache = null;
       this.questionDraft = null;
       this.dismissedQuestionId = null;
       this.questionCustomFocused = false;
-      this.visibleItemLimit = DEFAULT_VISIBLE_ITEMS;
-      this.expandedStepLimits = {};
-      this.revealedSig = "";
-      this.followBottom();
       this.releaseMermaidScrollHandles();
       this.reloadEpoch = (this.reloadEpoch || 0) + 1;
+      if (!this.restoreTerminalViewState(terminal)) {
+        this.entries = [];
+        this.fallbackText = "";
+        this.readHow = null;
+        this.sessionMeta = null;
+        this.readAvailableCommands = [];
+        this.agentDetail = null;
+        this.lastDetailTerminal = "";
+        this.loadedOnce = false;
+        this.lastCkptEpoch = "";
+        this.lastRollbackSync = null;
+        this.lastReadStdout = "";
+        this._itemsCache = null;
+        this.visibleItemLimit = DEFAULT_VISIBLE_ITEMS;
+        this.expandedGroups = {};
+        this.expandedSteps = {};
+        this.expandedStepLimits = {};
+        this.revealedSig = "";
+        this._lastObservedScrollY = null;
+        this.followBottom();
+      }
+    }
+    const returnedFromHidden = Boolean(this._wasHidden);
+    if (returnedFromHidden) {
+      this._wasHidden = false;
     }
     const isTab = Boolean(tab);
     const isPty = this.isPtyMode();
     const isDark = Boolean(readSettings()?.dark ?? true);
     const myPane = pane ?? this.framePanes().find((p) => (p.acp || p.structured) && p.terminal === terminal)?.pane ?? null;
-    const ckptEpoch = `${terminal}:${k?.foreground?.pid ?? ""}:${k?.checkpoint_seq ?? 0}:${shared("checkpoint.sync") ?? ""}`;
+    const rawSync = String(shared("checkpoint.sync") ?? "");
+    const syncForMe = terminal && rawSync.startsWith(`${terminal}:`) ? rawSync : "";
+    let rollbackChanged = false;
+    if (this.lastRollbackSync === null) {
+      this.lastRollbackSync = syncForMe;
+    } else if (syncForMe !== this.lastRollbackSync) {
+      this.lastRollbackSync = syncForMe;
+      rollbackChanged = Boolean(syncForMe);
+    }
+    const ckptEpoch = `${terminal}:${k?.foreground?.pid ?? ""}:${k?.checkpoint_seq ?? 0}:${syncForMe}`;
     let ckptChanged = false;
     if (ckptEpoch !== this.lastCkptEpoch) {
       ckptChanged = this.lastCkptEpoch !== "";
@@ -7404,10 +7549,6 @@ export default class Peek extends View {
       this.checkpointDiffOpen = {};
       if (ckptChanged) {
         this.rollbackPromptItem = null;
-        this.expandedGroups = {};
-        this.expandedStepLimits = {};
-        this.revealedSig = "";
-        this.followBottom();
         this.optimisticInbox = null;
         this.lastDetailTerminal = "";
         this.lastReadStdout = "";
@@ -7415,10 +7556,16 @@ export default class Peek extends View {
         this.questionDraft = null;
         this.dismissedQuestionId = null;
         this.reloadEpoch = (this.reloadEpoch || 0) + 1;
+        if (rollbackChanged) {
+          this.expandedGroups = {};
+          this.expandedStepLimits = {};
+          this.revealedSig = "";
+          this.followBottom();
+        }
       }
     }
-    const key = `${terminal}:${st}:${k?.turn ?? 0}:${k?.transcript_seq ?? 0}:${k?.foreground?.pid ?? ""}:${k?.checkpoint_seq ?? 0}:${k?.pending_permission?.request_id ?? ""}:${k?.pending_question?.request_id ?? ""}:${k?.inbox_len ?? 0}:${k?.printed ?? 0}:${k?.status_ms ?? 0}:${shared("checkpoint.sync") ?? ""}`;
-    if (!checking() && (ckptChanged || key !== this.lastKey)) {
+    const key = `${terminal}:${st}:${k?.turn ?? 0}:${k?.transcript_seq ?? 0}:${k?.foreground?.pid ?? ""}:${k?.checkpoint_seq ?? 0}:${k?.pending_permission?.request_id ?? ""}:${k?.pending_question?.request_id ?? ""}:${k?.inbox_len ?? 0}:${k?.printed ?? 0}:${k?.status_ms ?? 0}:${syncForMe}`;
+    if (!checking() && (ckptChanged || key !== this.lastKey || (returnedFromHidden && isPty))) {
       this.lastKey = key;
       this.scheduleReload(cx, { forceDetail: ckptChanged });
     }
@@ -8069,7 +8216,7 @@ export default class Peek extends View {
               .track_scroll(this.scroll)
               .on_scroll_wheel((e, cx) => {
                 const dy = e.delta?.y ?? 0;
-                if (dy > 6 && this.autoFollow) {
+                if (dy > 2 && this.autoFollow) {
                   const max = this.scroll?.max_offset?.();
                   if (!max || max.y > 1) {
                     this.autoFollow = false;

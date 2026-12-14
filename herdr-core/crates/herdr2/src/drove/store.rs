@@ -3,6 +3,7 @@
 pub(super) mod drive;
 pub(super) mod journal;
 mod plan;
+mod read_receipt;
 mod rollback;
 #[cfg(test)]
 mod tests;
@@ -60,6 +61,10 @@ struct PersistedState {
     contracts: Vec<ContractPost>,
     #[serde(default)]
     daemon_events: Vec<DaemonEvent>,
+    /// Explicitly acknowledged coordinator reads of frozen pending candidates. Separate
+    /// from `tasks` so receipts never invalidate approvals or execution versions.
+    #[serde(default)]
+    read_receipts: BTreeMap<String, TaskReadReceipt>,
 }
 
 struct StoreInner {
@@ -443,7 +448,12 @@ impl Store {
                 .filter(|t| t.run_id == id)
                 .filter_map(|t| crate::worktree::snapshot::receipt_ref(t.delivery.as_ref()?.landed.as_ref()?))
                 .collect::<Vec<_>>();
+            let purged: Vec<String> = g.data.tasks.values().filter(|t| t.run_id == id).map(|t| t.id.clone()).collect();
             g.data.tasks.retain(|_, t| t.run_id != id);
+            // Read receipts are task-scoped; drop them when their task is permanently purged.
+            for tid in &purged {
+                g.data.read_receipts.remove(tid);
+            }
             g.data.attempts.retain(|_, a| a.run_id != id);
             worker_ids = g.data.workers.values().filter(|w| w.run_id == id).map(|w| w.id.clone()).collect();
             g.data.workers.retain(|_, w| w.run_id != id);
@@ -532,6 +542,12 @@ impl Store {
     pub(super) fn interrupted_integrations(&self) -> Vec<Task> {
         let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         g.data.tasks.values().filter(|t| t.exec_phase == Some(TaskPhase::Integrating)).cloned().collect()
+    }
+
+    /// Tasks currently held by a coordinator takeover (restart recovery input).
+    pub(in crate::drove) fn held_takeover_tasks(&self) -> Vec<Task> {
+        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        g.data.tasks.values().filter(|t| t.takeover.is_some()).cloned().collect()
     }
 
     pub(super) fn approval_current(&self, run: &Run, task: &Task) -> bool {

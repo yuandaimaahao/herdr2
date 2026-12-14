@@ -52,11 +52,7 @@ impl PairRuntime {
         };
 
         if binding.takeover.is_some() {
-            return Err(RpcError::new(
-                "invalid_state",
-                "main owns this checkout",
-                "use pair verify, merge or rollback",
-            ));
+            return Err(RpcError::new("invalid_state", "main owns this checkout", "use pair finish or rollback"));
         }
         // A persisted reviewer policy must still be enforceable after a restart.
         reviewer_access::validate(&binding.spec)?;
@@ -350,6 +346,7 @@ impl PairRuntime {
                                 diff_excerpt: String::new(),
                                 diff_truncated: false,
                                 verify: None,
+                                worker_check: None,
                                 review: None,
                                 review_skipped_reason: None,
                                 usage: None,
@@ -420,10 +417,6 @@ impl PairRuntime {
         // a positive `--timeout` acts as an inactivity/stall threshold (never killing an actively progressing agent).
         let stall_timeout_secs =
             p.timeout.filter(|s| s.is_finite() && *s >= 0.0).unwrap_or(binding.spec.dispatch_timeout_sec as f64);
-        let verify_timeout_secs = p
-            .verify_timeout_sec
-            .map(|v| if v == 0 { 0 } else { v.clamp(5, 86_400) })
-            .unwrap_or(binding.spec.verify_timeout_sec);
         let (reviewer_spec, prior_review, prev_review_round, prev_review_base_ref) = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let b = inner.state.bindings.get(&main_addr);
@@ -456,7 +449,6 @@ impl PairRuntime {
             files_hint: p.files_hint.clone(),
             verify_cmd: p.verify_cmd.clone(),
             strict_files: p.strict_files,
-            auto_fix: p.auto_fix,
             acceptance: p.acceptance.clone(),
             constraints: p.constraints.clone(),
             pre_ref: pre_ref.clone(),
@@ -466,7 +458,6 @@ impl PairRuntime {
             start_transcript_cursor,
             cli_boundary,
             stall_timeout_secs,
-            verify_timeout_secs,
             created_ms,
             started_at,
             reviewer: reviewer_spec,
@@ -504,6 +495,7 @@ impl PairRuntime {
                 diff_excerpt: String::new(),
                 diff_truncated: false,
                 verify: None,
+                worker_check: None,
                 review: None,
                 review_skipped_reason: None,
                 usage: None,

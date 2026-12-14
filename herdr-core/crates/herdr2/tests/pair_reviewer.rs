@@ -499,11 +499,9 @@ fn failed_verify_skips_review_and_reviewer_lifecycle_stays_clean() {
         "hello.txt",
         "--verify",
         "grep -q never-present hello.txt",
-        "--auto-fix",
-        "false",
         "--sync-context",
         "false",
-        "SH:echo skip-me >> hello.txt",
+        r#"SH:echo skip-me >> hello.txt; echo '<pair-result>{"changed":true,"workerCheck":{"status":"failed","summary":"missing"}}</pair-result>'"#,
     ]);
     assert_eq!(d1["status"], "verify_failed", "{d1}");
     assert!(d1["review"].is_null(), "reviewer must be skipped on verify failure: {d1}");
@@ -619,7 +617,7 @@ fn reviewer_spawn_failure_keeps_valid_sub_work() {
     // Reviewer error must NOT destroy the sub-agent's valid, verified work.
     assert_eq!(d["status"], "changes_requested", "{d}");
     assert_eq!(d["review"]["verdict"], "error", "{d}");
-    assert!(d["verify"]["ok"].as_bool().unwrap_or(false), "{d}");
+    assert!(d["verify"].is_null());
     let st = s.json(&["pair", "status", "--main", &main_t]);
     assert!(st["binding"]["reviewerAddr"].is_null(), "failed reviewer respawns next time: {st}");
     assert_eq!(st["binding"]["subAddr"], d["subAddr"], "{st}");
@@ -688,7 +686,7 @@ fn review_mode_force_audits_zero_file_change_dispatch() {
         "echo check-ok",
         "--sync-context",
         "false",
-        "SH:true",
+        r#"SH:echo '<pair-result>{"changed":false,"workerCheck":{"status":"passed","summary":"check-ok"}}</pair-result>'"#,
     ]);
     assert_eq!(d["status"], "done", "{d}");
     assert!(d["files"].as_array().map_or(true, Vec::is_empty), "no local file changes expected: {d}");
@@ -696,10 +694,9 @@ fn review_mode_force_audits_zero_file_change_dispatch() {
     assert_eq!(d["review"]["round"], 1, "{d}");
     assert!(d["reviewSkippedReason"].is_null(), "force must not report a skip reason: {d}");
 
-    // The reviewer prompt must explain the missing diff and carry the verify output tail.
     let prompt_log = review_prompt_log(&plan);
     assert!(prompt_log.contains("no local git diff was captured"), "prompt log: {prompt_log}");
-    assert!(prompt_log.contains("Verify output tail: check-ok"), "prompt log: {prompt_log}");
+    assert!(prompt_log.contains("Worker-reported checks (Passed): check-ok"), "{prompt_log}");
     assert!(
         prompt_log.contains("targeted read-only inspection of the affected implementation files"),
         "no-diff guidance must allow targeted inspection: {prompt_log}"
@@ -1067,11 +1064,9 @@ fn isolated_pair_does_not_follow_uncommitted_owner_symlinks() {
         "aosp/frameworks/base/hello.txt,aosp/system/sepolicy/hello.txt",
         "--verify",
         "grep -q fw-sub-edit aosp/frameworks/base/hello.txt",
-        "--verify-timeout",
-        "200",
         "--sync-context",
         "false",
-        &format!("SH:{}", script.display()),
+        &format!(r#"SH:{} || echo '<pair-result>{{"changed":false,"workerCheck":{{"status":"failed","summary":"isolated script failed"}}}}</pair-result>'"#,script.display()),
     ]);
     assert_eq!(d["status"], "verify_failed", "{d}");
     assert_eq!(std::fs::read_to_string(fw_repo.join("hello.txt")).unwrap(), "initial\nprior-dirty\n");

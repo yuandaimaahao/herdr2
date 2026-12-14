@@ -1,6 +1,6 @@
 //! CLI PTY per-turn transcript & usage boundaries: isolates JSONL flush detection, token
 //! accounting, and parsed transcript entries strictly to the current send so fast follow-ups
-//! (<2s auto-answer/auto-fix) never double-count the previous turn and timestamp-less history
+//! (<2s auto-answer/patch reminder) never double-count the previous turn and timestamp-less history
 //! entries on warm CLI workers never leak into `mutation_detected` or premature flush checks.
 
 use super::types::PairTokenUsage;

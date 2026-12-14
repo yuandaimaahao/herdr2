@@ -1,5 +1,6 @@
 # Pair 优化实施计划
 
+最新的派单、自验和接管流程见[Pair 交付方案](pair-delivery-plan.md)。下文 P05、P06、P11 中的独立验证和接管审批保留为历史记录。
 主会话的 Token、上下文占用和交付质量评估见[后续优化计划与首批实测](pair-context-plan.md)。
 
 > 2026-12-13 更新。首批改动已进入本地工作区，尚未发布。第 2 节的复现结果、源码行号和临时操作建议对应基线 `b85183083`。下文的目标设计和验收表包含后续工作。
@@ -11,13 +12,13 @@
 | 01 · 派发恢复 | [Attempt](../herdr-core/crates/herdr2/src/pair/attempt.rs) 在副手启动前持久化记录。两种等待方式共用 [收尾流程](../herdr-core/crates/herdr2/src/pair/finalize.rs)。兼容旧版缺少活动 ID 或历史项的状态 | 已验证派发中连续两次重启隔离守护进程、候选固定失败、补丁写入失败和旧版状态样本。仍需在验证、审查、合入写盘及自动回答阶段分别注入故障 |
 | 02 · 返工范围 | [scope](../herdr-core/crates/herdr2/src/pair/scope.rs) 对比本轮开始树与结束树。全部越界撤回时阻止虚假验收 | 继续覆盖路径歧义、文件模式和不同平台的路径语义 |
 | 03 · 任务边界 | [isolation](../herdr-core/crates/herdr2/src/pair/isolation.rs) 统一判断工作区续用和审查交还。历史和结果增加 `taskId`，用首轮派发 ID 串联返工。切换任务先保存恢复引用 | 独立任务模型、长期历史迁移和跨版本客户端矩阵尚待实施 |
-| 04 · P05 隔离验证 | [verify_env](../herdr-core/crates/herdr2/src/pair/verify_env.rs) 从候选或基线创建临时 Worktree，复用私有缓存，记录验证提交与变化文件。验证目录被改写或副手目录漂移时阻止误合入 | 已测缓存复用、超时、零测试、产物污染和验证后编辑。待测大仓库冷启动、热复用、磁盘峰值，以及被忽略输入和子模块依赖 |
-| 05 · P06 Main 接管 | [takeover](../herdr-core/crates/herdr2/src/pair/takeover.rs) 保存接管状态和恢复引用。Main 在原隔离目录修复，独立重验并显式合入。CLI、RPC、MCP 和远程转发均已接入 | 已测审查上限、重启恢复、失败重验、过期候选、放弃前预览和模拟 SSH。已在第 08 批接入桌面任务视图，仍需跨版本组合验证 |
+| 04 · P05 副手自验 | [交付处理](../herdr-core/crates/herdr2/src/pair/finalize.rs) 保存副手的 `workerCheck`，不再执行独立验证命令。旧记录的 `verify` 仍可查看 | 已测自验失败、缺失、跳过、范围清理后失效及检查命令未由 Core 执行 |
+| 05 · P06 Main 接管 | [接管处理](../herdr-core/crates/herdr2/src/pair/takeover.rs) 保存接管状态和恢复引用。主会话在保留目录修复后运行 `h2 pair finish` 直接合入 | 已测快进、快照、无改动、冲突重试、手动登记和回滚。客户端与目标 Core 需同步升级 |
 | 06 · P07 多仓库证据 | [evidence](../herdr-core/crates/herdr2/src/pair/evidence.rs) 将外部补丁按来源、仓库和批次保留，记录可用基线与 SHA-256。可按仓库查看。缺失或变更会阻止审批，合入与回滚列出需人工处理的仓库 | 已测同名路径、追加、缺件、篡改和本地合入回滚。仍需在实际跨主机项目验收 |
 | 06 · P08 审查权限 | [访问策略](../herdr-core/crates/herdr2/src/pair/reviewer_access.rs) 配合 [ACP 权限处理](../herdr-core/crates/herdr2/src/acp/tool_policy.rs) 和 Linux bwrap。默认保留提示约束及本地检查。CLI、MCP、桌面设置与对话框命令均支持受限审查 | 已测模拟 ACP 审查员的读取、写入、执行、未知请求和直接写入两处挂载。真实适配器、跨版本组合与桌面交互仍需验收 |
 | 07 · P09 回滚预览 | [撤销检查](../herdr-core/crates/herdr2/src/worktree/revert.rs) 复用 Git 分支、祖先、路径和暂存检查，快照复用回执检查。丢弃确认携带实时目录指纹和派发 ID | 普通 CLI 兼容不带指纹的直接丢弃。桌面端回传指纹，接管后强制要求指纹 |
 | 07 · P10 目录保留 | [生命周期](../herdr-core/crates/herdr2/src/pair/retention.rs) 在解除父子关系前持久化保留记录，按地址、创建时间、PID、目录和标记核对使用者。退出后保存符合快照规则的改动 | 需继续验证跨平台进程恢复和旧版远程节点。保留副手与确认丢弃分别使用独立 RPC，禁止降级 |
-| 08 · P11 桌面任务视图 | [Core 状态](../herdr-core/crates/herdr2/src/pair/live_status.rs) 返回 `binding.activeTask`。[任务卡片](../herdr-app/defaults/mods/pair/task_ui.js) 区分副手进程与交付阶段，展示各轮差异、外部材料、接管与重验。[回滚预览](../herdr-app/defaults/mods/pair/rollback_ui.js) 也用于聊天中的回滚命令 | 已核对 Linux 沙盒和旧版响应样本。真实跨版本 SSH、macOS、Windows 仍待验证 |
+| 08 · P11 桌面任务视图 | [Core 状态](../herdr-core/crates/herdr2/src/pair/live_status.rs) 返回 `binding.activeTask`。[任务卡片](../herdr-app/defaults/mods/pair/task_ui.js) 区分副手进程与交付阶段，展示各轮差异、外部材料、副手自验、接管与直接合入。CLI 首次派单前还会显示主会话钩子状态。[回滚预览](../herdr-app/defaults/mods/pair/rollback_ui.js) 也用于聊天中的回滚命令 | 已核对 Linux 沙盒和旧版响应样本。真实跨版本 SSH、macOS、Windows 仍待验证 |
 
 回归用例见 [派发](../herdr-core/crates/herdr2/tests/pair/attempts.rs)、[接管](../herdr-core/crates/herdr2/tests/pair/takeover.rs) 和 [审查证据与权限](../herdr-core/crates/herdr2/tests/pair/evidence.rs)。[回滚与保留副手](../herdr-core/crates/herdr2/tests/pair/lifecycle.rs) 覆盖 T13、T14。[任务卡片测试](../herdr-app/scripts/pair_task.test.ts) 与 [对话框回归](../herdr-app/scripts/pair_reviewer.test.ts) 覆盖 T16。
 
@@ -168,6 +169,8 @@ flowchart TD
 
 ## 4. 验证、审查与接管
 
+> 第 4.1、4.2 节保留早期设计。当前版本改为[副手自验与主会话直接合入](pair-delivery-plan.md)，已移除以下示例中的 `pair verify` 命令。
+
 ### 4.1 隔离验证环境
 
 把 [Verify](../herdr-core/crates/herdr2/src/pair/verify.rs) 分为准备环境、执行命令、归还结果和清理资源四步。
@@ -247,12 +250,12 @@ h2 pair merge --id "$NEW_DISPATCH_ID" --candidate "$NEW_CANDIDATE"
 | 接口 | 拟增加的信息或能力 | 兼容要求 |
 | --- | --- | --- |
 | `pair.get/list` | `activeTask`、`phase`、`nextActions`、最近失败及恢复位置、支持的功能 | 保留原有 binding.status、history 和标签 |
-| `pair.dispatch` | 可选 `taskId`，返回任务、轮次、范围清理结果、独立验证状态 | 未传 ID 时由同一决策函数判断，保留 `newTask` |
+| `pair.dispatch` | 可选 `taskId`，返回任务、轮次、范围清理结果、副手自验回执 | 未传 ID 时由同一决策函数判断，保留 `newTask` |
 | `pair.diff` | 在现有累计 diff、live diff 之外支持本轮差异和逐仓库查询 | 缺省仍返回固定候选累计差异 |
-| `pair.takeover/verify` | 接管与 Main 独立重验 | 新方法必须验证调用者，支持 `--on` 并限制到正确机器 |
+| `pair.takeover` 和 `pair.finish` | 接管与 Main 直接合入 | 新方法必须验证调用者，支持 `--on` 并限制到正确机器 |
 | `pair.rollback.preview` | 增加真实冲突、未固定修改及预览时的树身份 | 保留独立预览 RPC，禁止降级为真实回滚 |
 
-统一更新 [方法表](../herdr-core/crates/herdr2/src/api.rs)、[远程转发](../herdr-core/crates/herdr2/src/api/pair.rs)、[CLI](../herdr-core/crates/herdr2/src/cli/pair.rs)、[命令映射](../herdr-core/crates/herdr2/src/cli.rs)、[MCP](../herdr-core/crates/herdr2/src/pair/mcp_tool.rs) 和注入提示。核对 MCP 声明与路由实际支持的 `strict_files`、`auto_fix` 等参数一致。复用 `herdr.pair` 变更通知，只有新增协议事件时才扩展共享协议与订阅端。
+统一更新 [方法表](../herdr-core/crates/herdr2/src/api.rs)、[远程转发](../herdr-core/crates/herdr2/src/api/pair.rs)、[CLI](../herdr-core/crates/herdr2/src/cli/pair.rs)、[命令映射](../herdr-core/crates/herdr2/src/cli.rs)、[MCP](../herdr-core/crates/herdr2/src/pair/mcp_tool.rs) 和注入提示。核对 MCP 声明与路由实际支持的 `strict_files`、`verify_cmd` 等参数一致。复用 `herdr.pair` 变更通知，只有新增协议事件时才扩展共享协议与订阅端。
 
 ### 6.2 迁移与回退
 

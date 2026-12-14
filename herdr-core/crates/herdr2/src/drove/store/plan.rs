@@ -126,6 +126,7 @@ impl Store {
             fork_from: input.fork_from,
             fork_mode: input.fork_mode,
             channels: input.channels,
+            takeover: None,
         }
     }
     /// Use the same lock order as write_snapshot's error path. A queued snapshot
