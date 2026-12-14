@@ -1,18 +1,36 @@
 # Changelog
 
-## Unreleased
+## v2.0.45
 
 ### 中文
 
-- Pair 和 Drove 共用工作区协议 v1。外部工具可通过 `.herdr2/workspace-provider` 提供隔离、差异、合入与回滚。新版入口需授权主目录。多仓响应改为 `providerRepos`、`providerBase`、`providerHash` 和 `providerReverts`，预检返回 `isExternal`。
+#### 新增功能
 
+- Pair 和 Drove 共用工作区协议 v1。外部工具可通过 `.herdr2/workspace-provider` 提供隔离、差异、合入与回滚。新版入口需授权主目录。多仓响应改为 `providerRepos`、`providerBase`、`providerHash` 和 `providerReverts`，预检返回 `isExternal`。
 - Pair 从固定的 Git 提交读取审查差异，省去本地补丁文件。已绑定新版 AOSP Harness 的 Pair 与 Drove 按多仓清单确认合入和回滚，支持本地源码与 Buildlink 远端源码。
+- Pair 主会话接管时保留副手和审查员进程与对话记录，接管结束后新任务可复用这两个会话。
+- 桌面端会话列表支持双击直接恢复，右键菜单新增「恢复会话」；支持 CLI 自动挂载工作区。
+- Peek 提问卡片支持编号多问题分步展示与键盘焦点步进；新增机器向导支持结构化 SSH 字段与密码文件 askpass 登录。
+
+#### 问题修复
+
+- 修复设置界面手动录制快捷键时在渲染阶段调用 `cx.notify()` 导致的报错，并拦截保留组合键。
+- 修复 `herdr2` 与 `herdr2-core` 二进制路径解析，避免误解析并提升 IM 多路复用路由稳定性。
 
 ### English
 
-- Pair and Drove share workspace provider v1. Authorize the owner root before using `.herdr2/workspace-provider`. Multi-repository responses use `providerRepos`, `providerBase`, `providerHash` and `providerReverts`. Preflight returns `isExternal`.
+#### New Features
 
+- Pair and Drove share workspace provider v1. Authorize the owner root before using `.herdr2/workspace-provider`. Multi-repository responses use `providerRepos`, `providerBase`, `providerHash` and `providerReverts`. Preflight returns `isExternal`.
 - Pair reads review diffs from pinned Git commits without writing local patches. Pair and Drove can approve and revert a multi-repository manifest with a compatible AOSP Harness, locally or through Buildlink.
+- Pair retains worker and reviewer processes and conversations during Main takeover so later tasks can reuse both sessions.
+- The desktop Sessions panel supports double-click to resume directly and adds a "Resume session" context menu action, alongside CLI auto-mount support.
+- Peek splits numbered multi-questions into an interactive question card with keyboard focus stepping, and machine setup supports structured SSH fields and password-file askpass login.
+
+#### Bug Fixes
+
+- Fixed the render-phase `cx.notify()` error when recording custom keyboard shortcuts in Settings and guarded reserved key chords.
+- Fixed safe resolution between core and desktop binaries and improved IM mux routing reliability.
 
 ## v2.0.44
 
