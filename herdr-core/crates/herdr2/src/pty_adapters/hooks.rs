@@ -23,6 +23,14 @@ pub(super) fn reset_if_new_cli_session(
     if tc.pending_rollback_turn.is_some() || tc.pending_handoff.is_some() {
         return;
     }
+    let clean_new_sid = new_sid.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(ns) = clean_new_sid {
+        if let Some(reset) = st.pty_session_resets.get_mut(&id) {
+            reset.excluded_sids.remove(ns);
+        }
+        st.pty_last_session_id.insert(id, ns.to_string());
+    }
+    let old_sid = tc.cli_session_id.clone();
     let kind_changed = tc.cli_kind.as_deref().is_some_and(|old| !old.is_empty() && old != "generic" && old != new_kind);
     let sid_changed = matches!(
         (tc.cli_session_id.as_deref(), new_sid),
@@ -50,21 +58,39 @@ pub(super) fn reset_if_new_cli_session(
         }
         return;
     }
+    if let Some(old) = old_sid.as_deref().map(str::trim).filter(|s| !s.is_empty() && clean_new_sid != Some(*s)) {
+        let fg_pid = terminal_cli_fg_pid(st, id);
+        let reset = st.pty_session_resets.entry(id).or_default();
+        if reset.fg_pid.is_some() && fg_pid.is_some() && reset.fg_pid != fg_pid {
+            reset.excluded_sids.clear();
+        }
+        reset.fg_pid = fg_pid;
+        reset.cleared_ms = reset.cleared_ms.max(crate::runtime::now_ms());
+        reset.excluded_sids.insert(old.to_string());
+    }
     core.detach_target_checkpoints(st, addr, cwd);
     st.pty_prompts.remove(&id);
+    st.pty_digest_last_ai.remove(&id);
+    let mut digest_cleared = false;
     if let Some(t) = st.pty_reg.terminals.get_mut(&id) {
         t.turn = 0;
+        if t.semantic_title.take().is_some() | t.micro_summary.take().is_some() {
+            digest_cleared = true;
+        }
         // `/clear` / `/new` (or a CLI-kind switch) invalidated the recorded resume target: sync
         // `saved_cli` to the hook-reported session so stale `--conversation`/`--resume` startup
         // argv or an old transcript path can never be reused for discovery or auto-resume.
         if let Some(saved) = t.saved_cli.as_mut() {
-            saved.session_id = new_sid.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            saved.session_id = clean_new_sid.map(str::to_string);
             saved.transcript_path = None;
             if kind_changed {
                 saved.kind = new_kind.to_string();
             }
             core.save_pty_soon();
         }
+    }
+    if digest_cleared {
+        core.emit_pty(st, "digest", id, json!({ "semantic_title": Value::Null, "micro_summary": Value::Null }));
     }
     if let Some(sid) = new_sid.filter(|s| !s.is_empty())
         && let Some(mut archived) = core.load_archived_cli_session(new_kind, Some(sid), Some(cwd))
@@ -223,6 +249,49 @@ pub async fn handle_checkpoint_hook(
                 if zcode { None } else { payload.get("transcript_path").and_then(Value::as_str).map(str::to_string) };
             let prompt = payload.get("prompt").and_then(Value::as_str).map(strip_h2_envelope).filter(|s| !s.is_empty());
 
+            if phase == Some("session-start") || event == Some("SessionStart") {
+                let hook_source = payload.get("source").and_then(Value::as_str);
+                let mut st = core.lock();
+                if hook_source == Some("clear") {
+                    core.reset_pty_session_for_clear(&mut st, id, crate::runtime::now_ms(), sid.as_deref());
+                } else if hook_source != Some("compact") {
+                    if hook_source == Some("resume") {
+                        st.pty_session_resets.remove(&id);
+                    }
+                    reset_if_new_cli_session(core, &mut st, id, &addr, &cwd, source, sid.as_deref());
+                }
+                let fg_pid = terminal_cli_fg_pid(&st, id);
+                let mut tc = core.target_checkpoints(&mut st, &addr);
+                tc.cli_kind = Some(source.into());
+                if let Some(pid) = fg_pid {
+                    tc.cli_fg_pid = Some(pid);
+                }
+                if let Some(ref s) = sid {
+                    tc.cli_session_id = Some(s.clone());
+                    st.pty_last_session_id.insert(id, s.clone());
+                }
+                if let Some(ref p) = tpath {
+                    tc.cli_transcript_path = Some(p.clone());
+                }
+                core.save_target_checkpoints(&mut st, tc);
+                return json!({});
+            }
+            if phase == Some("guard") {
+                let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("");
+                if matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
+                    && let Some(reminder) = core.pair.pre_tool_edit_reminder(&addr)
+                {
+                    return json!({
+                        "injectSteps": [{
+                            "hookSpecificOutput": {
+                                "hookEventName": "PreToolUse",
+                                "additionalContext": reminder
+                            }
+                        }]
+                    });
+                }
+                return json!({});
+            }
             if phase == Some("pre") {
                 let pre_tpath = {
                     let mut st = core.lock();
@@ -415,6 +484,48 @@ pub async fn handle_checkpoint_hook(
             json!({})
         }
         "codex" | "dsh" => {
+            let hook_event =
+                payload.get("hook_event_name").or_else(|| payload.get("hookEventName")).and_then(Value::as_str);
+            let is_post_compact = source == "codex"
+                && (event == Some("PostCompact")
+                    || phase == Some("postcompact")
+                    || (phase != Some("pre") && hook_event == Some("PostCompact")));
+            if is_post_compact {
+                if hook_event.is_some_and(|e| e != "PostCompact") {
+                    return json!({});
+                }
+                let helper_prompt =
+                    payload.get("prompt").and_then(Value::as_str).is_some_and(is_codex_internal_helper_prompt)
+                        || payload.get("input-messages").and_then(Value::as_array).is_some_and(|arr| {
+                            arr.iter().filter_map(Value::as_str).any(is_codex_internal_helper_prompt)
+                        });
+                if helper_prompt {
+                    return json!({});
+                }
+                let sid = payload
+                    .get("session_id")
+                    .or_else(|| payload.get("session-id"))
+                    .or_else(|| payload.get("thread-id"))
+                    .and_then(Value::as_str);
+                core.pair.note_codex_post_compact(&addr, sid);
+                return json!({});
+            }
+            if phase == Some("guard") {
+                let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("");
+                if matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
+                    && let Some(reminder) = core.pair.pre_tool_edit_reminder(&addr)
+                {
+                    return json!({
+                        "injectSteps": [{
+                            "hookSpecificOutput": {
+                                "hookEventName": "PreToolUse",
+                                "additionalContext": reminder
+                            }
+                        }]
+                    });
+                }
+                return json!({});
+            }
             if phase == Some("pre") {
                 let sid = payload
                     .get("session_id")
@@ -423,9 +534,12 @@ pub async fn handle_checkpoint_hook(
                     .and_then(Value::as_str);
                 let prompt =
                     payload.get("prompt").and_then(Value::as_str).map(strip_h2_envelope).filter(|s| !s.is_empty());
-                // A title helper is not a user turn. It must not consume Pair onboarding
-                // or switch the binding to a background conversation ID.
-                if source == "codex" && prompt.as_deref().is_some_and(is_codex_internal_helper_prompt) {
+                // Only a user submission may consume onboarding or switch the bound session.
+                // Older clients omit the event name and send just the prompt and session ID.
+                if source == "codex"
+                    && (hook_event.is_some_and(|e| e != "UserPromptSubmit")
+                        || prompt.as_deref().is_none_or(is_codex_internal_helper_prompt))
+                {
                     return json!({});
                 }
                 if let Some(pair_ctx) = core.pair.take_turn_context(core, &addr, sid, false, prompt.as_deref()).await {
@@ -716,8 +830,9 @@ pub async fn handle_checkpoint_hook(
                         core.target_checkpoints(&mut st, &addr).cli_session_id
                     });
                     // PreInvocation fires on every tool step / background wakeup inside one user turn
-                    // (Antigravity): the PairRuntime dedups per session/turn/prompt, injecting the
-                    // `<h2-pair>` context once per real turn advance (urgent state still re-injects).
+                    // (Antigravity): honor `invocationNum == 0` as a guaranteed new user turn start,
+                    // while deduping mid-turn follow-ups (`invocationNum > 0`) unless newly bound or urgent.
+                    let invocation_num = payload.get("invocationNum").and_then(Value::as_u64);
                     if let Some(pair_ctx) = core
                         .pair
                         .take_pre_invocation_context(
@@ -725,6 +840,7 @@ pub async fn handle_checkpoint_hook(
                             &addr,
                             active_cid.as_deref(),
                             cur_sturn,
+                            invocation_num,
                             incoming_prompt.as_deref(),
                         )
                         .await

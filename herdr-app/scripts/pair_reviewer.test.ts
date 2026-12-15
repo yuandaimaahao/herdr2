@@ -56,6 +56,7 @@ Object.assign(reviewerUi,
   await loadStripped("../defaults/mods/pair/task_ui.js", Object.keys(taskGlobals), Object.values(taskGlobals), ["taskUi"]),
   await loadStripped("../defaults/mods/pair/rollback_ui.js", Object.keys(taskGlobals), Object.values(taskGlobals), ["renderRollbackPreview"]),
   await loadStripped("../defaults/mods/pair/form_ui.js", Object.keys(taskGlobals), Object.values(taskGlobals), ["buildSubBindArgs", "renderSubConfigFields", "renderEffortAndFastRow"]),
+  await loadStripped("../defaults/mods/pair/worktrees_ui.js", [...Object.keys(taskGlobals), "clipboard"], [...Object.values(taskGlobals), { write() {} }], ["renderWorktreeAlerts"]),
 );
 
 test("statusMeta covers reviewer lifecycle statuses with dedicated colors", () => {

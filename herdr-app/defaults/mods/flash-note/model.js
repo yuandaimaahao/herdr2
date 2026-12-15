@@ -320,17 +320,69 @@ export function makeEntryId(index = 0, now = Date.now()) {
   return `fe-${now}-${index}-${rand}`;
 }
 
+export const MAX_ENTRY_IMAGES = 8;
+
+export function normalizeImages(rawImages) {
+  if (!Array.isArray(rawImages) || rawImages.length === 0) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of rawImages) {
+    if (!item || typeof item !== "object") continue;
+    const path = typeof item.path === "string" ? item.path.trim() : "";
+    if (!path || seen.has(path)) continue;
+    if (item.kind && item.kind !== "image") continue;
+    seen.add(path);
+    const name = typeof item.name === "string" && item.name.trim()
+      ? item.name.trim()
+      : (path.split(/[\\/]/).pop() || "image.png");
+    const preview = typeof item.preview === "string" && item.preview.trim() ? item.preview.trim() : null;
+    const mimeType = typeof item.mimeType === "string" && item.mimeType.trim() ? item.mimeType.trim() : "image/png";
+    const bytes = Number(item.bytes) || 0;
+    out.push({ kind: "image", path, preview, name, mimeType, bytes });
+    if (out.length >= MAX_ENTRY_IMAGES) break;
+  }
+  return out;
+}
+
+export function noteImageCount(note) {
+  if (!note || typeof note !== "object") return 0;
+  if (Array.isArray(note.entries) && note.entries.length > 0) {
+    return note.entries.reduce((sum, e) => sum + (Array.isArray(e?.images) ? e.images.length : 0), 0);
+  }
+  return Array.isArray(note.images) ? note.images.length : 0;
+}
+
+export function collectEntryImages(entries) {
+  const out = [];
+  const seen = new Set();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    for (const img of normalizeImages(entry?.images)) {
+      if (seen.has(img.path)) continue;
+      seen.add(img.path);
+      out.push(img);
+    }
+  }
+  return out;
+}
+
 export function normalizeEntries(rawEntries, fallbackText = "", fallbackId = "fn", fallbackSentTo = null, fallbackSentAt = null) {
   const list = [];
   if (Array.isArray(rawEntries) && rawEntries.length > 0) {
     rawEntries.forEach((entry, idx) => {
       if (!entry || typeof entry !== "object") return;
       const text = typeof entry.text === "string" ? entry.text.trim() : "";
-      if (!text) return;
+      const images = normalizeImages(entry.images);
+      if (!text && images.length === 0) return;
       const id = typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : `${fallbackId}-e${idx}`;
       const sentTo = typeof entry.sentTo === "string" && entry.sentTo.trim() ? entry.sentTo.trim() : null;
       const sentAt = Number(entry.sentAt) || null;
-      list.push({ id, text, sentTo, sentAt });
+      list.push({
+        id,
+        text,
+        ...(images.length > 0 ? { images } : {}),
+        sentTo,
+        sentAt,
+      });
     });
   }
   if (list.length === 0) {
@@ -363,9 +415,10 @@ function deriveGroupSent(entries, explicitSentTo = null, explicitSentAt = null) 
 }
 
 function joinEntriesText(entries) {
-  if (entries.length === 0) return "";
-  if (entries.length === 1) return entries[0].text;
-  return entries.map((e) => e.text).join("\n\n");
+  const nonEmpty = entries.map((e) => e.text).filter(Boolean);
+  if (nonEmpty.length === 0) return "";
+  if (nonEmpty.length === 1) return nonEmpty[0];
+  return nonEmpty.join("\n\n");
 }
 
 export function normalizeNotes(raw) {
@@ -454,10 +507,12 @@ export function upsertNote(rawList, { id = null, title = undefined, text = "", e
     nextEntries = entries
       .map((e, i) => {
         const clean = String(e?.text ?? "").trim();
-        if (!clean) return null;
+        const images = normalizeImages(e?.images);
+        if (!clean && images.length === 0) return null;
         return {
           id: typeof e?.id === "string" && e.id.trim() ? e.id.trim() : makeEntryId(i, now),
           text: clean,
+          ...(images.length > 0 ? { images } : {}),
           sentTo: typeof e?.sentTo === "string" && e.sentTo.trim() ? e.sentTo.trim() : null,
           sentAt: Number(e?.sentAt) || null,
         };
@@ -630,8 +685,20 @@ export function noteDisplayTitle(note, maxLen = 64) {
   if (note && typeof note.title === "string" && note.title.trim()) {
     return notePreview(note.title, maxLen);
   }
-  const firstEntryText = Array.isArray(note?.entries) && note.entries[0]?.text ? note.entries[0].text : (note?.text ?? "");
-  return notePreview(firstEntryText, maxLen);
+  const firstEntryText = Array.isArray(note?.entries)
+    ? (note.entries.find((e) => typeof e?.text === "string" && e.text.trim())?.text ?? "")
+    : (note?.text ?? "");
+  if (firstEntryText && firstEntryText.trim()) {
+    return notePreview(firstEntryText, maxLen);
+  }
+  const imgs = Array.isArray(note?.entries) ? collectEntryImages(note.entries) : normalizeImages(note?.images);
+  if (imgs.length === 1) {
+    return notePreview(`[Image] ${imgs[0].name}`, maxLen);
+  }
+  if (imgs.length > 1) {
+    return notePreview(`[${imgs.length} Images] ${imgs[0].name}`, maxLen);
+  }
+  return "";
 }
 
 export function formatTrashAge(tsMs, nowMs = Date.now()) {
@@ -777,12 +844,18 @@ export function buildTaskDraftFromFlashNote({
         .map((e) => ({
           id: e?.id ?? null,
           text: String(e?.text ?? "").trim(),
+          images: normalizeImages(e?.images),
         }))
-        .filter((e) => e.text)
+        .filter((e) => e.text || e.images.length > 0)
     : [];
-  const prompt = normalizedEntries.length > 0
+  const basePrompt = normalizedEntries.length > 0
     ? formatEntriesForSend(normalizedEntries, cleanTitle)
     : String(text ?? "").trim();
+  const images = collectEntryImages(normalizedEntries);
+  const imageBlock = images.map((img) => `[Attached image: ${img.path}]`).join("\n");
+  const prompt = basePrompt && imageBlock
+    ? `${basePrompt}\n\n${imageBlock}`
+    : (basePrompt || imageBlock);
   if (!prompt) return null;
 
   const taskName = cleanTitle || noteDisplayTitle({ title: "", entries: normalizedEntries, text: prompt }, 48);

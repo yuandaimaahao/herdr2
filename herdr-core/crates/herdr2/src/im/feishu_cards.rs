@@ -650,7 +650,10 @@ mod tests {
         let btn0 = elems[1]["text"]["content"].as_str().unwrap();
         assert!(btn0.starts_with("1. "), "{btn0}");
         assert!(btn0.chars().count() <= 28, "button text should stay concise on mobile: {btn0}");
-        assert!(!btn0.contains("任意绝对路径"), "long description must stay in markdown, not single-line button: {btn0}");
+        assert!(
+            !btn0.contains("任意绝对路径"),
+            "long description must stay in markdown, not single-line button: {btn0}"
+        );
     }
 
     #[test]

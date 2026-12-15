@@ -677,16 +677,18 @@ mod tests {
 
         let im_paths = ImPaths::from_paths(&paths);
         let mut cfg = crate::im::config::ImConfig::default();
-        let mut acc = crate::im::config::ImAccountConfig::new("feishu".into(), crate::im::config::ImPlatformKind::Feishu, None);
+        let mut acc =
+            crate::im::config::ImAccountConfig::new("feishu".into(), crate::im::config::ImPlatformKind::Feishu, None);
         acc.app_id = "cli_probe".into();
         cfg.accounts.push(acc);
         crate::im::config::save_config(&im_paths, &cfg).unwrap();
         assert!(!has_enabled_configured_accounts(&paths), "missing secret is not configured");
 
         let mut secrets = crate::im::config::ImSecretsStore::default();
-        secrets
-            .accounts
-            .insert("feishu".into(), crate::im::config::ImAccountSecret { app_secret: "sec_probe".into(), bot_token: String::new() });
+        secrets.accounts.insert(
+            "feishu".into(),
+            crate::im::config::ImAccountSecret { app_secret: "sec_probe".into(), bot_token: String::new() },
+        );
         crate::im::config::save_secrets(&im_paths, &secrets).unwrap();
         assert!(has_enabled_configured_accounts(&paths), "enabled account with credentials is configured");
 

@@ -45,6 +45,7 @@ impl Store {
     pub(in crate::drove) fn prepare_run(input: CreateRunInput) -> Run {
         let now = now_iso();
         Run {
+            exploration: None,
             id: crypto::rand_id("run"),
             objective: input.objective,
             cwd: input.cwd,
@@ -88,6 +89,7 @@ impl Store {
             spec: input.spec,
             tags: input.tags,
             files: input.files,
+            strict_files: input.strict_files,
             deps: input.deps,
             output_schema: input.output_schema,
             isolation: input.isolation,

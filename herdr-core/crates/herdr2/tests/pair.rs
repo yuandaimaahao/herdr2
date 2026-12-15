@@ -167,7 +167,12 @@ fn pair_cli_main_to_acp_sub_dispatch_diff_verify_and_rollback() {
     // v2: approved work lands as a PENDING candidate — the owner checkout is never written
     // automatically; the owner integrates explicitly via `h2 pair merge`.
     assert_eq!(d1["status"], "pending", "{d1}");
-    assert!(d1["worktree"].as_str().is_some_and(|w| w.contains("pair/worktrees/")), "{d1}");
+    assert!(
+        d1["worktree"]
+            .as_str()
+            .is_some_and(|w| w.contains("/pair/worktrees/herdr2-wt-") && !w.contains("/pair/pair/worktrees/")),
+        "{d1}"
+    );
     assert_eq!(d1["candidate"]["targetBranch"], "main", "{d1}");
     assert!(
         d1["candidate"]["changedFiles"].as_array().is_some_and(|f| f.iter().any(|f| f["path"] == "hello.txt")),
@@ -992,3 +997,6 @@ mod steer;
 
 #[path = "pair/insights.rs"]
 mod insights;
+
+#[path = "pair/codex_hooks.rs"]
+mod codex_hooks;

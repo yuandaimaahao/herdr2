@@ -252,16 +252,36 @@ impl PairRuntime {
         out
     }
 
+    /// Queues one full Pair-protocol re-injection for the currently bound Codex main session
+    /// that just reported `PostCompact`. Stale sessions, unbound terminals and child sessions are
+    /// ignored; the paired worker and any in-flight task are left untouched.
+    pub fn note_codex_post_compact(&self, main_addr: &str, session_id: Option<&str>) -> bool {
+        let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) else { return false };
+        let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(b) = inner.state.bindings.get_mut(local) else { return false };
+        if b.injected_session_id.as_deref() != Some(sid) {
+            return false;
+        }
+        if b.full_spec_injected_epoch >= b.binding_epoch {
+            b.full_spec_injected_epoch = 0;
+            b.updated_ms = now_ms();
+            self.persist_state_locked(&inner.state);
+        }
+        true
+    }
+
     /// Pair context for `PreInvocation` hooks that fire on every tool step / background wakeup inside
     /// one user turn (Antigravity `agy`): deduplicates per session/turn/prompt so `<h2-pair>` is
-    /// injected once per real turn advance, while slash commands, pending unbinds, binding changes
-    /// or urgent state (blocked / circuit breaker) still re-inject immediately.
+    /// injected once per real turn advance, while `invocationNum == 0` (explicit new turn start),
+    /// slash commands, pending unbinds, binding changes or urgent state always inject immediately.
     pub async fn take_pre_invocation_context(
         &self,
         core: &Arc<Core>,
         main_addr: &str,
         session_id: Option<&str>,
         session_turn: Option<u64>,
+        invocation_num: Option<u64>,
         user_prompt: Option<&str>,
     ) -> Option<String> {
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
@@ -286,9 +306,11 @@ impl PairRuntime {
                 )
             })
         };
+        let is_turn_start = invocation_num == Some(0);
         let prev = self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).get(local).cloned();
         if let Some(ref prev) = prev
             && !needs_full
+            && !is_turn_start
             && prev.session_id.as_deref() == clean_sid
             && prev.binding_epoch == cur_epoch
             && prev.urgent_flags == urgent
@@ -317,5 +339,27 @@ impl PairRuntime {
             );
         }
         out
+    }
+
+    /// Lightweight non-blocking PreToolUse reminder when a main CLI agent attempts to directly
+    /// edit code files while a healthy paired sub-agent is bound with zero dispatches so far.
+    pub fn pre_tool_edit_reminder(&self, main_addr: &str) -> Option<String> {
+        let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let b = inner.state.bindings.get(local)?;
+        if b.status != PairStatus::Ready
+            || b.active_dispatch_id.is_some()
+            || !b.history.is_empty()
+            || b.takeover.is_some()
+        {
+            return None;
+        }
+        let sub = b.sub_addr.as_deref().unwrap_or("lazy");
+        let spec = format_sub_spec_brief(&b.spec);
+        Some(format!(
+            "<h2-pair event=\"delegation-reminder\" sub=\"{sub}\" spec=\"{spec}\">\n\
+             A paired sub-agent (`{sub}`, {spec}) is bound and ready (0 dispatches so far). Unless the user explicitly asked for direct local edits or you are only writing a plan/doc file, delegate code changes via `h2 pair dispatch --stdin --compact --acceptance '...' <<'EOF'` instead of editing source files directly.\n\
+             </h2-pair>"
+        ))
     }
 }

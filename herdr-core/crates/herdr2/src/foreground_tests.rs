@@ -22,8 +22,7 @@ fn exiting_or_switching_cli_agent_clears_stale_checkpoints_but_preserves_plain_s
     use crate::paths::Paths;
     use crate::terminals::NewTerminal;
 
-    let root =
-        crate::test_tmp().join(format!("h2-fg-ckpt-{}-{}", std::process::id(), crate::platform::random_hex()));
+    let root = crate::test_tmp().join(format!("h2-fg-ckpt-{}-{}", std::process::id(), crate::platform::random_hex()));
     let paths = Paths {
         socket: root.join("core.sock"),
         holder_socket: root.join("holder.sock"),
@@ -489,10 +488,7 @@ fn exiting_cli_agent_to_shell_clears_digest_timing_status_and_stale_title() {
         assert_eq!(t.total_work_ms, 0);
         assert_eq!(t.status_ms, None);
         assert!(!t.labels.contains_key("herdr.status"), "manual status label must be cleared");
-        assert!(
-            !t.labels.contains_key("herdr.view"),
-            "structured peek view must return to raw terminal on CLI exit"
-        );
+        assert!(!t.labels.contains_key("herdr.view"), "structured peek view must return to raw terminal on CLI exit");
         assert!(t.title.is_empty(), "unchanged CLI title must be cleared when shell did not overwrite it");
         assert!(!st.pty_digest_last_ai.contains_key(&id));
 
@@ -620,8 +616,7 @@ fn osc7_cwd_parsing_and_windows_git_bash_sync() {
 
     // On Windows, OSC 7 overrides Git Bash's frozen PEB cwd immediately and across subsequent polls,
     // without overriding native Win32 child processes (e.g. PowerShell or Claude).
-    let root =
-        crate::test_tmp().join(format!("h2-fg-osc7-{}-{}", std::process::id(), crate::platform::random_hex()));
+    let root = crate::test_tmp().join(format!("h2-fg-osc7-{}-{}", std::process::id(), crate::platform::random_hex()));
     let paths = Paths {
         socket: root.join("core.sock"),
         holder_socket: root.join("holder.sock"),

@@ -211,6 +211,7 @@ pub(crate) fn pair_tool_definition() -> Value {
         "reviewer_fast": { "type": "boolean" },
         "reviewer_max_rounds": { "type": "integer", "minimum": 1, "maximum": 5, "description": "Review rounds per subtask (default 2)" },
         "task": { "type": "string", "description": "Task for dispatch or question for read-only explore" },
+        "mode": { "type": "string", "enum": ["worker", "restricted"], "description": "explore only. worker (default) reuses the bound worker and its isolated checkout; restricted starts a fresh read-only ACP process (Linux bwrap + sandbox required)" },
         "title": { "type": "string" },
         "files_hint": { "type": "array", "items": { "type": "string" } },
         "acceptance": { "type": "string" },
@@ -246,7 +247,7 @@ pub(crate) fn pair_tool_definition() -> Value {
     props["commit"] = json!({"type":"string","description":"Landed commit SHA for manual integration"});
     json!({
         "name": "h2_pair",
-        "description": "Use plan for risk advice, explore for read-only ACP investigation, dispatch for coding, inspect for read receipts and stats for usage. Check worker reports, review and cumulative diff before explicit worker merge. After takeover, finish integrates Main edits directly. Read retained details with result by dispatch_id.",
+        "description": "Use plan for risk advice, explore for read-only investigation (default: bound worker and isolated checkout; restricted: fresh sandboxed ACP), dispatch for coding, inspect for read receipts and stats for usage. Check worker reports, review and cumulative diff before explicit worker merge. After takeover, finish integrates Main edits directly. Read retained details with result by dispatch_id.",
         "inputSchema": {
             "type": "object",
             "required": ["action"],

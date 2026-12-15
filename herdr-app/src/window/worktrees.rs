@@ -17,9 +17,9 @@ impl AppWindow {
             .spaces
             .iter()
             .filter(|sp| {
-                wt_targets
-                    .iter()
-                    .any(|(machine, wt_path)| self.space_matches_worktree(sp, wt_path, machine.as_deref()))
+                wt_targets.iter().any(|(machine, wt_path)| {
+                    self.space_matches_worktree(sp, wt_path, machine.as_deref())
+                })
             })
             .map(|sp| sp.id.clone())
             .collect();
@@ -31,7 +31,11 @@ impl AppWindow {
                     continue;
                 }
                 if is_acp_addr(&addr) || self.is_agent_pty(&addr) {
-                    if let Some(rec) = self.live.get(&addr).or_else(|| self.ended_acp.get(&addr)).cloned()
+                    if let Some(rec) = self
+                        .live
+                        .get(&addr)
+                        .or_else(|| self.ended_acp.get(&addr))
+                        .cloned()
                         && !is_trashed_record(&rec)
                     {
                         let snap = self.trash_snapshot(&addr, &rec);
@@ -47,9 +51,22 @@ impl AppWindow {
 
     pub(super) fn extract_worktree_info(rec: &Value) -> Option<(String, Option<String>, bool)> {
         let lin = rec.get("lineage")?;
-        let wt_path = lin.get("worktree_path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?.to_owned();
-        let wt_branch = lin.get("worktree_branch").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-        let merged = lin.get("worktree_merged").and_then(Value::as_bool).unwrap_or(false);
+        let wt_path = lin
+            .get("worktree_path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?
+            .to_owned();
+        let wt_branch = lin
+            .get("worktree_branch")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let merged = lin
+            .get("worktree_merged")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         Some((wt_path, wt_branch, merged))
     }
 
@@ -80,17 +97,34 @@ impl AppWindow {
         }
     }
 
-    pub(super) fn open_worktree_blocked_dialog(&mut self, source: &str, info: &Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_worktree_blocked_dialog(
+        &mut self,
+        source: &str,
+        info: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let zh = settings::get().language == settings::Language::ZhCn;
-        let code = info.get("code").and_then(Value::as_str).unwrap_or("unknown");
+        let code = info
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
         let cwd = info.get("cwd").and_then(Value::as_str).unwrap_or("").trim();
         let op = info.get("op").and_then(Value::as_str).unwrap_or("git");
         let files: Vec<String> = info
             .get("files")
             .and_then(Value::as_array)
-            .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
             .unwrap_or_default();
-        let total_dirty = info.get("total_dirty").and_then(Value::as_u64).unwrap_or(files.len() as u64);
+        let total_dirty = info
+            .get("total_dirty")
+            .and_then(Value::as_u64)
+            .unwrap_or(files.len() as u64);
         let source_name = self.worktree_agent_display_name(source, None);
         let target_label = if source_name == source {
             source.to_owned()
@@ -108,7 +142,11 @@ impl AppWindow {
             other => other,
         };
 
-        let title = if zh { "无法创建 Worktree 分叉" } else { "Cannot Create Worktree Fork" };
+        let title = if zh {
+            "无法创建 Worktree 分叉"
+        } else {
+            "Cannot Create Worktree Fork"
+        };
 
         let (detail, fix_prompt): (String, Option<String>) = match code {
             "not_git_repo" => (
@@ -216,7 +254,9 @@ impl AppWindow {
                 if zh {
                     format!("原因：当前工作目录（{cwd}）暂不满足创建 Git Worktree 的条件。")
                 } else {
-                    format!("Reason: the current directory ({cwd}) is not ready for creating a Git worktree.")
+                    format!(
+                        "Reason: the current directory ({cwd}) is not ready for creating a Git worktree."
+                    )
                 },
                 None,
             ),
@@ -331,14 +371,23 @@ impl AppWindow {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for entry in &list {
-            let Some(addr) = entry.get("address").and_then(Value::as_str).map(str::to_owned) else {
+            let Some(addr) = entry
+                .get("address")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            else {
                 continue;
             };
             if self.closing_terminals.contains_key(&addr) || !seen.insert(addr.clone()) {
                 continue;
             }
             if let Some((wt_path, wt_branch, _)) = self.fork_worktree_info(&addr) {
-                out.push(self.worktree_confirm_item(&addr, Some(entry), &wt_path, wt_branch.as_deref()));
+                out.push(self.worktree_confirm_item(
+                    &addr,
+                    Some(entry),
+                    &wt_path,
+                    wt_branch.as_deref(),
+                ));
             }
         }
         let mut extra_addrs: Vec<String> = self
@@ -368,23 +417,32 @@ impl AppWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((wt_path, wt_branch, _)) = self.fork_worktree_info(addr) else {
+        let Some((wt_path, wt_branch, wt_merged)) = self.fork_worktree_info(addr) else {
             return;
         };
         let entry = mods::shared("agents.trash")
             .and_then(|v| v.as_array().cloned())
-            .and_then(|list| list.into_iter().find(|e| e.get("address").and_then(Value::as_str) == Some(addr)));
+            .and_then(|list| {
+                list.into_iter()
+                    .find(|e| e.get("address").and_then(Value::as_str) == Some(addr))
+            });
         let item = self.worktree_confirm_item(addr, entry.as_ref(), &wt_path, wt_branch.as_deref());
         let zh = settings::get().language == settings::Language::ZhCn;
         let title = if zh {
-            "删除分叉 Agent 并移除 Worktree？"
+            "删除分叉 Agent 并清理 Worktree？"
         } else {
-            "Delete forked agent & remove Worktree?"
+            "Delete forked agent & clean up Worktree?"
         };
-        let detail = if zh {
-            "彻底删除该分叉 Agent 后，将会同时移除以下整个 Worktree 目录及其分支，目录内的所有文件改动将无法恢复："
+        let detail = if wt_merged {
+            if zh {
+                "彻底删除该分叉 Agent 后，若 Worktree 目录干净则会移除目录；仅当分支已在 Git 中真正合入目标分支时才会删除分支，未合入提交或未保存改动将被保留："
+            } else {
+                "Permanently deleting this forked agent removes the Worktree directory only if clean, and deletes its branch only if genuinely Git-merged; unmerged commits and uncommitted edits are preserved:"
+            }
+        } else if zh {
+            "彻底删除该分叉 Agent 后，若 Worktree 目录干净则会移除目录；该分叉分支尚未在 Git 中合入，分支与提交记录将被安全保留："
         } else {
-            "Permanently deleting this forked agent will also remove the entire Worktree directory and its branch below, and all files inside it will be lost:"
+            "Permanently deleting this forked agent removes the Worktree directory only if clean; its Git branch has not been merged yet and will be safely preserved:"
         };
         let spec = json!({
             "mod": "confirm",
@@ -431,11 +489,11 @@ impl AppWindow {
         };
         let detail = if zh {
             format!(
-                "回收站中包含 {count} 个 Worktree 类型的分叉 Agent，清空回收站后将会同时移除以下整个 Worktree 目录及其分支，目录内的所有文件改动将无法恢复："
+                "回收站中包含 {count} 个 Worktree 类型的分叉 Agent。清空回收站后，仅会移除干净的 Worktree 目录及已在 Git 中真正合入的分支；未合入分支与未保存改动将被安全保留："
             )
         } else {
             format!(
-                "The recycle bin contains {count} forked agent(s) with isolated Worktrees. Emptying the recycle bin will also permanently remove the entire Worktree directories and branches below:"
+                "The recycle bin contains {count} forked agent(s) with isolated Worktrees. Emptying the recycle bin removes only clean Worktree directories and genuinely Git-merged branches; unmerged branches and dirty files are preserved:"
             )
         };
         let spec = json!({

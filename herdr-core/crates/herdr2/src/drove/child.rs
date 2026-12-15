@@ -298,9 +298,13 @@ mod tests {
 
     #[tokio::test]
     async fn natural_exit_preserves_output_and_status() {
-        let out = run_controlled(shell("echo hello-out; echo hello-err 1>&2; exit 7"), Duration::from_secs(10), never_cancelled())
-            .await
-            .unwrap();
+        let out = run_controlled(
+            shell("echo hello-out; echo hello-err 1>&2; exit 7"),
+            Duration::from_secs(10),
+            never_cancelled(),
+        )
+        .await
+        .unwrap();
         assert!(!out.success);
         assert_eq!(out.exit_code, Some(7));
         assert!(!out.timed_out && !out.cancelled);

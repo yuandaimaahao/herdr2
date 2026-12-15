@@ -1051,6 +1051,7 @@ mod tests {
             },
             tags: Vec::new(),
             files: Vec::new(),
+            strict_files: None,
             deps: Vec::new(),
             output_schema: None,
             isolation: Isolation::None,

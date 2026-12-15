@@ -5,7 +5,7 @@ use super::Out;
 use super::pair_fmt::{format_config, format_dispatch, format_list, format_status, spec_display};
 use crate::client;
 use crate::pair::report;
-use crate::pair::types::{PairReviewMode, PairSubKind, PairSubSpec};
+use crate::pair::types::{PairExploreMode, PairReviewMode, PairSubKind, PairSubSpec};
 use crate::paths::Paths;
 use crate::permissions::PermissionMode;
 use crate::rpc::RpcError;
@@ -17,6 +17,8 @@ use std::time::Duration;
 #[path = "pair_args.rs"]
 mod pair_args;
 pub use pair_args::*;
+#[path = "pair_worktrees.rs"]
+mod pair_worktrees;
 
 fn report_output(json: Value) -> Out {
     Out { human: serde_json::to_string_pretty(&json).unwrap_or_else(|_| json.to_string()), json }
@@ -532,8 +534,18 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             let human = format_list(&r);
             Ok(Out { json: r, human })
         }
-        PairSub::Explore { main, on, task } => {
-            let r = rpc_call(paths, "pair.explore", json!({"main":main,"caller":caller,"on":on,"task":task}))?;
+        PairSub::Worktrees { on } => pair_worktrees::run_worktrees(paths, on),
+        PairSub::Gc { apply, checkout, retry, include_clean_orphans, discard_digest, on } => {
+            pair_worktrees::run_gc(paths, apply, checkout, retry, include_clean_orphans, discard_digest, on)
+        }
+        PairSub::Recovery { action } => pair_worktrees::run_recovery(paths, action),
+        PairSub::Refs { repo, on } => pair_worktrees::run_refs(paths, repo, on),
+        PairSub::Explore { main, on, task, mode } => {
+            let r = rpc_call(
+                paths,
+                "pair.explore",
+                json!({"main":main,"caller":caller,"on":on,"task":task,"mode":mode.unwrap_or_default().as_str()}),
+            )?;
             Ok(report_output(r))
         }
         PairSub::Dispatch {

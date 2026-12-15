@@ -14,9 +14,11 @@ use cli_startup::*;
 mod bindings;
 pub(crate) mod cli_telemetry;
 mod context;
+mod gc;
 mod history;
 mod inspect;
 mod provider;
+mod recovery;
 pub(crate) mod report;
 mod retention;
 mod sessions;
@@ -63,8 +65,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use store::{
-    config_path_from_core_config, load_config, load_state, resolve_default_sub, save_config, save_state,
-    state_path_from_state_dir,
+    StateLoadStatus, config_path_from_core_config, load_config, load_state_with_status, resolve_default_sub,
+    save_config, save_state, state_path_from_state_dir,
 };
 pub(crate) mod integration;
 pub(crate) mod isolation;
@@ -129,9 +131,11 @@ pub struct PairRuntime {
     config_path: PathBuf,
     state_path: PathBuf,
     session_slug: String,
+    state_load_status: StateLoadStatus,
     inner: Mutex<PairInner>,
     startup_prompts: Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
     dispatch_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    checkout_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     sub_usage_turns: Mutex<HashMap<(u32, u64), SubTurnOutcome>>,
     stages: Mutex<HashMap<String, ActiveStage>>,
     pre_inv_dedup: Mutex<HashMap<String, PreInvDedup>>,
@@ -143,7 +147,7 @@ impl PairRuntime {
         let config_path = config_path_from_core_config(&paths.config);
         let state_path = state_path_from_state_dir(&paths.state);
         let config = load_config(&config_path);
-        let state = load_state(&state_path);
+        let (state, state_load_status) = load_state_with_status(&state_path);
         explore_env::sweep(&paths.state.join("pair/explore"), &state);
         // Clean abandoned checkouts created by older Core versions.
         explore_env::sweep(&paths.state.join("pair/verify"), &state);
@@ -154,9 +158,11 @@ impl PairRuntime {
             config_path,
             state_path,
             session_slug,
+            state_load_status,
             inner: Mutex::new(PairInner { config, state }),
             startup_prompts: Mutex::new(HashMap::new()),
             dispatch_locks: Mutex::new(HashMap::new()),
+            checkout_locks: Mutex::new(HashMap::new()),
             sub_usage_turns: Mutex::new(HashMap::new()),
             stages: Mutex::new(HashMap::new()),
             pre_inv_dedup: Mutex::new(HashMap::new()),
@@ -383,6 +389,15 @@ impl PairRuntime {
     fn dispatch_lock_for(&self, main_addr: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.dispatch_locks.lock().unwrap_or_else(|p| p.into_inner());
         locks.entry(main_addr.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+    }
+
+    pub(super) fn checkout_lock_for(&self, path: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.checkout_locks.lock().unwrap_or_else(|p| p.into_inner());
+        locks.entry(path.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+    }
+
+    pub(super) fn state_load_status(&self) -> StateLoadStatus {
+        self.state_load_status
     }
 
     pub fn config_get(&self) -> PairConfig {

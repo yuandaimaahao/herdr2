@@ -36,7 +36,10 @@ pub fn build_http_client(
 /// Used as a fallback when no explicit per-account proxy is configured and a
 /// stale ambient proxy (e.g. a local proxy app not yet launched after reboot)
 /// rejects connections.
-pub fn build_direct_http_client(connect_timeout: Duration, timeout: Option<Duration>) -> Result<reqwest::Client, String> {
+pub fn build_direct_http_client(
+    connect_timeout: Duration,
+    timeout: Option<Duration>,
+) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder().connect_timeout(connect_timeout).no_proxy();
     if let Some(t) = timeout {
         builder = builder.timeout(t);

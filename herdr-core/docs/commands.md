@@ -1142,6 +1142,7 @@ Commands:
   candidates       Review a page of pinned patches, risk reasons and batch eligibility
   approve          Merge 1–8 explicitly reviewed candidates from a JSON array of taskId, candidate and reviewId
   ack-notice       Acknowledge the current decision reminder without approving or answering anything
+  stats            Summarize task outcomes, cost coverage and measured parallelism
   recap            Resume coordination from a bounded snapshot of blockers, outcomes and recovery options
   diff             Inspect a frozen candidate, a live worktree, or a run-wide file summary
   merge            Integrate the verified candidate on the coordinator branch
@@ -1162,6 +1163,7 @@ Commands:
   plan             Create a Drove Run from a YAML/JSON plan file or stdin and launch its DAG
   add              Append one or more tasks to an existing Run
   quick            Quickly launch a single-task Run from the command line
+  explore          Start one to eight read-only researcher tasks with structured findings
   wait             Wait for pending coordinator messages, task failures, or Run completion
   inbox            List unread coordinator inbox messages for a Run
   show             Inspect a Run, Task, or Message snapshot by ID
@@ -1386,6 +1388,26 @@ Options:
   -h, --help                       Print help
 ```
 
+## h2 drove explore
+
+```text
+Start one to eight read-only researcher tasks with structured findings
+
+Usage: h2 drove explore [OPTIONS] <TOPIC>...
+
+Arguments:
+  <TOPIC>...  One quoted question per independent researcher
+
+Options:
+      --cwd <CWD>                          Repository on the target machine
+      --json                               JSON output even in a terminal
+      --max-concurrency <MAX_CONCURRENCY>  [default: 4]
+      --wait                               Wait for results or a coordinator decision
+      --timeout <TIMEOUT>                  Maximum wait in seconds
+      --on <ON>                            Target remote machine
+  -h, --help                               Print help
+```
+
 ## h2 drove inbox
 
 ```text
@@ -1414,14 +1436,18 @@ Arguments:
   <TARGET>  Task key or ID
 
 Options:
-      --json                   JSON output even in a terminal
-      --since-read             Show only what changed since your last acknowledged read of the frozen candidate
-      --record-read            Acknowledge the current frozen candidate as your latest read
-      --candidate <CANDIDATE>  Exact pinned candidate commit, required with --record-read
-      --run <RUN>              Run ID for a task key
-      --tail <TAIL>            Number of recent transcript items to return (1..=200, default 30) [default: 30]
-      --on <MACHINE>           Target remote machine
-  -h, --help                   Print help
+      --json                      JSON output even in a terminal
+      --since-read                Show only what changed since your last acknowledged read of the frozen candidate
+      --record-read               Acknowledge the current frozen candidate as your latest read
+      --candidate <CANDIDATE>     Exact pinned candidate commit, required with --record-read
+      --evidence-digest <DIGEST>  Evidence digest from `--since-read`, required to acknowledge provider candidates
+      --path <REPO/FILE>          Restrict a `--since-read` delta to one literal repo/file path (display only)
+      --compact                   Condensed one-glance projection (identity, status, candidate, check evidence); no transcript
+      --section <SECTION>         Return only one evidence slice: verify, review, files, evidence or failure
+      --run <RUN>                 Run ID for a task key
+      --tail <TAIL>               Number of recent transcript items to return (1..=200, default 30) [default: 30]
+      --on <MACHINE>              Target remote machine
+  -h, --help                      Print help
 ```
 
 ## h2 drove install
@@ -1846,6 +1872,23 @@ Options:
       --full          Include full task spec (`change`, `acceptance`, `constraints`) instead of compact summaries
       --on <MACHINE>  
   -h, --help          Print help
+```
+
+## h2 drove stats
+
+```text
+Summarize task outcomes, cost coverage and measured parallelism
+
+Usage: h2 drove stats [OPTIONS] [RUN_POS]
+
+Arguments:
+  [RUN_POS]  Run ID (defaults to the current Run)
+
+Options:
+      --json       JSON output even in a terminal
+      --run <RUN>  Run ID, equivalent to the positional argument
+      --on <ON>    Target remote machine
+  -h, --help       Print help
 ```
 
 ## h2 drove status
@@ -3080,7 +3123,11 @@ Commands:
   stats       Report retained task attempts, usage coverage, cost and verification outcomes
   result      Read one section of a retained dispatch without rerunning the task
   ls          List all active 1-to-1 pair bindings and default Pair Mode configuration [alias: list]
-  explore     Investigate the owner baseline with a fresh read-only ACP worker (Linux bwrap and sandbox required)
+  worktrees   Inspect all active, hibernated, retired, quarantined, and on-disk orphan Pair worktrees (read-only)
+  gc          Preview or safely clean up retired Pair worktrees (defaults to read-only dry-run)
+  recovery    Inspect, restore, or explicitly delete immutable Pair recovery snapshot refs (`refs/herdr2/recovery/*`)
+  refs        Read-only cross-session aware inventory of hidden `refs/herdr2/*` refs in a repository
+  explore     Investigate code read-only: default reuses the bound worker and its isolated checkout; restricted starts a fresh read-only ACP process (Linux bwrap and sandbox required)
   dispatch    Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and reported checks
   steer       Send mid-turn steering guidance to the paired sub-agent
   inspect     Show changes since the last recorded read. Does not approve or merge
@@ -3227,7 +3274,7 @@ Options:
           Optional working directory override
 
       --lazy
-          Defer spawning the sub-agent until first dispatch instead of allocating its session immediately
+          Start the worker on the first dispatch or worker-mode explore. An immediate reviewer can still require a checkout at bind time
 
       --spawn-reviewer
           Also spawn the configured reviewer session immediately instead of waiting for the first review turn
@@ -3486,18 +3533,33 @@ Options:
 ## h2 pair explore
 
 ```text
-Investigate the owner baseline with a fresh read-only ACP worker (Linux bwrap and sandbox required)
+Investigate code read-only: default reuses the bound worker and its isolated checkout; restricted starts a fresh read-only ACP process (Linux bwrap and sandbox required)
 
 Usage: h2 pair explore [OPTIONS] <TASK>
 
 Arguments:
-  <TASK>  Question for the investigator. Returns source citations and open questions
+  <TASK>
+          Question for the investigator. Returns source citations and open questions
 
 Options:
-      --json          JSON output even in a terminal
-      --main <MAIN>   Main agent or terminal. Defaults to the current session
-      --on <MACHINE>  Target remote machine
-  -h, --help          Print help
+      --json
+          JSON output even in a terminal
+
+      --mode <worker|restricted>
+          Explore mode: `worker` reuses the bound CLI/ACP worker and its checkout; `restricted` starts a fresh read-only ACP process (Linux bwrap + sandbox required)
+
+          Possible values:
+          - worker:     Reuse the bound CLI or ACP worker, its context and isolated checkout (default)
+          - restricted: Start a fresh restricted read-only ACP process (Linux bwrap + sandbox required)
+
+      --main <MAIN>
+          Main agent or terminal. Defaults to the current session
+
+      --on <MACHINE>
+          Target remote machine
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## h2 pair finish
@@ -3514,6 +3576,24 @@ Options:
       --task-id <TASK_ID>          Require this specific takeover task
       --on <MACHINE>               Target remote machine
   -h, --help                       Print help
+```
+
+## h2 pair gc
+
+```text
+Preview or safely clean up retired Pair worktrees (defaults to read-only dry-run)
+
+Usage: h2 pair gc [OPTIONS]
+
+Options:
+      --apply                  Execute safe release of eligible retired checkouts (never removes active bindings or unverified data)
+      --json                   JSON output even in a terminal
+      --checkout <CHECKOUT>    Limit GC to one checkout ID or path
+      --retry                  Re-attempt quarantined, needs_attention, or backed-off retired checkouts
+      --include-clean-orphans  With `--apply`, also remove on-disk orphans proven 100% clean against their recorded baseline
+      --discard-digest <SHA>   With `--apply --checkout ID`, explicitly discard a quarantined checkout only if its live fingerprint still matches
+      --on <MACHINE>           Target remote machine (`h2 machine ls`)
+  -h, --help                   Print help
 ```
 
 ## h2 pair inspect
@@ -3646,6 +3726,106 @@ Options:
       --main <MAIN>    Main agent or terminal. Defaults to the current session
       --on <MACHINE>   Target remote machine
   -h, --help           Print help
+```
+
+## h2 pair recovery
+
+```text
+Inspect, restore, or explicitly delete immutable Pair recovery snapshot refs (`refs/herdr2/recovery/*`)
+
+Usage: h2 pair recovery [OPTIONS] <COMMAND>
+
+Commands:
+  list     List immutable Pair recovery snapshot refs (`refs/herdr2/recovery/*`) in a repository (read-only)
+  inspect  Inspect metadata, diff stat, and bounded patch of a recovery snapshot ref (read-only)
+  restore  Materialize a recovery snapshot into a new or empty directory outside the owner repository
+  delete   Atomically delete a recovery ref only if its current OID matches `--expected-oid`
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 pair recovery delete
+
+```text
+Atomically delete a recovery ref only if its current OID matches `--expected-oid`
+
+Usage: h2 pair recovery delete [OPTIONS] --expected-oid <SHA> <TARGET>
+
+Arguments:
+  <TARGET>  Recovery ID or full ref name (`refs/herdr2/recovery/<id>`)
+
+Options:
+      --expected-oid <SHA>  Exact full commit OID from `h2 pair recovery list`
+      --json                JSON output even in a terminal
+      --repo <DIR>          Git repository path (defaults to current bound workspace or CWD)
+      --on <MACHINE>        Target remote machine (`h2 machine ls`)
+  -h, --help                Print help
+```
+
+## h2 pair recovery inspect
+
+```text
+Inspect metadata, diff stat, and bounded patch of a recovery snapshot ref (read-only)
+
+Usage: h2 pair recovery inspect [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  Recovery ID or full ref name (`refs/herdr2/recovery/<id>`)
+
+Options:
+      --json          JSON output even in a terminal
+      --repo <DIR>    Git repository path (defaults to current bound workspace or CWD)
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 pair recovery list
+
+```text
+List immutable Pair recovery snapshot refs (`refs/herdr2/recovery/*`) in a repository (read-only)
+
+Usage: h2 pair recovery list [OPTIONS]
+
+Options:
+      --json          JSON output even in a terminal
+      --repo <DIR>    Git repository path (defaults to current bound workspace or CWD)
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 pair recovery restore
+
+```text
+Materialize a recovery snapshot into a new or empty directory outside the owner repository
+
+Usage: h2 pair recovery restore [OPTIONS] --to <DIR> <TARGET>
+
+Arguments:
+  <TARGET>  Recovery ID or full ref name (`refs/herdr2/recovery/<id>`)
+
+Options:
+      --json          JSON output even in a terminal
+      --to <DIR>      Destination directory (absolute path; must be new or empty and outside the owner repository)
+      --repo <DIR>    Git repository path (defaults to current bound workspace or CWD)
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 pair refs
+
+```text
+Read-only cross-session aware inventory of hidden `refs/herdr2/*` refs in a repository
+
+Usage: h2 pair refs [OPTIONS]
+
+Options:
+      --json          JSON output even in a terminal
+      --repo <DIR>    Git repository path (defaults to current bound workspace or CWD)
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
 ```
 
 ## h2 pair reject
@@ -3787,6 +3967,19 @@ Options:
       --main <MAIN>   Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
       --keep-sub      Detach the live worker and keep its checkout until exit. Stops the reviewer
       --force         Force destructive unbind even if a pending candidate or Main takeover is unresolved
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 pair worktrees
+
+```text
+Inspect all active, hibernated, retired, quarantined, and on-disk orphan Pair worktrees (read-only)
+
+Usage: h2 pair worktrees [OPTIONS]
+
+Options:
+      --json          JSON output even in a terminal
       --on <MACHINE>  Target remote machine (`h2 machine ls`)
   -h, --help          Print help
 ```

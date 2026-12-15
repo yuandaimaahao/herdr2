@@ -400,6 +400,60 @@ test("Pair worktrees do not participate in nesting or shift the move index of a 
   expect(h.moves).toEqual([]);
 });
 
+test("Spaces unconditionally hides daemon-owned Pair/Drove worktrees regardless of labels, tabs, or shells, while keeping user worktrees and main spaces", () => {
+  const pairWt = "/home/u/.local/state/herdr2/default/pair/pair/worktrees/herdr2-wt-2293009-6649325d";
+  const droveRunWt = "/home/u/.local/state/herdr2/default/drove/worktrees/run_abc/herdr2-wt-99-xyz";
+  const winPairWt = "C:\\Users\\u\\AppData\\Local\\herdr2\\default\\pair\\worktrees\\herdr2-wt-42-abcd";
+  const providerWt = "/home/u/.local/state/herdr2/default/pair/worktrees/herdr2-wt-provider-xyz";
+  const forkWt = "/home/u/.local/state/herdr2/worktrees/forks/repo-fk1";
+  const manualWt = "/home/u/.herdr/worktrees/repo/feat-demo";
+
+  const snapshot = [
+    { id: "main", folder: "/home/u/repo", tabs: [{ id: "tb-main", panes: 1, active: false }, { id: "tb-sub-tab", panes: 1, active: true }] },
+    { id: "pair-wt", folder: pairWt, tabs: [{ id: "tb-shell", panes: 1 }] },
+    { id: "drove-run-wt", folder: droveRunWt, tabs: [{ id: "tb-drove-run", panes: 1 }] },
+    { id: "win-wt", folder: winPairWt, tabs: [] },
+    { id: "prov-wt", folder: providerWt, tabs: [{ id: "tb-prov", panes: 1 }] },
+    { id: "unnamed-wt", folder: "", tabs: [{ id: "tb-unnamed", panes: 1, active: true }] },
+    { id: "fork-wt", folder: forkWt, tabs: [{ id: "tb-fork", panes: 1 }] },
+    { id: "manual-wt", folder: manualWt, tabs: [{ id: "tb-manual", panes: 1 }] },
+  ];
+  const h = harness([], new Map(), snapshot);
+  h.view.git = {};
+  h.view.checked = {};
+  h.view.unsure = new Set();
+  h.view.watching = new Map();
+  h.view.at = {};
+  h.view.busy = {};
+  h.view.ready = {};
+  h.view.shown = new Set(snapshot.map((s) => s.id));
+  h.view.born = {};
+  // Even with cleared labels (unbind --keep-sub), missing terminals, or regular shell tabs:
+  h.env.panes = [
+    { tab: "tb-main", terminal: "t1", cwd: "/home/u/repo" },
+    { tab: "tb-sub-tab", terminal: "t2", cwd: pairWt, focused: true },
+    { tab: "tb-shell", terminal: "t3", cwd: pairWt },
+    { tab: "tb-prov", terminal: null, cwd: providerWt },
+    { tab: "tb-unnamed", terminal: "t4", cwd: pairWt, focused: true },
+    { tab: "tb-fork", terminal: "t5", cwd: forkWt },
+    { tab: "tb-manual", terminal: "t6", cwd: manualWt },
+  ] as any;
+  h.env.terminals = [
+    { address: "t1", labels: {} },
+    { address: "t2", labels: { "pair.role": "sub" } },
+    { address: "t3", labels: {} },
+    { address: "t4", labels: {} },
+    { address: "t5", labels: {} },
+    { address: "t6", labels: {} },
+  ];
+  const visible = h.view.ordered().map((r: any) => r.w.id);
+  expect(visible).toEqual(["main", "fork-wt", "manual-wt"]);
+  // Main space keeps its own repo path for git lookups even while its Pair sub-agent tab is focused.
+  const due = h.view.due(Date.now(), snapshot, h.env.panes);
+  expect(due.has(JSON.stringify([null, "/home/u/repo"]))).toBe(true);
+  expect([...due].some((k: string) => k.includes("herdr2-wt-"))).toBe(false);
+});
+
 test("the sidebar reconciles a full batch once, then the core echo is a no-op", () => {
   const h = orderedHarness(["other", "a", "main", "tail", "b"]);
   h.git("main", "repo", false);

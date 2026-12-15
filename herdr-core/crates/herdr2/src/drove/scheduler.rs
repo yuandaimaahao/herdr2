@@ -150,6 +150,11 @@ pub async fn tick_once(core: &Arc<Core>) {
                 continue;
             }
             slots -= 1;
+            if let Err(e) = super::explore::validate_task(&run, &task, &cfg) {
+                core.drove.release_task_reservation(&task.id);
+                super::fail_or_retry_task(core, &run.id, &task.id, "", FailureKind::AgentError, &e.message, 0).await;
+                continue;
+            }
 
             if task.kind.as_deref() == Some("exec") || task_writes_workspace(&cfg, &task) {
                 task.isolation = Isolation::Worktree;
@@ -341,6 +346,7 @@ fn expand_foreach_from(core: &Arc<Core>, run: &Run, tasks: &[Task]) {
         }
         let existing: HashSet<String> = tasks.iter().map(|t| t.key.clone()).collect();
         let mut children = Vec::new();
+        let mut strict_err: Option<String> = None;
         for (idx, item) in arr.into_iter().enumerate() {
             let child_key = format!("{}#{}", tpl.key, idx + 1);
             if existing.contains(&child_key) {
@@ -376,6 +382,29 @@ fn expand_foreach_from(core: &Arc<Core>, run: &Run, tasks: &[Task]) {
                 serde_json::from_value(v).ok()
             });
             let files: Vec<String> = tpl.files.iter().map(|f| f.replace("{{item}}", &item_str)).collect();
+            // A strict template interpolates `{{item}}` into its files scope; a child
+            // whose interpolated scope is unsafe, or that gains glob metacharacters from
+            // the dynamic item, fails the whole template with no partial expansion.
+            if tpl.strict_files == Some(true) {
+                if let Err(msg) = super::roles::validate_strict_files_scope(&files) {
+                    strict_err = Some(msg);
+                    break;
+                }
+                for (raw, interp) in tpl.files.iter().zip(files.iter()) {
+                    // The template's own globs are trusted; the dynamic item is not.
+                    // Test the item directly so `pkg/{{item}}/**` still rejects an item
+                    // carrying `*` or `?` even though the raw entry already has globs.
+                    let interpolated = raw.contains("{{item}}") && (item_str.contains('*') || item_str.contains('?'));
+                    if interpolated {
+                        strict_err =
+                            Some(format!("dynamic {{{{item}}}} injected glob metacharacters into entry {interp:?}"));
+                        break;
+                    }
+                }
+                if strict_err.is_some() {
+                    break;
+                }
+            }
 
             children.push(super::store::Store::prepare_task(super::store::CreateTaskInput {
                 run_id: run.id.clone(),
@@ -385,6 +414,7 @@ fn expand_foreach_from(core: &Arc<Core>, run: &Run, tasks: &[Task]) {
                 spec,
                 tags: tpl.tags.clone(),
                 files,
+                strict_files: tpl.strict_files,
                 deps: vec![tpl.id.clone()],
                 output_schema: tpl.output_schema.clone(),
                 isolation: tpl.isolation,
@@ -410,6 +440,20 @@ fn expand_foreach_from(core: &Arc<Core>, run: &Run, tasks: &[Task]) {
                 fork_mode: tpl.fork_mode.clone(),
                 channels: tpl.channels.clone(),
             }));
+        }
+        if let Some(msg) = strict_err {
+            // Mirror the changed-inputs failure: the template itself fails, nothing is
+            // expanded, and the summary explains the unusable strict scope.
+            core.drove.store.change_task(&tpl.id, |t| t == tpl, |t| {
+                t.status = TaskStatus::Failed;
+                t.result = Some(TaskResult {
+                    summary: format!(
+                        "strictFiles scope invalid after foreachFrom interpolation: {msg}. Fix the template files or item values."
+                    ),
+                    ..Default::default()
+                });
+            });
+            continue;
         }
         if let Err(e) = core.drove.store.publish_plan(run, &mut children, super::plan::Submission::Expansion(tpl)) {
             eprintln!("drove: failed to expand {}: {}", tpl.key, e.message);
@@ -837,6 +881,7 @@ mod tests {
                 },
                 tags: Vec::new(),
                 files: Vec::new(),
+                strict_files: None,
                 deps,
                 output_schema: None,
                 isolation: Isolation::None,

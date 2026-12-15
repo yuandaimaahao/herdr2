@@ -620,6 +620,30 @@ impl AppWindow {
             }
         }
     }
+
+    /// Dispatches an initial prompt + local image attachments via `h2 send --image` to a newly
+    /// created ACP or CLI agent tab (handles native ACP image blocks and remote WSL/SSH staging).
+    pub(super) fn spawn_initial_send_with_images(addr: String, task: Option<String>, images: Vec<String>) {
+        if images.is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            let mut cmd = crate::spawn::command(crate::core_bin::path());
+            cmd.args(["send", "--json"]);
+            for img in &images {
+                cmd.args(["--image", img]);
+            }
+            cmd.arg("--").arg(&addr);
+            if let Some(text) = task.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                cmd.arg(text);
+            }
+            let _ = cmd
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        });
+    }
 }
 
 /// Returns whether `reconcile` should auto-mount an unmounted live CLI agent PTY into its own tab.

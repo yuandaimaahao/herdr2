@@ -536,6 +536,27 @@ methods! { Ctx<'_>;
     "pair.reset" => pair_reset, crate::pair::types::PairResetParams => crate::pair::types::PairResetResult,
         "Terminate the current paired sub-agent process and clear its context while keeping the binding.",
         errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.worktrees" => pair_worktrees, crate::pair::types::PairWorktreesParams => crate::pair::types::PairWorktreesResult,
+        "Read-only inventory of active, hibernated, retired, quarantined, and on-disk orphan Pair worktrees.",
+        errors ["machine_unknown", "unavailable"];
+    "pair.gc" => pair_gc, crate::pair::types::PairGcParams => crate::pair::types::PairGcResult,
+        "Preview or safely clean up eligible retired Pair worktrees without touching active bindings or unverified data.",
+        errors ["not_found", "busy", "invalid_params", "invalid_state", "stale_digest", "machine_unknown", "unavailable"];
+    "pair.recovery.list" => pair_recovery_list, crate::pair::types::PairRecoveryListParams => crate::pair::types::PairRecoveryListResult,
+        "List immutable Pair recovery snapshot refs (`refs/herdr2/recovery/*`) in a repository (read-only).",
+        errors ["invalid_params", "machine_unknown", "unavailable"];
+    "pair.recovery.inspect" => pair_recovery_inspect, crate::pair::types::PairRecoveryInspectParams => crate::pair::types::PairRecoveryInspectResult,
+        "Inspect metadata, diff stat, and bounded patch of an immutable Pair recovery ref (read-only).",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.recovery.restore" => pair_recovery_restore, crate::pair::types::PairRecoveryRestoreParams => crate::pair::types::PairRecoveryRestoreResult,
+        "Materialize an immutable Pair recovery snapshot into a new or empty directory outside the owner repository.",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.recovery.delete" => pair_recovery_delete, crate::pair::types::PairRecoveryDeleteParams => crate::pair::types::PairRecoveryDeleteResult,
+        "Delete a Pair recovery ref only when its current OID atomically matches `--expected-oid`.",
+        errors ["not_found", "invalid_params", "stale_oid", "machine_unknown", "unavailable"];
+    "pair.refs" => pair_refs, crate::pair::types::PairRefsParams => crate::pair::types::PairRefsResult,
+        "Read-only cross-session aware inventory of hidden `refs/herdr2/*` refs in a repository.",
+        errors ["invalid_params", "machine_unknown", "unavailable"];
     "rpc.discover" => rpc_discover, Empty => serde_json::Value,
         "The whole API as an OpenRPC document: every method with its params, result and errors in JSON Schema.",
         errors [];
@@ -925,6 +946,15 @@ async fn agent_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcError
             } else {
                 (Vec::new(), None, Vec::new())
             };
+            if let Some(sid) =
+                session_meta.as_ref().and_then(|m| m.session_id.as_deref()).map(str::trim).filter(|s| !s.is_empty())
+            {
+                let mut st = core.lock();
+                let still_valid = st.pty_session_resets.get(&id).is_none_or(|r| !r.excluded_sids.contains(sid));
+                if still_valid {
+                    st.pty_last_session_id.insert(id, sid.to_string());
+                }
+            }
             if range_requested {
                 let sliced = crate::transcript::slice_turn_range(&entries, p.from_turn, p.to_turn);
                 let text = crate::transcript::render_entries(&sliced);

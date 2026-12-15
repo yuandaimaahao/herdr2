@@ -248,6 +248,9 @@ pub struct GoalPolicy {
     pub auto_repair: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_rounds: Option<u32>,
+    /// Reviewer sandbox policy: `prompt` (default) or enforced `restricted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_access: Option<super::reviewer_access::ReviewerAccess>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -624,6 +627,9 @@ pub struct ContractPost {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
+    /// Only Core can set this immutable marker at exploration admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exploration: Option<bool>,
     pub id: String,
     pub objective: String,
     pub cwd: String,
@@ -713,6 +719,8 @@ pub struct Task {
     pub tags: Vec<String>,
     #[serde(default)]
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict_files: Option<bool>,
     #[serde(default)]
     pub deps: Vec<String>,
     /// Automatically added edges. Recompute these on edit without removing explicit dependencies.
@@ -892,6 +900,12 @@ pub struct Attempt {
     pub last_tree_sha: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_log_artifact_id: Option<String>,
+    /// Total measured task gate time across checks on this attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_ms: Option<u64>,
+    /// Time from the candidate's completion to the first merge claim or rejection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_wait_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_ai_digest: Option<String>,
     /// Worker self-report bound to this attempt. Absent means the worker never reported.
@@ -1650,26 +1664,6 @@ pub struct DroveRolesAiConfigureResult {
     pub settings: Option<DroveSettingsResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-}
-
-/// A coordinator's explicitly acknowledged read of the CURRENT frozen pending candidate.
-/// Stored in a separate map (never on `Task`) so it cannot invalidate approvals, batch
-/// risk decisions or execution versions, and never pins additional refs.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskReadReceipt {
-    /// Candidate commit (or provider digest) that was acknowledged.
-    pub candidate: String,
-    /// Frozen candidate tree at read time; empty for provider deliveries.
-    pub tree: String,
-    /// Base commit the candidate was pinned against.
-    pub base: String,
-    /// Run coordinator generation at read time (a bump forces a full fallback).
-    pub generation: u32,
-    /// Coordinator host session that acknowledged the read.
-    pub session: String,
-    /// ISO-8601 timestamp of the acknowledgement.
-    pub read_at: String,
 }
 
 /// A coordinator decision always refers to a particular attempt and immutable candidate.

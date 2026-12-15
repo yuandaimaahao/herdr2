@@ -193,6 +193,160 @@ pub fn find_scope_violations(role_cfg: &RoleConfig, touched: &[String]) -> Vec<S
     }
 }
 
+/// Validates a task-level `strictFiles` scope: entries must be non-empty,
+/// repository-relative paths or globs. Absolute paths, `..` segments and blank entries
+/// are rejected so the scope can never silently widen or escape the repository.
+pub fn validate_strict_files_scope(files: &[String]) -> Result<(), String> {
+    if files.is_empty() {
+        return Err("strictFiles requires a non-empty files list".into());
+    }
+    for raw in files {
+        let entry = raw.trim().replace('\\', "/");
+        if entry.is_empty() {
+            return Err("strictFiles files entries must be non-empty".into());
+        }
+        if entry.starts_with('/') || entry.len() >= 2 && entry.as_bytes()[1] == b':' {
+            return Err(format!("strictFiles entry {raw:?} must be repository-relative, not absolute"));
+        }
+        if entry.split('/').any(|seg| seg == "..") {
+            return Err(format!("strictFiles entry {raw:?} must not contain `..` segments"));
+        }
+    }
+    Ok(())
+}
+
+/// Strict-mode glob: like the role matcher but `**/` only consumes complete path
+/// components, so `**/foo` matches `foo` and `a/foo` but never `notfoo`, and a plain
+/// `*` never crosses `/`. The path is matched char-for-char verbatim (no trimming or
+/// rewriting); only the pattern is normalized. Memoized on (pattern, path) indices so
+/// adversarial inputs stay linear-ish instead of blowing up the backtracking.
+fn strict_glob_match(pat: &str, path: &str) -> bool {
+    let pat: Vec<char> = pat.trim().trim_start_matches("./").replace('\\', "/").chars().collect();
+    let p: Vec<char> = path.chars().collect();
+    if pat.is_empty() {
+        return false;
+    }
+    let mut seen = vec![vec![false; p.len() + 1]; pat.len() + 1];
+    let mut stack = vec![(0usize, 0usize)];
+    while let Some((pi, si)) = stack.pop() {
+        if pi == pat.len() {
+            if si == p.len() {
+                return true;
+            }
+            continue;
+        }
+        if seen[pi][si] {
+            continue;
+        }
+        seen[pi][si] = true;
+        if pat[pi] == '*' && pat.get(pi + 1) == Some(&'*') {
+            let mut next = pi + 2;
+            if pat.get(next) == Some(&'/') {
+                next += 1;
+            }
+            if next == pat.len() {
+                return true;
+            }
+            stack.push((next, si));
+            for (i, &c) in p[si..].iter().enumerate() {
+                if c == '/' {
+                    stack.push((next, si + i + 1));
+                }
+            }
+        } else if pat[pi] == '*' {
+            for end in si..=p.len() {
+                if p[si..end].contains(&'/') {
+                    break;
+                }
+                stack.push((pi + 1, end));
+            }
+        } else if pat[pi] == '?' {
+            if si < p.len() && p[si] != '/' {
+                stack.push((pi + 1, si + 1));
+            }
+        } else if si < p.len() && p[si] == pat[pi] {
+            stack.push((pi + 1, si + 1));
+        }
+    }
+    false
+}
+
+/// Task-level `strictFiles` enforcement: the cumulative changed paths a delivery pins must
+/// all fall inside the configured `files` paths/globs (intersected with role checks by
+/// construction — both must pass). Actual repository paths are matched verbatim — no
+/// provider logical-path rewriting narrows or widens the scope. Returns the out-of-scope
+/// paths for rejection; callers preserve the edits so the worker can correct them.
+pub fn strict_files_violations(files: &[String], touched: &[String]) -> Vec<String> {
+    touched.iter().filter(|rel| !files.iter().any(|pat| strict_glob_match(pat, rel))).cloned().collect()
+}
+
+#[cfg(test)]
+mod strict_files_tests {
+    use super::*;
+
+    #[test]
+    fn double_star_consumes_complete_components_only() {
+        assert!(strict_glob_match("**/foo.rs", "foo.rs"));
+        assert!(strict_glob_match("**/foo.rs", "a/foo.rs"));
+        assert!(strict_glob_match("**/foo.rs", "a/b/foo.rs"));
+        assert!(!strict_glob_match("**/foo.rs", "notfoo.rs"), "`**/` must not split mid-component");
+        assert!(!strict_glob_match("**/foo.rs", "a/notfoo.rs"));
+        assert!(strict_glob_match("src/**", "src/a/b.rs"));
+        assert!(!strict_glob_match("src/*.rs", "src/a/b.rs"), "single `*` must not cross `/`");
+        assert!(strict_glob_match("src/*.rs", "src/a.rs"));
+        assert!(strict_glob_match("src/**/x*.rs", "src/a/xb.rs"));
+    }
+
+    #[test]
+    fn strict_scope_matches_actual_paths_without_logical_rewriting() {
+        // Ordinary Git paths are used verbatim: an `aosp/` prefix never collapses.
+        assert_eq!(strict_files_violations(&["aosp/x.rs".into()], &["aosp/x.rs".into()]), Vec::<String>::new());
+        assert_eq!(
+            strict_files_violations(&["x.rs".into()], &["aosp/x.rs".into()]),
+            vec!["aosp/x.rs".to_string()],
+            "provider logical-path stripping must not leak into strict task scopes"
+        );
+        assert_eq!(
+            strict_files_violations(&["src/**".into(), "docs/*.md".into()], &["src/a.rs".into(), "README.md".into()]),
+            vec!["README.md".to_string()]
+        );
+        assert_eq!(strict_files_violations(&["**/*_test.rs".into()], &["a/b_test.rs".into()]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn strict_scope_validation_rejects_unsafe_entries() {
+        assert!(validate_strict_files_scope(&[]).is_err());
+        assert!(validate_strict_files_scope(&["  ".into()]).is_err());
+        assert!(validate_strict_files_scope(&["/etc/passwd".into()]).is_err());
+        assert!(validate_strict_files_scope(&["C:/win/path".into()]).is_err());
+        assert!(validate_strict_files_scope(&["a/../../b".into()]).is_err());
+        assert!(validate_strict_files_scope(&["src/**".into(), "docs/*.md".into()]).is_ok());
+    }
+}
+
+/// Shared guard for every strictFiles enforcement point (worker done, exec completion,
+/// coordinator takeover verify). One code and message shape; edits are preserved for
+/// correction, never auto-deleted.
+pub(super) fn check_strict_files(task: &Task, touched: &[String], action: &str) -> Result<(), super::http::ApiErr> {
+    if task.strict_files != Some(true) {
+        return Ok(());
+    }
+    let violations = strict_files_violations(&task.files, touched);
+    if violations.is_empty() {
+        return Ok(());
+    }
+    Err(super::http::ApiErr::new(
+        422,
+        "strict_files_violation",
+        format!(
+            "Task `{}` strictFiles scope excludes: {}. Revert or move these edits (they are preserved) before {}.",
+            task.key,
+            violations.join(", "),
+            action
+        ),
+    ))
+}
+
 /// Evaluates candidate target file paths from a pre-execution tool call (`ACP request_permission`
 /// or CLI `PreToolUse` hook) against `access` and `allowed_paths` anchored at `workspace_cwd`.
 /// Returns `Err(reason)` immediately if any target path is out-of-bounds.
@@ -363,9 +517,12 @@ pub fn prepare_drove_spawn_access(
     restart_env: &mut BTreeMap<String, String>,
 ) -> DroveLaunchAccess {
     let is_reviewer = labels.get("drove.role").is_some_and(|r| r.trim().eq_ignore_ascii_case("reviewer"));
-    let prompt_ro_rev = is_reviewer && access == RoleAccessMode::Readonly;
+    // Restricted reviewers bypass the prompt-readonly exception: the permission gate
+    // denies writes (ApproveReads) and no permissions are skipped.
+    let restricted = labels.get("drove.restricted").is_some_and(|v| v == "1");
+    let prompt_ro_rev = is_reviewer && access == RoleAccessMode::Readonly && !restricted;
     let sandbox_access = if prompt_ro_rev { RoleAccessMode::Writable } else { access };
-    let skip_permissions = prompt_ro_rev || access == RoleAccessMode::Writable;
+    let skip_permissions = !restricted && (prompt_ro_rev || access == RoleAccessMode::Writable);
     let access_str = if prompt_ro_rev {
         "prompt-readonly"
     } else {

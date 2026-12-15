@@ -4,6 +4,7 @@ pub(super) mod drive;
 pub(super) mod journal;
 mod plan;
 mod read_receipt;
+use read_receipt::TaskReadReceipt;
 mod rollback;
 #[cfg(test)]
 mod tests;
@@ -162,6 +163,7 @@ pub struct CreateTaskInput {
     pub spec: Spec,
     pub tags: Vec<String>,
     pub files: Vec<String>,
+    pub strict_files: Option<bool>,
     pub deps: Vec<String>,
     pub output_schema: Option<Value>,
     pub isolation: Isolation,

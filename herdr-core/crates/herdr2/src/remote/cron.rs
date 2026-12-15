@@ -62,8 +62,10 @@ pub(super) fn route_cron(core: &Core, st: &State, method: &str, params: &mut Val
     }
 
     for &field in cron_ref_fields(method) {
-        let Some((prefix, rest)) =
-            params[field].as_str().and_then(|s| s.trim().split_once('/')).map(|(a, b)| (a.trim().to_string(), b.trim().to_string()))
+        let Some((prefix, rest)) = params[field]
+            .as_str()
+            .and_then(|s| s.trim().split_once('/'))
+            .map(|(a, b)| (a.trim().to_string(), b.trim().to_string()))
         else {
             continue;
         };

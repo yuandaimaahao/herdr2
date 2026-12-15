@@ -80,6 +80,8 @@ pub enum DroveAction {
         #[arg(long)]
         on: Option<String>,
     },
+    /// Summarize task outcomes, cost coverage and measured parallelism.
+    Stats(stats::StatsArgs),
     /// Resume coordination from a bounded snapshot of blockers, outcomes and recovery options.
     Recap {
         /// Run ID, optionally prefixed with machine/.
@@ -309,24 +311,9 @@ pub enum DroveAction {
         on: Option<String>,
     },
     /// Quickly launch a single-task Run from the command line.
-    Quick {
-        prompt: String,
-        #[arg(long, default_value = "coder")]
-        role: String,
-        #[arg(long)]
-        cwd: Option<String>,
-        #[arg(long)]
-        verify: Option<String>,
-        #[arg(long)]
-        worktree: bool,
-        /// Warm-fork initial context from `coordinator`.
-        #[arg(long, value_name = "SOURCE")]
-        fork_from: Option<String>,
-        #[arg(long)]
-        wait: bool,
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
+    Quick(launch::QuickArgs),
+    /// Start one to eight read-only researcher tasks with structured findings.
+    Explore(launch::ExploreArgs),
     /// Wait for pending coordinator messages, task failures, or Run completion.
     Wait {
         /// Run ID (positional or via `--run`).
@@ -1082,6 +1069,7 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             )?;
             Ok((res, format!("Acknowledged {notice}")))
         }
+        DroveAction::Stats(args) => stats::report(paths, args),
         DroveAction::Recap { run, limit, since_ms, budget_bytes, on } => {
             let (machine, run) = coord::target(&run, on.as_deref())?;
             let res = proxy_call(
@@ -1378,7 +1366,10 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
 
             run_body["tasks"] = tasks_val["tasks"].clone();
             run_body["dryRun"] = json!(dry_run);
-            let out = proxy_call(paths, on.as_deref(), "POST", "/api/plans", "", Some(run_body))?;
+            // Older daemons ignore unknown goal fields. Never let them start an unrestricted review.
+            let endpoint =
+                if run_body["goal"]["reviewerAccess"] == "restricted" { "/api/restricted-plans" } else { "/api/plans" };
+            let out = proxy_call(paths, on.as_deref(), "POST", endpoint, "", Some(run_body))?;
             let tasks = out["tasks"].as_array().ok_or_else(|| RpcError::internal("invalid plan response"))?;
             let mut human = if dry_run {
                 let mut text = format!("validated {} task(s), no run created", tasks.len());
@@ -1394,6 +1385,21 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
                     if !deps.is_empty() {
                         text.push_str(&format!(" <- {deps}"));
                     }
+                }
+                for w in out["warnings"].as_array().into_iter().flatten() {
+                    let keys = w["taskKeys"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    text.push_str(&format!(
+                        "\n  warning [{}]: {} (task{}: {keys})",
+                        w["kind"].as_str().unwrap_or("?"),
+                        w["detail"].as_str().unwrap_or(""),
+                        if keys.contains(',') { "s" } else { "" }
+                    ));
                 }
                 text
             } else {
@@ -1472,51 +1478,8 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             }
             Ok((res, human))
         }
-        DroveAction::Quick { prompt, role, cwd, verify, worktree, fork_from, wait, on } => {
-            let cwd_resolved = cwd.unwrap_or_else(|| {
-                std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_else(|_| ".".into())
-            });
-            let mut one_task = json!({
-                "key": "task",
-                "title": prompt.chars().take(60).collect::<String>(),
-                "spec": {
-                    "target": "workspace",
-                    "change": prompt,
-                    "acceptance": "Complete task cleanly",
-                    "verify": verify,
-                },
-                "assign": { "role": role },
-                "isolation": if worktree { "worktree" } else { "none" },
-            });
-            if let Some(fk) = fork_from {
-                one_task["forkFrom"] = Value::String(fk);
-            }
-            let mut run_body = json!({
-                "hostSession": default_host_session(None),
-                "objective": prompt,
-                "cwd": cwd_resolved,
-                "maxConcurrency": 2,
-            });
-            if let Some(v) = &verify {
-                run_body["verify"] = Value::String(v.clone());
-            }
-            run_body["tasks"] = json!([one_task]);
-            let out = proxy_call(paths, on.as_deref(), "POST", "/api/plans", "", Some(run_body))?;
-            let run_id =
-                out["run"]["id"].as_str().ok_or_else(|| RpcError::internal("missing quick run ID"))?.to_string();
-            if on.is_none() {
-                save_current_run(paths, &run_id);
-            }
-            if wait {
-                let waited = wait_loop(paths, on.as_deref(), &run_id, 600, 0, true, false)?;
-                return Ok((waited.clone(), format_wait_human(&run_id, &waited)));
-            }
-            let mut human = format!("started quick run {run_id}");
-            if let Some(w) = out["worktreeWarning"].as_str() {
-                human.push_str(&format!("\n{w}"));
-            }
-            Ok((out, human))
-        }
+        DroveAction::Quick(args) => launch::quick(paths, args),
+        DroveAction::Explore(args) => launch::explore(paths, args),
         DroveAction::Wait { run_pos, run, timeout, now, since_seq, on_task_done, full, compact: _, on } => {
             let run_id = resolve_run_id(paths, on.as_deref(), run.or(run_pos), ResolveMode::Read)?;
             let res = if now {
@@ -2071,7 +2034,9 @@ fn compact_show_snapshot(mut snap: Value) -> Value {
 
 mod coord;
 mod inspect;
+mod launch;
 mod rollback;
+mod stats;
 mod takeover;
 use coord::format_inbox_human;
 use coord::{format_wait_human, wait_loop};

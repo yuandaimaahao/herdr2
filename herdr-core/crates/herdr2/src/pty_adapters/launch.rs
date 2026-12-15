@@ -9,11 +9,25 @@ pub(crate) fn h2_exe_string() -> String {
 ///
 /// Outside `herdr2`-managed panes (`H2_TERMINAL_ID` unset), `h2 checkpoint hook` immediately outputs `{}`
 /// in <1ms without connecting to the daemon, leaving standalone `agy` sessions completely unaffected.
+/// Under unit tests (`cfg(test)`), never clobbers the developer's real `$HOME` plugin config; tests
+/// that verify plugin generation call [`ensure_agy_plugin_at`] with a scratch directory.
 pub fn ensure_agy_plugin_installed(h2_exe: &str) -> Result<PathBuf, String> {
+    if cfg!(test) {
+        return Ok(PathBuf::new());
+    }
+    let effective_exe = if (h2_exe.contains('/') || h2_exe.contains('\\')) && !Path::new(h2_exe).is_file() {
+        let live = h2_exe_string();
+        if (live.contains('/') || live.contains('\\')) && !Path::new(&live).is_file() {
+            return Err(format!("refusing to write agy hooks plugin with nonexistent h2 path {h2_exe:?}"));
+        }
+        live
+    } else {
+        h2_exe.to_string()
+    };
     let Some(home) = user_home_dir() else {
         return Err("cannot resolve user home directory for agy plugin".into());
     };
-    ensure_agy_plugin_at(&home, h2_exe)
+    ensure_agy_plugin_at(&home, &effective_exe)
 }
 
 pub fn ensure_agy_plugin_at(home: &Path, h2_exe: &str) -> Result<PathBuf, String> {
@@ -52,13 +66,19 @@ pub fn ensure_agy_plugin_at(home: &Path, h2_exe: &str) -> Result<PathBuf, String
     Ok(dir)
 }
 
-/// Ensures `<hooks_dir>/claude-hooks.json` exists with `PreToolUse`, `UserPromptSubmit`, and `Stop` handlers.
+/// Ensures `<hooks_dir>/claude-hooks.json` exists with `SessionStart`, `PreToolUse`, `UserPromptSubmit`, and `Stop` handlers.
 pub fn ensure_claude_hooks_file(hooks_dir: &Path, h2_exe: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(hooks_dir).map_err(|e| format!("failed creating {}: {e}", hooks_dir.display()))?;
     let path = hooks_dir.join("claude-hooks.json");
     let quoted = shell_quote(h2_exe);
     let payload = serde_json::to_vec_pretty(&json!({
         "hooks": {
+            "SessionStart": [{
+                "hooks": [{
+                    "type": "command",
+                    "command": format!("{quoted} checkpoint hook --source claude --phase session-start")
+                }]
+            }],
             "PreToolUse": [{
                 "matcher": "Read|Edit|Write|MultiEdit|NotebookEdit|Bash|Glob|Grep",
                 "hooks": [{
@@ -183,22 +203,34 @@ pub(super) fn codex_notify_override(h2_exe: &str) -> String {
     }
 }
 
-/// Formats Codex's `-c hooks.UserPromptSubmit=[...]` SessionFlags TOML override so Herdr2 can
-/// inject invisible per-turn `additionalContext` (Pair Mode anchors, etc.) without mutating `~/.codex/hooks.json`.
-pub(super) fn codex_user_prompt_hook_override(h2_exe: &str) -> Option<String> {
+/// Formats Codex's `-c hooks.{event}=[...]` SessionFlags TOML override for a Herdr2 checkpoint
+/// hook without mutating `~/.codex/hooks.json` or user configuration.
+pub(super) fn codex_command_hook_override(h2_exe: &str, event: &str, phase: &str) -> Option<String> {
     let exe = normalize_codex_notify_exe(h2_exe);
     if exe.contains(['\r', '\n']) {
         return None;
     }
     let quoted_exe =
         if exe.chars().any(char::is_whitespace) { format!("\"{}\"", exe.replace('"', "\\\"")) } else { exe };
-    let cmd = format!("{quoted_exe} checkpoint hook --source codex --phase pre");
+    let cmd = format!("{quoted_exe} checkpoint hook --source codex --phase {phase}");
     if !cmd.contains('\'') {
-        Some(format!("hooks.UserPromptSubmit=[{{hooks=[{{type='command',command='{cmd}'}}]}}]"))
+        Some(format!("hooks.{event}=[{{hooks=[{{type='command',command='{cmd}'}}]}}]"))
     } else {
         let escaped = serde_json::to_string(&cmd).ok()?;
-        Some(format!("hooks.UserPromptSubmit=[{{hooks=[{{type=\"command\",command={escaped}}}]}}]"))
+        Some(format!("hooks.{event}=[{{hooks=[{{type=\"command\",command={escaped}}}]}}]"))
     }
+}
+
+/// Formats Codex's `-c hooks.UserPromptSubmit=[...]` SessionFlags TOML override so Herdr2 can
+/// inject invisible per-turn `additionalContext` (Pair Mode anchors, etc.) without mutating `~/.codex/hooks.json`.
+pub(super) fn codex_user_prompt_hook_override(h2_exe: &str) -> Option<String> {
+    codex_command_hook_override(h2_exe, "UserPromptSubmit", "pre")
+}
+
+/// Formats Codex's `-c hooks.PostCompact=[...]` SessionFlags TOML override so the next user
+/// prompt after manual or automatic compaction can re-inject the full Pair protocol once.
+pub(super) fn codex_post_compact_hook_override(h2_exe: &str) -> Option<String> {
+    codex_command_hook_override(h2_exe, "PostCompact", "postcompact")
 }
 
 /// Result of launch-time CLI instrumentation for a PTY terminal.
@@ -257,6 +289,7 @@ pub fn prepare_pty_launch(
             let has_notify = cmd_slice.windows(2).any(|w| w[0] == "-c" && w[1].starts_with("notify="))
                 || cmd_slice.iter().any(|a| a.starts_with("-cnotify=") || a.contains("notify=["));
             let has_prompt_hook = cmd_slice.iter().any(|a| a.contains("hooks.UserPromptSubmit"));
+            let has_post_compact_hook = cmd_slice.iter().any(|a| a.contains("hooks.PostCompact"));
             if !has_notify && can_append_flags {
                 argv.push("-c".into());
                 argv.push(codex_notify_override(&h2_exe));
@@ -264,6 +297,13 @@ pub fn prepare_pty_launch(
             if !has_prompt_hook
                 && can_append_flags
                 && let Some(hook_override) = codex_user_prompt_hook_override(&h2_exe)
+            {
+                argv.push("-c".into());
+                argv.push(hook_override);
+            }
+            if !has_post_compact_hook
+                && can_append_flags
+                && let Some(hook_override) = codex_post_compact_hook_override(&h2_exe)
             {
                 argv.push("-c".into());
                 argv.push(hook_override);

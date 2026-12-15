@@ -7046,6 +7046,21 @@
         ],
         "type": "object"
       },
+      "PairExploreMode": {
+        "description": "Execution mode for read-only Pair exploration.",
+        "oneOf": [
+          {
+            "const": "worker",
+            "description": "Reuse the bound CLI or ACP worker, its context and isolated checkout (default).",
+            "type": "string"
+          },
+          {
+            "const": "restricted",
+            "description": "Start a fresh restricted read-only ACP process (Linux bwrap + sandbox required).",
+            "type": "string"
+          }
+        ]
+      },
       "PairExploreResult": {
         "properties": {
           "baseCommit": {
@@ -7062,6 +7077,9 @@
           "mainAddr": {
             "type": "string"
           },
+          "mode": {
+            "$ref": "#/components/schemas/PairExploreMode"
+          },
           "usage": {
             "anyOf": [
               {
@@ -7071,10 +7089,18 @@
                 "type": "null"
               }
             ]
+          },
+          "worktree": {
+            "description": "Isolated checkout investigated in `worker` mode (absent for `restricted`).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "mainAddr",
+          "mode",
           "baseCommit",
           "findings",
           "elapsedMs"
@@ -7156,6 +7182,50 @@
           "callChain",
           "evidence",
           "openQuestions"
+        ],
+        "type": "object"
+      },
+      "PairGcResult": {
+        "properties": {
+          "applied": {
+            "type": "boolean"
+          },
+          "eligible": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "orphansReleased": {
+            "default": 0,
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "protectionMode": {
+            "type": "boolean"
+          },
+          "released": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "remaining": {
+            "items": {
+              "$ref": "#/components/schemas/PairWorktreeEntry"
+            },
+            "type": "array"
+          },
+          "stateLoadStatus": {
+            "$ref": "#/components/schemas/StateLoadStatus"
+          }
+        },
+        "required": [
+          "applied",
+          "protectionMode",
+          "stateLoadStatus",
+          "eligible",
+          "released",
+          "remaining"
         ],
         "type": "object"
       },
@@ -7497,6 +7567,217 @@
           "commit",
           "tree",
           "evidenceDigest"
+        ],
+        "type": "object"
+      },
+      "PairRecoveryDeleteResult": {
+        "properties": {
+          "deletedOid": {
+            "type": "string"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "repoRoot": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repoRoot",
+          "reference",
+          "deletedOid"
+        ],
+        "type": "object"
+      },
+      "PairRecoveryEntry": {
+        "properties": {
+          "baseCommit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "changedFiles": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "createdIso": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "linkedCheckout": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oid": {
+            "type": "string"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reference",
+          "id",
+          "oid",
+          "subject",
+          "changedFiles"
+        ],
+        "type": "object"
+      },
+      "PairRecoveryInspectResult": {
+        "properties": {
+          "baseCommit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdIso": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oid": {
+            "type": "string"
+          },
+          "patch": {
+            "type": "string"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "repoRoot": {
+            "type": "string"
+          },
+          "stat": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "repoRoot",
+          "reference",
+          "oid",
+          "subject",
+          "stat",
+          "patch",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "PairRecoveryListResult": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/PairRecoveryEntry"
+            },
+            "type": "array"
+          },
+          "repoRoot": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repoRoot",
+          "entries"
+        ],
+        "type": "object"
+      },
+      "PairRecoveryRestoreResult": {
+        "properties": {
+          "files": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "oid": {
+            "type": "string"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "repoRoot": {
+            "type": "string"
+          },
+          "restoredTo": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repoRoot",
+          "reference",
+          "oid",
+          "restoredTo",
+          "files"
+        ],
+        "type": "object"
+      },
+      "PairRefEntry": {
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oid": {
+            "type": "string"
+          },
+          "ownership": {
+            "type": "string"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "safeToPrune": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reference",
+          "category",
+          "oid",
+          "ownership",
+          "safeToPrune"
+        ],
+        "type": "object"
+      },
+      "PairRefsResult": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/PairRefEntry"
+            },
+            "type": "array"
+          },
+          "repoRoot": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repoRoot",
+          "entries"
         ],
         "type": "object"
       },
@@ -8266,6 +8547,125 @@
         },
         "required": [
           "status"
+        ],
+        "type": "object"
+      },
+      "PairWorktreeEntry": {
+        "properties": {
+          "attempts": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "base": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checkoutId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "legacyPath": {
+            "default": false,
+            "type": "boolean"
+          },
+          "mainAddr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nextRetryMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recoveryRefs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "state": {
+            "type": "string"
+          },
+          "subAddr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uncovered": {
+            "items": {
+              "$ref": "#/components/schemas/UncoveredPath"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "path",
+          "kind",
+          "state"
+        ],
+        "type": "object"
+      },
+      "PairWorktreesResult": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/PairWorktreeEntry"
+            },
+            "type": "array"
+          },
+          "protectionMode": {
+            "type": "boolean"
+          },
+          "stateLoadStatus": {
+            "$ref": "#/components/schemas/StateLoadStatus"
+          }
+        },
+        "required": [
+          "stateLoadStatus",
+          "protectionMode",
+          "entries"
         ],
         "type": "object"
       },
@@ -9633,6 +10033,16 @@
         ],
         "type": "object"
       },
+      "StateLoadStatus": {
+        "description": "Outcome of loading `<state>/pair/state.json` on startup.\nAny non-clean status (`Corrupt` / `Unreadable`) places orphan GC in read-only protection mode.",
+        "enum": [
+          "loaded",
+          "missing",
+          "corrupt",
+          "unreadable"
+        ],
+        "type": "string"
+      },
       "Status": {
         "description": "One status record. Words describe ACP execution state cleanly without translation.",
         "properties": {
@@ -10568,6 +10978,22 @@
         },
         "required": [
           "turn"
+        ],
+        "type": "object"
+      },
+      "UncoveredPath": {
+        "description": "Path that cannot be safely/completely captured into a Git recovery snapshot ref.",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "reason"
         ],
         "type": "object"
       },
@@ -22892,12 +23318,12 @@
           }
         },
         {
-          "description": "Defer spawning the ACP sub-agent until first dispatch (default false: eagerly spawn and allocate an `a*` ID on bind).",
+          "description": "Defer the CLI or ACP worker until the first dispatch or worker-mode explore. An immediate reviewer can still require a checkout at bind time.",
           "name": "lazy",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Defer spawning the ACP sub-agent until first dispatch (default false: eagerly spawn and allocate an `a*` ID on bind).",
+            "description": "Defer the CLI or ACP worker until the first dispatch or worker-mode explore. An immediate reviewer can still require a checkout at bind time.",
             "type": "boolean"
           }
         },
@@ -23411,12 +23837,12 @@
           }
         },
         {
-          "description": "Defer spawning the ACP sub-agent until first dispatch (default false: eagerly spawn and allocate an `a*` ID on bind).",
+          "description": "Defer the CLI or ACP worker until the first dispatch or worker-mode explore. An immediate reviewer can still require a checkout at bind time.",
           "name": "lazy",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Defer spawning the ACP sub-agent until first dispatch (default false: eagerly spawn and allocate an `a*` ID on bind).",
+            "description": "Defer the CLI or ACP worker until the first dispatch or worker-mode explore. An immediate reviewer can still require a checkout at bind time.",
             "type": "boolean"
           }
         },
@@ -24013,6 +24439,16 @@
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "`worker` (default) reuses the bound worker and its isolated checkout; `restricted` starts\na fresh read-only ACP process (Linux bwrap and sandbox required).",
+          "name": "mode",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/PairExploreMode",
+            "default": "worker",
+            "description": "`worker` (default) reuses the bound worker and its isolated checkout; `restricted` starts\na fresh read-only ACP process (Linux bwrap and sandbox required)."
           }
         },
         {
@@ -25741,6 +26177,520 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PairResetResult"
+        }
+      }
+    },
+    {
+      "description": "Read-only inventory of active, hibernated, retired, quarantined, and on-disk orphan Pair worktrees.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.worktrees",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairWorktreesResult"
+        }
+      }
+    },
+    {
+      "description": "Preview or safely clean up eligible retired Pair worktrees without touching active bindings or unverified data.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "stale_digest"
+          },
+          "message": "stale_digest"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.gc",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "apply",
+          "required": false,
+          "schema": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "checkout",
+          "required": false,
+          "schema": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "discardDigest",
+          "required": false,
+          "schema": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "includeCleanOrphans",
+          "required": false,
+          "schema": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "retry",
+          "required": false,
+          "schema": {
+            "default": false,
+            "type": "boolean"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairGcResult"
+        }
+      }
+    },
+    {
+      "description": "List immutable Pair recovery snapshot refs (`refs/herdr2/recovery/*`) in a repository (read-only).",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.recovery.list",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "repo",
+          "required": false,
+          "schema": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairRecoveryListResult"
+        }
+      }
+    },
+    {
+      "description": "Inspect metadata, diff stat, and bounded patch of an immutable Pair recovery ref (read-only).",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.recovery.inspect",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "repo",
+          "required": false,
+          "schema": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "target",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairRecoveryInspectResult"
+        }
+      }
+    },
+    {
+      "description": "Materialize an immutable Pair recovery snapshot into a new or empty directory outside the owner repository.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.recovery.restore",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "repo",
+          "required": false,
+          "schema": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "target",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "to",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairRecoveryRestoreResult"
+        }
+      }
+    },
+    {
+      "description": "Delete a Pair recovery ref only when its current OID atomically matches `--expected-oid`.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "stale_oid"
+          },
+          "message": "stale_oid"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.recovery.delete",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "expectedOid",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "repo",
+          "required": false,
+          "schema": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "target",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairRecoveryDeleteResult"
+        }
+      }
+    },
+    {
+      "description": "Read-only cross-session aware inventory of hidden `refs/herdr2/*` refs in a repository.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.refs",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "repo",
+          "required": false,
+          "schema": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairRefsResult"
         }
       }
     },

@@ -6,6 +6,7 @@
 import { taskUi } from "./task_ui.js";
 import { renderRollbackPreview } from "./rollback_ui.js";
 import { buildSubBindArgs, renderSubConfigFields } from "./form_ui.js";
+import { renderWorktreeAlerts } from "./worktrees_ui.js";
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState } from "gpui-base";
 import { terminals, focused, run, h2, props, closeOverlay, theme, settings, notify, checking, window as appWindow } from "herdr";
@@ -63,6 +64,8 @@ export default class PairDialog extends View {
     this.notice = null;
     this.bound = false;
     this.binding = null;
+    this.worktreeReport = null;
+    this.worktreeDiscardConfirmId = null;
     this.pairConfig = {};
     this.autoBindNew = false;
     this.mainCwd = "";
@@ -264,11 +267,13 @@ export default class PairDialog extends View {
     this.catalog = mergeAgentCatalogs(this.catalog, extractLiveAcpCatalog(terminals(), this.machine, DEFAULT_ACP_ALIAS));
     cx?.notify?.();
     try {
-      let [statusData, cfgData, probeRes] = await Promise.all([
+      let [statusData, cfgData, worktreesData, probeRes] = await Promise.all([
         this.mainLocal ? this.callPair(["status", "--main", this.mainLocal]) : Promise.resolve({ bound: false }),
         this.callPair(["config"]).catch(() => ({})),
+        this.callPair(["worktrees"]).catch(() => null),
         h2(["drove", "probe", ...(this.machine ? ["--on", this.machine] : []), "--json"], { timeout: 15000 }).catch(() => null),
       ]);
+      this.worktreeReport = worktreesData;
 
       // If the user just closed the previous sub-agent and immediately clicked `+ Pair` while
       // `pair.unbind` is still finishing on Core, wait briefly until Core reflects the unbind so
@@ -713,6 +718,7 @@ export default class PairDialog extends View {
     const st = taskUi.worker(this.binding);
     const latest = taskUi.latest(this.binding);
     const taskCard = taskUi.render(this, t);
+    const worktreeAlerts = renderWorktreeAlerts(this, t);
     const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
     const hasRollback = !this.binding?.activeTask && (latest?.preRef || latest?.candidate) && latest.status !== "rolled_back";
     const usageRow = renderUsageRow(this, t);
@@ -846,6 +852,7 @@ export default class PairDialog extends View {
               .py(4)
               .gap(12)
               .when(Boolean(this.rollbackPreview), (el) => el.child(renderRollbackPreview(this, t)))
+              .when(Boolean(worktreeAlerts), (el) => el.child(worktreeAlerts))
               .when(Boolean(taskCard), (el) => el.child(taskCard))
               .child(renderSubConfigFields(this, t, caps))
               .when(this.reviewerEnabled, (el) => el.child(renderReviewerConfigCard(this, t)))

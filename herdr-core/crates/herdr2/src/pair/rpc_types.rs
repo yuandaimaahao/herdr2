@@ -77,7 +77,7 @@ pub struct PairBindParams {
     /// Optional workspace directory override (defaults to main session's cwd).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// Defer spawning the ACP sub-agent until first dispatch (default false: eagerly spawn and allocate an `a*` ID on bind).
+    /// Defer the CLI or ACP worker until the first dispatch or worker-mode explore. An immediate reviewer can still require a checkout at bind time.
     #[serde(default)]
     pub lazy: bool,
     /// Also spawn the configured reviewer session immediately on bind (default false: reviewer spawns lazily on first review or when opened from UI).
@@ -597,6 +597,10 @@ pub struct PairExploreParams {
     pub main: Option<String>,
     pub caller: Option<String>,
     pub task: String,
+    /// `worker` (default) reuses the bound worker and its isolated checkout; `restricted` starts
+    /// a fresh read-only ACP process (Linux bwrap and sandbox required).
+    #[serde(default)]
+    pub mode: PairExploreMode,
     pub on: Option<String>,
 }
 
@@ -621,6 +625,10 @@ pub struct PairFindings {
 #[serde(rename_all = "camelCase")]
 pub struct PairExploreResult {
     pub main_addr: String,
+    pub mode: PairExploreMode,
+    /// Isolated checkout investigated in `worker` mode (absent for `restricted`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
     pub base_commit: String,
     pub findings: PairFindings,
     pub usage: Option<PairTokenUsage>,
@@ -664,4 +672,209 @@ pub struct PairInspectResult {
     pub cumulative_files: usize,
     pub patch: String,
     pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairWorktreesParams {
+    #[serde(default)]
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairWorktreeEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_id: Option<String>,
+    pub path: String,
+    pub kind: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_addr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_addr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_retry_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery_refs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uncovered: Vec<crate::worktree::UncoveredPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub legacy_path: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairWorktreesResult {
+    pub state_load_status: crate::pair::store::StateLoadStatus,
+    pub protection_mode: bool,
+    pub entries: Vec<PairWorktreeEntry>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairGcParams {
+    #[serde(default)]
+    pub apply: bool,
+    #[serde(default)]
+    pub checkout: Option<String>,
+    #[serde(default)]
+    pub retry: bool,
+    #[serde(default)]
+    pub include_clean_orphans: bool,
+    #[serde(default)]
+    pub discard_digest: Option<String>,
+    #[serde(default)]
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairGcResult {
+    pub applied: bool,
+    pub protection_mode: bool,
+    pub state_load_status: crate::pair::store::StateLoadStatus,
+    pub eligible: usize,
+    pub released: usize,
+    #[serde(default)]
+    pub orphans_released: usize,
+    pub remaining: Vec<PairWorktreeEntry>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRecoveryListParams {
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRecoveryEntry {
+    pub reference: String,
+    pub id: String,
+    pub oid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_iso: Option<String>,
+    pub subject: String,
+    pub changed_files: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_checkout: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRecoveryListResult {
+    pub repo_root: String,
+    pub entries: Vec<PairRecoveryEntry>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRecoveryInspectParams {
+    pub target: String,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRecoveryInspectResult {
+    pub repo_root: String,
+    pub reference: String,
+    pub oid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_iso: Option<String>,
+    pub subject: String,
+    pub stat: String,
+    pub patch: String,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRecoveryRestoreParams {
+    pub target: String,
+    pub to: String,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRecoveryRestoreResult {
+    pub repo_root: String,
+    pub reference: String,
+    pub oid: String,
+    pub restored_to: String,
+    pub files: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRecoveryDeleteParams {
+    pub target: String,
+    pub expected_oid: String,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRecoveryDeleteResult {
+    pub repo_root: String,
+    pub reference: String,
+    pub deleted_oid: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRefsParams {
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRefEntry {
+    pub reference: String,
+    pub category: String,
+    pub oid: String,
+    pub ownership: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub safe_to_prune: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairRefsResult {
+    pub repo_root: String,
+    pub entries: Vec<PairRefEntry>,
 }

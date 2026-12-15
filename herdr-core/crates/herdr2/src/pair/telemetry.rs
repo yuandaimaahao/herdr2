@@ -509,6 +509,7 @@ pub(crate) async fn extract_cli_sub_post_turn(
     sub_tid: u32,
     wait_res: &WaitResult,
     is_timeout: bool,
+    allow_ai_distill: bool,
 ) -> (
     String,
     Option<PublicPermission>,
@@ -831,7 +832,7 @@ pub(crate) async fn extract_cli_sub_post_turn(
         } else {
             format!("CLI sub-agent {} terminated ({exit_tag}):\n{}", ctx.sub_addr, tail.trim())
         }
-    } else {
+    } else if allow_ai_distill {
         let distilled =
             crate::ai::distill_cli_pair_reply(&ctx.core.ai, Some(&ctx.sub_agent_name), &ctx.task, &raw_screen, None)
                 .await;
@@ -842,6 +843,8 @@ pub(crate) async fn extract_cli_sub_post_turn(
             outcome.usage.cost_usd = Some(cost);
         }
         distilled.reply
+    } else {
+        crate::ai::strip_tui_chrome_fallback(&raw_screen, 32)
     };
 
     if !sub_live && final_reply.trim().is_empty() {

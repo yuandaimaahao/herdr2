@@ -370,8 +370,7 @@ pub fn validate_config(cfg: &mut DroveConfig) -> Result<(), RpcError> {
         cfg.ai.base_url = String::new();
     }
     cfg.ai.model = cfg.ai.model.trim().to_string();
-    cfg.patch_provider =
-        cfg.patch_provider.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    cfg.patch_provider = cfg.patch_provider.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     cfg.ai.effort = cfg.ai.effort.trim().to_ascii_lowercase();
     if cfg.ai.effort.is_empty() {
         cfg.ai.effort = "low".into();
@@ -489,15 +488,8 @@ pub fn validate_role_id(id: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
-const LEGACY_V1_TESTER_ALLOWED_PATHS: &[&str] = &[
-    "test/**",
-    "tests/**",
-    "__tests__/**",
-    "**/*.test.*",
-    "**/*.spec.*",
-    "**/fixtures/**",
-    "**/testdata/**",
-];
+const LEGACY_V1_TESTER_ALLOWED_PATHS: &[&str] =
+    &["test/**", "tests/**", "__tests__/**", "**/*.test.*", "**/*.spec.*", "**/fixtures/**", "**/testdata/**"];
 
 pub fn resolve_role_config(cfg: &DroveConfig, role: &str) -> Option<RoleConfig> {
     let builtins = default_roles();
@@ -509,11 +501,7 @@ pub fn resolve_role_config(cfg: &DroveConfig, role: &str) -> Option<RoleConfig> 
             resolved.allowed_paths = builtin.allowed_paths.clone();
         } else if role == "tester"
             && resolved.allowed_paths.len() == LEGACY_V1_TESTER_ALLOWED_PATHS.len()
-            && resolved
-                .allowed_paths
-                .iter()
-                .zip(LEGACY_V1_TESTER_ALLOWED_PATHS.iter())
-                .all(|(a, b)| a == b)
+            && resolved.allowed_paths.iter().zip(LEGACY_V1_TESTER_ALLOWED_PATHS.iter()).all(|(a, b)| a == b)
             && let Some(builtin) = builtins.get("tester")
         {
             resolved.allowed_paths = builtin.allowed_paths.clone();
@@ -564,11 +552,7 @@ pub fn load_config(paths: &DrovePaths) -> Result<DroveConfig, RpcError> {
             let builtins = default_roles();
             if let Some(tester) = cfg.roles.get_mut("tester")
                 && tester.allowed_paths.len() == LEGACY_V1_TESTER_ALLOWED_PATHS.len()
-                && tester
-                    .allowed_paths
-                    .iter()
-                    .zip(LEGACY_V1_TESTER_ALLOWED_PATHS.iter())
-                    .all(|(a, b)| a == b)
+                && tester.allowed_paths.iter().zip(LEGACY_V1_TESTER_ALLOWED_PATHS.iter()).all(|(a, b)| a == b)
                 && let Some(bt) = builtins.get("tester")
             {
                 tester.allowed_paths = bt.allowed_paths.clone();

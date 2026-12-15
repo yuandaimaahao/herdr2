@@ -263,11 +263,7 @@ fn clean_diff_header_side(raw: &str) -> String {
 }
 
 fn strip_ab_prefix(p: &str) -> String {
-    p.strip_prefix("b/")
-        .or_else(|| p.strip_prefix("a/"))
-        .unwrap_or(p)
-        .trim_start_matches("./")
-        .to_string()
+    p.strip_prefix("b/").or_else(|| p.strip_prefix("a/")).unwrap_or(p).trim_start_matches("./").to_string()
 }
 
 fn apply_old_file_header(line: &str, cur_path: &mut Option<String>, cur_status: &mut Option<&'static str>) {
@@ -290,11 +286,7 @@ fn apply_new_file_header(line: &str, cur_path: &mut Option<String>, cur_status: 
 
 fn diff_meta_dest(line: &str, prefix: &str) -> Option<String> {
     let rest = line.strip_prefix(prefix)?.trim();
-    let path = if rest.starts_with('"') {
-        take_git_path_token(rest).map(|(p, _)| p)?
-    } else {
-        rest.to_string()
-    };
+    let path = if rest.starts_with('"') { take_git_path_token(rest).map(|(p, _)| p)? } else { rest.to_string() };
     (!path.is_empty()).then_some(path)
 }
 
@@ -534,10 +526,16 @@ diff -u 'old file.txt' /dev/null
         let stats = parse_unified_diff_stats(patch);
         assert_eq!(stats.len(), 6, "{stats:?}");
         assert_eq!((stats[0].path.as_str(), stats[0].status.as_deref()), ("repo a/src/new.rs", Some("R")));
-        assert_eq!((stats[1].path.as_str(), stats[1].status.as_deref(), stats[1].added), ("repo_b/src/new.rs", Some("R"), 1));
+        assert_eq!(
+            (stats[1].path.as_str(), stats[1].status.as_deref(), stats[1].added),
+            ("repo_b/src/new.rs", Some("R"), 1)
+        );
         assert_eq!((stats[2].path.as_str(), stats[2].status.as_deref()), ("two words.sh", Some("M")));
         assert_eq!((stats[3].path.as_str(), stats[3].status.as_deref()), ("repo_b/copy.rs", Some("C")));
         assert_eq!((stats[4].path.as_str(), stats[4].status.as_deref()), ("café.txt", Some("R")));
-        assert_eq!((stats[5].path.as_str(), stats[5].status.as_deref(), stats[5].deleted), ("old file.txt", Some("D"), 1));
+        assert_eq!(
+            (stats[5].path.as_str(), stats[5].status.as_deref(), stats[5].deleted),
+            ("old file.txt", Some("D"), 1)
+        );
     }
 }

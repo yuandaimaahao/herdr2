@@ -47,25 +47,55 @@ function find(node, id) {
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
+// Daemon-owned Pair/Drove isolated worktrees must never appear in the workspace list
+// under any circumstances (regardless of labels, restarts, shells, or unbind --keep-sub).
+function isManagedWorkerWorktreePath(path) {
+  if (typeof path !== "string" || !path.trim()) return false;
+  const segs = path.trim().replace(/\\/g, "/").split("/").filter(Boolean);
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    if (seg.startsWith("herdr2-wt-")) {
+      if (seg.startsWith("herdr2-wt-provider-") || seg.startsWith("herdr2-wt-harness-")) return true;
+      if (i >= 1 && (segs[i - 1] === "worktrees" || segs[i - 1] === "explore" || segs[i - 1] === "verify")
+        && segs.slice(0, i - 1).some((p) => p === "pair" || p === "drove" || p.includes("herdr2"))) {
+        return true;
+      }
+      if (i >= 2 && segs[i - 2] === "worktrees" && segs.slice(0, i - 2).includes("drove")) return true;
+    }
+    if (seg.startsWith("drove-") && i >= 1 && segs[i - 1].endsWith(".worktrees")) return true;
+  }
+  return false;
+}
+
 // Where a space is now: its locked folder when an agent is open, else its active tab's focused
 // terminal folder, else its first terminal's, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
 function place(s, ps) {
   if (s.locked && s.folder) return s.folder;
+  const nonManaged = (p) => p.cwd && !isManagedWorkerWorktreePath(p.cwd);
   const activeTab = (s.tabs ?? []).find((c) => c.active)?.id;
+  if (activeTab) {
+    const active = ps.find((p) => p.tab === activeTab && (p.focused || p.tab_focused) && nonManaged(p))
+      ?? ps.find((p) => p.tab === activeTab && nonManaged(p));
+    if (active?.cwd) return active.cwd;
+  }
+  const tabs = new Set((s.tabs ?? []).map((c) => c.id));
+  const nonManagedCwd = ps.find((p) => tabs.has(p.tab) && nonManaged(p))?.cwd;
+  if (nonManagedCwd) return nonManagedCwd;
+  if (s.folder) return s.folder;
   if (activeTab) {
     const active = ps.find((p) => p.tab === activeTab && (p.focused || p.tab_focused) && p.cwd)
       ?? ps.find((p) => p.tab === activeTab && p.cwd);
     if (active?.cwd) return active.cwd;
   }
-  const tabs = new Set((s.tabs ?? []).map((c) => c.id));
   return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
 }
 
 // A Pair worker, its reviewer or explorer, and a Drove worker can each hold a
-// dedicated space. Keep the space visible if it also holds a regular pane or
-// tab, if the terminal snapshot is incomplete, or once the pair/drove labels
-// are cleared (pair unbind --keep-sub).
+// dedicated space. Any space backed by a daemon-managed Pair/Drove worktree path
+// is ALWAYS hidden regardless of labels, snapshot completeness, or extra panes.
+// For other dedicated spaces without a managed worktree path, keep the space
+// visible if it also holds a regular pane or tab, or once labels are cleared.
 function managedWorkerSpaces(sp, ps) {
   const workers = new Set();
   for (const t of terminals()) {
@@ -78,8 +108,12 @@ function managedWorkerSpaces(sp, ps) {
   for (const p of ps) {
     if (workers.has(p.terminal)) workerPanes.set(p.tab, (workerPanes.get(p.tab) ?? 0) + 1);
   }
-  return new Set(sp.filter(s => (s.tabs?.length ?? 0) > 0
-    && s.tabs.every(tab => tab.panes > 0 && workerPanes.get(tab.id) === tab.panes)).map(s => s.id));
+  return new Set(sp.filter(s => {
+    if (isManagedWorkerWorktreePath(s.folder)) return true;
+    if (!s.folder && isManagedWorkerWorktreePath(place(s, ps))) return true;
+    return (s.tabs?.length ?? 0) > 0
+      && s.tabs.every(tab => tab.panes > 0 && workerPanes.get(tab.id) === tab.panes);
+  }).map(s => s.id));
 }
 
 const rowHeight = ({ tree }) => (tree ? 28 : 30);
@@ -173,7 +207,12 @@ export default class Spaces extends View {
   due(now, sp, ps) {
     // Moved there: what it knew of that place may be old.
     const at = {};
-    for (const s of sp) at[s.id] = where(s, ps);
+    for (const s of sp) {
+      if (isManagedWorkerWorktreePath(s.folder)) continue;
+      const p = place(s, ps);
+      if (isManagedWorkerWorktreePath(p)) continue;
+      at[s.id] = JSON.stringify([s.machine ?? null, p]);
+    }
     const keys = new Set(Object.values(at).filter((k) => JSON.parse(k)[1]));
     for (const k of Object.keys(this.git)) if (!keys.has(k)) {
       delete this.git[k];

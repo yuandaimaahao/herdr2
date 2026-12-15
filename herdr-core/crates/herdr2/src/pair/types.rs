@@ -312,6 +312,26 @@ impl PairReviewMode {
     }
 }
 
+/// Execution mode for read-only Pair exploration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum PairExploreMode {
+    /// Reuse the bound CLI or ACP worker, its context and isolated checkout (default).
+    #[default]
+    Worker,
+    /// Start a fresh restricted read-only ACP process (Linux bwrap + sandbox required).
+    Restricted,
+}
+
+impl PairExploreMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Worker => "worker",
+            Self::Restricted => "restricted",
+        }
+    }
+}
+
 /// Persistent user configuration stored in `~/.config/herdr2/pair.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

@@ -119,6 +119,13 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("pair reject", "pair.reject"),
     ("pair rollback", "pair.rollback"),
     ("pair reset", "pair.reset"),
+    ("pair worktrees", "pair.worktrees"),
+    ("pair gc", "pair.gc"),
+    ("pair recovery list", "pair.recovery.list"),
+    ("pair recovery inspect", "pair.recovery.inspect"),
+    ("pair recovery restore", "pair.recovery.restore"),
+    ("pair recovery delete", "pair.recovery.delete"),
+    ("pair refs", "pair.refs"),
 ];
 /// Client/app methods not mapped 1:1 from a separate top-level CLI subcommand.
 pub const API_ONLY: &[&str] = &[

@@ -419,3 +419,77 @@ test("if branch deletion fails after worktree removal, retry only deletes the br
   expect(await h.worktree.remove()).toBe("");
   expect(calls).toEqual([["branch", "-D", "--", "feat/retry"]]);
 });
+
+test("Open worktree dialog excludes daemon-owned Pair/Drove worktrees while keeping user worktrees", async () => {
+  const porcelain = [
+    "worktree /repo",
+    "HEAD 1111111",
+    "branch refs/heads/main",
+    "",
+    "worktree /home/user/.local/state/herdr2/default/pair/pair/worktrees/herdr2-wt-123-abc",
+    "HEAD 1111111",
+    "detached",
+    "",
+    "worktree /home/user/.local/state/herdr2/default/drove/worktrees/herdr2-wt-456-def",
+    "HEAD 1111111",
+    "detached",
+    "",
+    "worktree /home/user/.local/state/herdr2/default/drove/worktrees/run_42/herdr2-wt-789-ghi",
+    "HEAD 1111111",
+    "detached",
+    "",
+    "worktree /home/user/.local/state/herdr2/worktrees/forks/repo-fk1",
+    "HEAD 1111111",
+    "branch refs/heads/herdr/fork-fk1",
+    "",
+    "worktree /home/user/.herdr/worktrees/repo/feat-demo",
+    "HEAD 1111111",
+    "branch refs/heads/feat/demo",
+  ].join("\n");
+  const tasks: Promise<unknown>[] = [];
+  const cx = {
+    focus_handle: () => ({ focus() {} }),
+    timer: { after(_ms: number, fn: () => void) { fn(); } },
+    notify() {},
+    stop_propagation() {},
+    spawn(fn: (acx: any) => Promise<unknown>) { tasks.push(fn(cx)); },
+  };
+  const { worktree } = harness(null, null, {
+    props: { action: "open", folder: "/repo" },
+    exec: async (_cmd, args) => {
+      if (args.includes("--show-toplevel")) return { code: 0, stdout: "/repo\n", stderr: "" };
+      if (args.includes("--git-common-dir")) return { code: 0, stdout: "/repo/.git\n", stderr: "" };
+      if (args[0] === "worktree" && args[1] === "list") return { code: 0, stdout: porcelain, stderr: "" };
+      if (args[0] === "for-each-ref") return { code: 0, stdout: "main\t100\nfeat/demo\t200\nherdr/fork-fk1\t150\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    },
+  });
+  worktree.init({}, cx);
+  await Promise.all(tasks);
+  expect((worktree.list ?? []).map((c: any) => c.path)).toEqual([
+    "/repo",
+    "/home/user/.herdr/worktrees/repo/feat-demo",
+    "/home/user/.local/state/herdr2/worktrees/forks/repo-fk1",
+  ]);
+});
+
+test("Remove worktree dialog refuses removing daemon-owned Pair/Drove worktrees", async () => {
+  const pairWt = "/home/user/.local/state/herdr2/default/pair/worktrees/herdr2-wt-123-abc";
+  const calls: string[][] = [];
+  const h = await initRemoveDialog(pairWt, {
+    exec: async (_cmd, args) => {
+      calls.push(args);
+      if (args.includes("--show-toplevel")) return { code: 0, stdout: `${pairWt}\n`, stderr: "" };
+      if (args.includes("--git-common-dir")) return { code: 0, stdout: "/repo/.git\n", stderr: "" };
+      if (args.includes("--absolute-git-dir")) return { code: 0, stdout: "/repo/.git/worktrees/wt\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    },
+  });
+  const tree = h.worktree.render({}).node;
+  expect(findById(tree, "wt-confirm")).toBeNull();
+  expect(textOf(tree)).toContain("daemon-managed Pair/Drove isolated worktree");
+  calls.length = 0;
+  const err = await h.worktree.remove();
+  expect(err).toContain("Managed Pair/Drove worktrees cannot be removed");
+  expect(calls.filter((a) => a[0] === "worktree" && a[1] === "remove")).toHaveLength(0);
+});

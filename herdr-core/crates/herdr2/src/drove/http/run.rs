@@ -19,9 +19,18 @@ pub(super) fn patch_run_http(
             return Err(ApiErr::new(401, "unauthorized", "missing coordinator secret"));
         }
     }
+    if obj.contains_key("verify") || obj.contains_key("goal") {
+        crate::drove::explore::require_editable(&run)?;
+    }
     let verify =
         if obj.contains_key("verify") { crate::drove::plan::field(body, "verify")? } else { run.verify.clone() };
     let goal = if obj.contains_key("goal") { crate::drove::plan::field(body, "goal")? } else { run.goal.clone() };
+    if run.restricted_review()
+        != (goal.as_ref().and_then(|g: &GoalPolicy| g.reviewer_access)
+            == Some(crate::drove::reviewer_access::ReviewerAccess::Restricted))
+    {
+        return Err(ApiErr::new(409, "invalid_reviewer_access", "Choose reviewer access when creating the Run"));
+    }
     crate::drove::coordinator::validate_policy(goal.as_ref(), verify.as_ref())?;
     if obj.contains_key("goal") {
         crate::drove::store::drive::validate_graph(goal.as_ref(), &drove.store.list_tasks(id))?;

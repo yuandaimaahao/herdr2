@@ -430,6 +430,8 @@ pub(super) async fn run_adversarial_review_gate(
     if *cancel.borrow() {
         return Err(ApiErr::new(409, "task_cancelled", "task was cancelled before review could start"));
     }
+    run.check_reviewer(task)?;
+    let restricted_review = run.restricted_review();
     let (author_worker, stdout) = match author {
         Author::Worker(w) => (Some(w), None),
         Author::Exec(text) => (None, Some(text)),
@@ -594,13 +596,19 @@ pub(super) async fn run_adversarial_review_gate(
         let display = format!("reviewer · {}", task.key);
 
         let preferred_rev_wid = task.review_state.as_ref().and_then(|s| s.reviewer_worker_id.as_deref());
-        let warm_reviewer = super::review_reuse::select_warm_reviewer(
-            &core.drove.store.list_workers(Some(&run.id)),
-            preferred_rev_wid,
-            &rev_agent,
-            |w| super::pool::live_untrashed_agent_id(core, w.h2_agent.as_deref()).is_some(),
-        )
-        .cloned();
+        // Restricted reviews never warm-reuse: every round gets a fresh enforced
+        // session, so no prompt-era or cross-policy reviewer can ever serve them.
+        let warm_reviewer = if restricted_review {
+            None
+        } else {
+            super::review_reuse::select_warm_reviewer(
+                &core.drove.store.list_workers(Some(&run.id)),
+                preferred_rev_wid,
+                &rev_agent,
+                |w| super::pool::live_untrashed_agent_id(core, w.h2_agent.as_deref()).is_some(),
+            )
+            .cloned()
+        };
 
         let (rev_worker_id, spawn_agent_id, reused_worker) = if let Some(warm) = warm_reviewer {
             let Some(aid) = warm.h2_agent.as_deref().and_then(crate::agents::parse_id) else {
@@ -661,6 +669,8 @@ pub(super) async fn run_adversarial_review_gate(
                 last_verify_hash: None,
                 last_tree_sha: None,
                 verify_log_artifact_id: None,
+                verify_ms: None,
+                approval_wait_ms: None,
                 verify_ai_digest: None,
                 worker_check: None,
                 ai_diagnosis: None,
@@ -678,6 +688,9 @@ pub(super) async fn run_adversarial_review_gate(
             labels.insert("drove.run".into(), run.id.clone());
             labels.insert("drove.worker".into(), rev_worker_id.clone());
             labels.insert("drove.role".into(), "reviewer".into());
+            if restricted_review {
+                labels.insert("drove.restricted".into(), "1".into());
+            }
             labels.insert("drove.task".into(), task.key.clone());
             labels.insert("drove.display".into(), display.clone());
 
@@ -752,6 +765,8 @@ pub(super) async fn run_adversarial_review_gate(
                 last_verify_hash: None,
                 last_tree_sha: None,
                 verify_log_artifact_id: None,
+                verify_ms: None,
+                approval_wait_ms: None,
                 verify_ai_digest: None,
                 worker_check: None,
                 ai_diagnosis: None,
@@ -779,6 +794,8 @@ pub(super) async fn run_adversarial_review_gate(
                     resume_session_id: None,
                     fallback_handoff_context: None,
                     lineage: None,
+                    restricted_mounts: restricted_review
+                        .then(|| super::reviewer_access::review_mounts(&run.cwd, work_cwd)),
                 },
             )
             .await
@@ -1491,6 +1508,8 @@ async fn run_adversarial_breaker_pass(
             last_verify_hash: None,
             last_tree_sha: None,
             verify_log_artifact_id: None,
+            verify_ms: None,
+            approval_wait_ms: None,
             verify_ai_digest: None,
             worker_check: None,
             ai_diagnosis: None,
@@ -1517,6 +1536,7 @@ async fn run_adversarial_breaker_pass(
                 resume_session_id: None,
                 fallback_handoff_context: None,
                 lineage: None,
+                restricted_mounts: None,
             },
         )
         .await

@@ -106,6 +106,9 @@ impl super::PairRuntime {
             }
             None => base_name,
         };
+        if binding.active_worktree.is_none() {
+            return Err(RpcError::invalid_params("isolated worktree required for reviewer"));
+        }
         let mut labels = BTreeMap::new();
         labels.insert("pair.role".into(), "reviewer".into());
         labels.insert("pair.access".into(), if restricted { "restricted" } else { "prompt-readonly" }.into());
@@ -589,7 +592,7 @@ pub(crate) async fn run_reviewer_turn(
         }
         TargetKey::Terminal(sub_tid) => {
             let (reply, _, _, cli_live, post_ctx_usage, mut outcome, _) =
-                super::telemetry::extract_cli_sub_post_turn(&rctx, sub_tid, &wait_res, is_timeout).await;
+                super::telemetry::extract_cli_sub_post_turn(&rctx, sub_tid, &wait_res, is_timeout, true).await;
             if let Some(post_ctx) = post_ctx_usage {
                 outcome.usage.context_used = post_ctx.used;
                 outcome.usage.context_size = post_ctx.size;

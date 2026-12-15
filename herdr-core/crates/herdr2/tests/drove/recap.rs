@@ -101,3 +101,34 @@ fn recap_flags_output_contract_failure_for_repair() {
     assert_eq!(action["recommendation"], "repair");
     assert_eq!(s.json(&["drove", "recap", &id])["nextActions"][0], *action);
 }
+
+#[test]
+fn stats_separates_pending_approvals_checks_retries_and_skips() {
+    let s = drove_session();
+    let id = submit(
+        &s,
+        json!([
+           {"key":"edit","kind":"exec","exec":{"cmd":"echo edited > input"},"verify":"test -s input"},
+           {"key":"failure","deps":["edit"],"kind":"exec","exec":{"cmd":"exit 2"}},
+           {"key":"skip","deps":["failure"],"kind":"exec","exec":{"cmd":"true"}}
+        ]),
+    );
+    wait_until("pending delivery", || s.json(&["drove", "wait", &id, "--now"])["taskCounts"]["awaiting_approval"] == 1);
+    let pending = s.json(&["drove", "stats", &id]);
+    assert_eq!(pending["decided"], 0, "{pending}");
+    assert!(pending["firstPassRate"].is_null());
+    assert!(pending["usage"]["approvalWaitMs"].is_null());
+    let _ = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &id, "--timeout", "12"]);
+    let first = s.json(&["drove", "stats", "--run", &id]);
+    assert_eq!(first["decided"], 2, "{first}");
+    assert_eq!(first["accepted"], 1);
+    assert_eq!(first["firstPassWithChecks"], 1, "{first}");
+    assert_eq!(first["firstPassRate"], 0.5);
+    assert!(first["usage"]["approvalWaitMs"].is_number());
+    assert!(first["usage"]["verifyMs"].is_number());
+    assert_eq!(first["byRole"]["exec"]["attempts"], 2);
+    assert!(first["usage"]["tokens"].is_null());
+    assert!(!first.to_string().contains("echo edited"));
+    s.json(&["drove", "retry", "failure", "--run", &id]);
+    wait_until("retry visible", || s.json(&["drove", "stats", &id])["retries"] == 1);
+}

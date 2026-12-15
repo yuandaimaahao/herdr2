@@ -792,6 +792,7 @@ mod tests {
             },
             tags: vec![],
             files: vec![],
+            strict_files: None,
             deps: deps.iter().map(|s| s.to_string()).collect(),
             output_schema: None,
             isolation: Isolation::None,
@@ -903,6 +904,7 @@ mod tests {
         ];
 
         let run = Run {
+            exploration: None,
             id: "run_1".into(),
             objective: "Refactor API".into(),
             cwd: "/repo".into(),

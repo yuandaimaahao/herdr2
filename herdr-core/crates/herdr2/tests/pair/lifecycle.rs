@@ -9,6 +9,30 @@ fn setup(s: &Session) -> (std::path::PathBuf, String) {
 }
 
 #[test]
+fn lazy_explore_starts_worker_in_checkout_and_dispatch_reuses_both() {
+    let s = Session::new();
+    let (repo, main) = setup(&s);
+    let b = s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
+    assert!(b["subAddr"].is_null() && b["activeWorktree"].is_null(), "{b}");
+    std::fs::write(repo.join("hello.txt"), "edited after bind\n").unwrap();
+    let report = s.json(&["pair", "explore", "--main", &main, "inspect hello"]);
+    assert_eq!(report["findings"]["summary"], "edited after bind");
+    let state = s.json(&["pair", "status", "--main", &main])["binding"].clone();
+    let worker = state["subAddr"].as_str().unwrap();
+    let checkout = state["activeWorktree"].as_str().unwrap();
+    assert_ne!(std::path::Path::new(checkout), repo);
+    assert_eq!(report["worktree"], checkout);
+    assert_eq!(state["totalDispatches"], 0);
+    assert_eq!(state["history"].as_array().map_or(0, Vec::len), 0);
+    let delivery =
+        s.json(&["pair", "dispatch", "--main", &main, "--sync-context", "false", "SH:echo done >> hello.txt"]);
+    assert_eq!(delivery["status"], "pending", "{delivery}");
+    assert_eq!(delivery["subAddr"], worker);
+    assert_eq!(delivery["worktree"], checkout);
+    assert_eq!(std::fs::read_to_string(repo.join("hello.txt")).unwrap(), "edited after bind\n");
+}
+
+#[test]
 fn discard_checks_live_files_and_rejects_stale_confirmation() {
     let s = Session::new();
     let (_, main) = setup(&s);
@@ -190,7 +214,7 @@ fn failed_keep_does_not_detach_or_delete() {
     let (_, main) = setup(&s);
     let b = s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let dir = std::path::Path::new(b["activeWorktree"].as_str().unwrap());
-    let state = dir.parent().unwrap().parent().unwrap().parent().unwrap().join("state.json");
+    let state = dir.parent().unwrap().parent().unwrap().join("state.json");
     let backup = state.with_extension("backup");
     std::fs::rename(&state, &backup).unwrap();
     std::fs::create_dir(&state).unwrap();
@@ -390,7 +414,7 @@ fn cancelled_dispatch_with_uncovered_edits_retains_worktree_and_merge_preserves_
     assert!(wt.join(".env").is_file(), "uncovered .env must NOT have been wiped by refresh");
 
     // N5: If state.json cannot be persisted during merge, merge returns an error and preserves candidate ref.
-    let state_file = wt.parent().unwrap().parent().unwrap().parent().unwrap().join("state.json");
+    let state_file = wt.parent().unwrap().parent().unwrap().join("state.json");
     let backup = state_file.with_extension("bak");
     std::fs::rename(&state_file, &backup).unwrap();
     std::fs::create_dir(&state_file).unwrap();
@@ -405,4 +429,262 @@ fn cancelled_dispatch_with_uncovered_edits_retains_worktree_and_merge_preserves_
         .output()
         .unwrap();
     assert!(ref_check.status.success(), "candidate ref must be preserved when state persistence fails");
+}
+
+#[test]
+fn lazy_bind_defers_worktree_unbind_guards_dirty_and_gc_quarantines_uncovered() {
+    let s = Session::new();
+    let (_, main) = setup(&s);
+
+    // 1. Explicit `--lazy` defers BOTH sub-agent and worktree creation until first dispatch.
+    let b = s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
+    assert!(b["subAddr"].is_null(), "lazy bind must not spawn sub-agent: {b}");
+    assert!(b["activeWorktree"].is_null(), "lazy bind must defer worktree creation: {b}");
+
+    // 2. First dispatch allocates the worktree under `<state>/pair/worktrees/herdr2-wt-*` (not double-nested).
+    let d1 = s.json(&["pair", "dispatch", "--main", &main, "--sync-context", "false", "SH:echo one >> hello.txt"]);
+    assert_eq!(d1["status"], "pending", "{d1}");
+    let wt_str = d1["worktree"].as_str().expect("dispatch worktree").to_owned();
+    assert!(wt_str.contains("/pair/worktrees/herdr2-wt-") && !wt_str.contains("/pair/pair/worktrees/"), "{wt_str}");
+    let wt = std::path::PathBuf::from(&wt_str);
+
+    // 3. Rejected candidate still blocks non-force `pair unbind`.
+    s.json(&["pair", "reject", "--main", &main]);
+    let (_, err_rej) = s.err(&["--json", "pair", "unbind", "--main", &main]);
+    assert_eq!(err_rej["error"]["kind"], "invalid_state", "rejected worktree must block non-force unbind: {err_rej}");
+
+    // 4. After merging cleanly, dropping an uncovered `.env` file into the active worktree
+    //    blocks non-force `pair unbind` via live worktree inspection.
+    let d2 = s.json(&["pair", "dispatch", "--main", &main, "--sync-context", "false", "SH:echo two >> hello.txt"]);
+    assert_eq!(d2["status"], "pending", "{d2}");
+    s.json(&["pair", "merge", "--main", &main]);
+    std::fs::write(wt.join(".env"), "API_KEY=do-not-lose\n").unwrap();
+    let (_, err_dirty) = s.err(&["--json", "pair", "unbind", "--main", &main]);
+    assert_eq!(err_dirty["error"]["kind"], "invalid_state", "dirty .env must block non-force unbind: {err_dirty}");
+
+    // 5. Closing main while `.env` exists quarantines the retired checkout instead of deleting it.
+    s.json(&["kill", &main]);
+    wait_until("retired checkout quarantined", || {
+        let wts = s.json(&["pair", "worktrees"]);
+        wts["entries"].as_array().is_some_and(|arr| {
+            arr.iter().any(|e| e["path"] == wt_str && e["kind"] == "retired" && e["state"] == "quarantined")
+        })
+    });
+    assert!(wt.join(".env").is_file(), "quarantined worktree must preserve uncovered .env on disk");
+
+    // 6. Drop an untracked on-disk orphan directory alongside managed worktrees.
+    let orphan_dir = wt.parent().unwrap().join("herdr2-wt-orphan-readonly");
+    std::fs::create_dir_all(&orphan_dir).unwrap();
+    std::fs::write(orphan_dir.join("note.txt"), "keep\n").unwrap();
+
+    // `pair worktrees` reports both the quarantined entry (with uncovered `.env`) and the orphan read-only.
+    let inv = s.json(&["pair", "worktrees"]);
+    assert_eq!(inv["protectionMode"], false, "{inv}");
+    let entries = inv["entries"].as_array().unwrap();
+    let q = entries.iter().find(|e| e["path"] == wt_str).expect("quarantined entry");
+    assert_eq!(q["state"], "quarantined", "{q}");
+    assert!(
+        q["uncovered"].as_array().unwrap().iter().any(|u| u["path"] == ".env" && u["reason"] == "sensitive"),
+        "{q}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["path"].as_str().is_some_and(|p| p.ends_with("herdr2-wt-orphan-readonly"))
+                && e["kind"] == "orphan"),
+        "{inv}"
+    );
+
+    // 7. `pair gc` dry-run and `--apply` NEVER delete quarantined checkouts or on-disk orphans.
+    let dry = s.json(&["pair", "gc"]);
+    assert_eq!(dry["applied"], false, "{dry}");
+    assert_eq!(dry["released"], 0, "{dry}");
+    let applied = s.json(&["pair", "gc", "--apply"]);
+    assert_eq!(applied["applied"], true, "{applied}");
+    assert_eq!(applied["released"], 0, "{applied}");
+    assert!(wt.join(".env").is_file(), "gc --apply must never delete quarantined worktree");
+    assert!(orphan_dir.join("note.txt").is_file(), "gc --apply must never delete on-disk orphan");
+}
+
+#[test]
+fn p2_recovery_lifecycle_refs_inventory_digest_discard_and_clean_orphan_gc() {
+    let s = Session::new();
+    let (repo, main) = setup(&s);
+    let repo_str = repo.to_string_lossy().into_owned();
+    let b = s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    let wt_str = b["activeWorktree"].as_str().unwrap().to_owned();
+    let wt = std::path::PathBuf::from(&wt_str);
+
+    // 1. Trigger a cancelled dispatch with both coverable (`saved.txt`) and uncovered (`.env`) files
+    //    so an immutable recovery ref is created while the checkout is retained.
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main,
+        "--no-wait",
+        "--sync-context",
+        "false",
+        "SH:echo recovered-body > saved.txt && echo SECRET=1 > .env\nSLEEP:8000",
+    ]);
+    let sub_a = d["subAddr"].as_str().unwrap().to_owned();
+    wait_until("files created in worktree", || wt.join("saved.txt").is_file() && wt.join(".env").is_file());
+    s.json(&["interrupt", &sub_a]);
+    wait_until("cancelled dispatch settled", || {
+        s.json(&["pair", "status", "--main", &main])["binding"]["status"] == "ready"
+    });
+
+    // 2. Recovery point list / inspect / restore / CAS delete.
+    let list = s.json(&["pair", "recovery", "list", "--repo", &repo_str]);
+    let rec_entry = list["entries"].as_array().unwrap().first().expect("expected recovery point");
+    let rec_id = rec_entry["id"].as_str().unwrap().to_owned();
+    let rec_oid = rec_entry["oid"].as_str().unwrap().to_owned();
+    assert!(rec_entry["changedFiles"].as_u64().unwrap() >= 1, "{rec_entry}");
+
+    let insp = s.json(&["pair", "recovery", "inspect", &rec_id, "--repo", &repo_str]);
+    assert_eq!(insp["oid"], rec_oid, "{insp}");
+    assert!(insp["patch"].as_str().unwrap().contains("recovered-body"), "{insp}");
+
+    // Refuses restoring inside owner repo or non-empty directory.
+    let (_, err_inside) = s.err(&[
+        "--json",
+        "pair",
+        "recovery",
+        "restore",
+        &rec_id,
+        "--repo",
+        &repo_str,
+        "--to",
+        &repo.join("nested-restore").to_string_lossy(),
+    ]);
+    assert_eq!(err_inside["error"]["kind"], "invalid_params", "{err_inside}");
+
+    let non_empty = s.root.join("non-empty-restore");
+    std::fs::create_dir_all(&non_empty).unwrap();
+    std::fs::write(non_empty.join("existing.txt"), "stay").unwrap();
+    let (_, err_non_empty) = s.err(&[
+        "--json",
+        "pair",
+        "recovery",
+        "restore",
+        &rec_id,
+        "--repo",
+        &repo_str,
+        "--to",
+        &non_empty.to_string_lossy(),
+    ]);
+    assert_eq!(err_non_empty["error"]["kind"], "invalid_params", "{err_non_empty}");
+
+    let restore_dest = s.root.join("restored-recovery");
+    let restored =
+        s.json(&["pair", "recovery", "restore", &rec_id, "--repo", &repo_str, "--to", &restore_dest.to_string_lossy()]);
+    assert_eq!(restored["oid"], rec_oid, "{restored}");
+    assert_eq!(std::fs::read_to_string(restore_dest.join("saved.txt")).unwrap(), "recovered-body\n");
+
+    // 3. Cross-session hidden ref inventory (`h2 pair refs`) marks foreign refs as unknown_or_other_session.
+    let head_sha = String::from_utf8_lossy(
+        &Command::new("git").current_dir(&repo).args(["rev-parse", "HEAD"]).output().unwrap().stdout,
+    )
+    .trim()
+    .to_owned();
+    assert!(
+        Command::new("git")
+            .current_dir(&repo)
+            .args(["update-ref", "refs/herdr2/candidates/deadbeef0000", &head_sha])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let refs = s.json(&["pair", "refs", "--repo", &repo_str]);
+    let ref_entries = refs["entries"].as_array().unwrap();
+    assert!(ref_entries.iter().any(|e| e["category"] == "recovery" && e["ownership"] == "recovery_point"), "{refs}");
+    assert!(
+        ref_entries.iter().any(|e| {
+            e["reference"] == "refs/herdr2/candidates/deadbeef0000"
+                && e["ownership"] == "unknown_or_other_session"
+                && e["safeToPrune"] == false
+        }),
+        "{refs}"
+    );
+
+    // Atomic CAS delete rejects wrong OID and succeeds with exact OID.
+    let (_, err_oid) =
+        s.err(&["--json", "pair", "recovery", "delete", &rec_id, "--repo", &repo_str, "--expected-oid", &head_sha]);
+    assert_eq!(err_oid["error"]["kind"], "stale_oid", "{err_oid}");
+    let del = s.json(&["pair", "recovery", "delete", &rec_id, "--repo", &repo_str, "--expected-oid", &rec_oid]);
+    assert_eq!(del["deletedOid"], rec_oid, "{del}");
+
+    // 4. Kill main while `.env` exists -> quarantined with fingerprint; digest-verified discard enforces TOCTOU.
+    s.json(&["kill", &main]);
+    wait_until("quarantined with fingerprint", || {
+        let inv = s.json(&["pair", "worktrees"]);
+        inv["entries"].as_array().is_some_and(|arr| {
+            arr.iter().any(|e| e["path"] == wt_str && e["state"] == "quarantined" && e["fingerprint"].is_string())
+        })
+    });
+    let inv = s.json(&["pair", "worktrees"]);
+    let q = inv["entries"].as_array().unwrap().iter().find(|e| e["path"] == wt_str).unwrap();
+    let cid = q["checkoutId"].as_str().unwrap().to_owned();
+    let fp1 = q["fingerprint"].as_str().unwrap().to_owned();
+
+    // Mutate `.env` after inspecting fingerprint -> old digest must fail with `stale_digest`!
+    std::fs::write(wt.join(".env"), "SECRET=2\n").unwrap();
+    let (_, err_stale) = s.err(&["--json", "pair", "gc", "--apply", "--checkout", &cid, "--discard-digest", &fp1]);
+    assert_eq!(err_stale["error"]["kind"], "stale_digest", "{err_stale}");
+    assert!(wt.join(".env").is_file(), "stale digest must preserve quarantined directory");
+
+    // Re-read updated fingerprint -> matching digest discards cleanly!
+    let inv2 = s.json(&["pair", "worktrees"]);
+    let fp2 = inv2["entries"].as_array().unwrap().iter().find(|e| e["checkoutId"] == cid).unwrap()["fingerprint"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(fp2, fp1);
+    let disc = s.json(&["pair", "gc", "--apply", "--checkout", &cid, "--discard-digest", &fp2]);
+    assert_eq!(disc["released"], 1, "{disc}");
+    assert!(!wt.exists(), "confirmed digest discard must remove quarantined directory");
+
+    // 5. Verified clean on-disk orphan vs dirty/unmarked orphan with `--include-clean-orphans`.
+    let wt_root = wt.parent().unwrap();
+    let clean_orphan = wt_root.join("herdr2-wt-clean-orphan");
+    assert!(
+        Command::new("git")
+            .current_dir(&repo)
+            .args(["worktree", "add", "--detach", &clean_orphan.to_string_lossy(), &head_sha])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let dot_git = std::fs::read_to_string(clean_orphan.join(".git")).unwrap();
+    let admin = clean_orphan.join(dot_git.trim_end().strip_prefix("gitdir: ").unwrap());
+    let repo_canon = repo.canonicalize().unwrap();
+    std::fs::write(admin.join("herdr2-owned"), format!("repo={}\nbase={head_sha}\n", repo_canon.display())).unwrap();
+    std::fs::write(admin.join("herdr2-base"), format!("{head_sha}\n")).unwrap();
+
+    let dirty_orphan = wt_root.join("herdr2-wt-dirty-orphan");
+    std::fs::create_dir_all(&dirty_orphan).unwrap();
+    std::fs::write(dirty_orphan.join("keep.txt"), "unmarked").unwrap();
+
+    // Default `gc --apply` leaves both orphans untouched.
+    let gc_def = s.json(&["pair", "gc", "--apply"]);
+    assert_eq!(gc_def["orphansReleased"], 0, "{gc_def}");
+    assert!(clean_orphan.is_dir() && dirty_orphan.is_dir());
+
+    // `--include-clean-orphans` removes ONLY the verified clean orphan and preserves the unmarked one.
+    let gc_orph = s.json(&["pair", "gc", "--apply", "--include-clean-orphans"]);
+    assert_eq!(gc_orph["orphansReleased"], 1, "{gc_orph}");
+    assert!(!clean_orphan.exists(), "verified clean orphan should be released");
+    assert!(dirty_orphan.join("keep.txt").is_file(), "unmarked/dirty orphan must be preserved");
+
+    // 6. Corrupt `state.json` puts daemon into read-only protectionMode on restart.
+    let state_file = wt_root.parent().unwrap().join("state.json");
+    s.json(&["server", "stop"]);
+    std::fs::write(&state_file, "{corrupt json").unwrap();
+    let prot_inv = s.json(&["pair", "worktrees"]);
+    assert_eq!(prot_inv["protectionMode"], true, "{prot_inv}");
+    assert_eq!(prot_inv["stateLoadStatus"], "corrupt", "{prot_inv}");
+    let prot_gc = s.json(&["pair", "gc", "--apply", "--include-clean-orphans"]);
+    assert_eq!(prot_gc["applied"], false, "{prot_gc}");
+    assert_eq!(prot_gc["protectionMode"], true, "{prot_gc}");
+    assert!(dirty_orphan.join("keep.txt").is_file());
 }

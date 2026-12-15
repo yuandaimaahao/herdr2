@@ -661,6 +661,9 @@ pub(crate) struct DroveSpawnSpec {
     pub resume_session_id: Option<String>,
     pub fallback_handoff_context: Option<String>,
     pub lineage: Option<crate::handoff::Lineage>,
+    /// Enforced read-only reviewer mounts (`goal.reviewerAccess: restricted`). Fails the
+    /// spawn when the host cannot enforce them — never a prompt-only fallback.
+    pub restricted_mounts: Option<crate::drove::reviewer_access::RestrictedMounts>,
 }
 
 pub(crate) struct DroveSpawnResult {
@@ -717,13 +720,19 @@ pub(crate) async fn spawn_drove_agent(core: &Arc<Core>, req: DroveSpawnSpec) -> 
         &mut env,
         &mut restart_env,
     );
-    let (mut wrapped_argv, sandbox_mode) = crate::drove::sandbox::wrap_worker_argv(
-        &resolved.argv,
-        &core.drove.paths,
-        &req.cwd,
-        launch_acc.sandbox_access,
-        req.isolate_secrets,
-    );
+    let (mut wrapped_argv, sandbox_mode) = if let Some(mounts) = &req.restricted_mounts {
+        // Restricted reviewers need the enforced mounts even when the role itself would
+        // have sandboxed differently; the permission gate below still denies writes.
+        crate::drove::reviewer_access::wrap_restricted(core, &resolved.argv, mounts)?
+    } else {
+        crate::drove::sandbox::wrap_worker_argv(
+            &resolved.argv,
+            &core.drove.paths,
+            &req.cwd,
+            launch_acc.sandbox_access,
+            req.isolate_secrets,
+        )
+    };
     let skip_permissions = launch_acc.skip_permissions;
     if skip_permissions {
         presets::ensure_agy_skip_permissions(&mut wrapped_argv);

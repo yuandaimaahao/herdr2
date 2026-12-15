@@ -147,6 +147,8 @@ pub struct State {
     pub machine_outbox: HashMap<String, Vec<serde_json::Value>>,
     pub mirrors: HashMap<String, std::collections::BTreeMap<String, serde_json::Value>>,
     pub pty_prompts: HashMap<u32, Vec<(u64, u64, String)>>,
+    pub pty_session_resets: HashMap<u32, pty::PtySessionReset>,
+    pub pty_last_session_id: HashMap<u32, String>,
     pub pty_respawning: std::collections::HashSet<u32>,
     pub ckpt_locks: HashMap<std::path::PathBuf, Arc<tokio::sync::Mutex<()>>>,
     pub checkpoints: HashMap<String, crate::checkpoint::TargetCheckpoints>,
@@ -203,15 +205,7 @@ impl State {
     }
 }
 
-fn sanitize_ckpt_key(raw: &str) -> String {
-    let s: String = raw
-        .trim()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .take(128)
-        .collect();
-    if s.is_empty() { "unknown".into() } else { s }
-}
+use persistence::sanitize_ckpt_key;
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)

@@ -64,14 +64,15 @@ pub(super) fn pick_best_candidate(
     started_ms: u64,
     fg_started_ms: Option<u64>,
     allow_older_fallback: bool,
+    start_slack_ms: u64,
 ) -> Option<Candidate> {
     if candidates.is_empty() {
         return None;
     }
     let effective_start =
         if allow_older_fallback { started_ms } else { fg_started_ms.map_or(started_ms, |f| started_ms.max(f)) };
-    let start_floor = effective_start.saturating_sub(START_SLACK_MS);
-    let fg_floor = fg_started_ms.map(|ms| ms.saturating_sub(START_SLACK_MS));
+    let start_floor = effective_start.saturating_sub(start_slack_ms);
+    let fg_floor = fg_started_ms.map(|ms| ms.saturating_sub(start_slack_ms));
     let mut after_start: Vec<Candidate> = Vec::new();
     let mut older: Vec<Candidate> = Vec::new();
     for c in candidates {

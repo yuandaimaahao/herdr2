@@ -457,6 +457,8 @@ pub(super) fn build_direct_cli_argv(
             let bin = orig_argv.first().cloned().unwrap_or_else(|| "codex".into());
             let old_resume_sid_idx = crate::pty_transcript::parse_codex_resume_id_pos(orig_argv).map(|(idx, _)| idx);
             let mut flags = Vec::new();
+            let mut custom_prompt_hook = false;
+            let mut custom_post_compact_hook = false;
             let mut i = 1usize;
             while i < orig_argv.len() {
                 let arg = &orig_argv[i];
@@ -464,13 +466,27 @@ pub(super) fn build_direct_cli_argv(
                     i += 1;
                     continue;
                 }
-                if arg == "-c"
-                    && orig_argv
-                        .get(i + 1)
-                        .is_some_and(|v| v.starts_with("notify=") || v.starts_with("hooks.UserPromptSubmit="))
-                {
-                    i += 2;
-                    continue;
+                let attached_hook = arg.strip_prefix("-c").filter(|rest| !rest.is_empty());
+                let hook_value = if arg == "-c" { orig_argv.get(i + 1).map(String::as_str) } else { attached_hook };
+                if let Some(value) = hook_value {
+                    let step = if arg == "-c" { 2 } else { 1 };
+                    if value.starts_with("notify=") {
+                        i += step;
+                        continue;
+                    }
+                    if value.starts_with("hooks.UserPromptSubmit=") {
+                        if value.contains("checkpoint hook --source codex --phase pre") {
+                            i += step;
+                            continue;
+                        }
+                        custom_prompt_hook = true;
+                    } else if value.starts_with("hooks.PostCompact=") {
+                        if value.contains("checkpoint hook --source codex --phase postcompact") {
+                            i += step;
+                            continue;
+                        }
+                        custom_post_compact_hook = true;
+                    }
                 }
                 flags.push(arg.clone());
                 i += 1;
@@ -488,7 +504,11 @@ pub(super) fn build_direct_cli_argv(
             }
             out.push("-c".into());
             out.push(codex_notify_override(h2_exe));
-            if let Some(hook_override) = codex_user_prompt_hook_override(h2_exe) {
+            if !custom_prompt_hook && let Some(hook_override) = codex_user_prompt_hook_override(h2_exe) {
+                out.push("-c".into());
+                out.push(hook_override);
+            }
+            if !custom_post_compact_hook && let Some(hook_override) = codex_post_compact_hook_override(h2_exe) {
                 out.push("-c".into());
                 out.push(hook_override);
             }

@@ -331,6 +331,7 @@ async fn decide(
                 t.execution_version = Some(t.execution_version.unwrap_or_default() + 1);
             })
             .ok_or_else(stale)?;
+        record_wait(core, &d);
         if let Some(c) = candidate {
             let _ = worktree::drop_candidate_ref(Path::new(&run.cwd), c);
         }
@@ -517,6 +518,7 @@ async fn decide(
     };
     // Claim the irreversible write only AFTER getting both locks. Cancellation wins until here.
     store.claim_integration(&task, batch.map(|(r, _)| r))?;
+    record_wait(core, &d);
     let operation = action.to_string();
     let manual = body["commit"].as_str().unwrap_or("").to_string();
     let root = run.cwd.clone();
@@ -613,6 +615,17 @@ async fn decide(
     }
     core.drove.wake_scheduler();
     Ok(json!({"ok":true,"task":t,"delivery":landed}))
+}
+
+fn record_wait(core: &Core, delivery: &Delivery) {
+    let now = parse_iso_ms(&now_iso());
+    core.drove.store.update_attempt(&delivery.attempt_id, |a| {
+        if a.approval_wait_ms.is_none()
+            && let (Some(now), Some(end)) = (now, a.ended_at.as_deref().and_then(parse_iso_ms))
+        {
+            a.approval_wait_ms = now.checked_sub(end);
+        }
+    });
 }
 
 fn manual_required(why: String) -> ApiErr {

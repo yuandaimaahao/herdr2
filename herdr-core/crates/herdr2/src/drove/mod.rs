@@ -11,6 +11,7 @@ pub mod crypto;
 mod delivery;
 pub mod diagnose;
 mod exec;
+mod explore;
 pub mod http;
 mod inspect_read;
 pub mod integrate;
@@ -19,6 +20,7 @@ pub mod magpie;
 pub mod notify;
 pub(crate) mod patch_provider;
 mod plan;
+mod plan_diag;
 pub mod pool;
 pub mod probe;
 pub(crate) mod probe_models;
@@ -27,6 +29,7 @@ mod recovery;
 pub mod review;
 pub mod review_patch;
 mod review_reuse;
+pub(crate) mod reviewer_access;
 pub mod roles;
 pub mod router;
 pub mod routes;
@@ -687,7 +690,8 @@ impl DroveRuntime {
 
     pub async fn rpc_http_proxy(&self, req: HttpProxyRequest) -> Result<HttpProxyResponse, RpcError> {
         let core = self.core().ok_or_else(|| RpcError::internal("core unavailable"))?;
-        Ok(http::dispatch_http(&core, req, true).await)
+        // Keep the HTTP router's large future out of nested RPC dispatch frames (e.g. cron -> agent.kill).
+        Ok(Box::pin(http::dispatch_http(&core, req, true)).await)
     }
 
     pub fn rpc_subscribe(&self, conn: &Arc<Conn>) -> Result<Value, RpcError> {

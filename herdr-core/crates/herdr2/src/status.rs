@@ -302,17 +302,15 @@ pub(crate) fn normalize_terminal_reported_app(t: &Terminal, reported_app: &str) 
     if reported_app.trim().is_empty() {
         return String::new();
     }
-    let has_cursor_argv = t
-        .argv
-        .iter()
-        .chain(t.foreground.iter().flat_map(|fg| fg.argv.iter()))
-        .filter(|tok| !tok.starts_with('-'))
-        .any(|tok| {
-            matches!(
-                tok.rsplit(['/', '\\']).next().unwrap_or("").to_ascii_lowercase().as_str(),
-                "cursor-agent" | "cursor-agent.exe" | "cursor-agent.cmd" | "cursor-agent.bat" | "cursor-agent.ps1"
-            )
-        });
+    let has_cursor_argv =
+        t.argv.iter().chain(t.foreground.iter().flat_map(|fg| fg.argv.iter())).filter(|tok| !tok.starts_with('-')).any(
+            |tok| {
+                matches!(
+                    tok.rsplit(['/', '\\']).next().unwrap_or("").to_ascii_lowercase().as_str(),
+                    "cursor-agent" | "cursor-agent.exe" | "cursor-agent.cmd" | "cursor-agent.bat" | "cursor-agent.ps1"
+                )
+            },
+        );
     if has_cursor_argv {
         return "cursor".into();
     }

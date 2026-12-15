@@ -10,7 +10,7 @@ impl PairRuntime {
         let to_sync: Vec<(String, Option<PairBinding>)> = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let mut st = core.lock();
-            Self::repair_detached(core, &mut st, &inner.state);
+            Self::repair_detached(core, &mut st, &mut inner.state);
             let keys: Vec<String> = inner.state.bindings.keys().cloned().collect();
             let mut sync_list = Vec::new();
             for main_addr in keys {

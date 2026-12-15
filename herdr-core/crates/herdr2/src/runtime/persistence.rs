@@ -8,6 +8,16 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use tokio::sync::watch;
 
+pub(super) fn sanitize_ckpt_key(raw: &str) -> String {
+    let s: String = raw
+        .trim()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(128)
+        .collect();
+    if s.is_empty() { "unknown".into() } else { s }
+}
+
 pub(super) enum CheckpointFileOp {
     Write(PathBuf, Vec<u8>),
     Remove(PathBuf),

@@ -73,7 +73,7 @@ Open a space's folder (default: the active space) in VS Code or the configured e
 
 ## `tab.new`
 
-Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv), model, reasoning effort, and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board); or an ACP agent (`acp: true`, `agent`, optional `model` and `effort`). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).
+Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv), model, reasoning effort, its first message (task), and attached image file paths (images); or with a mod as its only pane (`mod`, its `props`: a file, a board); or an ACP agent (`acp: true`, `agent`, optional `model`, `effort`, `task`, and `images`). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).
 
 | Argument | Required |
 |---|---|
@@ -82,6 +82,7 @@ Make a tab in a space (default: the selected one; name default: none, so it's ca
 | `folder` | no |
 | `argv` | no |
 | `task` | no |
+| `images` | no |
 | `model` | no |
 | `effort` | no |
 | `mod` | no |

@@ -26,34 +26,7 @@ import {
   shared,
   setShared,
   checking,
-  keys,
-  window as appWindow,
 } from "herdr";
-
-function shortcutFor(action) {
-  if (typeof keys !== "function" || !action) return "";
-  const list = keys();
-  if (!Array.isArray(list)) return "";
-  const k = list.find((b) => b.section === "global" && b.action === action);
-  if (!k?.keys?.trim()) return "";
-  const mac = typeof appWindow === "function" && appWindow()?.platform === "macos";
-  const names = mac ? { ctrl: "⌃", alt: "⌥", shift: "⇧", cmd: "⌘", fn: "fn" } : { ctrl: "Ctrl", alt: "Alt", shift: "Shift", cmd: "Super", fn: "Fn" };
-  const alias = { secondary: mac ? "cmd" : "ctrl", super: "cmd", win: "cmd" };
-  return k.keys.trim().split(/\s+/).map((stroke) => {
-    const parts = stroke.split("-");
-    let key = parts.pop();
-    if (key === "") { key = "-"; parts.pop(); }
-    const held = new Set(parts.map((m) => alias[m.toLowerCase()] ?? m.toLowerCase()));
-    if (/^[A-Z]$/.test(key)) held.add("shift");
-    const label = key.length === 1 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1).toLowerCase();
-    return [...Object.keys(names).filter((m) => held.has(m)).map((m) => names[m]), label].join(mac ? "" : "+");
-  }).join(" ");
-}
-
-function withShortcut(text, action) {
-  const sc = shortcutFor(action);
-  return sc ? `${text} (${sc})` : text;
-}
 import {
   FLASH_NOTES_KEY,
   FLASH_NOTES_TRASH_KEY,
@@ -63,6 +36,9 @@ import {
   ACP_PRESETS,
   ACP_AGENT_KEY,
   withAlpha,
+  normalizeImages,
+  noteImageCount,
+  collectEntryImages,
   normalizeNotes,
   reorderNotes,
   normalizeTrash,
@@ -71,15 +47,11 @@ import {
   renameNote,
   markEntriesSent,
   moveNoteToTrash,
-  restoreNoteFromTrash,
-  purgeTrashedNote,
-  emptyNotesTrash,
   notePreview,
   noteDisplayTitle,
   noteEntryStats,
   formatEntriesForSend,
   formatNoteTime,
-  formatTrashAge,
   resolveSpaceFolder,
   resolveExistingAgents,
   normalizeAgentCatalog,
@@ -88,6 +60,17 @@ import {
   buildSentToLabel,
   buildTaskDraftFromFlashNote,
 } from "./model.js";
+import { renderTrashMenuView } from "./trash_ui.js";
+import {
+  withShortcut,
+  pasteImagesIntoEntry,
+  dropImagesIntoEntry,
+  pickImagesIntoEntry,
+  renderAddImageButton,
+  renderEntryAddImageButton,
+  renderSidebarImageBadge,
+  renderEntryImageStrip,
+} from "./images.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -278,18 +261,19 @@ export default class FlashNote extends View {
     return this.entryStates?.[this.activeEntryIndex] ?? this.entryStates?.[0] ?? null;
   }
 
-  createEntryState({ id = null, text = "", sentTo = null, sentAt = null, selected = true } = {}, idx = 0) {
+  createEntryState({ id = null, text = "", images = [], sentTo = null, sentAt = null, selected = true } = {}, idx = 0) {
     const entryId = id || makeEntryId(idx, Date.now());
     const ta = TextareaState.new({
       value: String(text ?? ""),
       placeholder: idx === 0
-        ? tr("Jot down a sudden idea, reminder, or prompt…", "记下此刻的灵感、待办或想交给 Agent 处理的想法…")
+        ? tr("Jot down a sudden idea, reminder, or prompt… (paste or drop images)", "记下此刻的灵感、待办或想交给 Agent 处理的想法…（支持粘贴或拖拽图片）")
         : tr(`Idea #${idx + 1}…`, `第 ${idx + 1} 条闪念…`),
     });
     ta.set_auto_grow(3, 8);
     const entry = {
       id: entryId,
       input: ta,
+      images: normalizeImages(images),
       selected: Boolean(selected),
       focused: false,
       sentTo: sentTo || null,
@@ -316,6 +300,9 @@ export default class FlashNote extends View {
       this.error = null;
       cx.notify();
     });
+    ta.on("paste_other", (_e, cx) => {
+      this.handleEntryPaste(entry, cx);
+    });
     ta.on("submit", (e, cx) => {
       if (e?.shift) return;
       if (e?.secondary || e?.modifiers?.control || e?.modifiers?.platform) {
@@ -323,6 +310,37 @@ export default class FlashNote extends View {
       }
     });
     return entry;
+  }
+
+  applyImageUpdate(res, cx) {
+    if (res?.error) this.error = res.error;
+    else if (res?.added > 0) this.error = null;
+    if (res?.added > 0 || res?.error) (cx ?? this.cx)?.notify?.();
+    return Boolean(res?.added > 0);
+  }
+
+  handleEntryPaste(entry, cx) {
+    if (this.busy) return false;
+    return this.applyImageUpdate(pasteImagesIntoEntry(entry ?? this.activeEntry(), tr), cx);
+  }
+
+  handleEntryDrop(entry, paths, cx) {
+    if (this.busy) return false;
+    return this.applyImageUpdate(dropImagesIntoEntry(entry ?? this.activeEntry(), paths, tr), cx);
+  }
+
+  pickEntryImages(entry, cx) {
+    if (this.busy) return;
+    pickImagesIntoEntry(entry ?? this.activeEntry(), cx ?? this.cx, tr, (res, taskCx) => {
+      this.applyImageUpdate(res, taskCx);
+    });
+  }
+
+  removeEntryImage(entry, imgIdx, cx) {
+    if (this.busy || !Array.isArray(entry?.images) || imgIdx < 0 || imgIdx >= entry.images.length) return;
+    entry.images.splice(imgIdx, 1);
+    this.error = null;
+    (cx ?? this.cx)?.notify?.();
   }
 
   releaseEntryStates() {
@@ -345,6 +363,7 @@ export default class FlashNote extends View {
         this.createEntryState({
           id: e.id,
           text: e.text,
+          images: e.images,
           sentTo: e.sentTo ?? null,
           sentAt: e.sentAt ?? null,
           selected: hasPartialSent ? !e.sentTo : true,
@@ -422,11 +441,13 @@ export default class FlashNote extends View {
     const out = [];
     this.entryStates.forEach((entry, index) => {
       const text = String(entry.input?.value?.() ?? "").trim();
-      if (text) {
+      const images = normalizeImages(entry.images);
+      if (text || images.length > 0) {
         out.push({
           index,
           id: entry.id,
           text,
+          images,
           selected: Boolean(entry.selected),
           sentTo: entry.sentTo || null,
           sentAt: entry.sentAt || null,
@@ -754,7 +775,7 @@ export default class FlashNote extends View {
     const { list, note } = upsertNote(shared(FLASH_NOTES_KEY), {
       id: this.editingNoteId,
       title,
-      entries: nonEmpty.map((e) => ({ id: e.id, text: e.text, sentTo: e.sentTo, sentAt: e.sentAt })),
+      entries: nonEmpty.map((e) => ({ id: e.id, text: e.text, images: e.images, sentTo: e.sentTo, sentAt: e.sentAt })),
       now: Date.now(),
     });
     setShared(FLASH_NOTES_KEY, list);
@@ -763,7 +784,7 @@ export default class FlashNote extends View {
       title: nonEmpty.length > 1
         ? tr(`Saved flash note group (${nonEmpty.length})`, `已保存闪念组（${nonEmpty.length} 条）`)
         : tr("Idea saved", "闪念已保存"),
-      body: noteDisplayTitle(note ?? { title, text: nonEmpty[0].text }, 64),
+      body: noteDisplayTitle(note ?? { title, entries: nonEmpty, text: nonEmpty[0].text }, 64),
       level: "info",
     });
     cx?.notify?.();
@@ -807,7 +828,7 @@ export default class FlashNote extends View {
       const upserted = upsertNote(shared(FLASH_NOTES_KEY), {
         id: this.editingNoteId,
         title,
-        entries: allNonEmpty.map((e) => ({ id: e.id, text: e.text, sentTo: e.sentTo, sentAt: e.sentAt })),
+        entries: allNonEmpty.map((e) => ({ id: e.id, text: e.text, images: e.images, sentTo: e.sentTo, sentAt: e.sentAt })),
         now,
       });
       setShared(FLASH_NOTES_KEY, upserted.list);
@@ -924,7 +945,8 @@ export default class FlashNote extends View {
     const entry = this.entryStates?.[idx];
     if (!entry) return;
     const text = String(entry.input?.value?.() ?? "").trim();
-    if (!text) return;
+    const hasImages = Array.isArray(entry.images) && entry.images.length > 0;
+    if (!text && !hasImages) return;
     this.sendIdea(cx, [entry.id]);
   }
 
@@ -932,7 +954,9 @@ export default class FlashNote extends View {
     const title = String(this.titleInput?.value?.() ?? "").trim();
     const targetEntries = this.collectTargetEntries(overrideEntryIds);
     const text = formatEntriesForSend(targetEntries, title);
-    if (!text || this.busy) {
+    const targetImages = collectEntryImages(targetEntries);
+    const imagePaths = targetImages.map((img) => img.path);
+    if ((!text && imagePaths.length === 0) || this.busy) {
       if (!this.busy && this.collectNonEmptyEntries().length > 0 && targetEntries.length === 0) {
         this.error = tr("Select at least one flash note to send, or switch to Send Whole Group.", "请至少勾选一条要发送的闪念，或切换为「整组发送」。");
         cx?.notify?.();
@@ -941,6 +965,7 @@ export default class FlashNote extends View {
     }
     this.error = null;
     const sentCount = targetEntries.length;
+    const notifyBody = noteDisplayTitle({ title: sentCount > 1 ? title : "", entries: targetEntries, text: targetEntries[0]?.text ?? "" }, 64);
 
     if (this.targetMode === "new") {
       const preset = this.chosenPreset();
@@ -961,7 +986,9 @@ export default class FlashNote extends View {
       const effectiveEffort = String(this.selectedEffort ?? "").trim();
       if (acpMode) {
         const agentKey = ACP_AGENT_KEY[preset.key] ?? preset.key;
-        const args = { acp: true, agent: agentKey, task: text };
+        const args = { acp: true, agent: agentKey };
+        if (text) args.task = text;
+        if (imagePaths.length > 0) args.images = imagePaths;
         if (effectiveModel) args.model = effectiveModel;
         if (effectiveEffort) args.effort = effectiveEffort;
         if (space?.id) args.space = space.id;
@@ -972,7 +999,9 @@ export default class FlashNote extends View {
           preset.key === "cursor" && Array.isArray(preset.run) && preset.run[0] === "agent"
             ? ["cursor-agent", ...preset.run.slice(1)]
             : preset.run;
-        const args = { name: preset.name, argv: runArgv, task: text };
+        const args = { name: preset.name, argv: runArgv };
+        if (text) args.task = text;
+        if (imagePaths.length > 0) args.images = imagePaths;
         if (effectiveModel) args.model = effectiveModel;
         if (effectiveEffort) args.effort = effectiveEffort;
         if (space?.id) args.space = space.id;
@@ -984,7 +1013,7 @@ export default class FlashNote extends View {
         title: sentCount > 1
           ? tr(`Started ${preset.name} with ${sentCount} ideas`, `已新建 ${preset.name} 并发送 ${sentCount} 条闪念`)
           : tr(`Started ${preset.name} with idea`, `已新建 ${preset.name} 并发送闪念`),
-        body: noteDisplayTitle({ title: sentCount > 1 ? title : "", text: targetEntries[0].text }, 64),
+        body: notifyBody,
         level: "info",
       });
       this.finalizeSentEntries(targetEntries, sentLabel, Date.now(), cx);
@@ -1005,7 +1034,11 @@ export default class FlashNote extends View {
     const spawner = cx?.spawn ? cx : this.cx;
     const executeSend = async (taskCx) => {
       try {
-        const args = ["send", "--json", ...(steer ? ["--steer"] : []), target.address, text];
+        const args = ["send", "--json", ...(steer ? ["--steer"] : [])];
+        for (const imgPath of imagePaths) args.push("--image", imgPath);
+        if (imagePaths.length > 0) args.push("--", target.address);
+        else args.push(target.address);
+        if (text) args.push(text);
         const res = await h2(args, { timeout: 20000 });
         if (res.code !== 0) {
           let msg = (res.stderr || res.stdout || tr("Failed to send idea", "发送失败")).trim();
@@ -1021,7 +1054,7 @@ export default class FlashNote extends View {
           title: sentCount > 1
             ? tr(`Sent ${sentCount} ideas to ${target.label}`, `已将 ${sentCount} 条闪念发送给 ${target.label}`)
             : tr(`Sent idea to ${target.label}`, `已将闪念发送给 ${target.label}`),
-          body: noteDisplayTitle({ title: sentCount > 1 ? title : "", text: targetEntries[0].text }, 64),
+          body: notifyBody,
           level: "info",
           action: { name: "agent.focus", args: { terminal: target.address } },
         });
@@ -1399,6 +1432,9 @@ export default class FlashNote extends View {
                         .text_color(sent ? t.muted : t.foreground)
                         .child(displayTitle),
                     )
+                    .when(noteImageCount(note) > 0, (e3) =>
+                      e3.child(renderSidebarImageBadge({ t, id: note.id, count: noteImageCount(note), isFloating, sent, tr })),
+                    )
                     .when(stats.isGroup, (e3) =>
                       e3.child(
                         div()
@@ -1711,204 +1747,7 @@ export default class FlashNote extends View {
   // ---- Mode B: Recycle bin popup --------------------------------------------
 
   renderTrashMenu(t) {
-    const list = this.trashedNotes();
-    const now = Date.now();
-    const overlay = props()?.overlay;
-    const accent = t.accent ?? "#3b82f6";
-    const menuH = list.length === 0 ? 132 : Math.min(340, 52 + list.length * 56);
-
-    return v_flex()
-      .id("fn-trash-menu")
-      .when(Boolean(this.handle), (el) => el.track_focus(this.handle))
-      .w_full()
-      .h(menuH)
-      .min_h(0)
-      .p(6)
-      .gap(6)
-      .bg(t.popover ?? t.background)
-      .text_size(12.5)
-      .on_key_down((e) => {
-        if (e?.key === "escape" && overlay) closeOverlay(overlay);
-      })
-      .child(
-        h_flex()
-          .px(6)
-          .pt(2)
-          .pb(4)
-          .flex_none()
-          .items_center()
-          .justify_between()
-          .border_b(1)
-          .border_color(t.border)
-          .child(
-            h_flex()
-              .gap(6)
-              .items_center()
-              .child(svg("mods/workspace-chrome/archive.svg").size(14).flex_none().text_color(t.muted))
-              .child(div().font_semibold().text_color(t.foreground).child(tr(`Flash Notes Bin (${list.length})`, `闪念回收站 (${list.length})`))),
-          )
-          .when(list.length > 0, (el) =>
-            el.child(
-              div()
-                .id("fn-trash-empty")
-                .px(7)
-                .py(3)
-                .rounded(5)
-                .text_size(11)
-                .text_color(t.dim)
-                .cursor_pointer()
-                .hover((s) => s.bg(t.hover).text_color(t.blocked ?? t.foreground))
-                .on_mouse_down("left", stop)
-                .on_click((_e, cx) => {
-                  cx.stop_propagation();
-                  setShared(FLASH_NOTES_TRASH_KEY, emptyNotesTrash());
-                  notify({
-                    title: tr("Recycle bin emptied", "已清空闪念回收站"),
-                    body: "",
-                    level: "info",
-                  });
-                  cx?.notify?.();
-                })
-                .child(tr("Empty", "清空")),
-            ),
-          ),
-      )
-      .when(list.length === 0, (el) =>
-        el.child(
-          v_flex()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .px(16)
-            .child(
-              div()
-                .text_size(12)
-                .text_color(t.dim)
-                .whitespace_normal()
-                .child(tr("Recycle bin is empty. Deleted flash notes can be restored here.", "回收站为空，删除的闪念可在这里恢复。")),
-            ),
-        ),
-      )
-      .when(list.length > 0, (el) =>
-        el.child(
-          v_flex()
-            .id("fn-trash-list")
-            .flex_1()
-            .min_h(0)
-            .gap(4)
-            .overflow_y_scrollbar()
-            .children(
-              list.map((it) => {
-                const displayTitle = noteDisplayTitle(it, 44);
-                const stats = noteEntryStats(it);
-                const bodySnippet = it.title ? notePreview(it.entries?.[0]?.text ?? it.text, 36) : "";
-                const age = it.trashedAt ? formatTrashAge(it.trashedAt, now) : "";
-                const meta = [
-                  stats.isGroup ? tr(`${stats.total} ideas`, `${stats.total} 条闪念`) : "",
-                  bodySnippet && bodySnippet !== displayTitle ? bodySnippet : "",
-                  it.sentTo ? tr(`Sent → ${it.sentTo}`, `已发 → ${it.sentTo}`) : "",
-                  age ? tr(`Deleted ${age} ago`, `${age} 前删除`) : "",
-                ].filter(Boolean).join(" · ");
-
-                return h_flex()
-                  .id(`fn-trash-row-${it.id}`)
-                  .min_h(48)
-                  .px(8)
-                  .py(5)
-                  .gap(8)
-                  .flex_none()
-                  .rounded(7)
-                  .items_center()
-                  .bg(t.raised)
-                  .border_1()
-                  .border_color(t.border)
-                  .child(
-                    div()
-                      .size(6)
-                      .flex_none()
-                      .rounded(3)
-                      .bg(it.sentTo ? (t.done ?? t.dim) : AMBER),
-                  )
-                  .child(
-                    v_flex()
-                      .flex_1()
-                      .min_w(0)
-                      .gap(2)
-                      .child(div().truncate().text_size(12).font_medium().text_color(t.foreground).child(displayTitle))
-                      .when(Boolean(meta), (e2) =>
-                        e2.child(div().truncate().text_size(10.5).text_color(t.dim).child(meta)),
-                      ),
-                  )
-                  .child(
-                    h_flex()
-                      .gap(4)
-                      .flex_none()
-                      .items_center()
-                      .child(
-                        div()
-                          .id(`fn-trash-restore-${it.id}`)
-                          .px(8)
-                          .h(22)
-                          .flex()
-                          .items_center()
-                          .rounded(5)
-                          .bg(t.selected ?? t.hover)
-                          .border_1()
-                          .border_color(accent)
-                          .text_size(11)
-                          .font_medium()
-                          .text_color(t.foreground)
-                          .cursor_pointer()
-                          .hover((s) => s.bg(t.hover))
-                          .on_mouse_down("left", stop)
-                          .on_click((_e, cx) => {
-                            cx.stop_propagation();
-                            const res = restoreNoteFromTrash(
-                              shared(FLASH_NOTES_KEY),
-                              shared(FLASH_NOTES_TRASH_KEY),
-                              it.id,
-                              Date.now(),
-                            );
-                            if (res.note) {
-                              setShared(FLASH_NOTES_KEY, res.list);
-                              setShared(FLASH_NOTES_TRASH_KEY, res.trash);
-                              notify({
-                                title: tr("Flash note restored", "已恢复闪念"),
-                                body: noteDisplayTitle(res.note, 56),
-                                level: "info",
-                              });
-                            }
-                            if (res.trash.length === 0 && overlay) closeOverlay(overlay);
-                            else cx?.notify?.();
-                          })
-                          .child(tr("Restore", "恢复")),
-                      )
-                      .child(
-                        div()
-                          .id(`fn-trash-purge-${it.id}`)
-                          .size(22)
-                          .flex()
-                          .items_center()
-                          .justify_center()
-                          .rounded(5)
-                          .text_color(t.dim)
-                          .cursor_pointer()
-                          .hover((s) => s.bg(t.hover).text_color(t.blocked ?? "#ef4444"))
-                          .tooltip(tr("Delete permanently", "彻底删除"))
-                          .on_mouse_down("left", stop)
-                          .on_click((_e, cx) => {
-                            cx.stop_propagation();
-                            const nextTrash = purgeTrashedNote(shared(FLASH_NOTES_TRASH_KEY), it.id);
-                            setShared(FLASH_NOTES_TRASH_KEY, nextTrash);
-                            cx?.notify?.();
-                          })
-                          .child(svg("mods/workspace-chrome/x.svg").size(12)),
-                      ),
-                  );
-              }),
-            ),
-        ),
-      );
+    return renderTrashMenuView({ t, list: this.trashedNotes(), handle: this.handle, stop, tr });
   }
 
   // ---- Mode C: Floating Flash Note composer window --------------------------
@@ -1939,6 +1778,7 @@ export default class FlashNote extends View {
     const hasMultiNonEmpty = nonEmptyCount > 1;
     const targetEntries = this.collectTargetEntries();
     const hasText = nonEmptyCount > 0;
+    const hasPolishText = nonEmptyEntries.some((e) => Boolean(e.text));
     const targetReady = this.targetMode === "new" ? Boolean(chosenPreset) : Boolean(chosenExisting);
     const isWorkingAcp = Boolean(this.targetMode === "existing" && chosenExisting?.kind === "acp" && chosenExisting?.status === "working");
     const canSend = targetEntries.length > 0 && !this.busy && targetReady;
@@ -2200,7 +2040,21 @@ export default class FlashNote extends View {
       .text_color(t.foreground)
       .text_size(12.5)
       .track_focus(this.handle)
+      .on_drop((e, cx) => {
+        if (this.handleEntryDrop(this.activeEntry(), e?.paths ?? [], cx)) {
+          cx.stop_propagation();
+        }
+      })
       .on_key_down((e, cx) => {
+        const isPaste = String(e?.key ?? "").toLowerCase() === "v"
+          && (Boolean(e?.modifiers?.control) || Boolean(e?.modifiers?.platform))
+          && !e?.modifiers?.alt;
+        if (isPaste && !this.inputFocused && !this.titleFocused) {
+          if (this.handleEntryPaste(this.activeEntry(), cx)) {
+            cx.stop_propagation();
+            return;
+          }
+        }
         if (e.key === "escape") {
           if (this.existingPopupOpen || this.presetPopupOpen || this.modelPopupOpen || this.spacePopupOpen) {
             this.closeAllPopups();
@@ -2391,25 +2245,39 @@ export default class FlashNote extends View {
               )
               .child(
                 h_flex()
-                  .id("fn-add-entry")
-                  .h(22)
-                  .px(7)
-                  .gap(4)
+                  .gap(5)
                   .flex_none()
                   .items_center()
-                  .rounded(5)
-                  .bg(withAlpha(accent, "18") ?? t.raised)
-                  .border_1()
-                  .border_color(withAlpha(accent, "44") ?? t.border)
-                  .text_size(11)
-                  .font_medium()
-                  .text_color(accent)
-                  .cursor_pointer()
-                  .hover((s) => s.bg(withAlpha(accent, "28") ?? t.hover))
-                  .tooltip(tr("Add another flash note input to this group", "在当前闪念组中新增一个输入区域"))
-                  .on_click((_e, cx) => this.addEntry(cx))
-                  .child(svg("mods/workspace-chrome/plus.svg").size(11))
-                  .child(tr("Add Idea", "添加闪念")),
+                  .child(
+                    renderAddImageButton({
+                      t,
+                      busy: this.busy,
+                      onClick: (_e, cx) => this.pickEntryImages(this.activeEntry(), cx),
+                      tr,
+                    }),
+                  )
+                  .child(
+                    h_flex()
+                      .id("fn-add-entry")
+                      .h(22)
+                      .px(7)
+                      .gap(4)
+                      .flex_none()
+                      .items_center()
+                      .rounded(5)
+                      .bg(withAlpha(accent, "18") ?? t.raised)
+                      .border_1()
+                      .border_color(withAlpha(accent, "44") ?? t.border)
+                      .text_size(11)
+                      .font_medium()
+                      .text_color(accent)
+                      .cursor_pointer()
+                      .hover((s) => s.bg(withAlpha(accent, "28") ?? t.hover))
+                      .tooltip(tr("Add another flash note input to this group", "在当前闪念组中新增一个输入区域"))
+                      .on_click((_e, cx) => this.addEntry(cx))
+                      .child(svg("mods/workspace-chrome/plus.svg").size(11))
+                      .child(tr("Add Idea", "添加闪念")),
+                  ),
               ),
           )
           .when(this.polishUndoText != null && !isMultiEntry, (el) =>
@@ -2473,7 +2341,8 @@ export default class FlashNote extends View {
                 this.entryStates.map((entry, idx) => {
                   const isActive = idx === this.activeEntryIndex;
                   const val = String(entry.input?.value?.() ?? "").trim();
-                  const entryHasText = val.length > 0;
+                  const entryImages = Array.isArray(entry.images) ? entry.images : [];
+                  const entryHasText = val.length > 0 || entryImages.length > 0;
                   const canQuickSend = entryHasText && !this.busy && targetReady;
                   const checked = Boolean(entry.selected);
                   const borderCol = entry.focused
@@ -2490,6 +2359,12 @@ export default class FlashNote extends View {
                     .bg(t.background)
                     .border_1()
                     .border_color(borderCol)
+                    .on_drop((e, cx) => {
+                      this.activeEntryIndex = idx;
+                      if (this.handleEntryDrop(entry, e?.paths ?? [], cx)) {
+                        cx.stop_propagation();
+                      }
+                    })
                     .when(isMultiEntry, (card) =>
                       card.child(
                         h_flex()
@@ -2560,6 +2435,20 @@ export default class FlashNote extends View {
                               .gap(3)
                               .flex_none()
                               .items_center()
+                              .child(
+                                renderEntryAddImageButton({
+                                  t,
+                                  idx,
+                                  busy: this.busy,
+                                  stop,
+                                  onClick: (_e, cx) => {
+                                    cx.stop_propagation();
+                                    this.activeEntryIndex = idx;
+                                    this.pickEntryImages(entry, cx);
+                                  },
+                                  tr,
+                                }),
+                              )
                               .when(entryHasText, (e2) =>
                                 e2
                                   .child(
@@ -2706,6 +2595,18 @@ export default class FlashNote extends View {
                             .line_height("19px")
                             .text_color(t.foreground),
                         ),
+                    )
+                    .when(entryImages.length > 0, (card) =>
+                      card.child(
+                        renderEntryImageStrip({
+                          t,
+                          entry,
+                          entryIdx: idx,
+                          stop,
+                          onRemove: (imgIdx, cx) => this.removeEntryImage(entry, imgIdx, cx),
+                          tr,
+                        }),
+                      ),
                     );
                 }),
               )
@@ -3259,7 +3160,7 @@ export default class FlashNote extends View {
           )
           .child(div().flex_1())
           .child((() => {
-            const canPolish = Boolean(hasText && !this.polishing && !this.busy);
+            const canPolish = Boolean(hasPolishText && !this.polishing && !this.busy);
             const purple = "#a855f7";
             return h_flex()
               .id("fn-polish")

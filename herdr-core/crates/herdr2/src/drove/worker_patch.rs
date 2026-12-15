@@ -119,11 +119,7 @@ pub fn execute_patch_init(attempt_id: &str, raw_paths: &[String]) -> Result<(Val
                         if entries.iter().any(|e| e.kind == "provider" && e.root == r.root) {
                             continue;
                         }
-                        let label = if r.label.is_empty() {
-                            compute_repo_label(&work_cwd, &r.root)
-                        } else {
-                            r.label
-                        };
+                        let label = if r.label.is_empty() { compute_repo_label(&work_cwd, &r.root) } else { r.label };
                         entries.push(LedgerEntry {
                             kind: "provider".into(),
                             label,
@@ -266,8 +262,10 @@ fn write_or_append_patch_file(path: &Path, patch: &str, append: bool) -> (Option
         merged.push('\n');
     }
     merged.push_str(trimmed);
-    let (capped, capped_tr) =
-        crate::pair::patch_file::cap_patch_bytes_for_disk(merged.as_bytes(), crate::pair::patch_file::MAX_SAVED_PATCH_BYTES);
+    let (capped, capped_tr) = crate::pair::patch_file::cap_patch_bytes_for_disk(
+        merged.as_bytes(),
+        crate::pair::patch_file::MAX_SAVED_PATCH_BYTES,
+    );
     (write_patch_file(path, &capped), capped_tr)
 }
 
@@ -625,19 +623,15 @@ fn map_files_for_repo_opts(
         let orig_p = Path::new(orig_clean);
         let p = Path::new(clean);
         let rel_opt = if orig_p.is_absolute() {
-            orig_p
-                .strip_prefix(root_path)
-                .ok()
-                .map(|r| r.to_string_lossy().replace('\\', "/"))
-                .or_else(|| {
-                    crate::pair::patch_file::canonicalize_with_missing_tail(orig_p)
-                        .strip_prefix(&root_canon)
-                        .ok()
-                        .map(|r| r.to_string_lossy().replace('\\', "/"))
-                })
+            orig_p.strip_prefix(root_path).ok().map(|r| r.to_string_lossy().replace('\\', "/")).or_else(|| {
+                crate::pair::patch_file::canonicalize_with_missing_tail(orig_p)
+                    .strip_prefix(&root_canon)
+                    .ok()
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+            })
         } else if root_exists_locally
-            && let Ok(stripped) =
-                crate::pair::patch_file::canonicalize_with_missing_tail(&work_cwd.join(orig_p)).strip_prefix(&root_canon)
+            && let Ok(stripped) = crate::pair::patch_file::canonicalize_with_missing_tail(&work_cwd.join(orig_p))
+                .strip_prefix(&root_canon)
         {
             Some(stripped.to_string_lossy().replace('\\', "/"))
         } else if !virtual_remote && let Ok(stripped) = work_cwd.join(p).strip_prefix(root_path) {

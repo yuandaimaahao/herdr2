@@ -87,41 +87,7 @@ fn risk(t: &Task, attempt: Option<&Attempt>, patch: &str) -> (&'static str, &'st
             return ("high", "deleted_or_outside_declared_files");
         }
         let path = f.path.to_ascii_lowercase();
-        if crate::worktree::snapshot::is_sensitive_path(&path)
-            || !path.bytes().all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
-            || path.split('/').any(|p| p.starts_with('.') || p.is_empty())
-            || [
-                "requirements",
-                "cmakelists.txt",
-                "constraints.txt",
-                "manifest.txt",
-                "pipfile",
-                "secret",
-                "token",
-                "credential",
-                "password",
-                "auth",
-                "permission",
-                "security",
-                "migration",
-                "deploy",
-                "workflow",
-                "build.rs",
-                "dockerfile",
-                "config",
-                "agents.md",
-                "agents.local.md",
-                "claude.md",
-                "claude.local.md",
-                "gemini.md",
-                "copilot-instructions.md",
-                "instructions.md",
-                "agent.md",
-                "skill.md",
-            ]
-            .iter()
-            .any(|p| path.contains(p))
-        {
+        if sensitive_declared_path(&path) {
             return ("high", "sensitive_path");
         }
         match path.rsplit_once('.').map(|(_, ext)| ext) {
@@ -134,6 +100,46 @@ fn risk(t: &Task, attempt: Option<&Attempt>, patch: &str) -> (&'static str, &'st
         return ("high", reason);
     }
     if docs { ("low", "verified_text") } else { ("medium", "verified_source") }
+}
+
+/// Shared sensitive-path criteria (snapshot secrets, odd characters, dot-dirs and the
+/// risky filename keywords). Used by candidate risk classification and by plan-time
+/// diagnostics, so both agree on what counts as sensitive.
+pub(crate) fn sensitive_declared_path(lower_path: &str) -> bool {
+    crate::worktree::snapshot::is_sensitive_path(lower_path)
+        || !lower_path.bytes().all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+        || lower_path.split('/').any(|p| p.starts_with('.') || p.is_empty())
+        || [
+            "requirements",
+            "cmakelists.txt",
+            "constraints.txt",
+            "manifest.txt",
+            "pipfile",
+            "secret",
+            "token",
+            "credential",
+            "password",
+            "auth",
+            "permission",
+            "security",
+            "migration",
+            "deploy",
+            "workflow",
+            "build.rs",
+            "dockerfile",
+            "config",
+            "agents.md",
+            "agents.local.md",
+            "claude.md",
+            "claude.local.md",
+            "gemini.md",
+            "copilot-instructions.md",
+            "instructions.md",
+            "agent.md",
+            "skill.md",
+        ]
+        .iter()
+        .any(|p| lower_path.contains(p))
 }
 
 /// Detect overlap with owner edits or earlier batches relative to this candidate's

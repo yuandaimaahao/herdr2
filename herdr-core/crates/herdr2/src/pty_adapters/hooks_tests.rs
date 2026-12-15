@@ -275,6 +275,151 @@ fn codex_notify_override_normalizes_windows_paths_for_git_bash_and_powershell() 
 }
 
 #[test]
+fn codex_post_compact_hook_override_injects_once_and_preserves_existing_hooks() {
+    assert_eq!(
+        codex_user_prompt_hook_override("/usr/bin/h2").unwrap(),
+        "hooks.UserPromptSubmit=[{hooks=[{type='command',command='/usr/bin/h2 checkpoint hook --source codex --phase pre'}]}]"
+    );
+    assert_eq!(
+        codex_post_compact_hook_override("/usr/bin/h2").unwrap(),
+        "hooks.PostCompact=[{hooks=[{type='command',command='/usr/bin/h2 checkpoint hook --source codex --phase postcompact'}]}]"
+    );
+    let win = codex_post_compact_hook_override(r"D:\Users\alice\AppData\Local\Programs\h2\h2.exe").unwrap();
+    assert!(
+        win.contains(
+            "D:/Users/alice/AppData/Local/Programs/h2/h2.exe checkpoint hook --source codex --phase postcompact"
+        ),
+        "{win}"
+    );
+    assert!(!win.contains('\\'), "Windows override must not emit backslashes: {win}");
+    let quoted = codex_post_compact_hook_override(r"\\?\C:\Program Files\Herdr2\h2.exe").unwrap();
+    assert!(quoted.contains(r#""C:/Program Files/Herdr2/h2.exe" checkpoint hook"#), "{quoted}");
+    let apos = codex_post_compact_hook_override(r"C:\Users\O'Brien\h2.exe").unwrap();
+    assert!(apos.contains(r#"hooks.PostCompact=[{hooks=[{type="command",command="#), "{apos}");
+    assert!(!apos.contains('\\'), "{apos}");
+
+    let hook_args = |argv: &[String], key: &str| {
+        let mut out = Vec::new();
+        for arg in argv {
+            if let Some(rest) = arg.strip_prefix("-c")
+                && rest.starts_with(key)
+            {
+                out.push(rest.to_string());
+            }
+        }
+        for w in argv.windows(2) {
+            if w[0] == "-c" && w[1].starts_with(key) {
+                out.push(w[1].clone());
+            }
+        }
+        out
+    };
+
+    let root = crate::test_tmp().join(format!("h2-codex-hooks-{}", crate::platform::random_hex()));
+    let paths = crate::paths::Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.join("state"),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Arc::new(Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap());
+    let mut env = BTreeMap::new();
+    let mut argv = vec!["codex".to_string(), "--no-daemon".into()];
+    let launched = prepare_pty_launch(&core, 1, &mut argv, &mut env);
+    assert_eq!(launched.kind, PtyCliKind::Codex);
+    let post = hook_args(&argv, "hooks.PostCompact=");
+    assert_eq!(post.len(), 1, "{argv:?}");
+    assert!(post[0].contains("--source codex --phase postcompact"), "{post:?}");
+    assert_eq!(hook_args(&argv, "hooks.UserPromptSubmit=").len(), 1, "{argv:?}");
+    assert_eq!(hook_args(&argv, "notify=").len(), 1, "{argv:?}");
+    prepare_pty_launch(&core, 1, &mut argv, &mut env);
+    assert_eq!(hook_args(&argv, "hooks.PostCompact=").len(), 1, "duplicate hook on relaunch: {argv:?}");
+    assert_eq!(hook_args(&argv, "hooks.UserPromptSubmit=").len(), 1, "duplicate prompt hook: {argv:?}");
+
+    let custom_post = "hooks.PostCompact=[{hooks=[{type='command',command='custom-post'}]}]";
+    let custom_prompt = "hooks.UserPromptSubmit=[{hooks=[{type='command',command='custom-pre'}]}]";
+    let mut custom = vec![
+        "codex".to_string(),
+        "-c".into(),
+        custom_post.into(),
+        "-c".into(),
+        custom_prompt.into(),
+        "-c".into(),
+        "hooks.PreToolUse=[{hooks=[{type='command',command='keep'}]}]".into(),
+    ];
+    prepare_pty_launch(&core, 1, &mut custom, &mut env);
+    assert_eq!(hook_args(&custom, "hooks.PostCompact="), vec![custom_post.to_string()]);
+    assert_eq!(hook_args(&custom, "hooks.UserPromptSubmit="), vec![custom_prompt.to_string()]);
+    assert_eq!(hook_args(&custom, "hooks.PreToolUse=").len(), 1);
+    assert!(!custom.iter().any(|a| a.contains("checkpoint hook --source codex --phase postcompact")), "{custom:?}");
+
+    let rebuilt = build_rollback_argv(PtyCliKind::Codex, &argv, &root, "/usr/bin/h2", 0, None);
+    let rebuilt_post = hook_args(&rebuilt, "hooks.PostCompact=");
+    assert_eq!(rebuilt_post.len(), 1, "recovery must inject one PostCompact hook: {rebuilt:?}");
+    assert!(
+        rebuilt_post[0].contains("/usr/bin/h2 checkpoint hook --source codex --phase postcompact"),
+        "{rebuilt_post:?}"
+    );
+    assert_eq!(hook_args(&rebuilt, "hooks.UserPromptSubmit=").len(), 1, "{rebuilt:?}");
+    assert_eq!(hook_args(&rebuilt, "notify=").len(), 1, "{rebuilt:?}");
+
+    let custom_recovery = vec![
+        "codex".to_string(),
+        "-c".into(),
+        custom_post.into(),
+        "-c".into(),
+        custom_prompt.into(),
+        "-c".into(),
+        "hooks.PreToolUse=[{hooks=[{type='command',command='keep'}]}]".into(),
+    ];
+    let rebuilt_custom = build_rollback_argv(PtyCliKind::Codex, &custom_recovery, &root, "/usr/bin/h2", 0, None);
+    assert_eq!(hook_args(&rebuilt_custom, "hooks.PostCompact="), vec![custom_post.to_string()], "{rebuilt_custom:?}");
+    assert_eq!(
+        hook_args(&rebuilt_custom, "hooks.UserPromptSubmit="),
+        vec![custom_prompt.to_string()],
+        "{rebuilt_custom:?}"
+    );
+    assert_eq!(hook_args(&rebuilt_custom, "hooks.PreToolUse=").len(), 1);
+    assert!(
+        !rebuilt_custom.iter().any(|a| a.contains("--source codex --phase")),
+        "custom hook overrides must not be replaced by Herdr2 hooks: {rebuilt_custom:?}"
+    );
+
+    // Mixed argv: only Herdr2's old command is replaced; a custom PostCompact override stays.
+    let mixed = vec![
+        "codex".to_string(),
+        "-c".into(),
+        "hooks.UserPromptSubmit=[{hooks=[{type='command',command='/old/h2 checkpoint hook --source codex --phase pre'}]}]"
+            .into(),
+        "-c".into(),
+        custom_post.into(),
+    ];
+    let rebuilt_mixed = build_rollback_argv(PtyCliKind::Codex, &mixed, &root, "/usr/bin/h2", 0, None);
+    let prompt_hooks = hook_args(&rebuilt_mixed, "hooks.UserPromptSubmit=");
+    assert_eq!(prompt_hooks.len(), 1, "{rebuilt_mixed:?}");
+    assert!(
+        prompt_hooks[0].contains("/usr/bin/h2 checkpoint hook --source codex --phase pre"),
+        "old Herdr2 hook must be replaced: {prompt_hooks:?}"
+    );
+    assert_eq!(
+        hook_args(&rebuilt_mixed, "hooks.PostCompact="),
+        vec![custom_post.to_string()],
+        "custom PostCompact override must survive recovery: {rebuilt_mixed:?}"
+    );
+    // Attached `-c<hook>` form follows the same custom-preserve rule.
+    let attached = vec!["codex".to_string(), format!("-c{custom_post}")];
+    let rebuilt_attached = build_rollback_argv(PtyCliKind::Codex, &attached, &root, "/usr/bin/h2", 0, None);
+    assert_eq!(
+        hook_args(&rebuilt_attached, "hooks.PostCompact="),
+        vec![custom_post.to_string()],
+        "{rebuilt_attached:?}"
+    );
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn agy_hooks_number_contiguously_after_late_git_init_and_split_followup_when_not_fully_idle() {
     let root = crate::test_tmp().join(format!("h2-agy-split-{}-{}", std::process::id(), crate::platform::random_hex()));
     let repo = root.join("aps");
@@ -579,6 +724,242 @@ fn recovery_shell_parity_for_remote_dispatcher_linux_flags_non_posix_and_git_bas
     };
     let pwsh_parked = parked_cli_argv(&pwsh_shell, &saved_codex).expect("pwsh bare shell gets wrapped CLI argv");
     assert_eq!(PtyCliKind::detect(&pwsh_parked), PtyCliKind::Codex);
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn claude_guard_and_agy_invocation_zero_reinforce_mid_conversation_pair_delegation() {
+    let root = std::env::temp_dir().join(format!("herdr2-pair-hook-delegation-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-b", "main"])
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    // Guard: test invocations must never clobber real $HOME agy plugin hooks.
+    assert!(ensure_agy_plugin_installed("/nonexistent/h2/path").is_ok());
+
+    let paths = crate::paths::Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.join("state"),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Arc::new(Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap());
+    let id = {
+        let mut st = core.lock();
+        let id = st
+            .pty_reg
+            .create(
+                crate::terminals::NewTerminal {
+                    argv: vec!["agy".into()],
+                    cwd: repo.to_string_lossy().to_string(),
+                    cols: 80,
+                    rows: 24,
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        st.pty_reg.terminals.get_mut(&id).unwrap().pid = Some(std::process::id());
+        id
+    };
+    let addr = crate::terminals::address(id);
+
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    // Bind lazily with 0 dispatches (simulating mid-conversation bind right after planning).
+    rt.block_on(core.pair.bind(
+        &core,
+        crate::pair::types::PairBindParams {
+            main: Some(addr),
+            agent: Some("claude".into()),
+            lazy: true,
+            ..Default::default()
+        },
+    ))
+    .expect("lazy bind succeeds");
+
+    // 1. Claude PreToolUse `--phase guard` reminds on Edit/Write when history is empty, ignores Read.
+    let read_out =
+        rt.block_on(handle_checkpoint_hook(&core, id, "claude", Some("guard"), None, &json!({ "tool_name": "Read" })));
+    assert_eq!(read_out, json!({}));
+
+    let edit_out =
+        rt.block_on(handle_checkpoint_hook(&core, id, "claude", Some("guard"), None, &json!({ "tool_name": "Edit" })));
+    let ctx = edit_out["injectSteps"][0]["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("PreToolUse reminder expected before first dispatch");
+    assert_eq!(edit_out["injectSteps"][0]["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+    assert!(ctx.contains("h2 pair dispatch"), "{ctx}");
+
+    // 2. AGY PreInvocation with invocationNum == 0 injects even on repeated prompt text, while
+    //    invocationNum == 1 (tool continuation inside the same turn) is deduped.
+    let inv0_a = rt.block_on(handle_checkpoint_hook(
+        &core,
+        id,
+        "agy",
+        None,
+        Some("PreInvocation"),
+        &json!({ "conversationId": "conv-1", "invocationNum": 0, "lastUserInput": "开始落地实施" }),
+    ));
+    assert!(
+        inv0_a["injectSteps"][0]["systemMessage"]["systemMessage"]
+            .as_str()
+            .is_some_and(|s| s.contains("<h2-pair event=\"bound\"")),
+        "{inv0_a}"
+    );
+
+    let inv1_same = rt.block_on(handle_checkpoint_hook(
+        &core,
+        id,
+        "agy",
+        None,
+        Some("PreInvocation"),
+        &json!({ "conversationId": "conv-1", "invocationNum": 1, "lastUserInput": "开始落地实施" }),
+    ));
+    assert!(inv1_same.get("injectSteps").is_none(), "invocationNum 1 continuation must be deduped: {inv1_same}");
+
+    let inv0_b = rt.block_on(handle_checkpoint_hook(
+        &core,
+        id,
+        "agy",
+        None,
+        Some("PreInvocation"),
+        &json!({ "conversationId": "conv-1", "invocationNum": 0, "lastUserInput": "开始落地实施" }),
+    ));
+    assert!(
+        inv0_b["injectSteps"][0]["systemMessage"]["systemMessage"]
+            .as_str()
+            .is_some_and(|s| s.contains("<h2-pair") && s.contains("dispatch the agreed plan before local edits")),
+        "new turn (invocationNum=0) must re-inject micro-anchor even on identical prompt: {inv0_b}"
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn claude_session_start_clear_and_pty_clear_reset_session_affinity() {
+    let root = crate::test_tmp().join(format!("h2-claude-clear-hook-{}", crate::platform::random_hex()));
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let hooks_file = ensure_claude_hooks_file(&root.join("hooks"), "/usr/bin/h2").unwrap();
+    let hooks_json: Value = serde_json::from_str(&std::fs::read_to_string(&hooks_file).unwrap()).unwrap();
+    assert!(
+        hooks_json["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            .as_str()
+            .is_some_and(|c| c.contains("--source claude --phase session-start")),
+        "claude-hooks.json must register SessionStart: {hooks_json}"
+    );
+
+    let paths = crate::paths::Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.join("state"),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Arc::new(Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap());
+    let old_sid = "11111111-2222-3333-4444-555555555555";
+    let new_sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let id = 17u32;
+    let addr = crate::terminals::address(id);
+    {
+        let mut st = core.lock();
+        let mut t: crate::terminals::Terminal = serde_json::from_value(json!({
+            "address": addr,
+            "labels": {},
+            "argv": ["zsh"],
+            "cwd": repo.to_string_lossy(),
+            "state": "live",
+            "created_ms": 1_000,
+            "program_started_ms": 1_000,
+            "turn": 3,
+            "semantic_title": "Old Task",
+            "micro_summary": "Old Summary",
+            "screen": "",
+            "cols": 80,
+            "rows": 24,
+            "foreground": {
+                "pid": 4242,
+                "name": "claude",
+                "argv": ["claude", "--resume", old_sid],
+                "cwd": repo.to_string_lossy()
+            },
+            "saved_cli": {
+                "kind": "claude",
+                "session_id": old_sid,
+                "transcript_path": "/tmp/old.jsonl",
+                "cli_argv": ["claude", "--resume", old_sid]
+            }
+        }))
+        .unwrap();
+        t.turn = 3;
+        st.pty_reg.terminals.insert(id, t);
+        st.pty_prompts.insert(id, vec![(1, 2_000, "old prompt".into())]);
+        st.pty_last_session_id.insert(id, old_sid.into());
+        let mut tc = core.target_checkpoints(&mut st, &addr);
+        tc.cli_kind = Some("claude".into());
+        tc.cli_session_id = Some(old_sid.into());
+        tc.cli_transcript_path = Some("/tmp/old.jsonl".into());
+        core.save_target_checkpoints(&mut st, tc);
+    }
+
+    // 1. Direct in-process `/clear` (as triggered by `Core::send_message`) clears prompts,
+    //    detaches checkpoints, resets turn & digest, excludes old SID, and ignores `--resume <old>`.
+    {
+        let mut st = core.lock();
+        core.reset_pty_session_for_clear(&mut st, id, 5_000, None);
+        assert!(!st.pty_prompts.contains_key(&id));
+        let t = st.pty_reg.terminals.get(&id).unwrap().clone();
+        assert_eq!(t.turn, 0);
+        assert_eq!(t.semantic_title, None);
+        assert_eq!(t.micro_summary, None);
+        assert_eq!(t.saved_cli.as_ref().and_then(|s| s.session_id.as_deref()), None);
+
+        let mut snap = crate::pty_transcript::snapshot_from_terminal(&t, st.pty_prompts.get(&id));
+        crate::pty_transcript::populate_session_affinity(&mut snap, &addr, &core, &mut st);
+        assert_eq!(snap.pinned_session_id, None, "must not fall back to stale --resume argv");
+        assert!(!snap.resumed, "cleared session must not treat stale --resume argv as resumed");
+        assert_eq!(snap.session_cleared_ms, Some(5_000));
+        assert!(snap.excluded_session_ids.contains(old_sid));
+    }
+
+    // 2. Claude `SessionStart` hook with `source: "clear"` pins the new session ID and clears
+    //    exclusion for that new ID while keeping the old session excluded.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(handle_checkpoint_hook(
+        &core,
+        id,
+        "claude",
+        Some("session-start"),
+        None,
+        &json!({
+            "source": "clear",
+            "session_id": new_sid,
+            "transcript_path": "/tmp/new.jsonl"
+        }),
+    ));
+    {
+        let mut st = core.lock();
+        let tc = core.target_checkpoints(&mut st, &addr);
+        assert_eq!(tc.cli_session_id.as_deref(), Some(new_sid));
+        assert_eq!(tc.cli_transcript_path.as_deref(), Some("/tmp/new.jsonl"));
+        let t = st.pty_reg.terminals.get(&id).unwrap().clone();
+        let mut snap = crate::pty_transcript::snapshot_from_terminal(&t, st.pty_prompts.get(&id));
+        crate::pty_transcript::populate_session_affinity(&mut snap, &addr, &core, &mut st);
+        assert_eq!(snap.pinned_session_id.as_deref(), Some(new_sid));
+        assert!(snap.excluded_session_ids.contains(old_sid));
+        assert!(!snap.excluded_session_ids.contains(new_sid));
+    }
 
     let _ = std::fs::remove_dir_all(root);
 }

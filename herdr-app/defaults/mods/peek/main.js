@@ -745,8 +745,12 @@ export default class Peek extends View {
   getConversationItems(k, st, isPty) {
     const working = st === "working";
     const how = this.readHow ?? null;
-    const turn = k?.turn ?? 0;
-    const isAgent = Boolean(k?.program?.agent || k?.status || st);
+    const rawTurn = k?.turn ?? 0;
+    if (this._ptyClearedTerminal && this._ptyClearedTerminal === k?.address && (rawTurn <= 0 || this.entries.length > 0)) {
+      this._ptyClearedTerminal = null;
+    }
+    const turn = isPty && this._ptyClearedTerminal === k?.address && this.entries.length === 0 ? 0 : rawTurn;
+    const isAgent = Boolean(k?.program?.agent || k?.status || st || this.sessionMeta?.provider);
     const cwd = k?.cwd || "";
     const rawQ = !isPty
       ? (k?.pending_question ?? (this.lastDetailTerminal === this.activeTerminal() ? this.agentDetail?.pending_question : null))
@@ -1074,7 +1078,7 @@ export default class Peek extends View {
     }
   }
 
-  async runH2(args) {
+  async runH2(args, opts = {}) {
     if (checking() || this.busyAction) return false;
     this.busyAction = true;
     this.error = null;
@@ -1097,7 +1101,7 @@ export default class Peek extends View {
     } finally {
       this.busyAction = false;
       this.cx?.notify();
-      if (ok) this.scheduleReload(this.cx);
+      if (ok && !opts?.skipReload) this.scheduleReload(this.cx);
     }
     return ok;
   }
@@ -1722,8 +1726,40 @@ export default class Peek extends View {
       : text;
     args.push("--", terminal);
     if (finalText) args.push(finalText);
-    const ok = await this.runH2(args);
-    if (!ok && this.activeTerminal() === terminal) {
+    const isPtyResetCmd = this.isPtyMode() && attachments.length === 0 && /^\/(clear|new|reset)(?:\s|$)/i.test(text);
+    if (!isPtyResetCmd && this._ptyClearedTerminal === terminal) {
+      this._ptyClearedTerminal = null;
+    }
+    const ok = await this.runH2(args, { skipReload: isPtyResetCmd });
+    if (ok && isPtyResetCmd && this.activeTerminal() === terminal) {
+      this._ptyClearedTerminal = terminal;
+      this.entries = [];
+      this.fallbackText = "";
+      this.lastReadStdout = "";
+      this.checkpoints = [];
+      this.checkpointDiffs = {};
+      this.checkpointDiffOpen = {};
+      this.expandedGroups = {};
+      this.expandedSteps = {};
+      this.expandedStepLimits = {};
+      this.rollbackPromptItem = null;
+      this.questionDraft = null;
+      this.dismissedQuestionId = null;
+      this.revealedSig = "";
+      this._itemsCache = null;
+      if (this.sessionMeta && typeof this.sessionMeta === "object") {
+        this.sessionMeta = {
+          ...this.sessionMeta,
+          session_id: undefined,
+          context_usage: null,
+        };
+      }
+      this.terminalViewCache?.delete?.(terminal);
+      this.reloadEpoch = (this.reloadEpoch || 0) + 1;
+      this.followBottom();
+      this.cx?.notify?.();
+      this.scheduleReload(this.cx);
+    } else if (!ok && this.activeTerminal() === terminal) {
       if (!(this.input?.value?.() ?? "").trim() && text) {
         this.applyComposerText(text, text.length);
         this.writeSavedDraft(terminal, text);

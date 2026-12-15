@@ -380,10 +380,7 @@ mod tests {
             canonical_agent_key("/home/dev/.npm/_npx/node_modules/@deepseek-harness-tui/dsh-tui/bin/dsh-tui.js"),
             Some("dsh")
         );
-        assert_eq!(
-            canonical_agent_key("/home/dev/.qoder-cn/bin/qoderclicn/qoderclicn-1.1.109"),
-            Some("qodercn")
-        );
+        assert_eq!(canonical_agent_key("/home/dev/.qoder-cn/bin/qoderclicn/qoderclicn-1.1.109"), Some("qodercn"));
         assert_eq!(canonical_agent_key("/home/dev/.qoder-cn/entry/qodercn"), Some("qodercn"));
         assert_eq!(canonical_agent_key("/home/dev/.qoder/bin/qodercli/qodercli-1.1.109"), Some("qoder"));
     }

@@ -665,3 +665,59 @@ fn workspace_provider_without_git_is_explicit_and_versioned() {
     s.json(&["pair", "unbind", "--main", &main]);
     wait_until("provider released checkout", || !Path::new(result["worktree"].as_str().unwrap()).exists());
 }
+
+#[test]
+fn provider_v2_safe_release_quarantines_extra_files_and_retries_partial_release() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let owner = workspace::fixture(&s);
+    workspace::trust(&s, &owner);
+    std::fs::write(owner.join("mode"), "v2-partial").unwrap();
+
+    let main = spawn_mock_claude_terminal(&s, owner.to_str().unwrap());
+    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    let result = dispatch(&s, &main, &["--verify", "provider:check", "SH:echo hello > note"]);
+    assert_eq!(result["status"], "pending", "{result}");
+    let id = result["candidate"]["commit"].as_str().unwrap();
+    let wt_str = result["worktree"].as_str().unwrap().to_owned();
+    let wt = Path::new(&wt_str);
+    s.json(&["pair", "merge", "--main", &main, "--candidate", id]);
+
+    // Drop an extra uncovered file into the Provider worktree before unbinding.
+    std::fs::write(wt.join("secret.txt"), "do-not-rmtree").unwrap();
+    s.json(&["pair", "unbind", "--main", &main]);
+    wait_until("provider checkout quarantined on extra file", || {
+        let inv = s.json(&["pair", "worktrees"]);
+        inv["entries"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|e| e["path"] == wt_str && e["state"] == "quarantined"))
+    });
+    assert!(wt.join("secret.txt").is_file(), "uncovered extra file must NOT be rmtree'd");
+
+    let inv = s.json(&["pair", "worktrees"]);
+    let cid = inv["entries"].as_array().unwrap().iter().find(|e| e["path"] == wt_str).unwrap()["checkoutId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Remove the extra file and retry: v2-partial fails once with `doc-b` -> retryable_error,
+    // then succeeds idempotently on the next retry via `release-if-unchanged`.
+    std::fs::remove_file(wt.join("secret.txt")).unwrap();
+    let retry1 = s.json(&["pair", "gc", "--apply", "--checkout", &cid, "--retry"]);
+    assert_eq!(retry1["released"], 0, "{retry1}");
+    let entry_after_1 = retry1["remaining"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["checkoutId"] == cid)
+        .expect("should stay retryable after partial repo failure");
+    assert_eq!(entry_after_1["state"], "retryable_error", "{entry_after_1}");
+    assert!(entry_after_1["lastError"].as_str().unwrap_or("").contains("doc-b"), "{entry_after_1}");
+    assert!(wt.is_dir(), "directory must remain intact during partial failure");
+
+    let retry2 = s.json(&["pair", "gc", "--apply", "--checkout", &cid, "--retry"]);
+    assert_eq!(retry2["released"], 1, "{retry2}");
+    assert!(!wt.exists(), "idempotent second retry should complete release-if-unchanged");
+    let calls = std::fs::read_to_string(owner.join("calls")).unwrap();
+    assert!(calls.contains("inspect-release") && calls.contains("release-if-unchanged"), "{calls}");
+}

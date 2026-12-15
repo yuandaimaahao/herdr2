@@ -58,6 +58,18 @@
 > [!NOTE]
 > **防死循环保护（Review 三段式熔断机制）**：如果某个任务连续 2 轮代码审查未通过，Drove 会自动熔断并把问题移交给**主 Agent 亲自接管修复**，之后仅放行 1 次终审复核；若终审仍存在分歧，会立刻硬熔断并向你汇报历轮问题与处理建议，等你明确拍板（定向继续修或直接收口），绝不会在后台空转烧光额度。
 
+#### 只读调研
+
+要并行查清几个问题，可以直接用 `explore`。每个带引号的主题会分给一个新启动的 `researcher`，一次接受 1 至 8 个主题，默认最多 4 个并行。
+
+```bash
+h2 drove explore "找出审批入口" "追踪候选补丁的生成过程" --max-concurrency 2 --wait --json
+```
+
+目标主机需要新版 Core、可用的 Linux bwrap 和只读的 `researcher` 角色。远端执行时同时指定 `--on MACHINE --cwd DIR`。本地只读挂载不能限制外部服务，请另行配置远端只读凭据。
+
+使用 `--wait` 时，在各任务的 `data` 中查看结论、证据、风险和待确认问题。证据条目包含 `source` 和 `detail`，还可以包含行号和调用链。省略 `--wait` 或等待超时后，可用返回的 `runId` 执行 `h2 drove wait RUN` 和 `h2 drove show RUN --full`。调研计划不能追加写入任务。需要改代码时请另建计划。
+
 #### 提交前检查计划
 
 使用计划文件时，先在目标机器上更新 Core，再预览任务和依赖。也可以用 `--validate-only` 代替 `--dry-run`。
@@ -69,19 +81,45 @@ h2 drove plan --file plan.yaml
 
 预览会检查工作区和依赖关系，不创建 Run、不切换当前 Run，也不启动任务。正式提交会重新校验。任务可以引用同一批里写在后面的任务。静态 `foreach` 会在预览时展开，引用组名会等待该组的所有任务。动态 `foreachFrom` 先显示模板，等来源任务成功后才会生成子任务。
 
+预览的 `warnings` 会提示并行任务写入范围重叠、串行任务反复修改同一组文件、敏感路径缺少审阅，以及多个任务重复执行同一验证命令。可以按 `taskKeys` 找到相关任务，调整分工或补充审阅。提示不会改写计划或阻止提交。路径分析只看每项前 16 个声明，超过 256 项的计划跳过任务间的范围比较。最多展示 20 条提示，超出时附带 `warnings_truncated`。
+
 - `when: {task: check, path: ok, equals: true}` 会自动等待 `check`，无需重复填写 `deps`。只有 `check` 成功且输出中的 `ok` 为布尔值 `true` 时才执行，条件不满足会标为 `skipped`。
 - 重复键、未知角色、引用不存在或循环依赖都会让整批提交失败。循环报错会列出路径，例如 `build -> test -> build`。批量 `drove add` 也会校验已有任务和新增任务组成的图，失败时保留原计划。
 - 为 `kind: exec` 声明 `outputSchema` 时，标准输出必须是符合约定的 JSON。校验失败会阻止后续验证和候选提交。命令任务可以配置内联 `review`。审查器会收到候选补丁和最多 4096 个字符的标准输出，请避免输出密钥。审查拒绝或审查器不可用时，任务失败，依赖它的任务不会按成功分支继续。修复问题后可用 `h2 drove retry <任务键>` 重试。命令任务不能启用 `keepRegressionTests`，需要保留回归测试时可单独安排测试任务。
 
-#### 任务验证证据：`spec.verifyMode`
+#### 选择任务验证方式
 
-任务级 `spec.verifyMode` 决定验证证据的来源，默认 `independent` 保持既有行为（Core 在一次性检出里独立运行 `spec.verify` 命令，含零测试过滤保护）：
+用 `spec.verifyMode` 选择谁来验证任务。这个选项不改变 Run 级验收、审阅或合入审批。
 
-- `worker`：仅信任 Worker 的显式自报。完成任务时必须在 `drove_finish` 里附带 `worker_check: {status: "passed", summary: "运行的命令与结果"}`，或 CLI `h2 drove worker done --check-status passed --check-summary "..."`。该模式不允许再配置 `spec.verify` 命令（计划会被拒绝）；适合无法在 Core 沙盒里复现验证命令的场景。
-- `both`：自报与独立命令都要求通过，配置时必须提供非空 `spec.verify`。
-- 缺失、`skipped` 或缺少 summary 的自报都不能让 `worker`/`both` 任务通过；显式 `failed` 的自报在任何模式下都不放行，且会留在该次 attempt 上，重新提交时省略自报也无法洗白，必须重新上报。报告与 attempt 绑定，重试从新 attempt 重新累积证据。
-- `kind: exec` 任务没有可自报的 Agent，只能使用默认的 `independent`；计划提交和 `h2 drove edit` 都会拒绝违规组合（exec+非 independent、worker+verify 命令、both 缺命令、未知取值）。
-- 协调者接管后执行 `h2 drove verify` 遵循同一契约：`worker` 模式任务改为要求 `--check-status passed --check-summary "..."` 自报，`both` 模式两者都要。
+| 模式 | 通过条件 | 适用场景 |
+| --- | --- | --- |
+| `independent`（默认） | 配置了 `spec.verify` 时，Core 在隔离检出中运行该命令。未配置时没有独立验证记录。 | 现有计划和所有 `exec` 任务 |
+| `worker` | Worker 报告自测通过并提供非空摘要。不能同时指定验证命令。 | 自测依赖特定设备或环境 |
+| `both` | Worker 报告自测通过，Core 也通过了必填的 `spec.verify` 命令。 | 需要两份验证记录的改动 |
+
+Worker 可以通过 `drove_finish` 提交 `worker_check: {status: "passed", summary: "运行的命令与结果"}`，也可以给 `h2 drove worker done` 加上 `--check-status passed --check-summary "..."`。接管任务的协调者在 `h2 drove verify` 中使用相同参数。
+
+需要自测的任务不能用缺失、跳过或空摘要的报告通过验证。任何模式下，报告失败都会阻止本次交付。在同一轮重新提交时省略报告，之前的失败记录仍然有效。新一轮重试需要重新提供证据。
+
+#### 限制任务可以交付的文件
+
+默认情况下，`files` 只提示 Worker 从哪里开始查找。需要限制交付范围时，在任务上设置 `strictFiles: true`，并提供非空的仓库相对路径列表。角色已有的写入限制仍然有效。
+
+```yaml
+tasks:
+  - key: storage
+    role: coder
+    strictFiles: true
+    files: ["src/storage.rs", "src/storage/**"]
+    spec:
+      target: src/storage.rs
+      change: 修复空记录的读取逻辑并补充测试
+      acceptance: 读取空记录时返回空结果
+      verifyMode: both
+      verify: cargo test storage
+```
+
+`*` 只匹配一层路径，`**/` 可以匹配零个或多个完整目录。Drove 会在交付前检查累计改动。越界修改会阻止交付，Worker 可以在隔离工作区中修正后重新提交。Git 命令任务失败后，可按失败信息中的 `refs/herdr2/recovery/...` 查看保留的改动。
 
 #### 让 Core 在任务结束后自动验收
 
@@ -111,6 +149,15 @@ goal:
 | `wait`、`verifying` | 继续等待任务或验收结束 |
 | `complete` | 手动验收，执行 `h2 drove complete RUN` |
 | `paused`、`inactive`、`done` | 检查暂停原因、取消或归档状态、最终结果 |
+
+#### 查看运行统计
+
+执行 `h2 drove stats RUN --json` 查看单次运行，省略 RUN 时使用当前运行。远程主机可加 `--on MACHINE`。
+
+- `firstPassRate` 的分母只含有作者执行记录且成功或失败的任务。仍在运行、待审批、跳过或取消的任务不计入。一次通过且有验证记录的数量单列为 `firstPassWithChecks`。
+- `byRole` 和 `byModel` 按角色和实际模型汇总。请结合 `pricedAttempts` 和 `tokenReportingAttempts` 判断数据覆盖程度。Core 自身的 AI 消耗单列在 `controlAi`，外部协调者的消耗无法从 Run 记录推断。
+- `timing` 使用已结束的执行区间，同一任务内重叠的审查时间只计一次。`peakTasks` 是同时活跃的任务峰值，`criticalPath` 是按已观测工作时长计算的最长依赖链。未结束的任务可能改变结果。
+- `usage.verifyMs` 包含任务验证环境准备与命令执行，`approvalWaitMs` 从候选完成计至首次开始合入或驳回，可能包含锁等待和组合验证。没有记录的耗时显示为 `null`。
 
 #### 恢复长任务和处理失败
 
@@ -309,8 +356,10 @@ Drove 内置了一套轻量、零侵入的 Web 编排工作台（默认监听 `h
 
 ![Drove Web 审查专页](./images/19-drove-web-reviews.png)
 
+默认的 `goal.reviewerAccess: prompt` 通过提示词约束审查员只读。要让操作系统强制限制本地写入，请在目标 Linux 主机启用 bwrap，并设置 `goal.reviewerAccess: restricted`。内联静态审查和独立 `reviewer` 任务每次都会启动新的 ACP 会话，只读挂载原仓库、被审查的检出和审查材料。缺少可用沙盒或选择需要写测试的 `breaker`、`hybrid` 时，Core 会拒绝计划。远端工具仍需单独配置只读凭据。
+
 - **三种异构审查模式**：
-  - **`static`（只读静态审查）**：独立异构模型在只读沙箱快照中审阅候选代码 Diff 与架构边界；
+  - **`static`（静态审查）** 由独立模型审阅候选代码差异与架构边界。
   - **`breaker`（破坏性证伪审查）**：在一次性隔离 Worktree 中派生受限写（仅允许改 `testPaths` 测试目录、业务源码只读锁死）的异构 Breaker Worker，专门编写边界/并发单测并由守护进程独立运行 `verifyCmd` 尝试证伪候选补丁——一旦跑出真实断言失败即附带复现用例打回修复；
   - **`hybrid`（证伪 + 静态双重审查）**：先通过 `breaker` 破坏性测试证伪，再进入 `static` 静态代码审查。
 - **作者 vs 审查员双栏对照**：右侧并排展示 **执行者（`W#` 作者）** 与 **审查员（`R#` 独立审查）** 两张卡片，直观核对双方是否使用了**异构模型**（例如图中作者为 `antigravity · gemini-4-carbon`，审查员为 `codex · gpt-6.1-sol` + 绿色 `异构审查` 徽标）、提交与返工次数，以及当前轮次（如 `第 1/2 轮`）。
@@ -352,6 +401,7 @@ Drove 内置了一套轻量、零侵入的 Web 编排工作台（默认监听 `h
    - 用 `h2 drove diff --all --run RUN` 汇总运行中、待确认和保留返工的工作区。用 `h2 drove diff TASK --live` 查看执行命令时的修改，包含未跟踪文件。查看不会更新候选提交。
    - 合入前执行 `h2 drove diff TASK`，核对候选提交和目标工作区。
    - Run 协调者可用 `h2 drove inspect TASK --since-read` 查看待确认候选。首次查看会返回完整补丁。读完后用 `h2 drove inspect TASK --record-read --candidate SHA` 记录已读，单纯查看不会更新记录或影响审批。再次查看时，内容未变会返回 `unchanged`，同一基线上的返工会显示两次候选之间的差异，包括撤回的行。基线或协调者变化、旧树缺失或无法计算增量时会返回完整补丁。
+   - 使用多仓 Provider 清单时，可以追加 `--path repo/file` 查看单个文件。确认整份候选前，先去掉过滤条件重新读取，再执行 `h2 drove inspect TASK --record-read --candidate ID --evidence-digest DIGEST`，两个值分别取自同次读取的 `candidate` 和 `evidenceDigest`。摘要覆盖完整文件列表和补丁。若证据被截断或摘要不匹配，确认会失败。
    - 合入、手动登记、驳回和回滚都必须传入 `--candidate`，值为检查差异时的完整候选提交号或 Harness 摘要。手动登记还要用 `--commit` 传入实际落地的提交号。候选变更后需重新检查差异。
    - 确认接受后执行 `h2 drove merge TASK --candidate SHA`。与候选无关的暂存、未暂存和未跟踪文件会保留。
    - 快照合入只写回 Worker 增量，不改 HEAD 和暂存区。并行任务让基线前进后，Core 尝试重放增量，在隔离目录对组合结果重跑已配置的任务验证。遇到冲突或验证失败时，由架构师整合并验证，最后用 `h2 drove merged TASK --candidate SHA --commit LANDED_SHA` 登记实际提交。
@@ -375,6 +425,8 @@ h2 drove ls                                         # 查看所有 Run 列表
 h2 drove show                                       # 查看当前 Run 任务状态、RunBriefing 简报、熔断阶段与热 Worker
 h2 drove web                                        # 打开或查看 Drove Web 地址（http://127.0.0.1:7799）
 h2 drove inspect <task_key_or_id>                   # 查看某个任务的详细执行与审查记录
+h2 drove inspect <task> --compact                    # 查看任务、候选和验证摘要，省略会话记录
+h2 drove inspect <task> --section verify             # 可选 verify、review、files、evidence、failure
 h2 drove inspect <task> --since-read                 # 协调者增量阅读待审候选（首次完整，之后增量/未变化）
 h2 drove inspect <task> --record-read --candidate SHA # 显式确认本次阅读，后续 --since-read 从此刻起算
 h2 drove edit <task_key> --verify "cargo test"      # 原地修改尚未启动任务的 Spec、依赖、Worktree 或超时设置

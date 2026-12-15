@@ -154,8 +154,8 @@ function firstDispatchCard(d, t) {
       ? tr("Waiting for the next prompt hook", "已绑定，等待主会话的下一次提交钩子")
       : tr("Pair instructions returned to the CLI · Awaiting first dispatch", "已向 CLI 返回 Pair 提示，等待首次派单")))
     .when(waiting, (el) => el.child(div().text_size(11.5).text_color(t.muted).child(tr(
-      "If still waiting after a new message in Codex CLI, review the Herdr2 UserPromptSubmit command in /hooks.",
-      "若已在 Codex CLI 发送新消息仍未触发，请在 /hooks 中核对 Herdr2 的 UserPromptSubmit 命令。",
+      "If still waiting after a new message in Codex CLI, review the Herdr2 UserPromptSubmit and PostCompact commands in /hooks.",
+      "若已在 Codex CLI 发送新消息仍未触发，请在 /hooks 中核对 Herdr2 的 UserPromptSubmit 与 PostCompact 命令。",
     ))))
     .child(h_flex().gap(6)
       .child(d.pill("pair-copy-dispatch", tr("Copy implementation request", "复制实施请求"), false, (_e, cx) => {

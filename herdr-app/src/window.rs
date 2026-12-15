@@ -4235,6 +4235,14 @@ impl AppWindow {
                 .cloned()
                 .or_else(|| rec.and_then(|r| r.get("foreground").and_then(|f| f.get("cwd")).or_else(|| r.get("cwd"))).and_then(Value::as_str).map(str::to_owned))
                 .unwrap_or_else(|| mods::home().to_string_lossy().into_owned());
+            if space_routing::is_managed_worker_worktree_path(&folder) {
+                if let Some(fb) = self.model.spaces.iter().find(|s| s.machine == machine && !space_routing::is_managed_worker_worktree_path(&s.folder)).map(|s| s.id.clone()) {
+                    let keep = self.model.space(&fb).and_then(|p| p.active.clone());
+                    self.model.add_tab(&fb, new_ctx);
+                    if let Some(p) = self.model.space_mut(&fb) { p.active = keep.or(Some(ctx_id)); }
+                }
+                return;
+            }
             let active = self.model.active.clone();
             self.model.add_space(space, "", &folder, new_ctx);
             self.model.space_mut(space).unwrap().machine = machine;
@@ -4454,8 +4462,8 @@ impl AppWindow {
     /// pane is now (Herdr's "follow"), else the folder the space was made in.
     fn folder_for(&self, space: &str) -> String {
         let p = self.model.space(space);
-        let here = p.and_then(|p| p.active_tab()).and_then(|c| c.focused_pane()).and_then(|f| self.model.address_of(&f)).and_then(|a| self.cwds.get(&a).cloned());
-        here.or_else(|| p.map(|p| p.folder.clone())).unwrap_or_else(home)
+        let here = p.and_then(|p| p.active_tab()).and_then(|c| c.focused_pane()).and_then(|f| self.model.address_of(&f)).and_then(|a| self.cwds.get(&a).cloned()).filter(|cwd| !space_routing::is_managed_worker_worktree_path(cwd));
+        here.or_else(|| p.map(|p| p.folder.clone()).filter(|f| !space_routing::is_managed_worker_worktree_path(f))).unwrap_or_else(home)
     }
 
     /// The machine a space's terminals run on, None for this one.
@@ -4684,9 +4692,12 @@ impl AppWindow {
         let follow = folder.is_none();
         let on = machine.as_deref();
         // The focused pane's folder only means something on its own machine.
+        // Never inherit a daemon-managed Pair/Drove worktree directory for a user space.
         let here = || self.model.focused_pane().and_then(|p| self.model.address_of(&p))
             .filter(|a| a.split_once('/').map(|(m, _)| m) == on)
-            .and_then(|a| self.cwds.get(&a).cloned());
+            .and_then(|a| self.cwds.get(&a).cloned())
+            .filter(|cwd| !space_routing::is_managed_worker_worktree_path(cwd))
+            .or_else(|| self.model.active_space().filter(|s| s.machine.as_deref() == on).map(|s| s.folder.clone()).filter(|f| !f.is_empty() && !space_routing::is_managed_worker_worktree_path(f)));
         let folder = normalize_requested_folder(folder, on)
             .or_else(here)
             .unwrap_or_else(|| if on.is_some() { String::new() } else { home() });
@@ -5086,14 +5097,17 @@ impl AppWindow {
             }
         } else if !is_acp {
             let rec = &self.live[addr];
-            let active_same = self.model.active_space().filter(|p| p.machine.as_deref() == addr_machine);
+            let active_same = self.model.active_space().filter(|p| p.machine.as_deref() == addr_machine && !space_routing::is_managed_worker_worktree_path(&p.folder));
             let matched = self.resolve_agent_space(addr, rec);
-            let same_machine = self.model.spaces.iter().find(|pr| pr.machine.as_deref() == addr_machine);
+            let same_machine = self.model.spaces.iter().find(|pr| pr.machine.as_deref() == addr_machine && !space_routing::is_managed_worker_worktree_path(&pr.folder));
             let agent_cwd = self.agent_live_cwd(addr, rec);
+            let managed_worker = is_pair_child_record(rec) || is_drove_worker_record(rec) || agent_cwd.as_deref().is_some_and(space_routing::is_managed_worker_worktree_path);
             let chosen = if matches!(place, "right" | "down") {
                 active_same.or(matched).or(same_machine)
             } else if matched.is_some() {
                 matched
+            } else if managed_worker {
+                active_same.or(same_machine)
             } else if agent_cwd.is_some() && self.is_agent_pty(addr) {
                 None
             } else {
@@ -5101,7 +5115,7 @@ impl AppWindow {
             };
             if let Some(sp) = chosen {
                 (sp.id.clone(), sp.machine.clone(), None)
-            } else if let Some(folder) = agent_cwd {
+            } else if let Some(folder) = agent_cwd.filter(|f| !space_routing::is_managed_worker_worktree_path(f)) {
                 let space = self
                     .pending_created_space_for(&folder, addr_machine)
                     .unwrap_or_else(|| self.model.fresh_id_on("sp", addr_machine));
@@ -5116,14 +5130,17 @@ impl AppWindow {
             }
         } else {
             let rec = &self.live[addr];
-            let active_same = self.model.active_space().filter(|p| p.machine.as_deref() == addr_machine);
+            let active_same = self.model.active_space().filter(|p| p.machine.as_deref() == addr_machine && !space_routing::is_managed_worker_worktree_path(&p.folder));
             let matched = self.resolve_agent_space(addr, rec);
-            let same_machine = self.model.spaces.iter().find(|pr| pr.machine.as_deref() == addr_machine);
+            let same_machine = self.model.spaces.iter().find(|pr| pr.machine.as_deref() == addr_machine && !space_routing::is_managed_worker_worktree_path(&pr.folder));
             let agent_cwd = self.agent_live_cwd(addr, rec);
+            let managed_worker = is_pair_child_record(rec) || is_drove_worker_record(rec) || agent_cwd.as_deref().is_some_and(space_routing::is_managed_worker_worktree_path);
             let chosen = if matches!(place, "right" | "down") {
                 active_same.or(matched).or(same_machine)
             } else if matched.is_some() {
                 matched
+            } else if managed_worker {
+                active_same.or(same_machine)
             } else if agent_cwd.is_some() {
                 None
             } else {
@@ -5131,8 +5148,11 @@ impl AppWindow {
             };
             if let Some(sp) = chosen {
                 (sp.id.clone(), sp.machine.clone(), None)
+            } else if managed_worker {
+                return Err("no space to keep it in".into());
             } else {
                 let folder = agent_cwd
+                    .filter(|f| !space_routing::is_managed_worker_worktree_path(f))
                     .unwrap_or_else(|| if addr_machine.is_some() { String::new() } else { home() });
                 let space = self
                     .pending_created_space_for(&folder, addr_machine)
@@ -5826,22 +5846,31 @@ impl AppWindow {
                 let shell = Self::owned(a, "shell");
                 let model = Self::arg(a, "model");
                 let effort = Self::arg(a, "effort");
+                let images: Vec<String> = a
+                    .get("images")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect())
+                    .unwrap_or_default();
+                let inline_task = images.is_empty().then(|| Self::arg(a, "task")).flatten();
                 let r = match Self::owned(a, "mod") {
                     Some(m) => self.new_mod_tab(Self::owned(a, "space"), name, m, a.get("props").cloned().unwrap_or(Value::Null), focus),
                     None if acp => {
                         let Some(agent) = Self::owned(a, "agent") else { return self.fail("tab.new acp needs agent") };
-                        self.new_acp_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), &agent, Self::arg(a, "task"), model, effort, focus, window, cx)
+                        self.new_acp_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), &agent, inline_task, model, effort, focus, window, cx)
                     }
                     // A person's new tab with no space open starts one, as space.new does.
                     None if person && a.get("space").is_none() && self.model.active_space().is_none() => {
                         let argv = Self::argv(a).map(|cmd| apply_cli_agent_flags(cmd, model, effort));
-                        self.new_space("", Self::owned(a, "folder"), Some(name), argv, Self::arg(a, "task"), None, shell, focus, window)
+                        self.new_space("", Self::owned(a, "folder"), Some(name), argv, inline_task, None, shell, focus, window)
                     }
                     None => {
                         let argv = Self::argv(a).map(|cmd| apply_cli_agent_flags(cmd, model, effort));
-                        self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), argv, Self::arg(a, "task"), shell, focus, window)
+                        self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), argv, inline_task, shell, focus, window)
                     }
                 };
+                if !images.is_empty() && let Ok(ref created) = r && let Some(addr) = created["terminal"].as_str() {
+                    Self::spawn_initial_send_with_images(addr.to_owned(), Self::owned(a, "task"), images);
+                }
                 self.answer(r);
             }
             "tab.close" => {

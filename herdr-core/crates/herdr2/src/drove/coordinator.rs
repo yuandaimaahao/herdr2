@@ -6,6 +6,9 @@ use std::sync::Arc;
 
 pub(super) fn validate_policy(goal: Option<&GoalPolicy>, verify: Option<&VerifySpec>) -> Result<(), ApiErr> {
     if let Some(goal) = goal {
+        if goal.reviewer_access == Some(super::reviewer_access::ReviewerAccess::Restricted) {
+            super::reviewer_access::require_mounts(super::sandbox::sandbox_backend())?;
+        }
         super::store::drive::validate_rules(&goal.recovery)?;
         if goal.individual_paths.len() > 128
             || goal.individual_paths.iter().any(|p| {

@@ -82,14 +82,9 @@ fn parse_provider_argv_str(raw: &str) -> Vec<String> {
 }
 
 fn load_configured_patch_provider() -> Vec<String> {
-    let config_path = std::env::var_os("H2_DROVE_CONFIG")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            Paths::from_env().ok().map(|p| {
-                p.config.parent().unwrap_or_else(|| Path::new(".")).join("drove.json")
-            })
-        });
+    let config_path = std::env::var_os("H2_DROVE_CONFIG").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| {
+        Paths::from_env().ok().map(|p| p.config.parent().unwrap_or_else(|| Path::new(".")).join("drove.json"))
+    });
     let Some(path) = config_path else {
         return Vec::new();
     };
@@ -154,11 +149,8 @@ pub(super) fn discover_patch_provider(work_cwd: &str, target_dir: &str) -> Optio
     }
     for cand in workspace_provider_candidates(work_cwd, target_dir) {
         if cand.is_file() {
-            let abs = if cand.is_absolute() {
-                cand
-            } else {
-                std::env::current_dir().map(|d| d.join(&cand)).unwrap_or(cand)
-            };
+            let abs =
+                if cand.is_absolute() { cand } else { std::env::current_dir().map(|d| d.join(&cand)).unwrap_or(cand) };
             return Some(PatchProviderSpec { argv: vec![abs.display().to_string()], source: "workspace" });
         }
     }
@@ -192,20 +184,14 @@ fn run_provider_json(spec: &PatchProviderSpec, work_cwd: &str, payload: &Value) 
         return Err("patch provider command is empty".into());
     };
     let mut cmd = super::bg_std_command(prog);
-    cmd.args(args)
-        .current_dir(work_cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(args).current_dir(work_cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("failed spawning patch provider `{prog}`: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
         let body = serde_json::to_string(payload).map_err(|e| e.to_string())?;
         let _ = stdin.write_all(body.as_bytes());
         let _ = stdin.write_all(b"\n");
     }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("patch provider `{prog}` wait failed: {e}"))?;
+    let out = child.wait_with_output().map_err(|e| format!("patch provider `{prog}` wait failed: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     if let Some(val) = parse_provider_response(&stdout) {
         if val.get("ok").and_then(Value::as_bool) == Some(true) {
@@ -246,17 +232,11 @@ pub(super) fn invoke_patch_provider_init(
             let Some(root) = item.get("root").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
                 continue;
             };
-            let Some(baseline) =
-                item.get("baseline").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+            let Some(baseline) = item.get("baseline").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
             else {
                 continue;
             };
-            let label = item
-                .get("label")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("")
-                .to_string();
+            let label = item.get("label").and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
             if !out.iter().any(|r: &ProviderInitRepo| r.root == root) {
                 out.push(ProviderInitRepo { label, root: root.to_string(), baseline: baseline.to_string() });
             }
@@ -268,12 +248,8 @@ pub(super) fn invoke_patch_provider_init(
         let labels_obj = val.get("labels").and_then(Value::as_object);
         for (k, v) in obj {
             if let Some(sha) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                let label = labels_obj
-                    .and_then(|m| m.get(k))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .to_string();
+                let label =
+                    labels_obj.and_then(|m| m.get(k)).and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
                 out.push(ProviderInitRepo { label, root: k.clone(), baseline: sha.to_string() });
             }
         }
@@ -360,10 +336,7 @@ else:
         assert_eq!(ws_spec.source, "workspace");
 
         // Exercise JSON round-trip using a python3 argv spec.
-        let spec = PatchProviderSpec {
-            argv: vec!["python3".into(), script_path.display().to_string()],
-            source: "env",
-        };
+        let spec = PatchProviderSpec { argv: vec!["python3".into(), script_path.display().to_string()], source: "env" };
         let trees = invoke_patch_provider_init(&spec, "att_1", ws.to_str().unwrap(), &[], true).unwrap();
         assert_eq!(trees.len(), 1);
         assert_eq!(trees[0].root, "remote/repoA");
@@ -396,10 +369,8 @@ elif req["op"] == "diff":
 "#,
         )
         .unwrap();
-        let s_spec = PatchProviderSpec {
-            argv: vec!["python3".into(), structured_py.display().to_string()],
-            source: "env",
-        };
+        let s_spec =
+            PatchProviderSpec { argv: vec!["python3".into(), structured_py.display().to_string()], source: "env" };
         let s_repos = invoke_patch_provider_init(&s_spec, "att_2", ws.to_str().unwrap(), &[], true).unwrap();
         assert_eq!(
             s_repos,

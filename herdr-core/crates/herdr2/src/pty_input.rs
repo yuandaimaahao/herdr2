@@ -438,7 +438,7 @@ impl Core {
             t.check_program()?;
         }
         self.settle(id).await?;
-        let (status, turn, reported) = self
+        let (status, turn, reported, reset_clear_ms) = self
             .type_in(id, quiet(), true, |st, t| {
                 let word = state_word(t);
                 let blocked_kind = t.status.as_ref().and_then(|s| s.kind.as_deref());
@@ -492,17 +492,28 @@ impl Core {
                     }
                     None => PASTE_GAP,
                 };
+                let is_cli_target = !crate::foreground::is_at_shell_root(t)
+                    || crate::pty_transcript::detect_agent_hint(t).is_some()
+                    || t.saved_cli.is_some();
+                let reset_clear_ms =
+                    (!first_task && is_cli_target && is_pty_session_reset_cmd(text)).then(crate::runtime::now_ms);
                 let bytes = paste(screen.dec_mode(2004), text);
                 let paste = if first_task { Step::FirstTask(bytes) } else { Step::Write(bytes) };
                 let steps = vec![paste, Step::Pause(gap), Step::Write(submit)];
-                Ok(((word, t.turn, t.reported), steps))
+                Ok(((word, t.turn, t.reported, reset_clear_ms), steps))
             })
             .await?;
         if !first_task {
             let mut st = self.lock();
             self.clear_manual_status_pty(&mut st, id);
         }
-        if !text.trim().is_empty() {
+        if let Some(clear_ms) = reset_clear_ms {
+            let mut st = self.lock();
+            self.reset_pty_session_for_clear(&mut st, id, clear_ms, None);
+            if is_bare_pty_session_reset_cmd(text) {
+                return Ok(Sent { status, turn: 0, started: None });
+            }
+        } else if !text.trim().is_empty() {
             let mut st = self.lock();
             let list = st.pty_prompts.entry(id).or_default();
             list.push((turn, crate::runtime::now_ms(), text.to_string()));
@@ -511,9 +522,11 @@ impl Core {
                 list.drain(0..drop_n);
             }
         }
+        let effective_turn = if reset_clear_ms.is_some() { 0 } else { turn };
         let started = if reported {
-            let went =
-                |st: &State| st.pty_reg.terminals.get(&id).is_none_or(|t| t.turn > turn || working(t) || !t.is_live());
+            let went = |st: &State| {
+                st.pty_reg.terminals.get(&id).is_none_or(|t| t.turn > effective_turn || working(t) || !t.is_live())
+            };
             self.wait_for(started_window(), went).await;
             if !went(&self.lock()) {
                 // Ink TUIs can fold a large bracketed paste and swallow the submit Enter: when the
@@ -539,11 +552,108 @@ impl Core {
                 }
             }
             let st = self.lock();
-            Some(st.pty_reg.terminals.get(&id).is_some_and(|t| t.turn > turn || working(t)))
+            Some(st.pty_reg.terminals.get(&id).is_some_and(|t| t.turn > effective_turn || working(t)))
         } else {
             None
         };
-        Ok(Sent { status, turn, started })
+        Ok(Sent { status, turn: effective_turn, started })
+    }
+
+    /// Resets per-session PTY conversation/checkpoint state after an in-process `/clear` (or `/new` / `/reset`)
+    /// so structured conversation view immediately clears and never resurrects the previous session's JSONL
+    /// or optimistic `pty_prompts`.
+    pub(crate) fn reset_pty_session_for_clear(&self, st: &mut State, id: u32, clear_ms: u64, new_sid: Option<&str>) {
+        let Some(t_snap) = st.pty_reg.terminals.get(&id).cloned() else {
+            return;
+        };
+        let addr = t_snap.address.clone();
+        let cwd = t_snap
+            .foreground
+            .as_ref()
+            .map(|f| f.cwd.as_str())
+            .filter(|s| !s.is_empty())
+            .or(t_snap.last_cwd.as_deref())
+            .unwrap_or(&t_snap.cwd)
+            .to_string();
+        let hint = crate::pty_transcript::detect_agent_hint(&t_snap);
+        let fg_pid = t_snap.foreground.as_ref().and_then(|f| u32::try_from(f.pid).ok());
+        let clean_new_sid = new_sid.map(str::trim).filter(|s| !s.is_empty());
+
+        let mut old_sids: Vec<String> = Vec::new();
+        let mut push_sid = |raw: Option<&str>| {
+            if let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty())
+                && clean_new_sid != Some(s)
+            {
+                old_sids.push(s.to_string());
+            }
+        };
+        let own_tc = self.target_checkpoints(st, &addr);
+        push_sid(own_tc.cli_session_id.as_deref());
+        if let Some(tp) = own_tc.cli_transcript_path.as_deref() {
+            push_sid(
+                crate::pty_transcript::session_id_from_transcript_path(std::path::Path::new(tp), hint.as_deref())
+                    .as_deref(),
+            );
+        }
+        if let Some(saved) = t_snap.saved_cli.as_ref() {
+            push_sid(saved.session_id.as_deref());
+            if let Some(tp) = saved.transcript_path.as_deref() {
+                push_sid(
+                    crate::pty_transcript::session_id_from_transcript_path(std::path::Path::new(tp), hint.as_deref())
+                        .as_deref(),
+                );
+            }
+        }
+        if let Some(fg) = t_snap.foreground.as_ref() {
+            push_sid(crate::pty_transcript::explicit_cli_session_id_from_argv(&fg.argv, hint.as_deref()).as_deref());
+        }
+        push_sid(st.pty_last_session_id.remove(&id).as_deref());
+
+        {
+            let entry = st.pty_session_resets.entry(id).or_default();
+            if entry.fg_pid.is_some() && fg_pid.is_some() && entry.fg_pid != fg_pid {
+                entry.excluded_sids.clear();
+            }
+            entry.fg_pid = fg_pid;
+            entry.cleared_ms = entry.cleared_ms.max(clear_ms);
+            for sid in old_sids {
+                entry.excluded_sids.insert(sid);
+            }
+            if let Some(ns) = clean_new_sid {
+                entry.excluded_sids.remove(ns);
+            }
+        }
+        if let Some(ns) = clean_new_sid {
+            st.pty_last_session_id.insert(id, ns.to_string());
+        }
+
+        self.detach_target_checkpoints(st, &addr, &cwd);
+        st.pty_prompts.remove(&id);
+        st.pty_digest_last_ai.remove(&id);
+
+        let mut digest_cleared = false;
+        if let Some(t) = st.pty_reg.terminals.get_mut(&id) {
+            t.turn = 0;
+            t.program_started_ms = Some(clear_ms);
+            if t.semantic_title.take().is_some() | t.micro_summary.take().is_some() {
+                digest_cleared = true;
+            }
+            if let Some(saved) = t.saved_cli.as_mut() {
+                saved.session_id = clean_new_sid.map(str::to_string);
+                saved.transcript_path = None;
+            }
+            self.save_pty_soon();
+        }
+        if digest_cleared {
+            self.emit_pty(
+                st,
+                "digest",
+                id,
+                serde_json::json!({ "semantic_title": serde_json::Value::Null, "micro_summary": serde_json::Value::Null }),
+            );
+        }
+        self.emit_pty(st, "turn", id, serde_json::json!({ "turn": 0 }));
+        self.emit_pty(st, "checkpoint", id, serde_json::json!({ "cleared": true }));
     }
 
     /// A starting agent can report before it is ready for a paste (Pi swaps its
@@ -672,6 +782,22 @@ impl Core {
     }
 }
 
+pub(crate) fn is_pty_session_reset_cmd(text: &str) -> bool {
+    let Some(first) = text.split_whitespace().next() else {
+        return false;
+    };
+    first.eq_ignore_ascii_case("/clear") || first.eq_ignore_ascii_case("/new") || first.eq_ignore_ascii_case("/reset")
+}
+
+pub(crate) fn is_bare_pty_session_reset_cmd(text: &str) -> bool {
+    let mut parts = text.split_whitespace();
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    (first.eq_ignore_ascii_case("/clear") || first.eq_ignore_ascii_case("/new") || first.eq_ignore_ascii_case("/reset"))
+        && parts.next().is_none()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -795,5 +921,19 @@ mod tests {
         assert_eq!(paste(true, "hi"), b"\x1b[200~hi\x1b[201~");
         assert_eq!(paste(false, "hi"), b"hi");
         assert_eq!(paste(true, "a\x1b[201~b"), b"\x1b[200~ab\x1b[201~");
+    }
+
+    #[test]
+    fn session_reset_slash_command_classification() {
+        for cmd in ["/clear", "  /clear  ", "/CLEAR", "/new", "/reset"] {
+            assert!(is_pty_session_reset_cmd(cmd), "expected reset cmd: {cmd}");
+            assert!(is_bare_pty_session_reset_cmd(cmd), "expected bare reset cmd: {cmd}");
+        }
+        assert!(is_pty_session_reset_cmd("/new fix the bug"));
+        assert!(!is_bare_pty_session_reset_cmd("/new fix the bug"));
+        for other in ["", "clear", "/clear/foo", "please /clear", "/compact", "/model sonnet"] {
+            assert!(!is_pty_session_reset_cmd(other), "must not match: {other}");
+            assert!(!is_bare_pty_session_reset_cmd(other), "must not match bare: {other}");
+        }
     }
 }

@@ -649,6 +649,8 @@ impl Core {
         let mut cleared_cli_title = None;
         if clear_agent_task_state {
             st.pty_prompts.remove(&id);
+            st.pty_session_resets.remove(&id);
+            st.pty_last_session_id.remove(&id);
             st.pty_digest_last_ai.remove(&id);
             cleared_cli_title = st.pty_cli_titles.remove(&id);
             self.clear_manual_status_pty_locked(st, id);

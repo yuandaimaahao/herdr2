@@ -261,15 +261,38 @@ fn fork_worktree_creates_branch_notifies_parent_on_merge_and_cleans_up_on_rm() {
     assert!(merge_text.contains(&wt_path), "parent prompt must include worktree path: {merge_text}");
     assert!(merge_text.contains("Do NOT delete"), "parent prompt must forbid deleting worktree/branch: {merge_text}");
 
-    // 3. Killing & removing the fork agent permanently deletes both the worktree directory and Git branch.
+    // 3. Killing & removing the fork agent when the parent was only notified (not yet actually
+    // Git-merged) cleans the clean worktree directory while PRESERVING the unmerged Git branch so
+    // the fork's commit is never lost.
     s.json(&["kill", &a2]);
     s.json(&["rm", &a2]);
-    assert!(!Path::new(&wt_path).exists(), "rm must delete worktree dir");
+    assert!(!Path::new(&wt_path).exists(), "rm must remove clean worktree dir");
     let branch_exists = Command::new("git")
         .args(["-C", &repo.to_string_lossy(), "rev-parse", "--verify", &format!("refs/heads/{wt_branch}")])
         .output()
         .unwrap()
         .status
         .success();
-    assert!(!branch_exists, "rm must delete fork git branch {wt_branch}");
+    assert!(branch_exists, "rm must preserve unmerged fork git branch {wt_branch}");
+
+    // 4. Once a fork branch is genuinely merged into HEAD on the origin repo, removing its clean
+    // fork agent deletes both the worktree directory and the merged branch cleanly via `branch -d`.
+    let f2 = s.json(&["handoff", &a1, "--kind", "fork", "--worktree", "--prompt", "Merged fork", "--wait"]);
+    let a3 = f2["target"].as_str().unwrap().to_string();
+    let wt2_path = f2["worktree_path"].as_str().unwrap().to_string();
+    let wt2_branch = f2["worktree_branch"].as_str().unwrap().to_string();
+    std::fs::write(Path::new(&wt2_path).join("merged.txt"), "merged from fork\n").unwrap();
+    git(Path::new(&wt2_path), &["add", "merged.txt"]);
+    git(Path::new(&wt2_path), &["commit", "-m", "merged fork commit"]);
+    git(&repo, &["merge", "--ff-only", &wt2_branch]);
+    s.json(&["kill", &a3]);
+    s.json(&["rm", &a3]);
+    assert!(!Path::new(&wt2_path).exists(), "rm must remove clean merged worktree dir");
+    let merged_branch_exists = Command::new("git")
+        .args(["-C", &repo.to_string_lossy(), "rev-parse", "--verify", &format!("refs/heads/{wt2_branch}")])
+        .output()
+        .unwrap()
+        .status
+        .success();
+    assert!(!merged_branch_exists, "rm must delete genuinely merged fork git branch {wt2_branch}");
 }

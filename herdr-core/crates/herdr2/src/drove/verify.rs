@@ -262,7 +262,7 @@ pub(crate) fn evaluate_worker_check(mode: VerifyMode, report: Option<&WorkerChec
     match report.status {
         WorkerCheckStatus::Failed => WorkerCheckDecision::Failed(format!(
             "worker reported its own checks failed{}",
-            (!summary.is_empty()).then(|| format!(": {summary}")).unwrap_or_default()
+            if summary.is_empty() { String::new() } else { format!(": {summary}") }
         )),
         WorkerCheckStatus::Skipped => {
             if mode_requires {
@@ -327,41 +327,20 @@ pub(super) fn run_worker_check_gate(
 ) -> Result<Option<WorkerCheckReport>, ApiErr> {
     let submitted = parse_worker_check(body)?;
     let mode = task.spec.verify_mode();
-    // Resubmission on the same attempt: a submission replaces the stored report; an
-    // omission never re-asserts one. Only a stored FAILED still counts as evidence (so a
-    // failed self-check cannot be laundered into a pass by omitting the field), while a
-    // stored pass is dropped — required modes reject the omission outright anyway.
-    let effective = if submitted.is_some() {
-        submitted.clone()
-    } else if attempt.worker_check.as_ref().is_some_and(|r| r.status == WorkerCheckStatus::Failed) {
-        attempt.worker_check.clone()
-    } else {
-        None
-    };
-    // What the attempt should end up holding: the fresh submission when present; nothing
-    // when the call omitted the report (a stale pass is not re-asserted, a stale failure
-    // is kept as rejecting evidence and mirrored below for the error path).
-    let settled = submitted.clone().or_else(|| {
-        (attempt.worker_check.as_ref().map(|r| r.status) == Some(WorkerCheckStatus::Failed))
-            .then(|| attempt.worker_check.clone())
-            .flatten()
-    });
-    let persist = |report: Option<&WorkerCheckReport>| {
+    let prior_failure = attempt.worker_check.as_ref().filter(|r| r.status == WorkerCheckStatus::Failed);
+    let effective = submitted.as_ref().or(prior_failure);
+    if effective != attempt.worker_check.as_ref() {
         let _ = core.drove.store.update_attempt(&attempt.id, |a| {
             if a.outcome.is_none() && a.ended_at.is_none() {
-                a.worker_check = report.cloned();
+                a.worker_check = effective.cloned();
             }
         });
-    };
-    let err = match evaluate_worker_check(mode, effective.as_ref()) {
-        WorkerCheckDecision::Ok => {
-            persist(settled.as_ref());
-            return Ok(submitted);
-        }
+    }
+    let err = match evaluate_worker_check(mode, effective) {
+        WorkerCheckDecision::Ok => return Ok(submitted),
         WorkerCheckDecision::Failed(msg) => ApiErr::new(422, "worker_check_failed", msg),
         WorkerCheckDecision::Required(msg) => ApiErr::new(422, "worker_check_required", msg),
     };
-    persist(settled.as_ref());
     core.drove.store.append_daemon_event(NewDaemonEvent {
         run_id: Some(run.id.clone()),
         task_id: Some(task.id.clone()),
@@ -421,9 +400,14 @@ pub(super) async fn run_task_verify_gate(
         .ok_or_else(|| ApiErr::new(409, "stale_attempt", "Attempt changed before verification"))?;
     let next_n = attempt.verify_rejections.unwrap_or(0) + 1;
     let artifact_id = format!("verify-{}-{next_n}", attempt.id);
+    let start = std::time::Instant::now();
     let checked =
-        run_logged(core, run, checkout::Source::Task(delivery), cmd_str, timeout_sec, cancel, &artifact_id).await?;
-    let res = checked.output;
+        run_logged(core, run, checkout::Source::Task(delivery), cmd_str, timeout_sec, cancel, &artifact_id).await;
+    let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    core.drove.store.update_attempt(&attempt.id, |a| {
+        a.verify_ms = Some(a.verify_ms.unwrap_or_default().saturating_add(elapsed));
+    });
+    let res = checked?.output;
     let verdict = crate::verify_quality::classify_verification(verification_snapshot(&res));
     if crate::verify_quality::blocks_automatic_code_repair(verdict) {
         return reject_filtered_zero(core, run, task, author, attempt, artifact_id, &res).await;
@@ -584,6 +568,7 @@ pub(super) async fn run_level_verify_gate(
             },
             tags: vec!["auto-repair".into()],
             files: Vec::new(),
+            strict_files: None,
             deps: Vec::new(),
             output_schema: None,
             isolation: Isolation::None,

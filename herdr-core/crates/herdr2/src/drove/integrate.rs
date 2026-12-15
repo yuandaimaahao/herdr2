@@ -103,12 +103,35 @@ pub async fn prepare_task_worktree(
         if let Some(existing) = reuse_wt.as_deref()
             && Path::new(existing).is_dir()
         {
-            if let Ok(notice) =
-                crate::worktree::refresh_owned_worktree(&owner.repo_root, Path::new(existing), &base_commit)
-            {
-                return Ok((existing.to_string(), Some(existing.to_string()), notice));
+            let existing_path = Path::new(existing);
+            let prev_base = crate::worktree::reuse::read_active_base(existing_path)
+                .or_else(|| crate::worktree::git_head_of(existing_path).ok())
+                .unwrap_or_else(|| base_commit.clone());
+            let recovery_id = format!("drove_reuse_{}", crate::drove::crypto::rand_id("wt"));
+            match crate::worktree::refresh_owned_worktree_safe(
+                &owner.repo_root,
+                existing_path,
+                &prev_base,
+                &base_commit,
+                &recovery_id,
+                None,
+            ) {
+                Ok((notice, _)) => return Ok((existing.to_string(), Some(existing.to_string()), notice)),
+                Err(refresh_err) => {
+                    // Only discard an existing Drove checkout as fallback if it has no uncovered edits;
+                    // otherwise preserve the directory untouched and allocate a fresh worktree.
+                    let outcome =
+                        crate::worktree::save_verified(&owner.repo_root, existing_path, &prev_base, &recovery_id, None);
+                    if outcome.is_safe_to_clear() {
+                        let _ = crate::worktree::discard_owned_worktree(&owner.repo_root, existing_path);
+                    } else {
+                        eprintln!(
+                            "drove: preserving worktree {existing} after refresh guard ({refresh_err}): {}",
+                            outcome.summary_reason()
+                        );
+                    }
+                }
             }
-            crate::worktree::discard_owned_worktree(&owner.repo_root, Path::new(existing))?;
         }
         let owned = crate::worktree::create_at(&owner.repo_root, &wt_parent, &base_commit)?;
         let wt_str = owned.dir.to_string_lossy().into_owned();
@@ -541,7 +564,33 @@ pub(crate) fn cleanup_worktree_dir(run_cwd: &str, wt_dir: &Path) {
         return;
     }
     if wt_dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with("herdr2-wt-")) {
-        let _ = crate::worktree::discard_owned_worktree(Path::new(run_cwd), wt_dir);
+        let root = crate::worktree::normalize_owner(Path::new(run_cwd))
+            .map(|o| o.repo_root)
+            .unwrap_or_else(|_| std::path::PathBuf::from(run_cwd));
+        if let Some(base) =
+            crate::worktree::reuse::read_active_base(wt_dir).or_else(|| crate::worktree::git_head_of(wt_dir).ok())
+        {
+            let rec_id = format!("drove_cleanup_{}", crate::drove::crypto::rand_id("wt"));
+            let outcome = crate::worktree::save_verified(&root, wt_dir, &base, &rec_id, None);
+            let expected_fp = match &outcome {
+                crate::worktree::RecoveryOutcome::Clean { fingerprint }
+                | crate::worktree::RecoveryOutcome::Complete { fingerprint, .. } => Some(fingerprint.as_str()),
+                _ => None,
+            };
+            if let Some(fp) = expected_fp
+                && crate::worktree::inspect_discard(wt_dir, &base).map(|(live, _)| live).ok().as_deref() == Some(fp)
+            {
+                let _ = crate::worktree::discard_owned_worktree(&root, wt_dir);
+            } else {
+                eprintln!(
+                    "drove: preserving worktree {} during cleanup: {}",
+                    wt_dir.display(),
+                    outcome.summary_reason()
+                );
+            }
+            return;
+        }
+        eprintln!("drove: preserving worktree {} during cleanup: missing baseline commit", wt_dir.display());
         return;
     }
     if is_external(run_cwd) {
@@ -638,11 +687,37 @@ pub(super) fn copy_breaker_tests_into_candidate(brk_cwd: &str, candidate_cwd: &s
     }
 }
 
-/// Permanently removes a forked session's worktree directory AND deletes its dedicated Git branch.
+/// Safely cleans up a forked session's worktree directory and deletes its dedicated Git branch
+/// ONLY when no uncommitted edits exist and the branch has genuinely been merged into HEAD.
+/// Unmerged fork branches and dirty worktrees are preserved so user commits/edits are never lost.
 pub(crate) fn cleanup_fork_worktree(origin_cwd: &str, wt_dir: &Path, branch: Option<&str>) {
-    cleanup_worktree_dir(origin_cwd, wt_dir);
+    if wt_dir.exists() {
+        let dirty = super::bg_std_command("git")
+            .args(["-C", &wt_dir.display().to_string(), "status", "--porcelain"])
+            .output()
+            .map(|o| !o.status.success() || !o.stdout.is_empty())
+            .unwrap_or(true);
+        if dirty {
+            eprintln!(
+                "fork: preserving dirty worktree {} (and branch {:?}) to avoid data loss",
+                wt_dir.display(),
+                branch
+            );
+            return;
+        }
+        cleanup_worktree_dir(origin_cwd, wt_dir);
+    }
     if let Some(b) = branch.map(str::trim).filter(|s| !s.is_empty() && *s != "HEAD") {
-        let _ = super::bg_std_command("git").args(["-C", origin_cwd, "branch", "-D", b]).output();
+        let merged = super::bg_std_command("git")
+            .args(["-C", origin_cwd, "merge-base", "--is-ancestor", &format!("refs/heads/{b}"), "HEAD"])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if merged {
+            // Use safe `-d`, never `-D`: refuse deleting if branch diverged concurrently.
+            let _ = super::bg_std_command("git").args(["-C", origin_cwd, "branch", "-d", b]).output();
+        } else {
+            eprintln!("fork: preserving unmerged branch {b} in {origin_cwd}");
+        }
     }
 }
 

@@ -103,7 +103,11 @@ pub fn route(method: &str, params: &Value, endpoints: &[EndpointEntry]) -> Route
 
     if method.starts_with("cron.") {
         for field in ["run_id", "job"] {
-            if let Some(raw) = p.get(field).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            if let Some(raw) = p
+                .get(field)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
                 let raw = raw.to_string();
                 let (endpoint, local_ref) = {
                     let (ep, lr) = split_qualified_address(&raw, endpoints);
@@ -368,7 +372,10 @@ mod tests {
             &eps,
         );
         assert_eq!(created.endpoint, "ubuntu-wsl");
-        assert!(!created.qualify, "cron responses must stay opaque so agent presets are not prefixed");
+        assert!(
+            !created.qualify,
+            "cron responses must stay opaque so agent presets are not prefixed"
+        );
         assert!(created.params.get("on").is_none());
         assert_eq!(created.params["agent"], json!("claude"));
 

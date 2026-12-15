@@ -5,6 +5,18 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// Outcome of loading `<state>/pair/state.json` on startup.
+/// Any non-clean status (`Corrupt` / `Unreadable`) places orphan GC in read-only protection mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StateLoadStatus {
+    #[default]
+    Loaded,
+    Missing,
+    Corrupt,
+    Unreadable,
+}
+
 pub fn config_path_from_core_config(core_config_path: &Path) -> PathBuf {
     core_config_path.parent().unwrap_or_else(|| Path::new(".")).join("pair.json")
 }
@@ -39,9 +51,14 @@ pub fn save_config(path: &Path, cfg: &PairConfig) -> io::Result<()> {
     write_json_atomic(path, cfg)
 }
 
-pub fn load_state(path: &Path) -> PairStateFile {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return PairStateFile::default();
+pub fn load_state_with_status(path: &Path) -> (PairStateFile, StateLoadStatus) {
+    let raw = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return (PairStateFile::default(), StateLoadStatus::Missing),
+        Err(e) => {
+            eprintln!("core: pair state.json unreadable ({e}); entering read-only GC protection mode");
+            return (PairStateFile::default(), StateLoadStatus::Unreadable);
+        }
     };
     let mut state: PairStateFile = match serde_json::from_str(&raw) {
         Ok(s) => s,
@@ -53,13 +70,17 @@ pub fn load_state(path: &Path) -> PairStateFile {
                 Err(copy_err) => format!("failed to back up corrupt file: {copy_err}"),
             };
             eprintln!("core: pair state.json corrupt ({e}); {backup_note}");
-            return PairStateFile::default();
+            return (PairStateFile::default(), StateLoadStatus::Corrupt);
         }
     };
     for b in state.bindings.values_mut() {
         migrate_legacy_spec_timeout(&mut b.spec);
     }
-    state
+    (state, StateLoadStatus::Loaded)
+}
+
+pub fn load_state(path: &Path) -> PairStateFile {
+    load_state_with_status(path).0
 }
 
 pub fn save_state(path: &Path, state: &PairStateFile) -> io::Result<()> {

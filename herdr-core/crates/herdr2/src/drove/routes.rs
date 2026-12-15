@@ -665,6 +665,10 @@ pub(super) async fn worker_done_http(
         ));
     }
 
+    // Task-level `strictFiles`: `files` is a hard delivery scope, not advice. Checked on
+    // the live diff for early feedback and again below on the pinned cumulative diff.
+    super::roles::check_strict_files(&task, &touched, "calling done")?;
+
     let declared_files: Vec<String> = body["filesModified"]
         .as_array()
         .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
@@ -718,6 +722,25 @@ pub(super) async fn worker_done_http(
     };
     let pending = !patch_paths.is_empty();
     let patch_violations = find_scope_violations(&role_cfg, &patch_paths);
+    // The pinned cumulative diff is the authoritative strictFiles evidence, covering
+    // exec-style retries and rework rounds that share this delivery base.
+    super::roles::check_strict_files(&task, &patch_paths, "calling done")?;
+    if task.strict_files == Some(true)
+        && patch_paths.is_empty()
+        && body["noChanges"].as_bool() != Some(true)
+        && delivery.as_ref().is_some_and(|d| d.provider_base.is_some())
+    {
+        // An external patch-only delivery with no pinned path evidence cannot prove the
+        // strict scope; fail closed instead of passing an empty (vacuous) check.
+        return Err(ApiErr::new(
+            422,
+            "strict_files_unverifiable",
+            format!(
+                "Task `{}` uses strictFiles but its external delivery produced no verifiable path list. Export the patch and re-submit, or declare --no-changes when nothing changed.",
+                task.key
+            ),
+        ));
+    }
     if !patch_violations.is_empty() {
         return Err(ApiErr::new(
             422,
@@ -1570,6 +1593,10 @@ pub(super) async fn edit_task_http(
                 .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
                 .collect();
         }
+        if obj.contains_key("strictFiles") {
+            // Typed parse: an invalid value is a 400, never a silent enforcement clear.
+            t.strict_files = super::plan::field::<bool>(body, "strictFiles")?;
+        }
         if let Some(tags) = obj.get("tags").and_then(Value::as_array) {
             t.tags = tags
                 .iter()
@@ -1631,6 +1658,10 @@ pub(super) async fn edit_task_http(
         }
     }
     super::plan::validate_task_contract(&proposed, &core.drove.config_snapshot())?;
+    if let Some(run) = core.drove.store.get_run(&task.run_id) {
+        super::explore::require_editable(&run)?;
+        run.check_reviewer(&proposed)?;
+    }
     let updated = core.drove.store.edit_plan_task(&task, proposed)?;
     if deps_changed {
         let all = core.drove.store.list_tasks(&updated.run_id);
@@ -1929,6 +1960,8 @@ mod tests {
             last_verify_hash: None,
             last_tree_sha: None,
             verify_log_artifact_id: None,
+            verify_ms: None,
+            approval_wait_ms: None,
             verify_ai_digest: None,
             worker_check: None,
             ai_diagnosis: None,

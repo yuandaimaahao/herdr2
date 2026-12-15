@@ -491,7 +491,8 @@ fn normalize_preset(raw: &str) -> Option<String> {
     if low.contains("antigravity") || low == "agy" {
         return Some("agy".into());
     }
-    if low.contains("qodercn") || low.contains("qoder-cn") || low.contains("qoderclicn") || low.contains("qoder-cli-cn") {
+    if low.contains("qodercn") || low.contains("qoder-cn") || low.contains("qoderclicn") || low.contains("qoder-cli-cn")
+    {
         return Some("qodercn".into());
     }
     for key in [

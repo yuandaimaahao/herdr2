@@ -13,7 +13,11 @@ fn api_err(s: &Session, args: &[&str]) -> Value {
 }
 
 fn dry_run_plan(s: &Session, repo: &Path, plan: Value) -> Value {
-    let file = s.root.join(format!("wc-admit-{}-{}.json", std::process::id(), plan["tasks"][0]["key"].as_str().unwrap_or("x")));
+    let file = s.root.join(format!(
+        "wc-admit-{}-{}.json",
+        std::process::id(),
+        plan["tasks"][0]["key"].as_str().unwrap_or("x")
+    ));
     std::fs::write(&file, plan.to_string()).unwrap();
     api_err(s, &["drove", "plan", "--dry-run", "--cwd", repo.to_str().unwrap(), "--file", file.to_str().unwrap()])
 }
@@ -67,8 +71,7 @@ fn verify_mode_admission_rejects_unsafe_configs_and_unsafe_edits() {
     assert_eq!(err["error"]["kind"], "unsupported_exec_verify_mode", "{err}");
 
     // worker mode conflicts with an independent command.
-    let err =
-        dry_run_plan(&s, &repo, json!({"tasks":[{"key":"x","verify":"true","verifyMode":"worker"}]}));
+    let err = dry_run_plan(&s, &repo, json!({"tasks":[{"key":"x","verify":"true","verifyMode":"worker"}]}));
     assert_eq!(err["error"]["kind"], "conflicting_verify_mode", "{err}");
 
     // both mode requires the independent command to exist.
@@ -94,7 +97,8 @@ fn verify_mode_admission_rejects_unsafe_configs_and_unsafe_edits() {
     ] {
         let file = s.root.join(format!("wc-ok-{}.json", plan["tasks"][0]["key"].as_str().unwrap()));
         std::fs::write(&file, plan.to_string()).unwrap();
-        let ok = s.json(&["drove", "plan", "--dry-run", "--cwd", repo.to_str().unwrap(), "--file", file.to_str().unwrap()]);
+        let ok =
+            s.json(&["drove", "plan", "--dry-run", "--cwd", repo.to_str().unwrap(), "--file", file.to_str().unwrap()]);
         assert!(ok["dryRun"].as_bool().unwrap_or(false), "{ok}");
     }
 
@@ -112,12 +116,7 @@ fn verify_mode_admission_rejects_unsafe_configs_and_unsafe_edits() {
         .to_string(),
     );
     let snap = s.json(&["drove", "show", &run_id]);
-    let tid = snap["tasks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["key"] == "editme")
-        .unwrap()["id"]
+    let tid = snap["tasks"].as_array().unwrap().iter().find(|t| t["key"] == "editme").unwrap()["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -204,7 +203,10 @@ fn worker_check_reports_gate_completion_and_stick_to_their_attempt() {
     let att_worker = attempt_for(&snap, by_key("wc_worker")["id"].as_str().unwrap());
     assert_eq!(att_worker["workerCheck"]["status"], "passed", "{att_worker}");
     assert_eq!(att_worker["workerCheck"]["summary"], "test -f marker1.ok");
-    assert!(att_worker["verifyLogArtifactId"].is_null(), "worker mode must not run an independent command: {att_worker}");
+    assert!(
+        att_worker["verifyLogArtifactId"].is_null(),
+        "worker mode must not run an independent command: {att_worker}"
+    );
 
     let att_stale = attempt_for(&snap, by_key("wc_stale")["id"].as_str().unwrap());
     assert_eq!(att_stale["workerCheck"]["status"], "passed", "{att_stale}");

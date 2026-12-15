@@ -19,8 +19,7 @@ fn select_run_isolates_sessions_matches_cwd_and_refuses_ambiguous_writes() {
 
     // 1. Session-scoped `drove use` takes precedence over global active list.
     assert_eq!(
-        select_run_from_list(&runs, Some("t1"), Some("/tmp/repo-b"), Some("run_a"), None, ResolveMode::Write)
-            .unwrap(),
+        select_run_from_list(&runs, Some("t1"), Some("/tmp/repo-b"), Some("run_a"), None, ResolveMode::Write).unwrap(),
         "run_a"
     );
 
@@ -44,8 +43,7 @@ fn select_run_isolates_sessions_matches_cwd_and_refuses_ambiguous_writes() {
 
     // 5. Read mode falls back cleanly without failing.
     assert_eq!(
-        select_run_from_list(&runs, Some("t9"), Some("/tmp/other"), None, Some("run_b"), ResolveMode::Read)
-            .unwrap(),
+        select_run_from_list(&runs, Some("t9"), Some("/tmp/other"), None, Some("run_b"), ResolveMode::Read).unwrap(),
         "run_b"
     );
 }
@@ -220,4 +218,96 @@ fn format_inbox_human_prints_message_details_and_compact_show_ignores_stale_post
     }));
     assert_eq!(stale["needsAttention"], false);
     assert!(stale.get("reviewCircuits").is_none());
+}
+
+#[test]
+fn inspect_projections_keep_identity_and_drop_transcripts() {
+    // Author attempt carries the check evidence; the diagnosis selected the latest
+    // attempt, which is the reviewer turn — projections must not confuse the two.
+    let diag = json!({
+        "task": {
+            "id": "tsk_1",
+            "key": "impl",
+            "status": "awaiting_approval",
+            "execPhase": null,
+            "failures": 1,
+            "spec": { "verifyMode": "both", "verify": "cargo test" },
+            "delivery": {
+                "attemptId": "att_author",
+                "candidate": { "commit": "abc123" }
+            },
+            "reviewState": { "round": 2, "patchArtifactId": "rev-9" },
+            "reviewCircuit": { "stage": "cleared" }
+        },
+        "attempts": [
+            { "id": "att_author", "kind": "author", "outcome": null,
+              "workerCheck": { "status": "passed", "summary": "suite green" },
+              "verifyLogArtifactId": "verify-att_author-1",
+              "verifyRejections": 1, "lastTreeSha": "tree1" },
+            { "id": "att_rev", "kind": "review",
+              "reviewRound": { "round": 2, "verdict": "changes_requested", "deltaPatchArtifactId": "rev-9-delta" } }
+        ],
+        "attempt": { "id": "att_rev", "kind": "review", "outcome": null,
+                     "reviewRound": { "round": 2, "verdict": "changes_requested" } },
+        "failure": { "kind": "verification_failed", "message": "long message" },
+        "lastItems": [{ "id": 1, "kind": "assistant", "text": "secret transcript" }],
+        "filesModified": ["src/a.rs", "src/b.rs"],
+        "declaredFilesModified": ["src/a.rs"],
+        "liveDirtyFiles": [],
+        "patchFile": "/tmp/x.patch",
+        "gitStatus": "",
+        "diffExcerpt": "diff --git a/src/a.rs",
+        "diffTruncated": false,
+        "suggestion": "retry with hint"
+    });
+    let text = |v: &Value| serde_json::to_string(v).unwrap();
+
+    let compact = super::inspect::compact_projection(&diag);
+    assert_eq!(compact["attemptId"], "att_rev", "selected attempt identity retained");
+    assert_eq!(compact["authorAttemptId"], "att_author", "author identity separated from reviewer");
+    assert_eq!(compact["workerCheck"], "passed", "check evidence read from the author attempt");
+    assert_eq!(compact["independentLog"], "verify-att_author-1");
+    assert_eq!(compact["candidate"], "abc123");
+    assert_eq!(compact["review"]["verdict"], "changes_requested", "verdict from the reviewer round only");
+    assert_eq!(compact["files"]["modified"], 2);
+    assert!(!text(&compact).contains("lastItems"), "no transcript in compact");
+
+    let verify = super::inspect::section_projection(&diag, "verify");
+    assert_eq!(verify["attemptId"], "att_rev");
+    assert_eq!(verify["workerCheck"]["summary"], "suite green");
+    assert_eq!(verify["verifyMode"], "both");
+    assert!(!text(&verify).contains("transcript"));
+
+    let review = super::inspect::section_projection(&diag, "review");
+    assert_eq!(review["reviewerRound"]["verdict"], "changes_requested");
+    assert_eq!(review["reviewState"]["round"], 2);
+
+    let files = super::inspect::section_projection(&diag, "files");
+    assert_eq!(files["filesModified"].as_array().unwrap().len(), 2);
+    assert_eq!(files["patchFile"], "/tmp/x.patch");
+
+    let evidence = super::inspect::section_projection(&diag, "evidence");
+    assert_eq!(evidence["verifyLogArtifactId"], "verify-att_author-1");
+    assert_eq!(evidence["reviewDeltaPatchArtifactId"], "rev-9-delta");
+    assert_eq!(evidence["candidate"], "abc123");
+
+    let failure = super::inspect::section_projection(&diag, "failure");
+    assert_eq!(failure["failure"]["kind"], "verification_failed");
+    assert_eq!(failure["attemptId"], "att_rev");
+
+    // Missing evidence stays unknown; provider deliveries fall back to providerHash.
+    let bare = json!({
+        "task": { "id": "t2", "key": "probe", "status": "running",
+                  "delivery": { "attemptId": "att_x", "providerHash": "ph1" } },
+        "attempts": [{ "id": "att_x", "kind": "author", "outcome": null }],
+        "lastItems": [], "filesModified": []
+    });
+    let compact_bare = super::inspect::compact_projection(&bare);
+    assert_eq!(compact_bare["workerCheck"], "unknown");
+    assert_eq!(compact_bare["independentLog"], "unknown");
+    assert!(compact_bare["review"].is_null(), "no review state, no inferred verdict");
+    assert_eq!(compact_bare["candidate"], "ph1", "providerHash fallback");
+    assert_eq!(super::inspect::section_projection(&bare, "verify")["candidate"], "ph1");
+    let retry = json!({"attempts": [{"reviewRound": {"verdict": "approved"}}, {"id": "new", "kind": "author"}]});
+    assert!(super::inspect::compact_projection(&retry)["review"].is_null());
 }

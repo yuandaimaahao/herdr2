@@ -1,5 +1,6 @@
 //! CLI handlers for task inspection (`h2 drove inspect`), including the coordinator-only
-//! incremental candidate reads (`--since-read` / `--record-read`).
+//! incremental candidate reads (`--since-read` / `--record-read`) and the client-side
+//! concise projections (`--compact` / `--section`).
 use super::*;
 use clap::Args;
 
@@ -17,6 +18,18 @@ pub struct InspectArgs {
     /// Exact pinned candidate commit, required with --record-read.
     #[arg(long)]
     pub candidate: Option<String>,
+    /// Evidence digest from `--since-read`, required to acknowledge provider candidates.
+    #[arg(long, value_name = "DIGEST")]
+    pub evidence_digest: Option<String>,
+    /// Restrict a `--since-read` delta to one literal repo/file path (display only).
+    #[arg(long, value_name = "REPO/FILE")]
+    pub path: Option<String>,
+    /// Condensed one-glance projection (identity, status, candidate, check evidence); no transcript.
+    #[arg(long)]
+    pub compact: bool,
+    /// Return only one evidence slice: verify, review, files, evidence or failure.
+    #[arg(long, value_name = "SECTION")]
+    pub section: Option<String>,
     /// Run ID for a task key.
     #[arg(long)]
     pub run: Option<String>,
@@ -43,6 +56,32 @@ pub(super) fn run_inspect(paths: &Paths, a: &InspectArgs) -> Result<(Value, Stri
     if (a.record_read || a.since_read) && std::env::var_os("H2_DROVE_WORKER_ID").is_some() {
         return Err(RpcError::invalid_params("Only the coordinator can read or acknowledge candidate increments"));
     }
+    if a.path.is_some() && !a.since_read {
+        return Err(RpcError::invalid_params("--path filters --since-read deltas only"));
+    }
+    if a.evidence_digest.is_some() && !a.record_read {
+        return Err(RpcError::invalid_params("--evidence-digest belongs to --record-read"));
+    }
+    if let Some(raw) = a.path.as_deref()
+        && let Err(e) = super::super::inspect_read::safe_filter_path(raw)
+    {
+        return Err(RpcError::invalid_params(e.message));
+    }
+    if (a.compact || a.section.is_some()) && (a.record_read || a.since_read) {
+        return Err(RpcError::invalid_params(
+            "--compact/--section are plain projections and cannot be combined with --since-read/--record-read",
+        ));
+    }
+    if a.compact && a.section.is_some() {
+        return Err(RpcError::invalid_params("--compact already summarizes; pick either --compact or --section"));
+    }
+    if let Some(section) = a.section.as_deref()
+        && !matches!(section, "verify" | "review" | "files" | "evidence" | "failure")
+    {
+        return Err(RpcError::invalid_params(format!(
+            "unknown --section {section:?}; expected verify, review, files, evidence or failure"
+        )));
+    }
     let tid = resolve_task_id(
         paths,
         a.on.as_deref(),
@@ -51,7 +90,10 @@ pub(super) fn run_inspect(paths: &Paths, a: &InspectArgs) -> Result<(Value, Stri
         if a.record_read { ResolveMode::Write } else { ResolveMode::Read },
     )?;
     if a.record_read {
-        let body = json!({"candidate": a.candidate});
+        let mut body = json!({"candidate": a.candidate});
+        if let Some(d) = a.evidence_digest.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            body["evidenceDigest"] = json!(d);
+        }
         let res = proxy_call(paths, a.on.as_deref(), "POST", &format!("/api/tasks/{tid}/inspect-ack"), "", Some(body))?;
         let human = format!(
             "recorded read of {tid} at {} (candidate {})\nnext inspect --since-read shows only changes after this point",
@@ -61,14 +103,255 @@ pub(super) fn run_inspect(paths: &Paths, a: &InspectArgs) -> Result<(Value, Stri
         return Ok((res, human));
     }
     if a.since_read {
-        let res = proxy_call(paths, a.on.as_deref(), "POST", &format!("/api/tasks/{tid}/inspect-since"), "", None)?;
+        let body = a.path.as_deref().map(|p| json!({"path": p})).unwrap_or_else(|| json!({}));
+        let res =
+            proxy_call(paths, a.on.as_deref(), "POST", &format!("/api/tasks/{tid}/inspect-since"), "", Some(body))?;
         let human = since_read_human(&res, &a.target);
         return Ok((res, human));
     }
-    let query = format!("tail={}", a.tail.clamp(1, 200));
+    let query = if a.compact || a.section.is_some() {
+        // Projections drop the transcript, so fetch the smallest tail the API allows.
+        "tail=1".to_string()
+    } else {
+        format!("tail={}", a.tail.clamp(1, 200))
+    };
     let res = proxy_call(paths, a.on.as_deref(), "GET", &format!("/api/tasks/{tid}/inspect"), &query, None)?;
-    let human = serde_json::to_string_pretty(&res).unwrap_or_else(|_| res.to_string());
-    Ok((res, human))
+    let projected = if a.compact {
+        json!({ "compact": compact_projection(&res) })
+    } else if let Some(section) = a.section.as_deref() {
+        json!({ "section": section, "data": section_projection(&res, section) })
+    } else {
+        res
+    };
+    let human = serde_json::to_string_pretty(&projected).unwrap_or_else(|_| projected.to_string());
+    Ok((projected, human))
+}
+
+/// Scalar copy helpers keep projections free of whole-attempt clones.
+fn att_str<'a>(att: &'a Value, key: &str) -> Option<&'a str> {
+    att.get(key).and_then(Value::as_str)
+}
+
+fn att_num(att: &Value, key: &str) -> Value {
+    att.get(key).cloned().unwrap_or(Value::Null)
+}
+
+/// The attempt the diagnosis selected (latest, or the failed one). May be a reviewer or
+/// failure attempt rather than the author.
+fn selected_attempt(diag: &Value) -> &Value {
+    if diag["attempt"].is_object() {
+        return &diag["attempt"];
+    }
+    diag["attempts"].as_array().and_then(|a| a.last()).unwrap_or(&Value::Null)
+}
+
+/// The author attempt whose edits the candidate carries: the delivery pins it via
+/// `attemptId`. Falls back to the selected attempt only when it is not a review turn;
+/// a missing author leaves worker-check/log evidence unknown.
+fn author_attempt(diag: &Value) -> &Value {
+    let task = &diag["task"];
+    if let Some(id) = task["delivery"]["attemptId"].as_str()
+        && let Some(found) = diag["attempts"].as_array().and_then(|list| list.iter().find(|a| a["id"] == id))
+    {
+        return found;
+    }
+    let selected = selected_attempt(diag);
+    if task["delivery"]["attemptId"].is_string() && selected["id"] != task["delivery"]["attemptId"] {
+        return &Value::Null;
+    }
+    if selected["kind"].as_str() != Some("review") { selected } else { &Value::Null }
+}
+
+/// The latest reviewer turn, if any: reviewer attempts carry `reviewRound` with the
+/// explicit verdict for that round. No verdict is ever inferred from state alone.
+fn reviewer_round(diag: &Value) -> Value {
+    let found = diag["attempts"].as_array().and_then(|list| list.last()).map(|a| a["reviewRound"].clone());
+    found
+        .or_else(|| {
+            let selected = selected_attempt(diag);
+            (selected["reviewRound"].is_object()).then(|| selected["reviewRound"].clone())
+        })
+        .unwrap_or(Value::Null)
+}
+
+fn candidate_ref(task: &Value) -> Value {
+    task["delivery"]["candidate"]["commit"]
+        .as_str()
+        .or_else(|| task["delivery"]["providerHash"].as_str())
+        .map(|s| json!(s))
+        .unwrap_or(Value::Null)
+}
+
+fn bound(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        let mut s: String = text.chars().take(max_chars).collect();
+        s.push('…');
+        s
+    }
+}
+
+/// Identity shared by every projection. `attemptId` is the diagnosis-selected attempt;
+/// `authorAttemptId` names the delivery-bound author when it differs. The full diagnosis
+/// carries a transcript (`lastItems`); projections never include it.
+fn identity_object(diag: &Value) -> Value {
+    let task = &diag["task"];
+    let selected = selected_attempt(diag);
+    let author = author_attempt(diag);
+    let mut out = json!({
+        "taskId": task["id"],
+        "taskKey": task["key"],
+        "status": task["status"],
+        "attemptId": att_str(selected, "id").map(|s| json!(s)).unwrap_or(Value::Null),
+    });
+    if let Some(author_id) = att_str(author, "id").filter(|id| Some(*id) != att_str(selected, "id")) {
+        out["authorAttemptId"] = json!(author_id);
+    }
+    out
+}
+
+/// Bounded one-glance summary: identity, status, candidate, worker self-check status,
+/// independent verify-log presence and review verdict. Evidence the author attempt does
+/// not carry stays `unknown` instead of being reported as a pass.
+pub(super) fn compact_projection(diag: &Value) -> Value {
+    let task = &diag["task"];
+    let author = author_attempt(diag);
+    let identity = identity_object(diag);
+    let worker_check = author
+        .get("workerCheck")
+        .and_then(|w| w.get("status"))
+        .and_then(Value::as_str)
+        .map(|s| json!(s))
+        .unwrap_or(json!("unknown"));
+    let verify_log = att_str(author, "verifyLogArtifactId").map(|s| json!(s)).unwrap_or(json!("unknown"));
+    let review = (task["reviewState"].is_object() || !reviewer_round(diag).is_null()).then(|| {
+        json!({
+            "round": task["reviewState"]["round"],
+            "verdict": reviewer_round(diag)["verdict"],
+            "stage": task["reviewCircuit"]["stage"],
+        })
+    });
+    let failure = diag["failure"].as_object().map(|f| {
+        json!({
+            "kind": f.get("kind").cloned().unwrap_or(Value::Null),
+            "message": f.get("message").and_then(Value::as_str).map(|m| bound(m, 200)).unwrap_or_default(),
+        })
+    });
+    let files_of = |k: &str| diag[k].as_array().map(|a| a.len()).unwrap_or(0);
+    json!({
+        "taskId": identity["taskId"],
+        "taskKey": identity["taskKey"],
+        "status": identity["status"],
+        "execPhase": task["execPhase"],
+        "attemptId": identity["attemptId"],
+        "authorAttemptId": identity["authorAttemptId"],
+        "attemptOutcome": selected_attempt(diag)["outcome"],
+        "candidate": candidate_ref(task),
+        "workerCheck": worker_check,
+        "independentLog": verify_log,
+        "review": review.unwrap_or(Value::Null),
+        "failure": failure.unwrap_or(Value::Null),
+        "files": {
+            "modified": files_of("filesModified"),
+            "declared": files_of("declaredFilesModified"),
+            "liveDirty": files_of("liveDirtyFiles"),
+        },
+    })
+}
+
+/// One evidence slice of the same diagnosis JSON. Attempt identity is retained in every
+/// section so the projection can always be attributed; the transcript never leaks.
+pub(super) fn section_projection(diag: &Value, section: &str) -> Value {
+    let task = &diag["task"];
+    let author = author_attempt(diag);
+    let selected = selected_attempt(diag);
+    let mut base = identity_object(diag);
+    let merge = |base: &mut Value, body: Value| {
+        if let (Some(out_map), Some(body_map)) = (base.as_object_mut(), body.as_object()) {
+            for (k, v) in body_map {
+                out_map.insert(k.clone(), v.clone());
+            }
+        }
+    };
+    match section {
+        "verify" => {
+            merge(
+                &mut base,
+                json!({
+                    "status": task["status"],
+                    "verifyMode": task["spec"]["verifyMode"],
+                    "verifyCmd": task["spec"]["verify"],
+                    "candidate": candidate_ref(task),
+                    "workerCheck": author.get("workerCheck").cloned().unwrap_or(Value::Null),
+                    "verifyLogArtifactId": att_num(author, "verifyLogArtifactId"),
+                    "verifyRejections": att_num(author, "verifyRejections"),
+                    "stagnantRejections": att_num(author, "stagnantRejections"),
+                    "verifyAiDigest": att_num(author, "verifyAiDigest"),
+                }),
+            );
+            base
+        }
+        "review" => {
+            merge(
+                &mut base,
+                json!({
+                    "status": task["status"],
+                    "reviewState": task["reviewState"],
+                    "reviewCircuit": task["reviewCircuit"],
+                    "reviewerRound": reviewer_round(diag),
+                }),
+            );
+            base
+        }
+        "files" => {
+            merge(
+                &mut base,
+                json!({
+                    "filesModified": diag["filesModified"],
+                    "declaredFilesModified": diag["declaredFilesModified"],
+                    "liveDirtyFiles": diag["liveDirtyFiles"],
+                    "patchFile": diag["patchFile"],
+                    "gitStatus": diag["gitStatus"],
+                    "diffTruncated": diag["diffTruncated"],
+                    "diffExcerpt": diag["diffExcerpt"],
+                }),
+            );
+            base
+        }
+        "evidence" => {
+            merge(
+                &mut base,
+                json!({
+                    "candidate": candidate_ref(task),
+                    "patchFile": diag["patchFile"],
+                    "diffExcerpt": diag["diffExcerpt"],
+                    "diffTruncated": diag["diffTruncated"],
+                    "verifyLogArtifactId": att_num(author, "verifyLogArtifactId"),
+                    "reviewPatchArtifactId": task["reviewState"]["patchArtifactId"],
+                    "reviewDeltaPatchArtifactId": reviewer_round(diag)["deltaPatchArtifactId"],
+                    "lastTreeSha": att_num(author, "lastTreeSha"),
+                    "workerCheck": author.get("workerCheck").cloned().unwrap_or(Value::Null),
+                }),
+            );
+            base
+        }
+        "failure" => {
+            merge(
+                &mut base,
+                json!({
+                    "status": task["status"],
+                    "taskFailures": task["failures"],
+                    "failure": diag["failure"],
+                    "attemptOutcome": att_num(selected, "outcome"),
+                    "suggestion": diag["suggestion"],
+                    "ai": diag["ai"],
+                }),
+            );
+            base
+        }
+        _ => Value::Null,
+    }
 }
 
 fn since_read_human(res: &Value, target: &str) -> String {
@@ -94,7 +377,14 @@ fn since_read_human(res: &Value, target: &str) -> String {
             out.push('\n');
             out.push_str(patch);
         }
-        if !candidate.is_empty() {
+        if let Some(digest) = res["evidenceDigest"].as_str() {
+            // Unfiltered provider reads carry the digest that authorizes the ack.
+            out.push_str(&format!(
+                "\nacknowledge this read with: h2 drove inspect {target} --record-read --candidate {candidate} --evidence-digest {digest}"
+            ));
+        } else if res["filtered"] == true {
+            out.push_str("\nFiltered view. Read the unfiltered candidate before acknowledging it.");
+        } else if !candidate.is_empty() {
             out.push_str(&format!(
                 "\nacknowledge this read with: h2 drove inspect {target} --record-read --candidate {candidate}"
             ));

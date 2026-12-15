@@ -458,3 +458,97 @@ fn opt_in_cache_is_private_to_the_checkout_and_survives_clean() {
     }
     discard_owned_worktree(&root, &second.dir).unwrap();
 }
+
+#[test]
+fn save_verified_detects_uncovered_paths_keeps_refs_immutable_and_guards_refresh() {
+    let (root, _base, wt) = fixture("verified");
+    let dir = &wt.dir;
+    write(&dir.join(".gitignore"), b"*.ignored\n");
+    git(dir, &["add", ".gitignore"]);
+    let base_with_ignore = commit_all(dir, "add gitignore");
+    git(&root, &["checkout", "-f", &base_with_ignore]);
+    reuse::write_active_base(dir, &base_with_ignore);
+
+    // 1. Clean worktree reports Clean.
+    assert!(matches!(
+        reuse::save_verified(&root, dir, &base_with_ignore, "att_clean", None),
+        reuse::RecoveryOutcome::Clean { .. }
+    ));
+
+    // 2. Mixed coverable + sensitive + ignored reports Incomplete and refuses refresh_owned_worktree_safe.
+    write(&dir.join("a.txt"), b"v1\n");
+    write(&dir.join(".env"), b"TOKEN=secret\n");
+    write(&dir.join("scratch.ignored"), b"keep me\n");
+    let outcome = reuse::save_verified(&root, dir, &base_with_ignore, "att_mix", None);
+    let first_ref = match &outcome {
+        reuse::RecoveryOutcome::Incomplete { reference, uncovered, .. } => {
+            assert!(uncovered.iter().any(|u| u.path == ".env" && u.reason == "sensitive"), "{uncovered:?}");
+            assert!(uncovered.iter().any(|u| u.path == "scratch.ignored" && u.reason == "ignored"), "{uncovered:?}");
+            reference.clone().expect("coverable a.txt should still be saved")
+        }
+        other => panic!("expected Incomplete, got {other:?}"),
+    };
+    assert_eq!(first_ref, "refs/herdr2/recovery/att_mix");
+    let err = reuse::refresh_owned_worktree_safe(&root, dir, &base_with_ignore, &base_with_ignore, "att_ref", None)
+        .unwrap_err();
+    assert!(err.contains("uncovered paths"), "{err}");
+    assert!(dir.join(".env").is_file(), ".env must survive refused refresh");
+    assert!(dir.join("scratch.ignored").is_file(), "ignored file must survive refused refresh");
+
+    // 3. Immutable create-only recovery refs: saving a DIFFERENT snapshot under the same id
+    //    never overwrites `refs/herdr2/recovery/att_mix` and allocates a fresh suffixed ref.
+    std::fs::remove_file(dir.join(".env")).unwrap();
+    std::fs::remove_file(dir.join("scratch.ignored")).unwrap();
+    write(&dir.join("a.txt"), b"v2\n");
+    let second_outcome = reuse::save_verified(&root, dir, &base_with_ignore, "att_mix", None);
+    let second_ref = match second_outcome {
+        reuse::RecoveryOutcome::Complete { reference, .. } => reference,
+        other => panic!("expected Complete, got {other:?}"),
+    };
+    assert_ne!(second_ref, first_ref, "immutable ref must not overwrite existing different snapshot");
+    assert!(second_ref.starts_with("refs/herdr2/recovery/att_mix_"), "{second_ref}");
+    assert_eq!(git(&root, &["show", &format!("{first_ref}:a.txt")]), "v1");
+    assert_eq!(git(&root, &["show", &format!("{second_ref}:a.txt")]), "v2");
+
+    // 4. Staged-vs-working-tree split is reported as Incomplete (`staged_worktree_split`).
+    git(dir, &["add", "a.txt"]);
+    write(&dir.join("a.txt"), b"v3-unstaged\n");
+    match reuse::save_verified(&root, dir, &base_with_ignore, "att_split", None) {
+        reuse::RecoveryOutcome::Incomplete { uncovered, .. } => {
+            assert!(
+                uncovered.iter().any(|u| u.path == "a.txt" && u.reason == "staged_worktree_split"),
+                "{uncovered:?}"
+            );
+        }
+        other => panic!("expected Incomplete for staged split, got {other:?}"),
+    }
+
+    // 5. Unique detached HEAD commit is reported as Incomplete (`unique_head_commit:...`).
+    git(dir, &["add", "a.txt"]);
+    let unique_head = commit_all(dir, "worker local commit");
+    match reuse::save_verified(&root, dir, &base_with_ignore, "att_commit", None) {
+        reuse::RecoveryOutcome::Incomplete { uncovered, .. } => {
+            assert!(
+                uncovered.iter().any(|u| u.path == "HEAD" && u.reason == format!("unique_head_commit:{unique_head}")),
+                "{uncovered:?}"
+            );
+        }
+        other => panic!("expected Incomplete for unique HEAD commit, got {other:?}"),
+    }
+
+    discard_owned_worktree(&root, dir).unwrap();
+}
+
+#[test]
+fn drove_cleanup_worktree_dir_preserves_uncovered_and_removes_clean() {
+    let (root, base, wt) = fixture("drove_clean");
+    let dir = &wt.dir;
+    reuse::write_active_base(dir, &base);
+    write(&dir.join(".env"), b"SECRET=keep\n");
+    crate::drove::integrate::cleanup_worktree_dir(&root.to_string_lossy(), dir);
+    assert!(dir.join(".env").is_file(), "Drove cleanup must preserve worktree with uncovered .env");
+
+    std::fs::remove_file(dir.join(".env")).unwrap();
+    crate::drove::integrate::cleanup_worktree_dir(&root.to_string_lossy(), dir);
+    assert!(!dir.exists(), "Drove cleanup must remove verified clean worktree");
+}

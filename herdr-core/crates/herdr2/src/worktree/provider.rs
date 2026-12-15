@@ -326,6 +326,80 @@ pub(crate) fn action(root: &Path, op: &str, id: &str, dir: Option<&Path>) -> Res
     }
     Ok(())
 }
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReleaseInspection {
+    #[serde(default)]
+    pub clean: bool,
+    #[serde(default)]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub uncovered: Vec<super::UncoveredPath>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RecoverySave {
+    #[serde(default)]
+    pub complete: bool,
+    #[serde(default)]
+    pub reference: Option<String>,
+    #[serde(default)]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub uncovered: Vec<super::UncoveredPath>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReleaseIfUnchanged {
+    #[serde(default)]
+    pub released: bool,
+    #[serde(default)]
+    pub failed_repos: Vec<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+pub(crate) fn capabilities(root: &Path) -> Vec<String> {
+    if !declared(root) {
+        return Vec::new();
+    }
+    call::<Value>(root, "capabilities", json!({}))
+        .ok()
+        .and_then(|v| v["capabilities"].as_array().cloned())
+        .map(|arr| arr.into_iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default()
+}
+
+pub(crate) fn inspect_release(root: &Path, id: &str, dir: &Path) -> Result<ReleaseInspection, String> {
+    checkout(root, dir)?;
+    call(root, "inspect-release", json!({"id": id, "worktree": dir}))
+}
+
+pub(crate) fn save_recovery(root: &Path, id: &str, dir: &Path) -> Result<RecoverySave, String> {
+    checkout(root, dir)?;
+    call(root, "save-recovery", json!({"id": id, "worktree": dir}))
+}
+
+pub(crate) fn release_if_unchanged(
+    root: &Path,
+    id: &str,
+    dir: &Path,
+    expected_fingerprint: &str,
+) -> Result<ReleaseIfUnchanged, String> {
+    checkout(root, dir)?;
+    let res: ReleaseIfUnchanged = call(
+        root,
+        "release-if-unchanged",
+        json!({"id": id, "worktree": dir, "expectedFingerprint": expected_fingerprint}),
+    )?;
+    if res.released && res.failed_repos.is_empty() {
+        let _ = fs::remove_file(record(dir));
+    }
+    Ok(res)
+}
 #[derive(Deserialize)]
 pub(crate) struct Revert {
     pub receipt: String,

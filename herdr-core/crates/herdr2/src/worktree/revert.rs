@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 
 // Keep the guard alive across the checks and the actual revert.
 fn checked_revert(owner: &Path, record: &LandedRecord) -> Result<(PathBuf, RepoMergeGuard, Vec<String>), String> {
@@ -144,19 +145,38 @@ pub fn revert_landed(owner: &Path, record: &LandedRecord) -> Result<String, Stri
     }
 }
 
+/// The optional path states use the same raw bytes as the discard fingerprint.
+/// Only investigations need to keep them for comparison with a second scan.
+pub(crate) struct WorktreeState {
+    pub fingerprint: String,
+    pub head: String,
+    pub path_states: BTreeMap<String, Vec<u8>>,
+}
+
 /// Fingerprint both layers reset by checkout -f, plus ignored files removed by clean -fdx.
 /// hash-object without -w hashes file contents without changing the index or object store.
 pub(crate) fn inspect_discard(dir: &Path, base: &str) -> Result<(String, Vec<String>), String> {
+    let (state, paths) = scan_worktree(dir, base, false)?;
+    Ok((state.fingerprint, paths))
+}
+
+pub(crate) fn inspect_worktree_state(dir: &Path, base: &str) -> Result<WorktreeState, String> {
+    scan_worktree(dir, base, true).map(|(state, _)| state)
+}
+
+fn scan_worktree(dir: &Path, base: &str, collect_states: bool) -> Result<(WorktreeState, Vec<String>), String> {
     require_hex_sha("base commit", base)?;
     refuse_in_progress(dir)?;
     let env = [("GIT_OPTIONAL_LOCKS", "0")];
-    let mut input = format!("{base}\0{}\0", git_head_of(dir)?).into_bytes();
-    input.extend(crate::checkpoint::run_git_bytes(
+    let head = git_head_of(dir)?;
+    let mut input = format!("{base}\0{head}\0").into_bytes();
+    let cached_raw = crate::checkpoint::run_git_bytes(
         dir,
         &["diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "-z", base, "--"],
         &env,
         None,
-    )?);
+    )?;
+    input.extend(&cached_raw);
     let mut paths = Vec::new();
     for args in [
         &["diff", "--no-renames", "--name-only", "-z", base, "--"][..],
@@ -170,6 +190,7 @@ pub(crate) fn inspect_discard(dir: &Path, base: &str) -> Result<(String, Vec<Str
     paths.sort();
     paths.dedup();
     let mut files = Vec::new();
+    let mut path_states = BTreeMap::new();
     for name in &paths {
         input.extend(name.as_bytes());
         input.push(0);
@@ -177,10 +198,12 @@ pub(crate) fn inspect_discard(dir: &Path, base: &str) -> Result<(String, Vec<Str
         if path.ancestors().skip(1).take_while(|p| *p != dir).any(Path::is_symlink) {
             return Err(format!("symlink in parent path of {name}"));
         }
+        let start = input.len();
         match path.symlink_metadata() {
             Ok(m) if m.is_symlink() => {
+                let target = path.read_link().map_err(|e| e.to_string())?;
                 input.push(b'l');
-                input.extend(path.read_link().map_err(|e| e.to_string())?.as_os_str().as_encoded_bytes());
+                input.extend(target.as_os_str().as_encoded_bytes());
             }
             Ok(m) if m.is_file() => {
                 input.push(b'f');
@@ -204,11 +227,35 @@ pub(crate) fn inspect_discard(dir: &Path, base: &str) -> Result<(String, Vec<Str
             }
         }
         input.push(0);
+        if collect_states {
+            path_states.insert(name.clone(), input[start..].to_vec());
+        }
     }
     for chunk in files.chunks(PATHSPEC_CHUNK) {
         let mut args = vec!["hash-object", "--no-filters", "--"];
         args.extend_from_slice(chunk);
-        input.extend(crate::checkpoint::run_git_bytes(dir, &args, &env, None)?);
+        let out = crate::checkpoint::run_git_bytes(dir, &args, &env, None)?;
+        if collect_states {
+            let mut hashes = out.split(|b| *b == b'\n').filter(|s| !s.is_empty());
+            for &name in chunk {
+                let hash = hashes.next().ok_or("missing file hash during investigation")?;
+                path_states.get_mut(name).expect("file state collected").extend_from_slice(hash);
+            }
+            if hashes.next().is_some() {
+                return Err("unexpected extra file hashes during investigation".into());
+            }
+        }
+        input.extend(out);
     }
-    Ok((crate::drove::crypto::sha256_hex(&input), paths))
+    if collect_states {
+        // --no-renames -z produces pairs of raw index metadata and NUL-terminated paths.
+        let mut parts = cached_raw.split(|b| *b == 0).filter(|s| !s.is_empty());
+        while let Some(meta) = parts.next() {
+            let path = parts.next().ok_or("missing path in index diff")?;
+            let name = std::str::from_utf8(path).map_err(|_| "non-UTF8 filename in index diff")?;
+            path_states.entry(name.to_owned()).or_default().extend_from_slice(meta);
+        }
+    }
+    let fingerprint = crate::drove::crypto::sha256_hex(&input);
+    Ok((WorktreeState { fingerprint, head, path_states }, paths))
 }

@@ -2,7 +2,9 @@ use super::*;
 
 #[test]
 fn finished_drove_workers_and_pair_explorers_leave_no_spaces() {
-    in_own_process("drove_and_explorer_spaces::finished_drove_workers_and_pair_explorers_evict_cleanly");
+    in_own_process(
+        "drove_and_explorer_spaces::finished_drove_workers_and_pair_explorers_evict_cleanly",
+    );
 }
 
 #[gpui::test]
@@ -11,9 +13,14 @@ fn finished_drove_workers_and_pair_explorers_evict_cleanly(cx: &mut gpui::TestAp
     if !running_alone("finished_drove_workers_and_pair_explorers_evict_cleanly") {
         return;
     }
-    let (view, cx) = open_window(cx, "unused", "", json!({
-        "id": "context", "type": "block", "content": { "tab": "active" }
-    }));
+    let (view, cx) = open_window(
+        cx,
+        "unused",
+        "",
+        json!({
+            "id": "context", "type": "block", "content": { "tab": "active" }
+        }),
+    );
     view.update_in(cx, |this, window, cx| {
         this.model.spaces.clear();
         this.model.add_space(
@@ -128,5 +135,144 @@ fn finished_drove_workers_and_pair_explorers_evict_cleanly(cx: &mut gpui::TestAp
         assert!(crate::window::is_drove_worker_record(&drove_rec));
         assert!(!crate::window::is_drove_worker_record(&json!({ "labels": { "drove.worker": "", "drove.run": "" } })));
         assert!(crate::window::is_pair_child_record(&explorer_rec));
+    });
+}
+
+#[test]
+fn pair_managed_worktree_never_creates_or_hijacks_workspace() {
+    in_own_process(
+        "drove_and_explorer_spaces::pair_managed_worktree_never_creates_or_hijacks_workspace_inner",
+    );
+}
+
+#[gpui::test]
+fn pair_managed_worktree_never_creates_or_hijacks_workspace_inner(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("pair_managed_worktree_never_creates_or_hijacks_workspace_inner") {
+        return;
+    }
+    assert!(
+        crate::window::space_routing::is_managed_worker_worktree_path(
+            "/home/u/.local/state/herdr2/default/pair/pair/worktrees/herdr2-wt-2293009-6649325d"
+        )
+    );
+    assert!(
+        crate::window::space_routing::is_managed_worker_worktree_path(
+            "/home/u/.local/state/herdr2/default/pair/pair/worktrees/herdr2-wt-2293009-6649325d/herdr-core"
+        )
+    );
+    assert!(
+        crate::window::space_routing::is_managed_worker_worktree_path(
+            r"C:\Users\u\AppData\Local\herdr2\default\pair\worktrees\herdr2-wt-42-abcd"
+        )
+    );
+    assert!(
+        crate::window::space_routing::is_managed_worker_worktree_path(
+            "/home/u/.local/state/herdr2/default/pair/worktrees/herdr2-wt-provider-123"
+        )
+    );
+    assert!(
+        crate::window::space_routing::is_managed_worker_worktree_path(
+            "/home/u/.local/state/herdr2/default/drove/worktrees/run_42/herdr2-wt-789-ghi"
+        )
+    );
+    assert!(
+        !crate::window::space_routing::is_managed_worker_worktree_path(
+            "/home/u/.herdr/worktrees/herdr2/feat-demo"
+        )
+    );
+    assert!(
+        !crate::window::space_routing::is_managed_worker_worktree_path(
+            "/home/u/.local/state/herdr2/worktrees/forks/herdr2-fk1"
+        )
+    );
+
+    let pair_wt =
+        "/home/u/.local/state/herdr2/default/pair/pair/worktrees/herdr2-wt-2293009-6649325d";
+    let (view, cx) = open_window(
+        cx,
+        "unused",
+        "",
+        json!({
+            "id": "context", "type": "block", "content": { "tab": "active" }
+        }),
+    );
+    view.update_in(cx, |this, window, cx| {
+        this.documents.entry(String::new()).or_default().available = true;
+        this.model.spaces.clear();
+        this.model.add_space(
+            "sp-main",
+            "",
+            "/tmp/repo",
+            crate::window::Tab::new("tb-main", "", "p-main", "t-main"),
+        );
+        // Mount a CLI Pair sub-agent as a tab inside `sp-main` whose cwd is its Pair worktree.
+        this.model.add_tab_unselected(
+            "sp-main",
+            crate::window::Tab::new("tb-sub", "", "p-sub", "t-sub"),
+        );
+        this.terminals_listed(json!({
+            "terminals": [
+                {
+                    "address": "t-main",
+                    "state": "live",
+                    "keep": true,
+                    "argv": ["claude"],
+                    "cwd": "/tmp/repo",
+                    "status": { "state": "idle", "app": "claude-code" },
+                    "labels": { "herdr.space": "sp-main", "herdr.tab": "tb-main", "pair.sub": "t-sub" }
+                },
+                {
+                    "address": "t-sub",
+                    "state": "live",
+                    "keep": true,
+                    "parent": "t-main",
+                    "argv": ["claude"],
+                    "cwd": pair_wt,
+                    "foreground": { "pid": 9999, "name": "claude", "argv": ["claude"], "cwd": pair_wt },
+                    "status": { "state": "working", "app": "claude-code" },
+                    "labels": { "herdr.space": "sp-main", "herdr.tab": "tb-sub", "pair.role": "sub", "pair.main": "t-main" }
+                }
+            ],
+            "agents": []
+        }), window, cx);
+
+        assert_eq!(this.model.spaces.len(), 1, "CLI Pair sub-agent must NOT be relocated into a new worktree space");
+        assert_eq!(this.model.space("sp-main").unwrap().folder, "/tmp/repo");
+        assert_eq!(this.model.space_of("p-sub").map(|s| s.id.as_str()), Some("sp-main"));
+
+        // Focusing the Pair sub-agent tab must NOT cause `folder_for` to inherit the Pair worktree.
+        this.model.focus_pane("p-sub");
+        assert_eq!(this.folder_for("sp-main"), "/tmp/repo");
+
+        // Even a detached `--keep-sub` agent (labels cleared) still running inside `herdr2-wt-*`
+        // must NOT trigger relocation into a Pair worktree space.
+        this.terminals_listed(json!({
+            "terminals": [
+                {
+                    "address": "t-main",
+                    "state": "live",
+                    "keep": true,
+                    "argv": ["claude"],
+                    "cwd": "/tmp/repo",
+                    "status": { "state": "idle", "app": "claude-code" },
+                    "labels": { "herdr.space": "sp-main", "herdr.tab": "tb-main" }
+                },
+                {
+                    "address": "t-sub",
+                    "state": "live",
+                    "keep": true,
+                    "argv": ["claude"],
+                    "cwd": pair_wt,
+                    "foreground": { "pid": 9999, "name": "claude", "argv": ["claude"], "cwd": pair_wt },
+                    "status": { "state": "working", "app": "claude-code" },
+                    "labels": { "herdr.space": "sp-main", "herdr.tab": "tb-sub" }
+                }
+            ],
+            "agents": []
+        }), window, cx);
+
+        assert_eq!(this.model.spaces.len(), 1, "detached agent in Pair worktree must still never spawn a worktree space");
+        assert_eq!(this.model.space("sp-main").unwrap().folder, "/tmp/repo");
     });
 }

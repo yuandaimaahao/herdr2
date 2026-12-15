@@ -298,10 +298,11 @@ features:
     name: Drove 单守护进程多智能体 DAG 编排与 Worker 协议
     description: >
       Native Rust `DroveRuntime` orchestrator: atomic plan submission and additions, dry-run graph
-      validation, implicit condition dependencies, exec output checks and inline review, DAG scheduling (`foreach`, `foreachFrom`, `when`,
+      validation with bounded advisory diagnostics (parallel writer overlap incl. directory globs,
+      serial same-file coupling, sensitive paths without review, repeated verify commands), implicit condition dependencies, exec output checks and inline review, DAG scheduling (`foreach`, `foreachFrom`, `when`,
       `triggerRule`, `kind: exec`), warm worker pool reuse (`PoolSignal` lock-free sync), silence
       recovery snapshots for interrupted Git attempts,
-      stall watchdogs, durable coordinator reminders and takeover, authorized recovery, incremental recaps and metrics, attempt-specific retries, risk-based batch approvals, immediate decision snapshots, opt-in verified completion, `drove.subscribe` framed event stream, and worker
+      stall watchdogs, durable coordinator reminders and takeover, authorized recovery, incremental recaps, read-only parallel research via `drove explore`, task timing and usage coverage in `drove stats`, attempt-specific retries, risk-based batch approvals, immediate decision snapshots, opt-in verified completion, `drove.subscribe` framed event stream, and worker
       protocol (`context`, `inbox`, `ask`, `note`, `read`, `done`) with token/attempt auth.
     tiers: [L1-core-isolated, L4-live-llm]
     source_globs:
@@ -317,6 +318,9 @@ features:
       - "herdr-core/crates/herdr2/src/drove/notify.rs"
       - "herdr-core/crates/herdr2/src/drove/coordinator.rs"
       - "herdr-core/crates/herdr2/src/drove/approval.rs"
+      - "herdr-core/crates/herdr2/src/drove/explore.rs"
+      - "herdr-core/crates/herdr2/src/drove/cli/launch.rs"
+      - "herdr-core/crates/herdr2/src/drove/cli/stats.rs"
       - "herdr-core/crates/herdr2/src/drove/cli/coord.rs"
       - "herdr-core/crates/herdr2/src/drove/http/run.rs"
       - "herdr-core/crates/herdr2/src/drove/wait/recap.rs"
@@ -342,13 +346,18 @@ features:
     description: >
       Drove worker OS process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS,
       `restricted-token` on Windows) protecting `secrets/` and `drove.json`, `roles.rs`
-      `readonly`/`scoped_write` diff violation (`422 role_scope_violation`), `verify.rs` gate &
+      `readonly`/`scoped_write` diff violation (`422 role_scope_violation`), opt-in task-level
+      `strictFiles: true` hard delivery scope (repository-relative path/glob validation at
+      plan/edit with component-wise `**`, cumulative pinned-diff enforcement for agent, exec,
+      coordinator takeover and foreachFrom expansion — out-of-scope edits preserved, templates
+      fail wholesale on unsafe interpolation), `verify.rs` gate &
       stagnant output hash tracking, task `spec.verifyMode` worker self-check reports
       (default `independent` keeps the Core command gate; opt-in `worker` trusts only an explicit
       passed `worker_check` report bound to the attempt with fail-closed admission and completion
       gating, `both` requires report and command; explicit failed reports never pass and stick to
       their attempt across omitted resubmissions), shared libtest zero-tests rejection (`[zero-tests]`, no auto-repair, Breaker ignores invalid verification), disposable Git verification checkouts, batch-scoped Git snapshots, candidate-bound Git/AOSP worktree integration, downstream rollback invalidation, multi-round
-      workspace provider v1 with per-repository reverts,
+      workspace provider v1 with per-repository reverts and evidence-bound incremental reads,
+      opt-in restricted reviewer access for inline and standalone reviews,
       adversarial `review.rs` (R1 full diff, R2+ delta diff), and three-stage Review Circuit
       Breaker (`handoff_to_coordinator` -> single `post_handoff_review` 1/1 ->
       `awaiting_user_decision` hard stop with `--user-override` & `complete --force`),
@@ -762,12 +771,14 @@ features:
       1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled
       `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command).
       Binding during planning keeps first-dispatch guidance active across discussion turns.
+      Codex PostCompact queues the full instructions once for the next matching user prompt while preserving the worker and task.
       CLI status and PairDialog distinguish waiting for a prompt hook from waiting for dispatch.
       Copying an implementation request does not send terminal input or change hook trust.
       CLI and MCP offer compact dispatch and status views plus ID-scoped result sections from retained history.
       Main delegates a verifiable outcome with constraints, acceptance criteria and optional check hints.
       The worker locates implementation and tests. File hints are optional unless strict scope is enabled.
-      Read-only investigation uses a fresh restricted ACP process. Read receipts retain candidate and evidence identity.
+      Explore reuses the idle CLI or ACP worker, starting a lazy worker on demand. Only the current final report is accepted. Drift errors preserve files and identify the checkout and available changed paths.
+      Restricted mode uses a fresh ACP process with read-only mounts. Read receipts retain candidate and evidence identity.
       Risk advice and task-level accounting use retained history. Shared turns and missing usage are explicit.
       Pair reads pinned Git diffs without local patch files. Workspace provider v1 requires trust and capability negotiation before preparing isolated checkouts.
       PairDialog separates worker state from activeTask, shows cumulative and per-attempt diffs, and pins steering and Main integration to dispatch IDs.
@@ -780,7 +791,9 @@ features:
       Workers report their own checks. Core never reruns them. Main takeover retains idle sessions and finishes directly without review. Pending candidates require owner
       integration or rework. Discard confirmations check the live checkout fingerprint.
       Revert previews run owner checks. Detached workers keep their checkout until exit. Legacy records support
-      hash-bound patch reversal and explicit full-snapshot restoration.
+      hash-bound patch reversal and explicit full-snapshot restoration. Managed Pair worktrees stay hidden from
+      the workspace list and picker, never get reclaimed while their sub-agent binding exists, and pass through
+      a zero-data-loss safety gate (`pair.worktrees` read-only inventory and `pair.gc` safe dry-run/apply cleanup).
     tiers: [L0-static, L1-core-isolated, L2-app-sandbox]
     source_globs:
       - "herdr-core/crates/herdr2/src/pair/**/*.rs"
@@ -818,6 +831,13 @@ features:
         - pair.rollback.preview
         - pair.rollback.confirmed
         - pair.reset
+        - pair.worktrees
+        - pair.gc
+        - pair.recovery.list
+        - pair.recovery.inspect
+        - pair.recovery.restore
+        - pair.recovery.delete
+        - pair.refs
       app_commands: []
       mods:
         - pair

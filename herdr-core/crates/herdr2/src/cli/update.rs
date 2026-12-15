@@ -321,9 +321,7 @@ pub(super) fn update(paths: &Paths, from: &std::path::Path, force: bool) -> Resu
         // The freshly restarted core already supervises and starts im-daemon;
         // wait briefly for it before falling back so we never spawn a duplicate.
         for _ in 0..30 {
-            if crate::platform::connect(&paths.im_socket()).is_ok()
-                || crate::im::daemon::is_daemon_lock_held(paths)
-            {
+            if crate::platform::connect(&paths.im_socket()).is_ok() || crate::im::daemon::is_daemon_lock_held(paths) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));

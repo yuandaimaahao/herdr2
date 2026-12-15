@@ -265,9 +265,15 @@ fn discover_single_agent_sessions(
     active_sid: Option<&str>,
 ) -> Vec<CliSessionSummary> {
     match agent {
-        "claude" => discover_claude_like_sessions(&claude_root(home, None).join("projects"), "claude", targets, active_sid),
-        "qoder" => discover_claude_like_sessions(&qoder_root(home, false).join("projects"), "qoder", targets, active_sid),
-        "qodercn" => discover_claude_like_sessions(&qoder_root(home, true).join("projects"), "qodercn", targets, active_sid),
+        "claude" => {
+            discover_claude_like_sessions(&claude_root(home, None).join("projects"), "claude", targets, active_sid)
+        }
+        "qoder" => {
+            discover_claude_like_sessions(&qoder_root(home, false).join("projects"), "qoder", targets, active_sid)
+        }
+        "qodercn" => {
+            discover_claude_like_sessions(&qoder_root(home, true).join("projects"), "qodercn", targets, active_sid)
+        }
         "codex" => discover_codex_sessions(home, targets, active_sid),
         "agy" => discover_agy_sessions(home, state_dir, targets, active_sid),
         "cursor" => discover_cursor_sessions(home, targets, active_sid),

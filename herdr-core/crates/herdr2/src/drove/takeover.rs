@@ -476,6 +476,8 @@ pub(super) async fn verify_task_http(
         last_verify_hash: None,
         last_tree_sha: None,
         verify_log_artifact_id: None,
+        verify_ms: None,
+        approval_wait_ms: None,
         verify_ai_digest: None,
         worker_check: worker_check.clone(),
         ai_diagnosis: None,
@@ -552,6 +554,7 @@ pub(super) async fn verify_task_http(
                 ),
             ));
         }
+        super::roles::check_strict_files(&task, &files, "verifying")?;
         super::verify::run_task_verify_gate(core, &run, &task, None, &attempt, Some(&delivery), cancel.clone()).await?;
         super::delivery::check_gate(core, &run, &task, &delivery, "verify")?;
         // The single post-handoff final-review slot is consumed only AFTER verification

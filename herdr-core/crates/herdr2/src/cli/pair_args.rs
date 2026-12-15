@@ -199,7 +199,7 @@ pub enum PairSub {
         /// Optional working directory override.
         #[arg(long)]
         cwd: Option<String>,
-        /// Defer spawning the sub-agent until first dispatch instead of allocating its session immediately.
+        /// Start the worker on the first dispatch or worker-mode explore. An immediate reviewer can still require a checkout at bind time.
         #[arg(long)]
         lazy: bool,
         /// Also spawn the configured reviewer session immediately instead of waiting for the first review turn.
@@ -292,10 +292,56 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Investigate the owner baseline with a fresh read-only ACP worker (Linux bwrap and sandbox required).
+    /// Inspect all active, hibernated, retired, quarantined, and on-disk orphan Pair worktrees (read-only).
+    Worktrees {
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Preview or safely clean up retired Pair worktrees (defaults to read-only dry-run).
+    Gc {
+        /// Execute safe release of eligible retired checkouts (never removes active bindings or unverified data).
+        #[arg(long)]
+        apply: bool,
+        /// Limit GC to one checkout ID or path.
+        #[arg(long, value_name = "CHECKOUT")]
+        checkout: Option<String>,
+        /// Re-attempt quarantined, needs_attention, or backed-off retired checkouts.
+        #[arg(long)]
+        retry: bool,
+        /// With `--apply`, also remove on-disk orphans proven 100% clean against their recorded baseline.
+        #[arg(long)]
+        include_clean_orphans: bool,
+        /// With `--apply --checkout ID`, explicitly discard a quarantined checkout only if its live fingerprint still matches.
+        #[arg(long, value_name = "SHA")]
+        discard_digest: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Inspect, restore, or explicitly delete immutable Pair recovery snapshot refs (`refs/herdr2/recovery/*`).
+    Recovery {
+        #[command(subcommand)]
+        action: PairRecoverySub,
+    },
+    /// Read-only cross-session aware inventory of hidden `refs/herdr2/*` refs in a repository.
+    Refs {
+        /// Git repository path (defaults to current bound workspace or CWD).
+        #[arg(long, value_name = "DIR")]
+        repo: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Investigate code read-only: default reuses the bound worker and its isolated checkout;
+    /// restricted starts a fresh read-only ACP process (Linux bwrap and sandbox required).
     Explore {
         /// Question for the investigator. Returns source citations and open questions.
         task: String,
+        /// Explore mode: `worker` reuses the bound CLI/ACP worker and its checkout; `restricted`
+        /// starts a fresh read-only ACP process (Linux bwrap + sandbox required).
+        #[arg(long, value_enum, value_name = "worker|restricted")]
+        mode: Option<PairExploreMode>,
         /// Main agent or terminal. Defaults to the current session.
         #[arg(long)]
         main: Option<String>,
@@ -557,5 +603,57 @@ pub enum PairPatchSub {
         /// Keep `<id>.ledger.tsv` on disk after export (now default; retained for CLI compatibility).
         #[arg(long)]
         keep_ledger: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PairRecoverySub {
+    /// List immutable Pair recovery snapshot refs (`refs/herdr2/recovery/*`) in a repository (read-only).
+    List {
+        /// Git repository path (defaults to current bound workspace or CWD).
+        #[arg(long, value_name = "DIR")]
+        repo: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Inspect metadata, diff stat, and bounded patch of a recovery snapshot ref (read-only).
+    Inspect {
+        /// Recovery ID or full ref name (`refs/herdr2/recovery/<id>`).
+        target: String,
+        /// Git repository path (defaults to current bound workspace or CWD).
+        #[arg(long, value_name = "DIR")]
+        repo: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Materialize a recovery snapshot into a new or empty directory outside the owner repository.
+    Restore {
+        /// Recovery ID or full ref name (`refs/herdr2/recovery/<id>`).
+        target: String,
+        /// Destination directory (absolute path; must be new or empty and outside the owner repository).
+        #[arg(long, value_name = "DIR")]
+        to: String,
+        /// Git repository path (defaults to current bound workspace or CWD).
+        #[arg(long, value_name = "DIR")]
+        repo: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Atomically delete a recovery ref only if its current OID matches `--expected-oid`.
+    Delete {
+        /// Recovery ID or full ref name (`refs/herdr2/recovery/<id>`).
+        target: String,
+        /// Exact full commit OID from `h2 pair recovery list`.
+        #[arg(long, value_name = "SHA")]
+        expected_oid: String,
+        /// Git repository path (defaults to current bound workspace or CWD).
+        #[arg(long, value_name = "DIR")]
+        repo: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
     },
 }

@@ -264,3 +264,222 @@ fn incremental_inspect_coordinator_transfer_falls_back_to_full() {
     let settled = coord_json(&s, &second, &["drove", "inspect", &tid, "--since-read"]);
     assert_eq!(settled["mode"], "unchanged", "{settled}");
 }
+
+/// Provider manifest deliveries: full/unchanged/delta with evidence-bound receipts,
+/// literal `--path` filtered deltas (never exposing the ack digest), drift/tamper never
+/// collapsing to `unchanged`, a drifted previous baseline falling back to full, filter
+/// honoring enforced, and truncated evidence rejected. Reading never mutates the task.
+#[test]
+fn incremental_inspect_provider_manifests_bind_evidence_and_filter_paths() {
+    let s = drove_session();
+    let _ = wait_web_port(&s);
+    let coord = "t93";
+    let owner = workspace::fixture(&s);
+    workspace::trust(&s, &owner);
+
+    let plan = s.root.join("incp-prov-plan.json");
+    let spec = json!({"objective":"provider incremental inspect","tasks":[{
+        "key":"edit","kind":"exec","title":"write note","isolation":"worktree",
+        "exec":{"cmd":"echo run-$(date +%s%N) > note"},
+        "spec":{"target":"doc/note","change":"add note","acceptance":"test"}
+    }]});
+    std::fs::write(&plan, spec.to_string()).unwrap();
+    let planned =
+        coord_json(&s, coord, &["drove", "plan", "--file", plan.to_str().unwrap(), "--cwd", owner.to_str().unwrap()]);
+    let run_id = planned["run"]["id"].as_str().unwrap().to_string();
+
+    let w = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15", "--full"]);
+    let task = &w["tasks"][0];
+    assert_eq!(task["status"], "awaiting_approval", "{w}");
+    let tid = task["id"].as_str().unwrap().to_string();
+    let id1 = delivery::candidate(task).to_string();
+    assert!(task["delivery"]["providerBase"].is_string(), "{task}");
+
+    // First read: full frozen evidence with its digest; nothing is mutated.
+    let first = coord_json(&s, coord, &["drove", "inspect", "edit", "--run", &run_id, "--since-read"]);
+    assert_eq!(first["mode"], "full", "{first}");
+    assert_eq!(first["reason"], "first read", "{first}");
+    assert!(first["patch"].as_str().unwrap_or("").contains("+run-"), "{first}");
+    assert_eq!(first["fileCounts"]["cumulative"], 1, "{first}");
+    let digest1 = first["evidenceDigest"].as_str().unwrap().to_string();
+
+    // Filtered first read respects --path and never exposes the ack digest.
+    let ffirst =
+        coord_json(&s, coord, &["drove", "inspect", "edit", "--run", &run_id, "--since-read", "--path", "doc/note"]);
+    assert_eq!(ffirst["mode"], "full", "{ffirst}");
+    assert_eq!(ffirst["path"], "doc/note", "{ffirst}");
+    assert_eq!(ffirst["filtered"], true, "{ffirst}");
+    assert!(ffirst["evidenceDigest"].is_null(), "filtered reads must not expose the ack digest: {ffirst}");
+
+    // Unsafe literal filters are rejected client-side by the shared validator.
+    for bad in ["../escape", "/abs/path", "doc/*.md", "doc/", "C:/win", ":ads", "doc/\u{1}x", ""] {
+        let (_, err) =
+            coord_err(&s, coord, &["drove", "inspect", "edit", "--run", &run_id, "--since-read", "--path", bad]);
+        assert_eq!(err["error"]["kind"], "invalid_params", "{bad:?}: {err}");
+    }
+
+    // Evidence-bound acknowledgement: missing, wrong, then matching digest.
+    let (_, err) =
+        coord_err(&s, coord, &["drove", "inspect", "edit", "--run", &run_id, "--record-read", "--candidate", &id1]);
+    assert_eq!(err["error"]["kind"], "evidence_digest_required", "{err}");
+    let (_, err) = coord_err(
+        &s,
+        coord,
+        &[
+            "drove",
+            "inspect",
+            "edit",
+            "--run",
+            &run_id,
+            "--record-read",
+            "--candidate",
+            &id1,
+            "--evidence-digest",
+            "deadbeef",
+        ],
+    );
+    assert_eq!(err["error"]["kind"], "evidence_mismatch", "{err}");
+    let acked = coord_json(
+        &s,
+        coord,
+        &[
+            "drove",
+            "inspect",
+            "edit",
+            "--run",
+            &run_id,
+            "--record-read",
+            "--candidate",
+            &id1,
+            "--evidence-digest",
+            &digest1,
+        ],
+    );
+    assert_eq!(acked["receipt"]["evidenceDigest"], digest1, "{acked}");
+    assert_eq!(acked["receipt"]["base"], task["delivery"]["providerBase"], "{acked}");
+
+    let same = coord_json(&s, coord, &["drove", "inspect", "edit", "--run", &run_id, "--since-read"]);
+    assert_eq!(same["mode"], "unchanged", "{same}");
+    assert_eq!(same["patch"], "", "{same}");
+    assert_eq!(same["evidenceDigest"], digest1, "{same}");
+
+    // Rework pins a fresh manifest: the read becomes a previous->current delta.
+    coord_json(&s, coord, &["drove", "reject", &tid, "--candidate", &id1]);
+    let w2 = s.json(&["drove", "wait", "--run", &run_id, "--timeout", "15", "--full"]);
+    let task2 = w2["tasks"].as_array().unwrap().iter().find(|t| t["id"] == tid.as_str()).unwrap();
+    assert_eq!(task2["status"], "awaiting_approval", "{w2}");
+    let id2 = delivery::candidate(task2).to_string();
+    assert_ne!(id2, id1, "rework must pin a fresh manifest: {w2}");
+    // Snapshot after the reject/rework (which legitimately bumps the version): the
+    // remaining read/acknowledge operations must not mutate anything.
+    let before = s.json(&["drove", "show", &run_id, "--full"]);
+
+    let delta = coord_json(&s, coord, &["drove", "inspect", "edit", "--run", &run_id, "--since-read"]);
+    assert_eq!(delta["mode"], "delta", "{delta}");
+    let patch = delta["patch"].as_str().unwrap_or("");
+    assert!(patch.contains("-run-") && patch.contains("+run-"), "delta must show previous->current: {delta}");
+    assert_eq!(delta["fileCounts"]["delta"], 1, "{delta}");
+    assert_eq!(delta["fileCounts"]["cumulative"], 1, "{delta}");
+    let digest2 = delta["evidenceDigest"].as_str().unwrap().to_string();
+
+    // Literal path filter: matching file keeps the delta, foreign path empties it; the
+    // ack digest stays hidden either way.
+    let filtered =
+        coord_json(&s, coord, &["drove", "inspect", "edit", "--run", &run_id, "--since-read", "--path", "doc/note"]);
+    assert_eq!(filtered["mode"], "delta", "{filtered}");
+    assert!(filtered["patch"].as_str().unwrap_or("").contains("+run-"), "{filtered}");
+    assert!(filtered["evidenceDigest"].is_null(), "{filtered}");
+    let foreign =
+        coord_json(&s, coord, &["drove", "inspect", "edit", "--run", &run_id, "--since-read", "--path", "doc/other"]);
+    assert_eq!(foreign["mode"], "delta", "{foreign}");
+    assert_eq!(foreign["patch"], "", "{foreign}");
+    assert_eq!(foreign["fileCounts"]["delta"], 0, "{foreign}");
+
+    // A provider that ignores the literal filter fails closed instead of over-showing.
+    std::fs::write(owner.join("mode"), "ignore-filter").unwrap();
+    let (_, err) =
+        coord_err(&s, coord, &["drove", "inspect", "edit", "--run", &run_id, "--since-read", "--path", "doc/other"]);
+    assert_eq!(err["error"]["kind"], "filter_not_honored", "{err}");
+    std::fs::remove_file(owner.join("mode")).unwrap();
+
+    // Acknowledge the rework, then tamper the frozen evidence behind the same manifest
+    // id: the read must never collapse to `unchanged` again.
+    let acked2 = coord_json(
+        &s,
+        coord,
+        &[
+            "drove",
+            "inspect",
+            "edit",
+            "--run",
+            &run_id,
+            "--record-read",
+            "--candidate",
+            &id2,
+            "--evidence-digest",
+            &digest2,
+        ],
+    );
+    assert_eq!(acked2["ok"], true, "{acked2}");
+    assert_eq!(
+        coord_json(&s, coord, &["drove", "inspect", "edit", "--run", &run_id, "--since-read"])["mode"],
+        "unchanged"
+    );
+
+    std::fs::write(owner.join(&id2), "tampered\n").unwrap();
+    let drifted = coord_json(&s, coord, &["drove", "inspect", "edit", "--run", &run_id, "--since-read"]);
+    assert_eq!(drifted["mode"], "full", "same candidate + changed evidence is never unchanged: {drifted}");
+    assert_eq!(drifted["reason"], "candidate evidence drifted since the last read", "{drifted}");
+    assert!(drifted["patch"].as_str().unwrap_or("").contains("+tampered"), "{drifted}");
+    let digest_t = drifted["evidenceDigest"].as_str().unwrap().to_string();
+    assert_ne!(digest_t, digest2, "{drifted}");
+    let (_, err) = coord_err(
+        &s,
+        coord,
+        &[
+            "drove",
+            "inspect",
+            "edit",
+            "--run",
+            &run_id,
+            "--record-read",
+            "--candidate",
+            &id2,
+            "--evidence-digest",
+            &digest2,
+        ],
+    );
+    assert_eq!(err["error"]["kind"], "evidence_mismatch", "stale digest must not acknowledge drifted evidence: {err}");
+    let reacked = coord_json(
+        &s,
+        coord,
+        &[
+            "drove",
+            "inspect",
+            "edit",
+            "--run",
+            &run_id,
+            "--record-read",
+            "--candidate",
+            &id2,
+            "--evidence-digest",
+            &digest_t,
+        ],
+    );
+    assert_eq!(reacked["receipt"]["evidenceDigest"], digest_t, "{reacked}");
+
+    // Truncated provider evidence is rejected outright, never silently degraded.
+    std::fs::write(owner.join("mode"), "truncate-diff").unwrap();
+    let (_, err) = coord_err(&s, coord, &["drove", "inspect", "edit", "--run", &run_id, "--since-read"]);
+    assert_eq!(err["error"]["kind"], "evidence_truncated", "{err}");
+    std::fs::remove_file(owner.join("mode")).unwrap();
+
+    // Reading and acknowledging never mutated the task.
+    let after = s.json(&["drove", "show", &run_id, "--full"]);
+    let task_of = |v: &Value| v["tasks"].as_array().unwrap().iter().find(|t| t["id"] == tid.as_str()).unwrap().clone();
+    assert_eq!(
+        task_of(&before)["executionVersion"],
+        task_of(&after)["executionVersion"],
+        "reads must not bump execution versions"
+    );
+}

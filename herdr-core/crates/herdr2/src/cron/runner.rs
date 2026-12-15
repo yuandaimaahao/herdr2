@@ -254,9 +254,7 @@ pub(crate) fn append_cli_model_effort(argv: &mut Vec<String>, model: Option<&str
                     .first()
                     .and_then(|s| crate::providers::canonical_agent_key(s))
                     .is_some_and(|k| matches!(k, "qoder" | "qodercn"));
-                if is_qoder
-                    && !argv.iter().any(|a| a == "--reasoning-effort" || a.starts_with("--reasoning-effort="))
-                {
+                if is_qoder && !argv.iter().any(|a| a == "--reasoning-effort" || a.starts_with("--reasoning-effort=")) {
                     argv.push("--reasoning-effort".into());
                     argv.push(eff.to_string());
                 }
@@ -1013,7 +1011,14 @@ mod tests {
         append_cli_model_effort(&mut qcn_argv, Some("qmodel_latest"), Some("high"));
         assert_eq!(
             qcn_argv,
-            vec!["qoderclicn", "--dangerously-skip-permissions", "--model", "qmodel_latest", "--reasoning-effort", "high"]
+            vec![
+                "qoderclicn",
+                "--dangerously-skip-permissions",
+                "--model",
+                "qmodel_latest",
+                "--reasoning-effort",
+                "high"
+            ]
         );
         assert_eq!(resolve_cli_preset_argv("/usr/local/bin/my-agent"), vec!["/usr/local/bin/my-agent".to_string()]);
     }

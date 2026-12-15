@@ -31,6 +31,7 @@ const IGNORED_DIR_NAMES: &[&str] = &[
     "out",
 ];
 const ATTACHMENT_DIR_REL: &str = "data/acp-attachments";
+const PERSISTENT_IMAGE_DIR_REL: &str = "data/flash-note-images";
 const ATTACHMENT_TTL_SECS: u64 = 24 * 60 * 60;
 static WRITES: Mutex<()> = Mutex::new(());
 static NEXT_ATTACH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -104,8 +105,8 @@ pub fn prune_stale_attachments(app_dir: &Path) {
     }
 }
 
-fn write_preview_file(app_dir: &Path, prefix: &str, ext: &str, bytes: &[u8]) -> Result<(std::path::PathBuf, String), String> {
-    let dir = app_dir.join(ATTACHMENT_DIR_REL);
+fn write_preview_file(app_dir: &Path, rel_dir: &str, prefix: &str, ext: &str, bytes: &[u8]) -> Result<(std::path::PathBuf, String), String> {
+    let dir = app_dir.join(rel_dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -115,11 +116,18 @@ fn write_preview_file(app_dir: &Path, prefix: &str, ext: &str, bytes: &[u8]) -> 
     let filename = format!("{prefix}-{stamp}-{seq}.{ext}");
     let abs = dir.join(&filename);
     std::fs::write(&abs, bytes).map_err(|e| e.to_string())?;
-    Ok((abs, format!("{ATTACHMENT_DIR_REL}/{filename}")))
+    Ok((abs, format!("{rel_dir}/{filename}")))
 }
 
 /// Stages raw clipboard image bytes into `<app_dir>/data/acp-attachments/` for preview and `h2 send --image`.
+#[cfg(test)]
 pub fn stage_clipboard_image(app_dir: &Path, raw_bytes: &[u8]) -> Result<serde_json::Value, String> {
+    stage_clipboard_image_in(app_dir, raw_bytes, false)
+}
+
+/// Stages raw clipboard image bytes into either temporary `data/acp-attachments/` (pruned after 24h)
+/// or persistent `data/flash-note-images/` (retained for saved Flash Notes).
+pub fn stage_clipboard_image_in(app_dir: &Path, raw_bytes: &[u8], persistent: bool) -> Result<serde_json::Value, String> {
     if raw_bytes.is_empty() {
         return Err("Clipboard image is empty.".into());
     }
@@ -137,9 +145,12 @@ pub fn stage_clipboard_image(app_dir: &Path, raw_bytes: &[u8]) -> Result<serde_j
     if bytes.len() as u64 > IMAGE_LIMIT {
         return Err("Pasted image exceeds the 8 MiB limit.".into());
     }
-    prune_stale_attachments(app_dir);
+    if !persistent {
+        prune_stale_attachments(app_dir);
+    }
+    let rel_dir = if persistent { PERSISTENT_IMAGE_DIR_REL } else { ATTACHMENT_DIR_REL };
     let ext = mime_ext(mime);
-    let (abs, preview) = write_preview_file(app_dir, "clip", ext, &bytes)?;
+    let (abs, preview) = write_preview_file(app_dir, rel_dir, "clip", ext, &bytes)?;
     let name = abs
         .file_name()
         .and_then(|s| s.to_str())
@@ -147,7 +158,7 @@ pub fn stage_clipboard_image(app_dir: &Path, raw_bytes: &[u8]) -> Result<serde_j
         .to_string();
     Ok(serde_json::json!({
         "kind": "image",
-        "path": abs.display().to_string(),
+        "path": clean_display_path(&abs),
         "preview": preview,
         "name": name,
         "mimeType": mime,
@@ -359,8 +370,19 @@ fn summarize_directory_attachment(dir: &Path) -> serde_json::Value {
 /// Inspects local paths (from drag-and-drop, file picker, or copied files) into composer attachment descriptors.
 /// Images get a cached preview under `<app_dir>/data/acp-attachments/`; folders produce a bounded directory
 /// context summary (`kind: "directory"`); other regular files attach as ACP resources.
+#[cfg(test)]
 pub fn prepare_attachments(app_dir: &Path, paths: &[std::path::PathBuf]) -> Vec<serde_json::Value> {
-    prune_stale_attachments(app_dir);
+    prepare_attachments_in(app_dir, paths, false)
+}
+
+/// Inspects local paths into attachment descriptors. When `persistent` is true, image files are
+/// copied into `<app_dir>/data/flash-note-images/` (never auto-pruned) so saved Flash Notes retain
+/// both thumbnail previews and sendable files even if the original file moves or is deleted.
+pub fn prepare_attachments_in(app_dir: &Path, paths: &[std::path::PathBuf], persistent: bool) -> Vec<serde_json::Value> {
+    if !persistent {
+        prune_stale_attachments(app_dir);
+    }
+    let rel_dir = if persistent { PERSISTENT_IMAGE_DIR_REL } else { ATTACHMENT_DIR_REL };
     paths
         .iter()
         .take(MAX_ATTACHMENT_BATCH)
@@ -433,7 +455,7 @@ pub fn prepare_attachments(app_dir: &Path, paths: &[std::path::PathBuf]) -> Vec<
                                         "error": format!("`{full_path}` exceeds the 8 MiB limit."),
                                     });
                                 }
-                                match write_preview_file(app_dir, "att", "png", &out) {
+                                match write_preview_file(app_dir, rel_dir, "att", "png", &out) {
                                     Ok((conv_abs, preview)) => {
                                         return serde_json::json!({
                                             "kind": "image",
@@ -459,12 +481,16 @@ pub fn prepare_attachments(app_dir: &Path, paths: &[std::path::PathBuf]) -> Vec<
                         Err(_) => (bytes, mime, abs_display.clone()),
                     },
                 };
-                let preview = write_preview_file(app_dir, "att", mime_ext(final_mime), &final_bytes)
-                    .ok()
-                    .map(|(_, rel)| rel);
+                let (stored_path, preview) = match write_preview_file(app_dir, rel_dir, "att", mime_ext(final_mime), &final_bytes) {
+                    Ok((stored_abs, rel)) => {
+                        let out_path = if persistent { clean_display_path(&stored_abs) } else { send_path };
+                        (out_path, Some(rel))
+                    }
+                    Err(_) => (send_path, None),
+                };
                 serde_json::json!({
                     "kind": "image",
-                    "path": send_path,
+                    "path": stored_path,
                     "preview": preview,
                     "name": name,
                     "mimeType": final_mime,
@@ -781,10 +807,22 @@ mod tests {
         assert!(pasted["preview"].as_str().unwrap().starts_with("data/acp-attachments/clip-"));
         assert!(Path::new(pasted["path"].as_str().unwrap()).is_file());
 
+        let persistent_pasted = stage_clipboard_image_in(&app_dir, &png, true).unwrap();
+        assert_eq!(persistent_pasted["kind"], "image");
+        assert!(persistent_pasted["preview"].as_str().unwrap().starts_with("data/flash-note-images/clip-"));
+        assert!(Path::new(persistent_pasted["path"].as_str().unwrap()).is_file());
+
         let img_file = files_dir.join("shot.png");
         let md_file = files_dir.join("spec.md");
         std::fs::write(&img_file, png).unwrap();
         std::fs::write(&md_file, "# Spec\n").unwrap();
+
+        let persistent_prepared = prepare_attachments_in(&app_dir, std::slice::from_ref(&img_file), true);
+        assert_eq!(persistent_prepared.len(), 1);
+        assert_eq!(persistent_prepared[0]["kind"], "image");
+        assert!(persistent_prepared[0]["preview"].as_str().unwrap().starts_with("data/flash-note-images/att-"));
+        assert!(persistent_prepared[0]["path"].as_str().unwrap().contains("flash-note-images"));
+        assert!(Path::new(persistent_prepared[0]["path"].as_str().unwrap()).is_file());
 
         let prepared = prepare_attachments(&app_dir, &[img_file, md_file, files_dir.join("missing.png")]);
         assert_eq!(prepared.len(), 3);

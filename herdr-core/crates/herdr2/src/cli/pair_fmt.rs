@@ -90,7 +90,7 @@ pub(super) fn first_turn_hint(b: &Value) -> Option<&'static str> {
     Some(if injected {
         "Pair instructions returned to the CLI. Awaiting first dispatch."
     } else {
-        "Waiting for the next prompt hook. If still waiting after a new message in Codex CLI, review the Herdr2 UserPromptSubmit command in /hooks."
+        "Waiting for the next prompt hook. If still waiting after a new message in Codex CLI, review the Herdr2 UserPromptSubmit and PostCompact commands in /hooks."
     })
 }
 

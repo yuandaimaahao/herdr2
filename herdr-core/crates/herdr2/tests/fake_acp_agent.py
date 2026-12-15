@@ -303,6 +303,50 @@ def handle_prompt(rpc_id, params: dict) -> None:
                               "openQuestions": []}))
         reply_ok(rpc_id, {"stopReason": "end_turn"})
         return
+    if "[Pair Investigation]" in raw and os.environ.get("H2_PAIR_ROLE") == "sub":
+        question = raw.split("Question: ")[-1].splitlines()[0].strip()
+        hello = os.path.join(last_cwd, "hello.txt")
+        if "EXPLORE_BLOCK" in question:
+            request_permission("explore-block", "Edit blocked.txt", "edit")
+            emit_text(json.dumps({"summary": "blocked", "callChain": ["blocked"],
+                                  "evidence": [{"path": "hello.txt", "line": 1, "reason": "blocked"}],
+                                  "openQuestions": []}))
+            reply_ok(rpc_id, {"stopReason": "end_turn"})
+            return
+        if "EXPLORE_PROGRESS_BAD" in question:
+            emit_text(json.dumps({"summary": "stale-progress", "callChain": ["stale"],
+                                  "evidence": [{"path": "hello.txt", "line": 1, "reason": "stale-progress"}],
+                                  "openQuestions": []}) + "\n")
+            emit_text("not json final\n")
+            reply_ok(rpc_id, {"stopReason": "end_turn"})
+            return
+        if "EXPLORE_PROGRESS_OK" in question:
+            emit_text("checking files...\n")
+            emit_text(json.dumps({"summary": "progress-ok", "callChain": ["progress"],
+                                  "evidence": [{"path": "hello.txt", "line": 1, "reason": "progress"}],
+                                  "openQuestions": []}))
+            reply_ok(rpc_id, {"stopReason": "end_turn"})
+            return
+        if "EXPLORE_MODIFY" in question:
+            with open(hello, "a", encoding="utf-8") as f:
+                f.write("modified-by-explorer\n")
+        if "EXPLORE_BAD_JSON" in question:
+            emit_text("this is not json\n")
+            reply_ok(rpc_id, {"stopReason": "end_turn"})
+            return
+        try:
+            with open(hello, encoding="utf-8") as f:
+                contents = f.read().strip()
+        except OSError:
+            contents = ""
+        lines = contents.splitlines() or [""]
+        evidence = [{"path": "hello.txt", "line": 1, "reason": lines[0]}]
+        if len(lines) > 1:
+            evidence.append({"path": "hello.txt", "line": 2, "reason": lines[1]})
+        emit_text(json.dumps({"summary": contents, "callChain": ["fake_worker_explore"],
+                              "evidence": evidence, "openQuestions": []}))
+        reply_ok(rpc_id, {"stopReason": "end_turn"})
+        return
     if "· Patch Missing]" in raw and last_cwd:
         hook = os.path.join(last_cwd, ".test_on_nudge.sh")
         if os.path.isfile(hook):

@@ -189,3 +189,14 @@ test("picker preserves small pixel touchpad deltas", () => {
     expect(view.scroll).toBe(-delta);
   }
 });
+
+test("picker excludes daemon-owned Pair/Drove worktree spaces while keeping user spaces", () => {
+  const view = picker(0);
+  testSpaces = [
+    { id: "main", name: "herdr2", folder: "/home/u/herdr2", status: "working", tabs: [{ id: "tb-main", name: "main" }] },
+    { id: "pair-wt", name: "herdr2-wt-1-abc", folder: "/home/u/.local/state/herdr2/default/pair/pair/worktrees/herdr2-wt-1-abc", status: "working", tabs: [{ id: "tb-sub", name: "sub" }] },
+    { id: "fork-wt", name: "repo-fk1", folder: "/home/u/.local/state/herdr2/worktrees/forks/repo-fk1", status: "working", tabs: [{ id: "tb-fork", name: "fork" }] },
+  ];
+  const spaceIds = view.rows().filter((r: any) => r.kind === "head").map((r: any) => r.w.id);
+  expect(spaceIds).toEqual(["main", "fork-wt"]);
+});

@@ -102,7 +102,11 @@ fn normalize_kind_token(raw: &str) -> String {
         "zcode".into()
     } else if lower.contains("trae") {
         "trae".into()
-    } else if lower.contains("qodercn") || lower.contains("qoder-cn") || lower.contains("qoderclicn") || lower.contains("qoder-cli-cn") {
+    } else if lower.contains("qodercn")
+        || lower.contains("qoder-cn")
+        || lower.contains("qoderclicn")
+        || lower.contains("qoder-cli-cn")
+    {
         "qodercn".into()
     } else if lower.contains("glm") {
         "glm".into()

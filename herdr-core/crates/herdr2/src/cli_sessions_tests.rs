@@ -92,10 +92,7 @@ fn discovers_and_reads_workspace_scoped_claude_codex_and_grok_sessions() {
     // Active session bubbles first and is marked current.
     assert_eq!(listed_claude.sessions[0].session_id, "sid-alpha-1");
     assert!(listed_claude.sessions[0].current);
-    assert_eq!(
-        listed_claude.sessions[0].resume_command,
-        "claude --dangerously-skip-permissions --resume sid-alpha-1"
-    );
+    assert_eq!(listed_claude.sessions[0].resume_command, "claude --dangerously-skip-permissions --resume sid-alpha-1");
     assert_eq!(listed_claude.sessions[1].session_id, "sid-alpha-2");
     assert_eq!(listed_claude.sessions[1].title, "Token refresh race fix");
     assert_eq!(listed_claude.sessions[1].git_branch.as_deref(), Some("feat/sessions"));
@@ -211,7 +208,10 @@ fn discovers_and_reads_workspace_scoped_claude_codex_and_grok_sessions() {
     assert_eq!(listed_all.sessions[0].agent, "claude");
     assert_eq!(listed_all.sessions[0].session_id, "sid-alpha-1");
     let agents_seen: HashSet<String> = listed_all.sessions.iter().map(|s| s.agent.clone()).collect();
-    assert_eq!(agents_seen, HashSet::from(["claude".into(), "codex".into(), "cursor".into(), "grok".into(), "qodercn".into()]));
+    assert_eq!(
+        agents_seen,
+        HashSet::from(["claude".into(), "codex".into(), "cursor".into(), "grok".into(), "qodercn".into()])
+    );
 
     let _ = fs::remove_dir_all(&root);
 }

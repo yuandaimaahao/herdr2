@@ -104,6 +104,7 @@ pub(super) async fn add_tasks_http(
     body: &Value,
 ) -> Result<Value, ApiErr> {
     let run = core.drove.store.get_run(run_id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
+    super::explore::require_editable(&run)?;
     if run.trashed_at.is_some() {
         return Err(ApiErr::new(409, "invalid_state", "Run is in trash"));
     }
@@ -111,7 +112,7 @@ pub(super) async fn add_tasks_http(
     batch(core, &run, coord_header, body, false, false).await
 }
 
-async fn batch(
+pub(super) async fn batch(
     core: &Arc<Core>,
     run: &Run,
     coord_header: Option<&str>,
@@ -176,7 +177,9 @@ async fn batch(
     let mut worktree_warning: Option<String> = None;
     let cfg = core.drove.config_snapshot();
     for task in &created {
+        super::explore::validate_task(run, task, &cfg)?;
         validate_task_contract(task, &cfg)?;
+        run.check_reviewer(task)?;
     }
     let skip_preflight = !create && body["skipWorktreePreflight"].as_bool() == Some(true);
     if !skip_preflight && tasks_need_worktree_preflight(&cfg, &[], &raw_list, Some(run.max_concurrency)) {
@@ -215,7 +218,10 @@ async fn batch(
                 json!({"key": t.key, "deps": deps, "when": t.when, "foreachFrom": t.foreach_from})
             })
             .collect();
-        return Ok(json!({"dryRun":true,"tasks":tasks,"worktreeWarning":worktree_warning}));
+        let mut preview = json!({"dryRun":true,"tasks":tasks,"worktreeWarning":worktree_warning});
+        // Advisory diagnostics: deterministic, read-only and additive to the preview.
+        preview["warnings"] = json!(super::plan_diag::dry_run_warnings(&created, &cfg));
+        return Ok(preview);
     }
     if create {
         super::ai::spawn_auto_title(core.clone(), run.id.clone(), run.objective.clone());
@@ -357,6 +363,7 @@ fn prepare_task(run_id: &str, raw: &Value) -> Result<Task, ApiErr> {
         review: field(raw, "review")?,
         cache: raw.get("cache").cloned(),
         cached_from: None,
+        strict_files: field(raw, "strictFiles")?,
         retry_on_worker_reported: field(raw, "retryOnWorkerReported")?,
         fork_from,
         fork_mode,
@@ -379,6 +386,13 @@ pub(super) fn validate_task_contract(task: &Task, cfg: &DroveConfig) -> Result<(
     }
     // Verification-mode contract: `independent` (or absent) keeps the historical Core gate.
     // A worker self-report can only replace or augment it for agent tasks that explicitly opt in.
+    // Task-level `strictFiles` opt-in: `files` stops being advisory and becomes the
+    // hard delivery scope, so the configured scope itself must be usable.
+    if task.strict_files == Some(true)
+        && let Err(msg) = super::roles::validate_strict_files_scope(&task.files)
+    {
+        return Err(ApiErr::new(422, "invalid_strict_files", format!("{}: {msg}", task.key)));
+    }
     let mode = task.spec.verify_mode();
     if mode != VerifyMode::Independent {
         if task.kind.as_deref() == Some("exec") {

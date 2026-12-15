@@ -45,6 +45,8 @@ for (const lang of ["en", "zh-CN"]) {
     expect(tree()).toBeUndefined();
     d.mainLocal = "t4";
     expect(textOf(tree())).toContain("/hooks");
+    expect(textOf(tree())).toContain("UserPromptSubmit");
+    expect(textOf(tree())).toContain("PostCompact");
     let copied = "";
     findById(tree(), "pair-copy-dispatch").click({}, { ...cx, write_to_clipboard: (s: string) => { copied = s; } });
     expect(copied).toContain("h2 pair status --compact");

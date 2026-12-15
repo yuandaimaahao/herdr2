@@ -36,11 +36,7 @@ pub(super) async fn cron_list(core: Ctx<'_>, p: CronListParams) -> Result<CronLi
     let afar = from_afar(core);
     let explicit_local = is_explicit_local(core, p.on.as_deref());
     let mut local = core.cron.list(p.all);
-    let remote_machines = if afar || p.here_only || explicit_local {
-        Vec::new()
-    } else {
-        core.lock().machines.clone()
-    };
+    let remote_machines = if afar || p.here_only || explicit_local { Vec::new() } else { core.lock().machines.clone() };
     if remote_machines.is_empty() {
         return Ok(local);
     }

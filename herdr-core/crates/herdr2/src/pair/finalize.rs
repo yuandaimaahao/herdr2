@@ -83,7 +83,7 @@ pub(super) async fn finalize_dispatch(
                 turn_entries,
             )
         }
-        TargetKey::Terminal(sub_tid) => extract_cli_sub_post_turn(&ctx, sub_tid, &wait_res, is_timeout).await,
+        TargetKey::Terminal(sub_tid) => extract_cli_sub_post_turn(&ctx, sub_tid, &wait_res, is_timeout, true).await,
     };
     // `<pair-result>` receipts are extracted from the UNTRUNCATED reply BEFORE the 12 KiB head
     // truncation so long replies never lose their trailing receipt (#11).
@@ -197,7 +197,7 @@ pub(super) async fn finalize_dispatch(
                 }
                 TargetKey::Terminal(sub_tid) => {
                     let (r2, p2, q2, live2, u2, o2, e2) =
-                        extract_cli_sub_post_turn(&ctx, sub_tid, &fresh_wait, is_timeout).await;
+                        extract_cli_sub_post_turn(&ctx, sub_tid, &fresh_wait, is_timeout, true).await;
                     if !r2.trim().is_empty() {
                         let (cleaned_r2, r2_receipt) = patch_file::extract_and_strip_sub_receipt(&r2);
                         if let Some(r) = r2_receipt {
@@ -605,20 +605,30 @@ pub(super) async fn finalize_dispatch(
         if provider::managed(&iso.worktree_dir) {
             format!(" Provider checkout retained: {}", iso.worktree_dir.display())
         } else {
-            match crate::worktree::reuse::save(&iso.repo_root, &iso.worktree_dir, &iso.base_commit, &ctx.dispatch_id) {
-                Ok(Some(name)) => format!(" Recovery: {name}"),
-                Ok(None) if status_str == "cancelled" && pinned.is_some() => {
-                    // Edits exist in the worktree that `reuse::save` could not capture (e.g. sensitive,
-                    // symlink, or >16 MiB files): refuse silent refresh on the next dispatch (N1).
-                    status_str = "recovery_failed";
-                    " Recovery snapshot did not cover all modified files; worktree retained until resolved.".into()
-                }
-                Ok(None) => String::new(),
-                Err(e) => {
+            match crate::worktree::save_verified(
+                &iso.repo_root,
+                &iso.worktree_dir,
+                &iso.base_commit,
+                &ctx.dispatch_id,
+                None,
+            ) {
+                crate::worktree::RecoveryOutcome::Clean { .. } => String::new(),
+                crate::worktree::RecoveryOutcome::Complete { reference, .. } => format!(" Recovery: {reference}"),
+                outcome @ crate::worktree::RecoveryOutcome::Incomplete { .. } => {
                     if status_str == "cancelled" {
                         status_str = "recovery_failed";
                     }
-                    format!(" Recovery snapshot failed: {e}")
+                    let partial = outcome.reference().map(|r| format!(" (partial: {r})")).unwrap_or_default();
+                    format!(
+                        " Recovery snapshot did not cover all modified files{partial}; worktree retained until resolved ({}).",
+                        outcome.summary_reason()
+                    )
+                }
+                crate::worktree::RecoveryOutcome::Failed { reason } => {
+                    if status_str == "cancelled" {
+                        status_str = "recovery_failed";
+                    }
+                    format!(" Recovery snapshot failed: {reason}")
                 }
             }
         }

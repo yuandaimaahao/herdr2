@@ -351,4 +351,58 @@ describe("peek conversation view scroll preservation and warm retention", () => 
     expect(h.inst.autoFollow).toBe(true);
     expect(h.getStickToBottom()).toBe(true);
   });
+
+  test("sending /clear in PTY conversation view clears local transcript, context usage, and renders empty agent state", async () => {
+    const h2Calls: string[][] = [];
+    const h = await loadPeekClass({
+      props: { terminal: "t1", acp: true, pty: true, tab: true, pane: "p1" },
+      terminals: [
+        { address: "t1", state: "live", status: null, turn: 3, labels: { "herdr.view": "peek" }, cwd: "/repo" },
+      ],
+      panes: [{ pane: "p1", tab: "tab1", terminal: "t1", structured: true, focused: true }],
+    });
+    let reloadCount = 0;
+    h.inst.scheduleReload = () => { reloadCount += 1; };
+    const origRunH2 = h.inst.runH2.bind(h.inst);
+    h.inst.runH2 = async (args: string[], opts?: any) => {
+      h2Calls.push(args);
+      return origRunH2(args, opts);
+    };
+
+    // Populate existing conversation state before /clear.
+    h.inst.entries = [
+      { id: "u1", kind: "user", text: "Old prompt", turn: 1 },
+      { id: "a1", kind: "assistant", text: "Old answer", turn: 1 },
+    ];
+    h.inst.fallbackText = "stale screen";
+    h.inst.lastReadStdout = "digest-old";
+    h.inst.sessionMeta = {
+      provider: "claude",
+      session_id: "old-sid",
+      model: "claude-sonnet-4-6",
+      context_usage: { used: 42000, size: 200000 },
+    };
+    h.inst.checkpoints = [{ turn: 1, files: [] }];
+    h.inst.loadedOnce = true;
+
+    h.inst.input.set_value("/clear");
+    await h.inst.sendPrompt(false);
+
+    expect(h2Calls).toEqual([["send", "--json", "--", "t1", "/clear"]]);
+    expect(h.inst.entries).toEqual([]);
+    expect(h.inst.fallbackText).toBe("");
+    expect(h.inst.lastReadStdout).toBe("");
+    expect(h.inst.checkpoints).toEqual([]);
+    expect(h.inst.sessionMeta?.provider).toBe("claude");
+    expect(h.inst.sessionMeta?.context_usage).toBeNull();
+    expect(h.inst._ptyClearedTerminal).toBe("t1");
+    expect(reloadCount).toBe(1);
+
+    // Even before the `turn: 0` event arrives, `getConversationItems` treats turn as 0
+    // and marks `isAgent: true` via `sessionMeta.provider`.
+    const conv = h.inst.getConversationItems(h.state.terminalsVal[0], null, true);
+    expect(conv.visibleItems).toEqual([]);
+    expect(conv.turn).toBe(0);
+    expect(conv.isAgent).toBe(true);
+  });
 });

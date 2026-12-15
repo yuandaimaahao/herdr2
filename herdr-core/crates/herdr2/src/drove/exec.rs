@@ -36,6 +36,8 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
         last_verify_hash: None,
         last_tree_sha: None,
         verify_log_artifact_id: None,
+        verify_ms: None,
+        approval_wait_ms: None,
         verify_ai_digest: None,
         worker_check: None,
         ai_diagnosis: None,
@@ -184,6 +186,7 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
                     }
                     super::routes::validate_task_output(&task, parsed_data.as_ref())?;
                     let files = super::delivery::pin(&run, &mut delivery)?;
+                    super::roles::check_strict_files(&task, &files, "reporting exec completion")?;
                     if let Some(hash) = delivery.provider_hash.as_ref()
                         && task.review.is_some()
                         && !files.is_empty()

@@ -1089,7 +1089,9 @@ fn render_runs(r: &Value, trash: bool) -> String {
             .collect::<String>();
         if show_device {
             let dev = run["machine"].as_str().filter(|s| !s.is_empty()).unwrap_or("local");
-            lines.push(format!("{dev:<14} {rid:<10} {jid:<10} {status:<10} {trigger:<10} {target:<8} {ts:<24} {detail}"));
+            lines.push(format!(
+                "{dev:<14} {rid:<10} {jid:<10} {status:<10} {trigger:<10} {target:<8} {ts:<24} {detail}"
+            ));
         } else {
             lines.push(format!("{rid:<10} {jid:<10} {status:<10} {trigger:<10} {target:<8} {ts:<24} {detail}"));
         }

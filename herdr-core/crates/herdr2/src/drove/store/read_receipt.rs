@@ -3,9 +3,35 @@
 //! and never influencing approvals or execution versions.
 use super::*;
 use crate::drove::http::ApiErr;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 fn fenced() -> ApiErr {
     ApiErr::new(403, "fenced", "Only the live run coordinator session can read or acknowledge candidate increments")
+}
+
+/// A coordinator's explicitly acknowledged read of the CURRENT frozen pending candidate.
+/// Stored in a separate map (never on `Task`) so it cannot invalidate approvals, batch
+/// risk decisions or execution versions, and never pins additional refs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskReadReceipt {
+    /// Candidate commit (or provider digest) that was acknowledged.
+    pub candidate: String,
+    /// Frozen candidate tree at read time; empty for provider deliveries.
+    pub tree: String,
+    /// Base commit (or provider base manifest) the candidate was pinned against.
+    pub base: String,
+    /// Run coordinator generation at read time (a bump forces a full fallback).
+    pub generation: u32,
+    /// Coordinator host session that acknowledged the read.
+    pub session: String,
+    /// ISO-8601 timestamp of the acknowledgement.
+    pub read_at: String,
+    /// SHA-256 of the frozen provider evidence (unfiltered files + patch); `None` on
+    /// Git deliveries and receipts that predate evidence binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_digest: Option<String>,
 }
 
 impl Store {
@@ -22,6 +48,7 @@ impl Store {
         &self,
         task_id: &str,
         candidate: &str,
+        evidence_digest: Option<&str>,
         session: &str,
         expected_generation: u32,
     ) -> Result<TaskReadReceipt, ApiErr> {
@@ -73,10 +100,13 @@ impl Store {
         let receipt = TaskReadReceipt {
             candidate: pinned.to_string(),
             tree: d.candidate.as_ref().map_or(String::new(), |c| c.tree.clone()),
-            base: d.base.clone(),
+            // Provider manifests compare against their pinned base manifest; Git keeps
+            // the commit base exactly as before.
+            base: d.provider_base.clone().unwrap_or_else(|| d.base.clone()),
             generation: run.coordinator.generation,
             session: session.to_string(),
             read_at: now_iso(),
+            evidence_digest: evidence_digest.map(str::to_string),
         };
         let previous = g.data.read_receipts.insert(task_id.to_string(), receipt.clone());
         if let Err(e) = g.commit_graph(&mut flushed) {

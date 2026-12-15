@@ -288,3 +288,82 @@ pub(super) async fn pair_finish(core: Ctx<'_>, p: PairFinishParams) -> Result<Pa
     }
     core.pair.finish_takeover(core.core, p).await
 }
+
+pub(super) async fn pair_worktrees(core: Ctx<'_>, p: PairWorktreesParams) -> Result<PairWorktreesResult, RpcError> {
+    if let Some(r) =
+        forward_if_remote(core, p.on.as_deref(), "pair.worktrees", serde_json::to_value(&p).unwrap_or_default()).await?
+    {
+        return Ok(r);
+    }
+    Ok(core.pair.list_worktrees(core.core))
+}
+
+pub(super) async fn pair_gc(core: Ctx<'_>, p: PairGcParams) -> Result<PairGcResult, RpcError> {
+    if let Some(r) =
+        forward_if_remote(core, p.on.as_deref(), "pair.gc", serde_json::to_value(&p).unwrap_or_default()).await?
+    {
+        return Ok(r);
+    }
+    core.pair.gc(core.core, p).await
+}
+
+pub(super) async fn pair_recovery_list(
+    core: Ctx<'_>,
+    p: PairRecoveryListParams,
+) -> Result<PairRecoveryListResult, RpcError> {
+    if let Some(r) =
+        forward_if_remote(core, p.on.as_deref(), "pair.recovery.list", serde_json::to_value(&p).unwrap_or_default())
+            .await?
+    {
+        return Ok(r);
+    }
+    core.pair.recovery_list(core.core, p).await
+}
+
+pub(super) async fn pair_recovery_inspect(
+    core: Ctx<'_>,
+    p: PairRecoveryInspectParams,
+) -> Result<PairRecoveryInspectResult, RpcError> {
+    if let Some(r) =
+        forward_if_remote(core, p.on.as_deref(), "pair.recovery.inspect", serde_json::to_value(&p).unwrap_or_default())
+            .await?
+    {
+        return Ok(r);
+    }
+    core.pair.recovery_inspect(core.core, p).await
+}
+
+pub(super) async fn pair_recovery_restore(
+    core: Ctx<'_>,
+    p: PairRecoveryRestoreParams,
+) -> Result<PairRecoveryRestoreResult, RpcError> {
+    if let Some(r) =
+        forward_if_remote(core, p.on.as_deref(), "pair.recovery.restore", serde_json::to_value(&p).unwrap_or_default())
+            .await?
+    {
+        return Ok(r);
+    }
+    core.pair.recovery_restore(core.core, p).await
+}
+
+pub(super) async fn pair_recovery_delete(
+    core: Ctx<'_>,
+    p: PairRecoveryDeleteParams,
+) -> Result<PairRecoveryDeleteResult, RpcError> {
+    if let Some(r) =
+        forward_if_remote(core, p.on.as_deref(), "pair.recovery.delete", serde_json::to_value(&p).unwrap_or_default())
+            .await?
+    {
+        return Ok(r);
+    }
+    core.pair.recovery_delete(core.core, p).await
+}
+
+pub(super) async fn pair_refs(core: Ctx<'_>, p: PairRefsParams) -> Result<PairRefsResult, RpcError> {
+    if let Some(r) =
+        forward_if_remote(core, p.on.as_deref(), "pair.refs", serde_json::to_value(&p).unwrap_or_default()).await?
+    {
+        return Ok(r);
+    }
+    core.pair.list_refs(core.core, p).await
+}

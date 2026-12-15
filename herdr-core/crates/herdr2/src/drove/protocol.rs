@@ -157,7 +157,12 @@ pub fn build_task_prompt_with_drove(
         let listed = task.files.iter().take(shown).map(String::as_str).collect::<Vec<_>>().join(", ");
         let more = task.files.len() - shown;
         let extra = if more > 0 { format!(" (+{more} more)") } else { String::new() };
-        spec_lines.push(format!("- Files (advisory context only; role access is unchanged): {listed}{extra}"));
+        let scope_note = if task.strict_files == Some(true) {
+            "STRICT delivery scope: only edit inside these paths; any other change blocks completion (edits are preserved, never auto-deleted)"
+        } else {
+            "advisory context only; role access is unchanged"
+        };
+        spec_lines.push(format!("- Files ({scope_note}): {listed}{extra}"));
     }
     sections.push(format!("Task spec:\n{}", spec_lines.join("\n")));
 
@@ -510,6 +515,7 @@ mod tests {
 
     fn demo_run() -> Run {
         Run {
+            exploration: None,
             id: "run_1".into(),
             objective: "Demo".into(),
             cwd: "/tmp".into(),
@@ -561,6 +567,7 @@ mod tests {
             },
             tags: Vec::new(),
             files: Vec::new(),
+            strict_files: None,
             deps: Vec::new(),
             output_schema: None,
             isolation: Isolation::None,
@@ -641,6 +648,8 @@ mod tests {
             last_verify_hash: None,
             last_tree_sha: None,
             verify_log_artifact_id: None,
+            verify_ms: None,
+            approval_wait_ms: None,
             verify_ai_digest: None,
             worker_check: None,
             ai_diagnosis: None,

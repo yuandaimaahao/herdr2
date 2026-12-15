@@ -12,6 +12,17 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+/// Tracks an in-process CLI conversation clear (`/clear`, `/new`, `/reset`) on a PTY terminal.
+#[derive(Clone, Debug, Default)]
+pub struct PtySessionReset {
+    /// Foreground CLI PID when the clear happened (None if unknown).
+    pub fg_pid: Option<u32>,
+    /// Epoch milliseconds when the clear command was issued.
+    pub cleared_ms: u64,
+    /// Session IDs belonging to cleared conversations that must not be re-selected.
+    pub excluded_sids: HashSet<String>,
+}
+
 /// At most one reconnect per holder in this long: a failure that comes back is not retried.
 const RELINK_GAP: Duration = Duration::from_secs(5);
 /// How long a reconnect waits for the holder's welcome.
@@ -655,6 +666,8 @@ impl Core {
     pub fn pty_remove(&self, st: &mut State, id: u32) {
         let Some(was) = st.pty_reg.terminals.remove(&id) else { return };
         st.pty_prompts.remove(&id);
+        st.pty_session_resets.remove(&id);
+        st.pty_last_session_id.remove(&id);
         st.pty_respawning.remove(&id);
         st.pty_digest_last_ai.remove(&id);
         st.pty_cli_titles.remove(&id);

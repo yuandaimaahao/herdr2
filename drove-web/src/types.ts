@@ -29,6 +29,7 @@ export interface VerifySpec {
 }
 /** Terminal goal gate policy for a Run (`Run.verify` self-healing loop). */
 export interface GoalPolicy {
+  reviewerAccess?: "prompt" | "restricted";
   reminders?: boolean;
   individualPaths?: string[];
   recovery?: Record<string, {
@@ -384,6 +385,7 @@ export interface Assign {
   fork?: string;
 }
 export interface Run {
+  exploration?: boolean;
   id: string;
   objective: string;
   cwd: string;
@@ -443,6 +445,8 @@ export interface TaskResult {
 export interface Task {
   id: string; runId: string; key: string; title: string; phase?: string;
   spec: Spec; tags: string[]; files: string[]; deps: string[];
+  /** Opt-in: `files` becomes a hard delivery scope instead of advisory context. */
+  strictFiles?: boolean;
   implicitDeps?: string[]; planOrder?: number;
   outputSchema?: object; isolation: Isolation;
   effectiveIsolation?: Isolation;
@@ -523,6 +527,8 @@ export interface Attempt {
   lastVerifyHash?: string;
   lastTreeSha?: string;
   verifyLogArtifactId?: string;
+  verifyMs?: number;
+  approvalWaitMs?: number;
   verifyAiDigest?: string;
   /** Worker self-report bound to this attempt; absent means the worker never reported. */
   workerCheck?: WorkerCheckReport;

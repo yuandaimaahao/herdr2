@@ -528,7 +528,7 @@ pub(crate) async fn collect_patch_reply(
         }
         crate::runtime::TargetKey::Terminal(sub_tid) => {
             let (r2, p2, q2, live2, u2, o2, e2) =
-                super::telemetry::extract_cli_sub_post_turn(ctx, sub_tid, wait, is_timeout).await;
+                super::telemetry::extract_cli_sub_post_turn(ctx, sub_tid, wait, is_timeout, true).await;
             *pending_permission = p2;
             *pending_question = q2;
             *sub_live = live2;

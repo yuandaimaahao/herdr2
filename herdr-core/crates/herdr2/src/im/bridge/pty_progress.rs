@@ -870,11 +870,7 @@ pub(super) fn extract_blocked_screen_prompt(screen: &str) -> String {
         return lines[take_from..].join("\n").trim().to_string();
     }
     let sanitized = crate::im::formatting::sanitize_terminal_text(screen);
-    let lines: Vec<&str> = sanitized
-        .lines()
-        .map(str::trim_end)
-        .filter(|l| !l.trim().is_empty())
-        .collect();
+    let lines: Vec<&str> = sanitized.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
     let take_from = lines.len().saturating_sub(24);
     lines[take_from..].join("\n").trim().to_string()
 }

@@ -9,6 +9,10 @@ mod drive;
 mod gates;
 #[path = "drove/recap.rs"]
 mod recap;
+#[path = "drove/restricted.rs"]
+mod restricted;
+#[path = "drove/strict_files.rs"]
+mod strict_files;
 #[path = "drove/worker_check.rs"]
 mod worker_check;
 

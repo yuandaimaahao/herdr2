@@ -2029,9 +2029,7 @@ fn drove_ai_model_params_persist_clear_and_fallback_when_options_rejected() {
         while !stop_srv.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut conn, _)) => {
-                    let mut buf = [0u8; 16384];
-                    let n = conn.read(&mut buf).unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let req = read_mock_http_req(&mut conn);
                     let first = req.lines().next().unwrap_or("");
                     let body_str = req.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
                     let (status_line, resp_body) = if first.starts_with("GET /v1/models") {

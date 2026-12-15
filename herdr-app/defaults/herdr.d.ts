@@ -61,11 +61,11 @@ export interface DraftAttachment {
 export type DraftAttachmentResult = DraftAttachment | { error: string };
 
 /** Reads an image or copied file paths from the system clipboard and prepares attachment descriptors. */
-export function pasteClipboardAttachments(): DraftAttachmentResult[];
+export function pasteClipboardAttachments(options?: { persistent?: boolean }): DraftAttachmentResult[];
 /** Validates local file paths (e.g. from `.on_drop`) into image/resource attachment descriptors (up to 8, <= 8 MiB each). */
-export function prepareAttachments(paths: string[]): DraftAttachmentResult[];
+export function prepareAttachments(paths: string[], options?: { persistent?: boolean }): DraftAttachmentResult[];
 /** Opens the system's file picker and returns prepared image/resource attachment descriptors. */
-export function pickAttachments(options?: { prompt?: string; multiple?: boolean }): Promise<DraftAttachmentResult[]>;
+export function pickAttachments(options?: { prompt?: string; multiple?: boolean; files?: boolean; directories?: boolean; persistent?: boolean }): Promise<DraftAttachmentResult[]>;
 
 /** Plays "done" or "blocked" (the attention sounds, or the files settings.json names), or an MP3
  *  file (absolute, or relative to ~/.config/herdr-app). */
@@ -80,8 +80,8 @@ export function playSound(sound: string): null;
  * "" gives the space or tab Herdr's automatic name again. The main ones:
  * Spaces: space.new {name?, folder?, tab?, argv?, task?, model?, effort?, machine?, focus?}, space.close {id?}, space.rename {id?, name},
  *   space.move {id, index}, space.open_vscode {id?, target?, turn?}, space.select {index | id}, space.next, space.prev.
- * Tabs: tab.new {name?, space?, folder?, argv?, task?, model?, effort?, focus?} (argv: an agent, task: its first message)
- *   or {name?, space?, folder?, acp: true, agent, task?, model?, effort?, focus?} (an ACP agent tab)
+ * Tabs: tab.new {name?, space?, folder?, argv?, task?, images?, model?, effort?, focus?} (argv: an agent, task: its first message, images: attached local image paths)
+ *   or {name?, space?, folder?, acp: true, agent, task?, images?, model?, effort?, focus?} (an ACP agent tab)
  *   or {name?, space?, mod, props?, focus?} (a tab whose only pane is a mod),
  *   tab.close {id?}, tab.rename {id?, name}, tab.move {id?, index | by} (by: -1 left, 1 right, wrapping), tab.select {index | id},
  *   tab.next, tab.prev.

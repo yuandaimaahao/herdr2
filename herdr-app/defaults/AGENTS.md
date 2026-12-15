@@ -109,9 +109,9 @@ see the worker. `spaces()` and `herdr2 ls` still include the space.
 
 Before a CLI main dispatches its first task, the Pair dialog shows whether
 Core returned the Pair instructions. If a new Codex message leaves the hook
-waiting, review the Herdr2 UserPromptSubmit command in `/hooks`. Use **Copy
-implementation request** to prepare a message for the main session. Review it
-and send it when ready to implement.
+waiting, review the Herdr2 UserPromptSubmit and PostCompact commands
+in `/hooks`. Use **Copy implementation request** to prepare a message for the
+main session. Review it and send it when ready to implement.
 
 - A **space** is a place to work, on one machine: this one, or another
   from `h2 machine ls` (`spaces()[i].machine`). Herdr2 leaves out machines
@@ -583,11 +583,11 @@ The main ones:
   `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": Herdr2's name again),
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`.
   With no `argv`, the target core chooses that machine's default shell (or `shell`, PowerShell 7 when available on Windows).
-- Tabs: `tab.new {name?, space?, folder?, argv?, task?, model?, effort?, shell?, focus?}` (argv: an
-  agent to run, task: its first message, model/effort: optional model and reasoning effort). Agents run in your interactive
+- Tabs: `tab.new {name?, space?, folder?, argv?, task?, images?, model?, effort?, shell?, focus?}` (argv: an
+  agent to run, task: its first message, images: optional local image paths sent with the initial prompt, model/effort: optional model and reasoning effort). Agents run in your interactive
   shell (including fish), which stays open after the agent exits. A terminal
   that exits with a nonzero code within two seconds of launch shows an error
-  toast with its exit code and last output lines. Or `tab.new {name?, space?, folder?, acp: true, agent, task?, model?, effort?, focus?}` for an ACP agent tab, or `tab.new {name?, space?, mod,
+  toast with its exit code and last output lines. Or `tab.new {name?, space?, folder?, acp: true, agent, task?, images?, model?, effort?, focus?}` for an ACP agent tab, or `tab.new {name?, space?, mod,
   props?, focus?}` for a tab whose only pane is a mod (a file, a board; split a shell
   in beside it like any tab), `tab.close {id?, confirmed?}` (closing the last tab
   closes its space and asks first unless confirmed),

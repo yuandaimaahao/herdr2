@@ -1,5 +1,36 @@
 use super::*;
 
+/// Returns `true` for daemon-owned Pair/Drove isolated worktree directories (or paths inside
+/// them) so they never become standalone workspaces or hijack a real workspace's folder.
+/// User-created worktrees (`~/.herdr/worktrees/...`, `.../worktrees/forks/...`) return `false`.
+pub(super) fn is_managed_worker_worktree_path(path: &str) -> bool {
+    let norm = path.trim().replace('\\', "/");
+    if norm.is_empty() {
+        return false;
+    }
+    let segs: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+    for (i, seg) in segs.iter().enumerate() {
+        if seg.starts_with("herdr2-wt-") {
+            if seg.starts_with("herdr2-wt-provider-") || seg.starts_with("herdr2-wt-harness-") {
+                return true;
+            }
+            if i >= 1
+                && matches!(segs[i - 1], "worktrees" | "explore" | "verify")
+                && segs[..i - 1].iter().any(|p| matches!(*p, "pair" | "drove") || p.contains("herdr2"))
+            {
+                return true;
+            }
+            if i >= 2 && segs[i - 2] == "worktrees" && segs[..i - 2].contains(&"drove") {
+                return true;
+            }
+        }
+        if seg.starts_with("drove-") && i >= 1 && segs[i - 1].ends_with(".worktrees") {
+            return true;
+        }
+    }
+    false
+}
+
 impl AppWindow {
     /// Synchronizes `model.pane_folders` from known live terminal/ACP `cwds` (or core records)
     /// across all panes before `publish()` or `save()` computes unnamed workspace names.
@@ -76,6 +107,7 @@ impl AppWindow {
                     .spaces
                     .iter()
                     .filter(on_machine)
+                    .filter(|pr| !is_managed_worker_worktree_path(&pr.folder))
                     .find(|pr| crate::mirror::local(&pr.id, machine) == local_id || pr.id == local_id)
             {
                 return Some(sp);
@@ -90,7 +122,7 @@ impl AppWindow {
         let rec_fi = self.model.folder_info.get(addr);
         let rec_top = rec_fi.map(|f| f.top.as_str()).filter(|s| !s.is_empty());
         let rec_repo_top = rec_fi.and_then(model::FolderInfo::repo_top);
-        for parent_ptr in ["/parent", "/lineage/parent"] {
+        for parent_ptr in ["/parent", "/lineage/parent", "/labels/pair.main"] {
             if let Some(parent_local) = rec.pointer(parent_ptr).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                 let parent_addr = if parent_local.contains('/') {
                     parent_local.to_owned()
@@ -100,6 +132,7 @@ impl AppWindow {
                 if let Some(parent_pane) = self.model.any_pane_of(&parent_addr)
                     && let Some(sp) = self.model.space_of(&parent_pane)
                     && sp.machine.as_deref() == machine
+                    && !is_managed_worker_worktree_path(&sp.folder)
                 {
                     if parent_ptr == "/parent"
                         && self.is_plain_shell_pty(&parent_addr)
@@ -118,6 +151,7 @@ impl AppWindow {
                                 .spaces
                                 .iter()
                                 .filter(on_machine)
+                                .filter(|pr| !is_managed_worker_worktree_path(&pr.folder))
                                 .find(|pr| crate::mirror::local(&pr.id, machine) == local_id || pr.id == local_id)
                         {
                             if parent_ptr == "/parent"
@@ -183,6 +217,9 @@ impl AppWindow {
         let on_machine = |pr: &&model::Space| pr.machine.as_deref() == machine && exclude_space != Some(pr.id.as_str());
         let mut best: Option<((u8, usize, u8, u8, u8), &model::Space)> = None;
         for pr in self.model.spaces.iter().filter(on_machine) {
+            if is_managed_worker_worktree_path(&pr.folder) {
+                continue;
+            }
             let space_name = self.model.space_name(pr, local_home);
             let is_remote = machine.is_some();
             let locked_root = self.model.locked_space_folders.get(&pr.id).map(String::as_str).filter(|s| !s.is_empty());
@@ -536,11 +573,16 @@ impl AppWindow {
         let local_home = home();
         let mut space_agents: HashMap<String, Vec<String>> = HashMap::new();
         for sp in &self.model.spaces {
+            if is_managed_worker_worktree_path(&sp.folder) {
+                continue;
+            }
             for c in &sp.tabs {
                 for n in c.root.panes() {
                     let Some(addr) = n.any_terminal() else { continue };
                     let active = if let Some(rec) = self.live.get(addr) {
                         self.is_live_active_agent(addr, rec)
+                            && !is_pair_child_record(rec)
+                            && !is_drove_worker_record(rec)
                     } else {
                         n.acp_terminal().is_some() && !self.closing_terminals.contains_key(addr)
                     };
@@ -551,7 +593,11 @@ impl AppWindow {
             }
         }
         for (addr, rec) in &self.live {
-            if !self.is_live_active_agent(addr, rec) || self.model.any_pane_of(addr).is_some() {
+            if !self.is_live_active_agent(addr, rec)
+                || is_pair_child_record(rec)
+                || is_drove_worker_record(rec)
+                || self.model.any_pane_of(addr).is_some()
+            {
                 continue;
             }
             let machine = addr.split_once('/').map(|(mc, _)| mc);
@@ -699,7 +745,7 @@ impl AppWindow {
 
             let chosen = if sp_folder_matches_any_agent {
                 sp_folder.clone()
-            } else if let Some(af) = agent_folder {
+            } else if let Some(af) = agent_folder.filter(|p| !is_managed_worker_worktree_path(p)) {
                 if sp_folder_non_home && !allow_heal_stale_folder {
                     continue;
                 }
@@ -707,7 +753,7 @@ impl AppWindow {
             } else {
                 sp_folder.clone()
             };
-            if chosen.is_empty() {
+            if chosen.is_empty() || is_managed_worker_worktree_path(&chosen) {
                 continue;
             }
             if !model::is_home_like_folder(&chosen, &local_home, is_remote)
@@ -755,13 +801,20 @@ impl AppWindow {
                     return None;
                 }
                 let rec = self.live.get(&addr)?;
-                if !self.is_live_active_agent(&addr, rec) || is_side_chat_record(rec) {
+                if !self.is_live_active_agent(&addr, rec)
+                    || is_side_chat_record(rec)
+                    || is_pair_child_record(rec)
+                    || is_drove_worker_record(rec)
+                {
                     return None;
                 }
                 if !self.documents.get(machine.as_deref().unwrap_or("")).is_some_and(|s| s.available) {
                     return None;
                 }
                 let live_cwd = self.agent_live_cwd(&addr, rec)?;
+                if is_managed_worker_worktree_path(&live_cwd) {
+                    return None;
+                }
                 if self
                     .routed_cli_agents
                     .get(&addr)

@@ -212,6 +212,14 @@ echo local >> hello.txt
         );
         assert_eq!(std::fs::read_to_string(remote.join("hello.txt")).unwrap(), "initial\nexternal\n");
     }
+    // A rollback affects the owner only. Additional work in the worker checkout still
+    // blocks unbind, but the unchanged copy of the automatic landing is accounted for.
+    let extra = std::path::Path::new(d["worktree"].as_str().unwrap()).join("after-rollback.txt");
+    std::fs::write(&extra, "keep me").unwrap();
+    let (_, err) = s.err(&["--json", "pair", "unbind", "--main", &main]);
+    assert_eq!(err["error"]["kind"], "invalid_state", "{err}");
+    assert_eq!(std::fs::read_to_string(&extra).unwrap(), "keep me");
+    std::fs::remove_file(extra).unwrap();
     s.json(&["pair", "unbind", "--main", &main]);
     assert!(!std::path::Path::new(saved).exists());
 }

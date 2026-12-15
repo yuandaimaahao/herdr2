@@ -60,7 +60,7 @@ pub(crate) fn plan(response: &Value, risk: Risk, files: &[String], new_task: boo
     json!({"action":action,"reason":reason,"dispatchId":a["dispatchId"],"phase":a["phase"],
         "reviewerEnabled":reviewer,"reviewMode":(action=="implement_review").then_some("force"),
         "needsReviewer":action=="implement_review"&&!reviewer,
-        "requiresSandboxedAcpAndBwrap":action=="explore","advisory":true})
+        "requiresSandboxedAcpAndBwrap":false,"advisory":true})
 }
 
 fn role(samples: &[&Value]) -> Value {

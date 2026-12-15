@@ -41,7 +41,8 @@ pub(crate) fn codex_workspace_has_mcp_servers(cwd: &str, env: &BTreeMap<String, 
             return true;
         }
     }
-    if let Some((_, codex_home)) = env.iter().find(|(k, v)| k.eq_ignore_ascii_case("CODEX_HOME") && !v.trim().is_empty())
+    if let Some((_, codex_home)) =
+        env.iter().find(|(k, v)| k.eq_ignore_ascii_case("CODEX_HOME") && !v.trim().is_empty())
     {
         let home_cfg = Path::new(codex_home.trim()).join("config.toml");
         if toml_file_declares_mcp_servers(&home_cfg) {

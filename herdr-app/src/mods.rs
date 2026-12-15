@@ -1421,7 +1421,12 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 Ok(path.map(|p| HostValue::Str(p.to_string_lossy().into_owned())).unwrap_or(HostValue::Null))
             })
         })
-        .function("pasteClipboardAttachments", |_| {
+        .function("pasteClipboardAttachments", |a| {
+            let persistent = a
+                .get(0)
+                .map(from_host)
+                .and_then(|v| v.get("persistent").and_then(Value::as_bool))
+                .unwrap_or(false);
             let app = app_dir();
             let entry = gpui_shell::with_current_app(|cx| {
                 let item = cx.read_from_clipboard()?;
@@ -1445,18 +1450,23 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             .flatten();
             let out: Vec<Value> = match entry {
                 None => Vec::new(),
-                Some((Some(bytes), _)) => vec![match crate::mod_files::stage_clipboard_image(&app, &bytes) {
+                Some((Some(bytes), _)) => vec![match crate::mod_files::stage_clipboard_image_in(&app, &bytes, persistent) {
                     Ok(v) => v,
                     Err(error) => json!({ "error": error }),
                 }],
-                Some((None, paths)) => crate::mod_files::prepare_attachments(&app, &paths),
+                Some((None, paths)) => crate::mod_files::prepare_attachments_in(&app, &paths, persistent),
             };
             Ok(to_host(&Value::Array(out)))
         })
         .function("prepareAttachments", |a| {
             let app = app_dir();
             let paths = strings(a.get(0)).into_iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
-            Ok(to_host(&Value::Array(crate::mod_files::prepare_attachments(&app, &paths))))
+            let persistent = a
+                .get(1)
+                .map(from_host)
+                .and_then(|v| v.get("persistent").and_then(Value::as_bool))
+                .unwrap_or(false);
+            Ok(to_host(&Value::Array(crate::mod_files::prepare_attachments_in(&app, &paths, persistent))))
         })
         .async_function("pickAttachments", |a| {
             let prompt = a
@@ -1479,6 +1489,11 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 .map(from_host)
                 .and_then(|v| v.get("files").and_then(Value::as_bool))
                 .unwrap_or(!directories);
+            let persistent = a
+                .get(0)
+                .map(from_host)
+                .and_then(|v| v.get("persistent").and_then(Value::as_bool))
+                .unwrap_or(false);
             let app = app_dir();
             let picked = gpui_shell::with_current_app(|cx| {
                 cx.prompt_for_paths(gpui::PathPromptOptions {
@@ -1491,7 +1506,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             .ok_or_else(|| HostError::new("no window to pick from"))?;
             Ok(async move {
                 let paths = picked.await.ok().and_then(Result::ok).flatten().unwrap_or_default();
-                let out = crate::mod_files::prepare_attachments(&app, &paths);
+                let out = crate::mod_files::prepare_attachments_in(&app, &paths, persistent);
                 Ok(to_host(&Value::Array(out)))
             })
         })

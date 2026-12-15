@@ -107,6 +107,12 @@ fn drove_edit_cycle_guard_skip_ok_cancel_and_budget_circuit_breaker() {
         http_req(port, "PATCH", &format!("/api/runs/{run_id}"), &auth, Some(&json!({ "budget": { "tokens": 1 } })));
     assert_eq!(patched_budget.status, 200, "patch budget: {}", patched_budget.body);
 
+    // Adding tasks checks the Run version. Let the scheduler publish the budget pause first.
+    wait_until("run auto-pauses on budget_exceeded", || {
+        let r = s.json(&["drove", "show", &run_id]);
+        r["run"]["status"] == "paused" && r["run"]["pauseReason"] == "budget_exceeded"
+    });
+
     s.json(&[
         "drove",
         "add",
@@ -118,10 +124,7 @@ fn drove_edit_cycle_guard_skip_ok_cancel_and_budget_circuit_breaker() {
         "SH:printf 'resumed\\n' > after.txt && herdr2 drove worker patch-export && herdr2 drove worker done --outcome done --summary \"after ok\"",
     ]);
 
-    wait_until("run auto-pauses on budget_exceeded", || {
-        let r = s.json(&["drove", "show", &run_id]);
-        r["run"]["status"] == "paused" && r["run"]["pauseReason"] == "budget_exceeded"
-    });
+    assert_eq!(s.json(&["drove", "show", &run_id])["run"]["pauseReason"], "budget_exceeded");
     assert!(!work_dir.join("after.txt").exists(), "task must not dispatch while budget_exceeded");
 
     // Explicit `drove resume` acknowledges current usage watermark and allows `after_budget` to run!
@@ -512,4 +515,53 @@ fn exec_requires_valid_structured_output_before_verification_or_delivery() {
             );
         }
     }
+}
+
+#[test]
+fn plan_preview_reports_advisory_warnings_without_mutating_anything() {
+    let s = drove_session();
+    wait_web_port(&s);
+    let repo = s.root.join("repo");
+    delivery::init(&repo);
+    let file = s.root.join("warn-plan.json");
+    std::fs::write(
+        &file,
+        json!([
+            {"key":"w1","role":"coder","files":["src/**"],"spec":{"target":"t","change":"c","acceptance":"a"}},
+            {"key":"w2","role":"coder","files":["src/api.rs"],"spec":{"target":"t","change":"c","acceptance":"a"}},
+            {"key":"after","role":"coder","deps":["w1"],"files":["src/**"],"spec":{"target":"t","change":"c","acceptance":"a"}},
+            {"key":"s1","kind":"exec","exec":{"cmd":"true"},"files":["deploy/**"],"spec":{"target":"t","change":"c","acceptance":"a"}},
+            {"key":"v1","kind":"exec","exec":{"cmd":"true"},"verify":"cargo test -p crate","spec":{"target":"t","change":"c","acceptance":"a"}},
+            {"key":"v2","kind":"exec","exec":{"cmd":"true"},"verify":"cargo test -p crate","spec":{"target":"t","change":"c","acceptance":"a"}}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let args = ["drove", "plan", "--dry-run", "--cwd", repo.to_str().unwrap(), "--file", file.to_str().unwrap()];
+
+    let preview = s.json(&args);
+    assert_eq!(preview["dryRun"], true, "{preview}");
+    let warnings = preview["warnings"].as_array().unwrap();
+    let by_kind =
+        |k: &str| warnings.iter().find(|w| w["kind"] == k).cloned().unwrap_or_else(|| panic!("no {k}: {warnings:?}"));
+    assert_eq!(by_kind("parallel_writer_overlap")["taskKeys"], json!(["w1", "w2"]));
+    assert_eq!(by_kind("serial_same_files")["taskKeys"], json!(["w1", "after"]));
+    assert_eq!(by_kind("sensitive_path_without_review")["taskKeys"], json!(["s1"]));
+    assert_eq!(by_kind("duplicate_verify_command")["taskKeys"], json!(["v1", "v2"]));
+    let dup = by_kind("duplicate_verify_command").to_string();
+    assert!(!dup.contains("cargo test"), "verify command text must not be echoed: {dup}");
+    assert!(warnings.len() <= 21, "bounded output: {warnings:?}");
+
+    // Advisory only: the exact same plan is still accepted afterwards, and the preview
+    // itself created no run.
+    assert_eq!(s.json(&["drove", "ls"])["runs"], json!([]));
+    let submit = s.h2(&["drove", "plan", "--cwd", repo.to_str().unwrap(), "--file", file.to_str().unwrap()]);
+    assert!(submit.status.success(), "{}", String::from_utf8_lossy(&submit.stderr));
+    let id = s.json(&["drove", "ls"])["runs"].as_array().unwrap().len();
+    assert_eq!(id, 1, "submission still works despite warnings");
+
+    // Piped stdout falls back to JSON (no tty), so the human rendering is exercised by
+    // the success path here; its warning lines mirror the JSON above one-to-one.
+    let human = s.h2(&args);
+    assert!(human.status.success(), "{}", String::from_utf8_lossy(&human.stderr));
 }

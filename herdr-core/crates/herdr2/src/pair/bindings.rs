@@ -30,7 +30,36 @@ fn is_reviewer_only_bind(p: &PairBindParams) -> bool {
     !touches_worker && touches_reviewer
 }
 
-fn check_unbind_guard(b: &PairBinding) -> Result<(), RpcError> {
+fn sub_is_actively_blocked_or_busy(core: &Core, b: &PairBinding) -> bool {
+    let Some(sub_addr) = b.sub_addr.as_deref() else {
+        return false;
+    };
+    let Some(tk) = parse_sub_target(sub_addr) else {
+        return false;
+    };
+    let st = core.lock();
+    match tk {
+        TargetKey::Agent(id) => {
+            st.reg.agents.get(&id).is_some_and(|a| {
+                a.is_live() && a.status.as_ref().is_some_and(|s| s.state != "idle" && s.state != "done")
+            })
+        }
+        TargetKey::Terminal(id) => {
+            st.pty_reg.terminals.get(&id).is_some_and(|t| {
+                t.is_live() && t.status.as_ref().is_some_and(|s| s.state != "idle" && s.state != "done")
+            })
+        }
+    }
+}
+
+fn check_unbind_guard(core: &Core, b: &PairBinding) -> Result<(), RpcError> {
+    if b.active_dispatch_id.is_some() {
+        return Err(RpcError::new(
+            "busy",
+            "a dispatch is still active on this binding",
+            "wait for it to finish, or pass `--force` to interrupt and unbind",
+        ));
+    }
     if b.takeover.is_some() {
         return Err(RpcError::new(
             "invalid_state",
@@ -39,16 +68,64 @@ fn check_unbind_guard(b: &PairBinding) -> Result<(), RpcError> {
         ));
     }
     if let Some(dir) = b.active_worktree.as_deref()
+        && isolation::needs_resolution(b, dir)
         && let Some(rec) = b.history.iter().rev().find(|r| r.worktree.as_deref() == Some(dir))
-        && rec.status == "pending"
     {
+        // A previously blocked dispatch whose worker was manually approved/resolved back to idle
+        // may still be unbound cleanly when the live worktree check below proves zero edits exist.
+        if rec.status == "blocked" && !sub_is_actively_blocked_or_busy(core, b) {
+            return Ok(());
+        }
         return Err(RpcError::new(
             "invalid_state",
-            format!("dispatch {} has a pending unmerged candidate in the isolated worktree", rec.id),
+            format!("dispatch {} ({}) has unresolved work in the isolated worktree", rec.id, rec.status),
             "run `h2 pair merge`, `h2 pair rollback`, `h2 pair unbind --keep-sub`, or pass `--force` to discard",
         ));
     }
     Ok(())
+}
+
+/// Checks live files in a non-Provider Git checkout so even a concluded (`done`/`merged`/no-history)
+/// binding refuses non-force unbind if unexpected uncommitted or uncovered edits exist on disk.
+fn check_live_checkout_clean_for_unbind(b: &PairBinding) -> Result<(), RpcError> {
+    let Some(active) = b.active_worktree.as_deref() else {
+        return Ok(());
+    };
+    let dir = Path::new(active);
+    if !dir.is_dir() || provider::managed(dir) {
+        return Ok(());
+    }
+    let latest = b.history.iter().rev().find(|r| r.worktree.as_deref() == Some(active));
+    // Rolling back the owner's landing leaves the worker checkout at its pinned tree.
+    // Only recognize that exact automatic landing. inspect_uncovered still checks live drift.
+    let landed_candidate = latest.and_then(|r| {
+        let landed = r.landed.as_ref().filter(|l| !l.manual)?;
+        let candidate = r.candidate.as_ref()?;
+        (r.status == "merged" || (r.status == "rolled_back" && landed.landed_commit == candidate.commit))
+            .then_some(candidate)
+    });
+    let Some(base) = crate::worktree::reuse::read_active_base(dir)
+        .or_else(|| b.active_worktree_base.clone())
+        .or_else(|| crate::worktree::git_head_of(dir).ok())
+    else {
+        return Ok(());
+    };
+    match crate::worktree::reuse::inspect_uncovered(dir, &base, landed_candidate) {
+        Ok((_, _, uncovered, has_coverable)) if !uncovered.is_empty() || has_coverable => Err(RpcError::new(
+            "invalid_state",
+            format!(
+                "isolated worktree {active} has uncommitted or unmerged local edits ({} uncovered path(s))",
+                uncovered.len()
+            ),
+            "inspect or commit them, run `h2 pair unbind --keep-sub`, or pass `--force` to discard",
+        )),
+        Ok(_) => Ok(()),
+        Err(e) => Err(RpcError::new(
+            "invalid_state",
+            format!("cannot verify isolated worktree {active} is clean before unbinding: {e}"),
+            "inspect the worktree manually, run `h2 pair unbind --keep-sub`, or pass `--force` to discard",
+        )),
+    }
 }
 
 impl PairRuntime {
@@ -357,15 +434,17 @@ impl PairRuntime {
         if !skip_worker_lock {
             self.finish_retirement(core, &main_addr).await;
         }
+        // Explicit `--lazy` delays checkout creation until dispatch or worker exploration unless a reviewer
+        // is being spawned immediately (which requires an isolated checkout and never owner cwd).
+        let needs_checkout_now =
+            binding.active_worktree.is_none() && ((!skip_worker_lock && !p.lazy && !reviewer_only) || p.spawn_reviewer);
         // Non-Git bindings remain idle. Dispatch reports the isolation error.
-        let binding = if !skip_worker_lock
-            && binding.active_worktree.is_none()
-            && let Ok((updated, _)) = self.prepare_checkout(binding.clone(), false).await
-        {
-            updated
-        } else {
-            binding
-        };
+        let binding =
+            if needs_checkout_now && let Ok((updated, _)) = self.prepare_checkout(binding.clone(), false).await {
+                updated
+            } else {
+                binding
+            };
 
         // Eagerly spawn the paired sub-agent (`a*` or `t*`) on bind (unless `lazy: true` or a
         // reviewer-only toggle on an existing binding, #4) so it immediately receives a dedicated
@@ -474,6 +553,18 @@ impl PairRuntime {
         };
 
         sync_main_labels(core, &main_addr, Some(&final_binding));
+        // If binding mid-conversation to a live Antigravity (`agy`) terminal, ensure its global
+        // hooks plugin is present and points to the live `h2` binary so PreInvocation fires cleanly.
+        if let Some(TargetKey::Terminal(tid)) = TargetKey::parse(&main_addr) {
+            let is_agy = core.lock().pty_reg.terminals.get(&tid).is_some_and(|t| {
+                t.status.as_ref().is_some_and(|s| s.app == "antigravity")
+                    || t.foreground.as_ref().is_some_and(|f| f.name.starts_with("agy"))
+            });
+            if is_agy {
+                let h2_exe = crate::pty_adapters::h2_exe_string();
+                let _ = crate::pty_adapters::ensure_agy_plugin_installed(&h2_exe);
+            }
+        }
         self.notify_change(core);
         Ok(enrich_binding(core, final_binding))
     }
@@ -482,29 +573,42 @@ impl PairRuntime {
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
         if p.kill_sub && !p.force {
-            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(b) = inner.state.bindings.get(&main_addr) {
-                check_unbind_guard(b)?;
+            let snapshot = {
+                let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                inner.state.bindings.get(&main_addr).cloned()
+            };
+            if let Some(b) = snapshot {
+                check_unbind_guard(core, &b)?;
             }
         }
-        let _lifecycle_guard = if p.kill_sub {
+        let _lifecycle_guard = if p.kill_sub && p.force {
             self.interrupt_and_lock_main(core, &main_addr).await
         } else {
             self.dispatch_lock_for(&main_addr).try_lock_owned().map_err(|_| {
                 RpcError::new(
                     "busy",
                     "the paired worker is in use",
-                    "wait for the current operation before unbinding with --keep-sub",
+                    if p.kill_sub {
+                        "wait for the current operation to finish, or pass `--force` to interrupt and unbind"
+                    } else {
+                        "wait for the current operation before unbinding with --keep-sub"
+                    },
                 )
             })?
         };
         if p.kill_sub && !p.force {
-            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(b) = inner.state.bindings.get(&main_addr) {
-                check_unbind_guard(b)?;
+            let snapshot = {
+                let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                inner.state.bindings.get(&main_addr).cloned()
+            };
+            if let Some(b) = snapshot {
+                check_unbind_guard(core, &b)?;
+                tokio::task::spawn_blocking(move || check_live_checkout_clean_for_unbind(&b))
+                    .await
+                    .map_err(|e| RpcError::internal(format!("unbind check failed: {e}")))??;
             }
         }
-        let removed = self.remove_binding(core, &main_addr, !p.kill_sub)?;
+        let removed = self.remove_binding(core, &main_addr, !p.kill_sub, p.force)?;
         let kept = removed.as_ref().filter(|_| !p.kill_sub);
         let kept_sub = kept.and_then(|b| b.sub_addr.clone());
         let retained_worktree = kept.and_then(|b| b.active_worktree.clone());
@@ -527,12 +631,12 @@ impl PairRuntime {
                 }
             }
         }
-        if let Some(ref old) = removed {
+        if let Some(ref old) = removed
+            && p.kill_sub
+        {
             delete_binding_patch_files(old);
             spawn_delete_all_pair_refs(core.pair.clone(), old.cwd.clone(), main_addr.clone());
-            if p.kill_sub {
-                self.finish_retirement(core, &main_addr).await;
-            }
+            self.finish_retirement(core, &main_addr).await;
         }
         if removed.is_some() || killed_sub.is_some() {
             self.notify_change(core);

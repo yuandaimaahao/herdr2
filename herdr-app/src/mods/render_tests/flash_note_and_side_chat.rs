@@ -921,3 +921,95 @@ fn flash_note_group_supports_multiple_inputs_selective_send_and_group_send(
     );
 }
 
+#[gpui::test]
+fn flash_note_composer_supports_image_attachments_and_dispatches_them(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    let policy = Policy::new()
+        .with_storage_path(staged.0.join("store-flash-img.json"))
+        .with_capabilities(
+            Capabilities::new()
+                .storage(true)
+                .read_roots([staged.0.clone()]),
+        )
+        .with_host_module(module(
+            fixture(
+                true,
+                json!({"overlay": "fn-img-ov", "mode": "compose"}),
+                updates("current", "current"),
+            ),
+            calls.clone(),
+        ))
+        .unwrap();
+    let rt = staged.runtime();
+    let root = staged.wrapper(
+        "mods/flash-note",
+        r#"
+            this.titleInput.set_value("Screenshot Bug");
+            this.entryStates[0].input.set_value("Inspect layout overlap");
+            this.entryStates[0].images = [{
+              kind: "image",
+              path: "/tmp/flash-shot.png",
+              preview: "data/flash-note-images/clip-1.png",
+              name: "flash-shot.png",
+              mimeType: "image/png",
+              bytes: 2048
+            }];
+            this.saveIdea(cx);
+            this.targetMode = "new";
+            this.selectPreset("claude");
+            this.sendIdea(cx);
+        "#,
+    );
+    let win = cx.add_window(|_, _| Empty);
+    let tree = win
+        .update(cx, |_, window, cx| {
+            let mut session = DescriptionSession::load(rt, root, policy, window, cx).unwrap();
+            let tree = session.describe(window, cx).unwrap();
+            window.remove_window();
+            tree
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    assert!(tree.contains("fn-add-image"), "composer must expose Add Image button: {tree}");
+    assert!(tree.contains("fn-entry-images-0"), "composer must render image preview strip: {tree}");
+    assert!(tree.contains("fn-entry-img-0-0"), "composer must render attached thumbnail: {tree}");
+    assert!(tree.contains("fn-entry-img-rm-0-0"), "composer must render remove button: {tree}");
+
+    let saved = calls
+        .borrow()
+        .shared
+        .get("flash_notes.items")
+        .cloned()
+        .expect("saved flash note with image");
+    assert_eq!(
+        saved[0]["entries"][0]["images"][0]["path"],
+        json!("/tmp/flash-shot.png")
+    );
+
+    let tab_new: Vec<Value> = calls
+        .borrow()
+        .effects
+        .iter()
+        .filter(|(name, args)| {
+            name == "run" && args.first().and_then(Value::as_str) == Some("tab.new")
+        })
+        .map(|(_, args)| args[1].clone())
+        .collect();
+    assert_eq!(tab_new.len(), 1, "expected 1 tab.new call: {tab_new:?}");
+    assert_eq!(tab_new[0]["task"], json!("Inspect layout overlap"));
+    assert_eq!(tab_new[0]["images"], json!(["/tmp/flash-shot.png"]));
+
+    // Sidebar list renders the image count badge for saved notes with images.
+    let mut list_values = fixture(true, json!({"list": true}), updates("current", "current"));
+    list_values.insert("shared".into(), json!({"flash_notes.items": saved}));
+    let list_tree = describe_with_values(cx, &staged, "mods/flash-note", list_values, None).unwrap();
+    let note_id = saved[0]["id"].as_str().unwrap();
+    assert!(
+        list_tree.contains(&format!("fn-img-badge-{note_id}")),
+        "sidebar list must render image badge: {list_tree}"
+    );
+}
+

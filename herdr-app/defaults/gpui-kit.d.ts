@@ -22392,11 +22392,11 @@ declare module "herdr" {
   export type DraftAttachmentResult = DraftAttachment | { error: string };
 
   /** Reads an image or copied file paths from the system clipboard and prepares attachment descriptors. */
-  export function pasteClipboardAttachments(): DraftAttachmentResult[];
+  export function pasteClipboardAttachments(options?: { persistent?: boolean }): DraftAttachmentResult[];
   /** Validates local file paths (e.g. from `.on_drop`) into image/resource attachment descriptors (up to 8, <= 8 MiB each). */
-  export function prepareAttachments(paths: string[]): DraftAttachmentResult[];
+  export function prepareAttachments(paths: string[], options?: { persistent?: boolean }): DraftAttachmentResult[];
   /** Opens the system's file picker and returns prepared image/resource attachment descriptors. */
-  export function pickAttachments(options?: { prompt?: string; multiple?: boolean }): Promise<DraftAttachmentResult[]>;
+  export function pickAttachments(options?: { prompt?: string; multiple?: boolean; files?: boolean; directories?: boolean; persistent?: boolean }): Promise<DraftAttachmentResult[]>;
 
   /** Plays "done" or "blocked" (the attention sounds, or the files settings.json names), or an MP3
    *  file (absolute, or relative to ~/.config/herdr-app). */

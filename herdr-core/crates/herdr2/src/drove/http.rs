@@ -533,6 +533,10 @@ async fn dispatch_http_inner(
                 .collect();
             Ok(json!({ "runs": summaries }))
         }
+        ("POST", ["api", "explore"]) => super::explore::submit(core, &req.headers, &body, internal_admin).await,
+        ("POST", ["api", "restricted-plans"]) if body["goal"]["reviewerAccess"] == "restricted" => {
+            super::plan::submit(core, &req.headers, &body, internal_admin).await
+        }
         ("POST", ["api", "plans"]) => super::plan::submit(core, &req.headers, &body, internal_admin).await,
         ("POST", ["api", "runs"]) => {
             let run = super::plan::prepare_run(core, &req.headers, &body, internal_admin).await?;
@@ -857,7 +861,7 @@ async fn dispatch_http_inner(
                 if is_ack {
                     super::inspect_read::record_read_http(&core2, &id2, session.as_deref(), &body2).await
                 } else {
-                    super::inspect_read::since_read_http(&core2, &id2, session.as_deref()).await
+                    super::inspect_read::since_read_http(&core2, &id2, session.as_deref(), &body2).await
                 }
             })
             .await
@@ -876,6 +880,9 @@ async fn dispatch_http_inner(
         ("POST", ["api", "worker", "done"]) => worker_done_http(core, &req.headers, &body).await,
         ("PUT", ["api", "tasks", id, "assign"]) => {
             let task = core.drove.store.get_task(id).ok_or_else(|| ApiErr::new(404, "not_found", "Task not found"))?;
+            if let Some(run) = core.drove.store.get_run(&task.run_id) {
+                super::explore::require_editable(&run)?;
+            }
             if body["inPlace"].as_bool() == Some(true) && task.status == TaskStatus::Running {
                 let model = body["model"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
                 let effort: Option<Effort> =

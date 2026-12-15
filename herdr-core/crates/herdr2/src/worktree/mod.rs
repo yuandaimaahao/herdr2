@@ -14,7 +14,9 @@ pub(crate) mod visibility;
 pub(crate) use visibility::live_diff;
 pub(crate) mod reuse;
 pub mod snapshot;
-pub(crate) use reuse::refresh_owned_worktree;
+pub(crate) use reuse::{
+    RecoveryOutcome, UncoveredPath, refresh_owned_worktree, refresh_owned_worktree_safe, save_verified,
+};
 
 pub use snapshot::{
     BASELINE_CONFIG_KEY, Baseline, BaselineMode, baseline_still_current as baseline_is_current, is_sensitive_path,
@@ -334,8 +336,10 @@ pub(crate) fn create_at(root: &Path, parent_dir: &Path, base: &str) -> Result<Ow
         .join(format!("herdr2-wt-{}", unique_suffix()));
     git(root, &["worktree", "add", "--detach", &dir.to_string_lossy(), base], &[])?;
     let marked = ownership_marker_path(&dir).and_then(|marker| {
-        std::fs::write(marker, format!("repo={}\nbase={base}\ncreated={}\n", root.display(), unique_suffix()))
-            .map_err(|e| format!("failed writing worktree ownership marker: {e}"))
+        std::fs::write(&marker, format!("repo={}\nbase={base}\ncreated={}\n", root.display(), unique_suffix()))
+            .map_err(|e| format!("failed writing worktree ownership marker: {e}"))?;
+        let _ = std::fs::write(marker.with_file_name(reuse::ACTIVE_BASE_FILE), format!("{base}\n"));
+        Ok(())
     });
     if let Err(e) = marked {
         let _ = git(root, &["worktree", "remove", "--force", &dir.to_string_lossy()], &[]);
@@ -885,7 +889,7 @@ pub fn record_manual_merge(
 
 mod revert;
 pub use revert::revert_landed;
-pub(crate) use revert::{inspect_discard, preview_revert};
+pub(crate) use revert::{inspect_discard, inspect_worktree_state, preview_revert};
 
 // ---------------------------------------------------------------------------
 // Discard

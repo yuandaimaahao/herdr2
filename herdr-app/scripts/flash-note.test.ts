@@ -1,6 +1,9 @@
 import { test, expect } from "bun:test";
 import {
   CRON_DRAFT_KEY,
+  normalizeImages,
+  noteImageCount,
+  collectEntryImages,
   normalizeNotes,
   upsertNote,
   markEntriesSent,
@@ -181,4 +184,82 @@ test("buildTaskDraftFromFlashNote creates manual-schedule task drafts from singl
   expect(groupEn!.agent).toBe("codex");
 
   expect(buildTaskDraftFromFlashNote({ title: "Empty", entries: [{ id: "e1", text: "   " }], isZh: true })).toBeNull();
+});
+
+test("Flash note model supports image-only and text+image entries across save, trash, restore, and task draft", () => {
+  const img1 = {
+    kind: "image",
+    path: "/app/data/flash-note-images/clip-1.png",
+    preview: "data/flash-note-images/clip-1.png",
+    name: "clip-1.png",
+    mimeType: "image/png",
+    bytes: 4096,
+  };
+  const img2 = {
+    kind: "image",
+    path: "/app/data/flash-note-images/att-2.jpg",
+    preview: "data/flash-note-images/att-2.jpg",
+    name: "mock.jpg",
+    mimeType: "image/jpeg",
+    bytes: 8192,
+  };
+
+  // Image-only entry is valid and gets a clear fallback display title.
+  const { list: saved1, note: imgOnly } = upsertNote([], {
+    title: "",
+    entries: [{ id: "e1", text: "", images: [img1, img1] }],
+    now: 10_000,
+  });
+  expect(imgOnly).not.toBeNull();
+  expect(saved1).toHaveLength(1);
+  expect(imgOnly!.entries).toHaveLength(1);
+  expect(imgOnly!.entries[0].images).toHaveLength(1); // deduplicated by path
+  expect(noteImageCount(imgOnly)).toBe(1);
+  expect(noteDisplayTitle(imgOnly)).toBe("[Image] clip-1.png");
+
+  // Multi-entry group with mixed text+image and image-only entries survives trash & restore.
+  const { list: saved2, note: mixed } = upsertNote(saved1, {
+    id: imgOnly!.id,
+    title: "",
+    entries: [
+      { id: "e1", text: "", images: [img1] },
+      { id: "e2", text: "Fix button alignment", images: [img1, img2] },
+    ],
+    now: 11_000,
+  });
+  expect(mixed!.entries).toHaveLength(2);
+  expect(noteImageCount(mixed)).toBe(3);
+  expect(collectEntryImages(mixed!.entries).map((i: any) => i.path)).toEqual([img1.path, img2.path]);
+  expect(noteDisplayTitle(mixed)).toBe("Fix button alignment");
+
+  const trashed = moveNoteToTrash(saved2, [], mixed!.id, 12_000);
+  const restored = restoreNoteFromTrash(trashed.list, trashed.trash, mixed!.id, 13_000);
+  expect(restored.note!.entries[0].images).toEqual(normalizeImages([img1]));
+  expect(restored.note!.entries[1].images).toEqual(normalizeImages([img1, img2]));
+
+  // Task draft preserves attached image paths for both mixed and image-only entries.
+  const draft = buildTaskDraftFromFlashNote({
+    title: "UI Polish",
+    entries: restored.note!.entries,
+    kind: "acp",
+    agent: "claude",
+    isZh: false,
+    now: 14_000,
+  });
+  expect(draft).not.toBeNull();
+  expect(draft!.prompt).toContain("Fix button alignment");
+  expect(draft!.prompt).toContain(`[Attached image: ${img1.path}]`);
+  expect(draft!.prompt).toContain(`[Attached image: ${img2.path}]`);
+
+  const imgOnlyDraft = buildTaskDraftFromFlashNote({
+    title: "",
+    entries: [{ id: "e1", text: "", images: [img1, img2] }],
+    kind: "acp",
+    agent: "claude",
+    isZh: true,
+    now: 15_000,
+  });
+  expect(imgOnlyDraft).not.toBeNull();
+  expect(imgOnlyDraft!.name).toBe("[2 Images] clip-1.png");
+  expect(imgOnlyDraft!.prompt).toBe(`[Attached image: ${img1.path}]\n[Attached image: ${img2.path}]`);
 });

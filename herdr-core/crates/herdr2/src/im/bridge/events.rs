@@ -75,11 +75,10 @@ impl ConversationBridge {
             (Some(core), Some((None, TargetKey::Terminal(tid)))) => {
                 let st = core.lock();
                 let turn = st.pty_reg.terminals.get(&tid).map_or(0, |t| t.turn);
-                let cwd = st
-                    .pty_reg
-                    .terminals
-                    .get(&tid)
-                    .map(|t| t.reported_cwd.clone().or_else(|| t.last_cwd.clone()).unwrap_or_else(|| t.cwd.clone()));
+                let cwd =
+                    st.pty_reg.terminals.get(&tid).map(|t| {
+                        t.reported_cwd.clone().or_else(|| t.last_cwd.clone()).unwrap_or_else(|| t.cwd.clone())
+                    });
                 (Some(tid), turn, cwd)
             }
             (_, Some((_, TargetKey::Terminal(_)))) => {
@@ -134,9 +133,7 @@ impl ConversationBridge {
                             .map(|v| parse_entries_from_rpc(&v))
                             .unwrap_or_default()
                     };
-                    let mut delta = if is_bound
-                        && let Some(cur) = &existing_cursor
-                    {
+                    let mut delta = if is_bound && let Some(cur) = &existing_cursor {
                         extract_transcript_delta(&entries, &cur.transcript)
                     } else {
                         PtyTranscriptDelta::default()
@@ -196,8 +193,14 @@ impl ConversationBridge {
                     let body = if prompt_excerpt.is_empty() {
                         notice
                     } else {
-                        format_pty_for_im(&prompt_excerpt, term_addr, cfg.effective_max_chars(), raw_mode, Some(&notice))
-                            .body
+                        format_pty_for_im(
+                            &prompt_excerpt,
+                            term_addr,
+                            cfg.effective_max_chars(),
+                            raw_mode,
+                            Some(&notice),
+                        )
+                        .body
                     };
                     if self
                         .send_chunked_for_target(&cfg, &gw, &peer_id, Some(term_addr), &body, SendOpts::default())

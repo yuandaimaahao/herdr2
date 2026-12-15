@@ -42,6 +42,7 @@ const MAX_ENTRIES: usize = 2000;
 const MAX_BYTES: usize = 2 << 20;
 const MTIME_SLACK_MS: u64 = 3_000;
 const START_SLACK_MS: u64 = 2_000;
+const CLEAR_SLACK_MS: u64 = 1_000;
 
 #[derive(Clone, Debug, Default)]
 pub struct PtySnapshot {
@@ -55,8 +56,11 @@ pub struct PtySnapshot {
     /// Session ID pinned to this terminal (from checkpoint/hook capture), when known.
     pub pinned_session_id: Option<String>,
     /// Session IDs owned by other agents/terminals (e.g. ACP side-chat/handoff agents in the same cwd)
-    /// that must never be attributed to this PTY terminal.
+    /// or cleared in-process via `/clear` that must never be attributed to this PTY terminal.
     pub excluded_session_ids: HashSet<String>,
+    /// Epoch ms of the most recent in-process `/clear` (or `/new` / `/reset`) on this terminal;
+    /// when set, discovery rejects older transcripts and never falls back to older sessions.
+    pub session_cleared_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +133,35 @@ pub(super) fn codex_sid_from_header(path: &Path) -> Option<String> {
     None
 }
 
+pub(super) fn pi_sid_from_header(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let mut line = String::new();
+    BufReader::new(file).read_line(&mut line).ok()?;
+    let v = serde_json::from_str::<Value>(line.trim()).ok()?;
+    if v.get("type").and_then(Value::as_str) == Some("session")
+        && let Some(sid) = v.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    {
+        return Some(sid.to_string());
+    }
+    None
+}
+
+pub(crate) fn session_id_from_transcript_path(path: &Path, hint: Option<&str>) -> Option<String> {
+    match hint {
+        Some("agy") => agy_cid_from_path(path),
+        Some("codex") => codex_sid_from_header(path),
+        Some("grok") => grok_sid_from_path(path),
+        Some("pi") => pi_sid_from_header(path),
+        _ => agy_cid_from_path(path).or_else(|| {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.starts_with("agent-"))
+                .map(str::to_string)
+        }),
+    }
+}
+
 pub(super) struct Candidate {
     pub(super) path: PathBuf,
     pub(super) provider: Provider,
@@ -148,7 +181,7 @@ pub(super) fn candidate_session_id(c: &Candidate) -> Option<String> {
         Provider::Grok => grok_sid_from_path(&c.path),
         Provider::Codex => codex_sid_from_header(&c.path),
         Provider::Agy => agy_cid_from_path(&c.path),
-        Provider::Pi => None,
+        Provider::Pi => pi_sid_from_header(&c.path),
     }
 }
 
@@ -192,6 +225,7 @@ pub fn snapshot_from_terminal(t: &Terminal, sent_prompts: Option<&Vec<(u64, u64,
         fg_pid,
         pinned_session_id: None,
         excluded_session_ids: HashSet::new(),
+        session_cleared_ms: None,
     }
 }
 
@@ -273,7 +307,7 @@ pub(crate) fn parse_codex_resume_id(argv: &[String]) -> Option<String> {
     parse_codex_resume_id_pos(argv).map(|(_, sid)| sid)
 }
 
-pub(super) fn explicit_cli_session_id_from_argv(argv: &[String], agent_hint: Option<&str>) -> Option<String> {
+pub(crate) fn explicit_cli_session_id_from_argv(argv: &[String], agent_hint: Option<&str>) -> Option<String> {
     let mut i = 0;
     while i < argv.len() {
         let arg = argv[i].as_str();
@@ -380,6 +414,21 @@ pub fn populate_session_affinity(
     }
     let is_agy = snap.agent_hint.as_deref() == Some("agy");
     let target = st.pty_reg.terminals.values().find(|t| t.address == target_addr).cloned();
+    let active_reset = target
+        .as_ref()
+        .and_then(|t| st.pty_session_resets.get(&t.id()))
+        .filter(|r| r.fg_pid.is_none() || snap.fg_pid.is_none() || r.fg_pid == snap.fg_pid)
+        .cloned();
+    let mut blocked_pin_sids = acp_sids;
+    if let Some(ref reset) = active_reset {
+        for sid in &reset.excluded_sids {
+            snap.excluded_session_ids.insert(sid.clone());
+            blocked_pin_sids.insert(sid.clone());
+        }
+        snap.resumed = false;
+        snap.started_ms = snap.started_ms.max(reset.cleared_ms);
+        snap.session_cleared_ms = Some(reset.cleared_ms);
+    }
     let agy_probe = if is_agy {
         target.as_ref().and_then(|t| t.foreground.as_ref()).and_then(|f| u32::try_from(f.pid).ok()).map(probe_agy_proc)
     } else {
@@ -396,8 +445,20 @@ pub fn populate_session_affinity(
         }
     }
     let own_tc = core.target_checkpoints(st, target_addr);
-    let known_sid = target.as_ref().and_then(|t| terminal_known_session_id(t, snap.agent_hint.as_deref()));
-    let live_explicit_argv_sid = (!is_agy)
+    let suppress_argv_fallback = active_reset.is_some();
+    let known_sid = target.as_ref().and_then(|t| {
+        if suppress_argv_fallback {
+            t.saved_cli
+                .as_ref()
+                .and_then(|s| s.session_id.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && (!is_agy || is_valid_agy_cid(s)))
+                .map(str::to_string)
+        } else {
+            terminal_known_session_id(t, snap.agent_hint.as_deref())
+        }
+    });
+    let live_explicit_argv_sid = (!is_agy && !suppress_argv_fallback)
         .then(|| {
             target
                 .as_ref()
@@ -412,14 +473,14 @@ pub fn populate_session_affinity(
         && own_tc.cli_fg_pid != snap.fg_pid
         && live_explicit_argv_sid
             .as_deref()
-            .is_some_and(|es| !acp_sids.contains(es) && Some(es) != own_ckpt_sid);
+            .is_some_and(|es| !blocked_pin_sids.contains(es) && Some(es) != own_ckpt_sid);
     let effective_ckpt_sid = if ckpt_collides || ckpt_pid_stale { None } else { own_ckpt_sid };
     snap.pinned_session_id = resolve_pinned_session_id(
         is_agy,
         agy_probe,
         effective_ckpt_sid,
         || if ckpt_pid_stale { live_explicit_argv_sid.clone().or_else(|| known_sid.clone()) } else { known_sid.clone() },
-        &acp_sids,
+        &blocked_pin_sids,
     );
     for (addr, tc) in &st.checkpoints {
         if addr == target_addr {
@@ -498,11 +559,24 @@ pub(super) fn extract_transcript_with_home(
     if norm_cwd.is_empty() {
         return (Vec::new(), None);
     }
-    let allow_older_fallback = snap.resumed || snap.turn > 0;
+    let cleared = snap.session_cleared_ms.is_some();
+    let allow_older_fallback = !cleared && (snap.resumed || snap.turn > 0);
     let fg_started_ms = snap.fg_pid.and_then(proc_started_ms);
-    let effective_start =
-        if snap.resumed { 0 } else { fg_started_ms.map_or(snap.started_ms, |f| snap.started_ms.max(f)) };
-    let min_mtime = if snap.resumed { 0 } else { effective_start.saturating_sub(MTIME_SLACK_MS) };
+    let effective_start = if let Some(cleared_ms) = snap.session_cleared_ms {
+        cleared_ms
+    } else if snap.resumed {
+        0
+    } else {
+        fg_started_ms.map_or(snap.started_ms, |f| snap.started_ms.max(f))
+    };
+    let min_mtime = if cleared {
+        effective_start.saturating_sub(CLEAR_SLACK_MS)
+    } else if snap.resumed {
+        0
+    } else {
+        effective_start.saturating_sub(MTIME_SLACK_MS)
+    };
+    let start_slack_ms = if cleared { CLEAR_SLACK_MS } else { START_SLACK_MS };
     let providers = ordered_providers(snap.agent_hint.as_deref());
 
     for provider in providers {
@@ -564,7 +638,7 @@ pub(super) fn extract_transcript_with_home(
         let picked = if snap.pinned_session_id.is_some() {
             pinned_hit
         } else {
-            pick_best_candidate(candidates, effective_start, fg_started_ms, allow_older_fallback)
+            pick_best_candidate(candidates, effective_start, fg_started_ms, allow_older_fallback, start_slack_ms)
         };
         if let Some(best) = picked {
             let (entries, mut meta) = match best.provider {
@@ -600,7 +674,7 @@ pub(super) fn extract_transcript_with_home(
     }
     if let Some(hint) = snap.agent_hint.as_deref() {
         let (fb_model, fb_effort) = crate::im::bridge::discover_home_model_and_effort(hint, home);
-        if fb_model.is_some() || fb_effort.is_some() {
+        if fb_model.is_some() || fb_effort.is_some() || cleared {
             return (
                 Vec::new(),
                 Some(ReadSessionMeta {
@@ -821,7 +895,7 @@ pub(crate) fn discover_cli_transcript_excluding(
         let strict_floor = fg_ms.saturating_sub(2_000);
         candidates.retain(|c| c.first_ts_ms > 0 && c.first_ts_ms >= strict_floor);
     }
-    pick_best_candidate(candidates, effective_start, fg_started, allow_older_fallback).map(|c| c.path)
+    pick_best_candidate(candidates, effective_start, fg_started, allow_older_fallback, START_SLACK_MS).map(|c| c.path)
 }
 
 pub(crate) fn parse_cli_transcript(kind: &str, path: &Path) -> Vec<Entry> {

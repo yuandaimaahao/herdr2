@@ -1057,8 +1057,9 @@ fn cli_ask_question_tool_call_flows_into_structured_im_delta_and_blocked_preview
 
     let cfg = ImAccountConfig::new("test".into(), crate::im::config::ImPlatformKind::Feishu, None);
     let blocked = (Some("question".to_string()), String::new());
-    let preview = build_pty_stream_preview(&cfg, "t1", &delta, Some(&blocked), "", Duration::from_secs(3), false, false)
-        .expect("blocked preview");
+    let preview =
+        build_pty_stream_preview(&cfg, "t1", &delta, Some(&blocked), "", Duration::from_secs(3), false, false)
+            .expect("blocked preview");
     assert!(preview.contains("正在等待交互提问"), "{preview}");
     assert!(preview.contains("无绑定模式是否默认开启？"), "{preview}");
     assert!(preview.contains("1. (Recommended) 默认支持无绑定"), "{preview}");

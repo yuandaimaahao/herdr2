@@ -579,6 +579,21 @@ pub async fn dispatch_agent_task(
     let dep_tasks = resolved_dep_tasks(&core.drove.store.list_tasks(&run.id), task);
     let attempt_id = super::crypto::rand_id("att");
 
+    // Restricted sessions never warm-reuse, resume or fork: every attempt
+    // gets a fresh enforced session so no prompt-era context can leak in.
+    let mut decision = decision;
+    let explore = run.exploration == Some(true);
+    if explore
+        && (decision.role != "researcher" || decision.role_config.access.is_some_and(|a| a != RoleAccessMode::Readonly))
+    {
+        return Err("Exploration requires a read-only researcher".into());
+    }
+    let restricted_session =
+        explore || (run.restricted_review() && decision.role.trim().eq_ignore_ascii_case("reviewer"));
+    if restricted_session {
+        decision.warm_worker = None;
+    }
+
     let live_warm = if let Some(warm) = decision.warm_worker.clone() {
         if let Some(aid) = live_untrashed_agent_id(core, warm.h2_agent.as_deref()) {
             Some((warm, aid))
@@ -760,6 +775,9 @@ pub async fn dispatch_agent_task(
     labels.insert("drove.run".into(), run.id.clone());
     labels.insert("drove.worker".into(), worker_id.clone());
     labels.insert("drove.role".into(), decision.role.clone());
+    if restricted_session {
+        labels.insert("drove.restricted".into(), "1".into());
+    }
     labels.insert("drove.task".into(), task.key.clone());
     labels.insert("drove.display".into(), display.clone());
 
@@ -775,7 +793,7 @@ pub async fn dispatch_agent_task(
     extra_env.insert("H2_DROVE_PATCH_FILE".into(), patch_slot.display().to_string());
     extra_env.insert("H2_DROVE_BIN_DIR".into(), core.drove.paths.state_dir.join("bin").display().to_string());
 
-    let fork_ctx = if prior_handover.is_none() {
+    let fork_ctx = if prior_handover.is_none() && !restricted_session {
         resolve_task_fork_context(core, run, task, &decision.agent, &effective_cwd).await
     } else {
         None
@@ -846,7 +864,12 @@ pub async fn dispatch_agent_task(
         return Ok(());
     }
 
-    let access = decision.role_config.access.unwrap_or(RoleAccessMode::Writable);
+    let access = if restricted_session {
+        RoleAccessMode::Readonly
+    } else {
+        decision.role_config.access.unwrap_or(RoleAccessMode::Writable)
+    };
+    let restricted_mounts = restricted_session.then(|| super::reviewer_access::review_mounts(&run.cwd, &effective_cwd));
     let spawn_res = spawn_drove_agent(
         core,
         DroveSpawnSpec {
@@ -866,6 +889,7 @@ pub async fn dispatch_agent_task(
             resume_session_id: fork_ctx.as_ref().and_then(|f| f.resume_session_id.clone()),
             fallback_handoff_context: None,
             lineage: fork_ctx.as_ref().map(|f| f.lineage.clone()),
+            restricted_mounts,
         },
     )
     .await;
@@ -1857,6 +1881,8 @@ async fn try_in_place_model_failover(core: &Arc<Core>, worker: &Worker, attempt:
         last_verify_hash: attempt.last_verify_hash.clone(),
         last_tree_sha: attempt.last_tree_sha.clone(),
         verify_log_artifact_id: None,
+        verify_ms: None,
+        approval_wait_ms: None,
         verify_ai_digest: None,
         worker_check: None,
         ai_diagnosis: None,
@@ -2141,6 +2167,8 @@ fn build_attempt_record(
         last_verify_hash: None,
         last_tree_sha: None,
         verify_log_artifact_id: None,
+        verify_ms: None,
+        approval_wait_ms: None,
         verify_ai_digest: None,
         worker_check: None,
         ai_diagnosis: None,

@@ -526,8 +526,22 @@ fn local_symlink_provider_maps_relative_and_absolute_symlink_files_including_del
         }
         fs::write(r.join("Base.txt"), "v0\n").unwrap();
         fs::write(r.join("Gone.txt"), "bye\n").unwrap();
-        assert!(super::super::bg_std_command("git").args(["-C", r.to_str().unwrap(), "add", "."]).output().unwrap().status.success());
-        assert!(super::super::bg_std_command("git").args(["-C", r.to_str().unwrap(), "commit", "-m", "init"]).output().unwrap().status.success());
+        assert!(
+            super::super::bg_std_command("git")
+                .args(["-C", r.to_str().unwrap(), "add", "."])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(
+            super::super::bg_std_command("git")
+                .args(["-C", r.to_str().unwrap(), "commit", "-m", "init"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
     }
 
     fs::create_dir_all(ws.join(".herdr2")).unwrap();

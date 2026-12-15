@@ -429,8 +429,10 @@ cases:
       - "Reject the candidate, let the same-base rework re-pin, take over and edit the checkout (revert a line, add a file), verify, then `--since-read` returns a delta containing the reverted and added lines with previousTree/currentTree set."
       - "After a coordinator closure and `h2 drove resume RUN --takeover` from a new session, `--since-read` falls back to full (coordinator changed); a fresh `--record-read` under the new generation collapses to unchanged again."
       - "After merging, both `--since-read` and `--record-read` return invalid_state."
+      - "Run `h2 drove inspect TASK --compact` and `--section verify|review|files|evidence|failure`; combine each with --since-read to confirm rejection."
     oracles:
       - "Reading and acknowledging never mutate task JSON (status, executionVersion, updatedAt) and never invalidate batch approvals; receipts are removed when the run is permanently deleted."
+      - "Compact/section are client-side projections of the same inspect JSON: attempt identity retained, author attempt distinct from a selected reviewer/failure attempt, no transcript items, missing evidence reported as unknown, combining with --since-read/--record-read rejected."
       - "Deltas are byte-exact git tree diffs (no ext diff/textconv, no trimming) with SHA-validated tree ids; full fallback reuses the delivery diff code including provider truncation and drift guards."
     ai_probe_hints:
       - "In herdr-core run CARGO_TARGET_DIR=<cache> cargo test --locked -p herdr2 --test drove incremental_inspect."
@@ -464,3 +466,155 @@ cases:
       - "Coordinator takeover verify enforces the same contract: worker-mode tasks need --check-status passed instead of a command."
     ai_probe_hints:
       - "In herdr-core run CARGO_TARGET_DIR=<cache> cargo test --locked -p herdr2 --test drove_reviewer worker_check and --lib drove::verify::worker_check_tests."
+
+  - id: TC-CORE-066
+    feature: F11
+    title: 任务级 strictFiles 硬交付范围 (strictFiles admission, delivery gating and foreach expansion)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: []
+      cli: ["h2 drove plan", "h2 drove edit", "h2 drove show", "h2 drove worker done"]
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated `herdr2` daemon with `drove.json` coder role wired to fake ACP agent, temp Git repo."
+    steps:
+      - "Dry-run strict plans with empty files, absolute path, drive-letter path, `..` segment and blank entry; expect invalid_strict_files. Submit a valid strict plan."
+      - "Edit a pending task with strictFiles of wrong type (expect 400 invalid_field), unsafe file list (expect invalid_strict_files) and a valid scope (expect success)."
+      - "Run a strict coder task whose worker writes inside and outside the scope; call `h2 drove worker done` (expect 422 strict_files_violation), confirm the out-of-scope file is still present, then remove it and re-export and done."
+      - "Run a strict exec task writing outside its scope; expect task failure with strict_files_violation and preserved checkout edits."
+      - "Feed a strict foreachFrom template an item that interpolates an unsafe or glob-metacharacter path; expect the template itself to fail with a TaskResult summary and no children."
+    oracles:
+      - "Default `files` stays advisory; roles and existing gates are unchanged and still apply alongside strictFiles."
+      - "`**/` consumes whole path components only (`**/foo` never matches `notfoo`); ordinary Git paths match verbatim with no provider logical-path rewriting."
+      - "Enforcement uses the cumulative pinned changed files per delivery (agent done, exec completion, coordinator takeover verify); retries re-check on the same delivery base."
+      - "Out-of-scope edits are preserved for correction and never auto-deleted; approval cannot proceed while a violation stands."
+    ai_probe_hints:
+      - "In herdr-core run CARGO_TARGET_DIR=<cache> cargo test --locked -p herdr2 --lib drove::roles::strict_files_tests and --test drove_reviewer strict_files."
+
+  - id: TC-CORE-067
+    feature: F10
+    title: 计划预览 advisory 诊断 (plan --dry-run bounded warnings)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P1
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: []
+      cli: ["h2 drove plan"]
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated `herdr2` daemon, temp Git repo."
+    steps:
+      - "Dry-run a plan with: two unordered writers overlapping via a directory glob, an ordered pair on the same files (forward-declared deps), an exec task declaring sensitive paths without review, and two tasks sharing one verify command."
+      - "Dry-run a clean disjoint plan; then submit the warned plan for real."
+      - "Dry-run a 300-task plan and a plan generating more than 20 warnings."
+    oracles:
+      - "Preview JSON gains a `warnings` array with kind/taskKeys/detail; kinds are parallel_writer_overlap, serial_same_files, sensitive_path_without_review and duplicate_verify_command."
+      - "Forward-referenced dependency chains order pairs correctly (serial, not parallel); readonly roles never count as writers."
+      - "Details never echo verify commands or declared paths; duplicate warning key lists cap at 16; totals cap at 20 warnings plus a truncation marker, and large plans surface order_analysis_skipped."
+      - "Warnings are advisory only: no run is created by the preview and the same plan still submits successfully; existing dry-run behavior and defaults unchanged."
+    ai_probe_hints:
+      - "In herdr-core run CARGO_TARGET_DIR=<cache> cargo test --locked -p herdr2 --lib drove::plan_diag and --test drove plan_preview."
+
+  - id: TC-CORE-068
+    feature: F11
+    title: Provider 清单候选的增量阅读与证据绑定 (provider since-read deltas, evidence-bound receipts)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P1
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: []
+      cli: ["h2 drove inspect --since-read", "h2 drove inspect --record-read"]
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated `herdr2` daemon with the fake workspace provider trusted for a coordinator-bound run."
+    steps:
+      - "Drive a provider exec task to awaiting_approval; since-read (full, first read), then record-read with a missing, wrong and matching --evidence-digest."
+      - "Reject, let the task re-pin a fresh manifest, and since-read again (delta with cumulative/delta file counts)."
+      - "Repeat with --path doc/note and --path doc/other; try unsafe filters (globs, traversal, absolute, control chars, leading colon, empty)."
+      - "Tamper the frozen evidence behind the pinned manifest id and since-read / record-read with the old digest."
+      - "Set provider modes truncate-diff and ignore-filter and repeat filtered reads."
+    oracles:
+      - "Provider receipts bind to SHA-256 of the unfiltered frozen files+patch, recomputed and revalidated at ack; mismatching digests are rejected and same-candidate evidence drift never reports unchanged (full fallback with a drift reason)."
+      - "Deltas require the previous candidate's evidence to still hash to the acknowledged digest; drifted, missing, truncated or errored deltas fall back to a safe full read, and truncated current evidence is rejected outright."
+      - "--path accepts one safe literal repo/file path on --since-read only, is marked in the response, hides the ack digest, and a provider that ignores the filter fails closed."
+      - "Git semantics and legacy guards unchanged; reads and acknowledgements never mutate task state, approvals or execution versions."
+    ai_probe_hints:
+      - "In herdr-core run CARGO_TARGET_DIR=<cache> cargo test --locked -p herdr2 --test drove incremental_inspect."
+
+  - id: TC-CORE-069
+    feature: F11
+    title: Drove 受限审阅的本地写入隔离和会话权限
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P1
+    platforms: [linux]
+    covers:
+      rpc: []
+      cli: ["h2 drove plan"]
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Linux with bwrap and an isolated Git workspace."
+    steps:
+      - "Use goal.reviewerAccess restricted for inline and standalone reviewers. Attempt writes to the owner and checkout and request an edit tool."
+      - "Repeat with sandbox off and with breaker or hybrid review."
+    oracles:
+      - "Fresh ACP sessions deny local writes and edit permissions. Incompatible plans are rejected. Prompt access stays available by default."
+    ai_probe_hints:
+      - "Run cargo test --locked -p herdr2 --test drove_reviewer restricted in herdr-core."
+
+  - id: TC-CORE-070
+    feature: F10
+    title: Drove 运行统计的重试、并发、验证和费用覆盖率
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P1
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: []
+      cli: ["h2 drove stats"]
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated Core and a temporary Git repository."
+    steps:
+      - "Run stats before and after approving an edit with a check. Fail and retry a dependent task."
+    oracles:
+      - "Pending approvals and skipped tasks stay out of the first-pass denominator. Missing usage stays unknown. Nested review time does not increase peak task concurrency."
+    ai_probe_hints:
+      - "Run cargo test --locked -p herdr2 --lib drove::cli::stats and cargo test --locked -p herdr2 --test drove_reviewer stats_separates."
+
+  - id: TC-CORE-071
+    feature: F10
+    title: Drove 多主题只读调研和结构化证据
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P1
+    platforms: [linux]
+    covers:
+      rpc: []
+      cli: ["h2 drove explore"]
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated Linux Core with working bwrap, temporary Git repository and fake ACP researchers."
+    steps:
+      - "Explore two topics with --wait. Attempt writes and submit evidence for each topic. Try to add a coder. Repeat with a writable researcher."
+    oracles:
+      - "Fresh readers return structured results. Local writes and plan expansion are blocked. A writable researcher is rejected before Run creation."
+    ai_probe_hints:
+      - "Run cargo test --locked -p herdr2 --test drove_reviewer explore in herdr-core."
