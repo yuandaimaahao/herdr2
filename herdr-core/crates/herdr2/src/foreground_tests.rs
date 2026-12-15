@@ -777,7 +777,8 @@ fn windows_git_bash_exec_zsh_subshell_clears_grok_and_cursor_status_on_exit() {
 
 #[test]
 fn apply_foreground_preserves_cwd_and_extracts_codex_resume_sid_when_fg_cwd_is_empty() {
-    let root = crate::test_tmp().join(format!("h2-fg-codex-nodump-{}-{}", std::process::id(), crate::platform::random_hex()));
+    let root =
+        crate::test_tmp().join(format!("h2-fg-codex-nodump-{}-{}", std::process::id(), crate::platform::random_hex()));
     let paths = crate::paths::Paths {
         socket: root.join("core.sock"),
         holder_socket: root.join("holder.sock"),

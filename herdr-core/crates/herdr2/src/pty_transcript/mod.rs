@@ -481,7 +481,13 @@ pub fn populate_session_affinity(
         is_agy,
         agy_probe,
         effective_ckpt_sid,
-        || if ckpt_pid_stale { live_explicit_argv_sid.clone().or_else(|| known_sid.clone()) } else { known_sid.clone() },
+        || {
+            if ckpt_pid_stale {
+                live_explicit_argv_sid.clone().or_else(|| known_sid.clone())
+            } else {
+                known_sid.clone()
+            }
+        },
         &blocked_pin_sids,
     );
     for (addr, tc) in &st.checkpoints {
@@ -887,9 +893,7 @@ pub(crate) fn discover_cli_transcript_excluding(
         _ => return None,
     };
     if !excluded_session_ids.is_empty() {
-        candidates.retain(|c| {
-            candidate_session_id(c).as_deref().is_none_or(|sid| !excluded_session_ids.contains(sid))
-        });
+        candidates.retain(|c| candidate_session_id(c).as_deref().is_none_or(|sid| !excluded_session_ids.contains(sid)));
     }
     if !allow_older_fallback && let Some(fg_ms) = fg_started {
         // A clean non-resumed CLI session can only own transcripts created once that foreground

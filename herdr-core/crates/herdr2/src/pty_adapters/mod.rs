@@ -471,10 +471,9 @@ pub async fn process_pty_checkpoint_job(
             let is_agy = kind_str == "agy";
             let path = if let Some(ref sid) = explicit_c {
                 crate::pty_transcript::resolve_transcript_for_sid(&kind_str, &cwd_c, sid).or_else(|| {
-                    tpath_c
-                        .as_deref()
-                        .map(PathBuf::from)
-                        .filter(|p| p.is_file() && session_id_from_transcript(&kind_str, p).as_deref() == Some(sid.as_str()))
+                    tpath_c.as_deref().map(PathBuf::from).filter(|p| {
+                        p.is_file() && session_id_from_transcript(&kind_str, p).as_deref() == Some(sid.as_str())
+                    })
                 })
             } else {
                 let probe_pid = if is_agy || !resumed { fg_pid } else { None };

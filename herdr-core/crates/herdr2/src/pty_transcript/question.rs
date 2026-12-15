@@ -97,9 +97,8 @@ fn parse_question_item(val: &Value) -> Option<ParsedQuestionItem> {
         }
         _ => None,
     };
-    let options = options_slice
-        .map(|arr| arr.iter().filter_map(parse_option_value).collect::<Vec<_>>())
-        .unwrap_or_default();
+    let options =
+        options_slice.map(|arr| arr.iter().filter_map(parse_option_value).collect::<Vec<_>>()).unwrap_or_default();
     Some(ParsedQuestionItem { header, question, multi_select, options })
 }
 
