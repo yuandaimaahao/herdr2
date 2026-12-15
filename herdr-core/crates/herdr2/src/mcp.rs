@@ -417,6 +417,14 @@ fn dispatch_drove_worker_tool(params: &Value, worker_http: &impl Fn(&str, Value)
             if let Some(nc) = args.get("no_changes").and_then(Value::as_bool) {
                 req["noChanges"] = Value::Bool(nc);
             }
+            // Forward every alias verbatim: the daemon rejects conflicting duplicates
+            // instead of letting this layer silently pick one.
+            if let Some(wc) = args.get("worker_check").filter(|v| !v.is_null()) {
+                req["worker_check"] = wc.clone();
+            }
+            if let Some(wc) = args.get("workerCheck").filter(|v| !v.is_null()) {
+                req["workerCheck"] = wc.clone();
+            }
             ("/api/worker/done", req)
         }
         "drove_ask" => {
@@ -516,9 +524,9 @@ pub fn drove_worker_tool_definitions(output_schema: Option<&Value>) -> Value {
         }),
     };
     let finish_desc = if output_schema.is_some() {
-        "Report task completion (`done`) or explicit failure (`failed`) to Drove gates. `data` MUST satisfy the embedded schema when `outcome` is `done`."
+        "Report task completion (`done`) or explicit failure (`failed`) to Drove gates. `data` MUST satisfy the embedded schema when `outcome` is `done`. When the task's verifyMode is `worker` or `both`, `done` additionally requires a `worker_check` of `{status: \"passed\", summary}`."
     } else {
-        "Report task completion (`done`) or explicit failure (`failed`) to Drove verification/review gates."
+        "Report task completion (`done`) or explicit failure (`failed`) to Drove verification/review gates. When the task's verifyMode is `worker` or `both`, `done` additionally requires a `worker_check` of `{status: \"passed\", summary}`."
     };
     json!([
         {
@@ -533,6 +541,10 @@ pub fn drove_worker_tool_definitions(output_schema: Option<&Value>) -> Value {
                     "data": data_prop,
                     "reason": { "type": "string", "description": "Failure reason when outcome is failed" },
                     "files": { "type": "array", "items": { "type": "string" } },
+                    "worker_check": { "type": "object", "description": "Self-reported checks (required when the task's verifyMode is worker or both)", "required": ["status"], "properties": {
+                        "status": { "type": "string", "enum": ["passed", "failed", "skipped"], "description": "`skipped` or a missing report never passes a worker/both mode; `failed` never passes any mode" },
+                        "summary": { "type": "string", "description": "Commands run and their outcomes; required when status is passed" }
+                    } },
                     "no_changes": { "type": "boolean", "description": "Set true ONLY when zero files were modified; otherwise export your diff patch first via `h2 drove worker patch-export`" }
                 }
             }

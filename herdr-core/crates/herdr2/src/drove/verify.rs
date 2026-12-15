@@ -10,6 +10,7 @@ use super::pool::mark_worker_idle;
 use super::store::NewDaemonEvent;
 use super::types::*;
 use crate::runtime::Core;
+use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -216,6 +217,169 @@ fn tail_lines(text: &str, max_chars: usize) -> String {
     format!("...\n{}", &text[idx..])
 }
 
+impl Spec {
+    /// Effective verification mode; absent means the historical `independent` default.
+    pub fn verify_mode(&self) -> VerifyMode {
+        self.verify_mode.unwrap_or_default()
+    }
+
+    /// The independent `spec.verify` command, when a non-empty one is configured.
+    pub fn verify_cmd(&self) -> Option<&str> {
+        let cmd = match self.verify.as_ref()? {
+            VerifySpec::Cmd(s) => s.as_str(),
+            VerifySpec::Obj(o) => o.cmd.as_str(),
+        };
+        (!cmd.trim().is_empty()).then_some(cmd)
+    }
+}
+
+/// Outcome of the pure worker-check decision for one completion call.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum WorkerCheckDecision {
+    /// The report satisfies the task's mode (or is informational in `independent` mode).
+    Ok,
+    /// The worker explicitly reported failed checks. Never a pass in any mode.
+    Failed(String),
+    /// The mode demands evidence this call did not supply (missing, skipped, or summary-less).
+    Required(String),
+}
+
+/// Fail-closed decision for worker self-reports. Core never fabricates a report:
+/// `independent` only rejects an explicit failure, while `worker`/`both` additionally
+/// require an explicit `passed` report with a non-empty summary.
+pub(crate) fn evaluate_worker_check(mode: VerifyMode, report: Option<&WorkerCheckReport>) -> WorkerCheckDecision {
+    let mode_requires = matches!(mode, VerifyMode::Worker | VerifyMode::Both);
+    let Some(report) = report else {
+        return if mode_requires {
+            WorkerCheckDecision::Required(format!(
+                "verifyMode {mode:?} requires a passed workerCheck report in drove_finish / `h2 drove worker done`"
+            ))
+        } else {
+            WorkerCheckDecision::Ok
+        };
+    };
+    let summary = report.summary.trim();
+    match report.status {
+        WorkerCheckStatus::Failed => WorkerCheckDecision::Failed(format!(
+            "worker reported its own checks failed{}",
+            (!summary.is_empty()).then(|| format!(": {summary}")).unwrap_or_default()
+        )),
+        WorkerCheckStatus::Skipped => {
+            if mode_requires {
+                WorkerCheckDecision::Required(format!(
+                    "a skipped workerCheck is not a pass for verifyMode {mode:?}: run the checks and report passed with a summary"
+                ))
+            } else {
+                WorkerCheckDecision::Ok
+            }
+        }
+        WorkerCheckStatus::Passed => {
+            if !mode_requires {
+                return WorkerCheckDecision::Ok;
+            }
+            if summary.is_empty() {
+                WorkerCheckDecision::Required(
+                    "a passed workerCheck needs a non-empty summary of the commands run and their outcomes".into(),
+                )
+            } else {
+                WorkerCheckDecision::Ok
+            }
+        }
+    }
+}
+
+/// Parse the explicit worker self-report from a completion body. Absent or null means
+/// the worker did not report; a malformed or aliased-conflicting report is a 400,
+/// never silently ignored.
+pub(super) fn parse_worker_check(body: &Value) -> Result<Option<WorkerCheckReport>, ApiErr> {
+    let camel = body.get("workerCheck").filter(|v| !v.is_null());
+    let snake = body.get("worker_check").filter(|v| !v.is_null());
+    if let (Some(c), Some(s)) = (camel, snake)
+        && c != s
+    {
+        return Err(ApiErr::new(
+            400,
+            "invalid_worker_check",
+            "conflicting workerCheck and worker_check fields; supply exactly one",
+        ));
+    }
+    let Some(raw) = camel.or(snake) else { return Ok(None) };
+    let report: WorkerCheckReport = serde_json::from_value(raw.clone())
+        .map_err(|e| ApiErr::new(400, "invalid_worker_check", format!("invalid workerCheck: {e}")))?;
+    Ok(Some(WorkerCheckReport { status: report.status, summary: report.summary.trim().to_string() }))
+}
+
+/// Gate 0 for task completion: enforce the task's `spec.verifyMode` worker-report contract.
+/// Synchronous and side-effect-light so callers run it before any settle accounting.
+///
+/// The report is evidence bound to this attempt: an explicit submission overwrites the
+/// previous one, but in `independent` mode a previously recorded failure sticks until the
+/// worker re-reports — omitting the field on a resubmission can never launder it into a
+/// pass. In `worker`/`both` modes every call must carry the report itself, so a stale
+/// stored pass authorizes nothing and is cleared rather than left on record. Persistence
+/// lands only while the attempt is still open.
+pub(super) fn run_worker_check_gate(
+    core: &Core,
+    run: &Run,
+    task: &Task,
+    attempt: &Attempt,
+    body: &Value,
+) -> Result<Option<WorkerCheckReport>, ApiErr> {
+    let submitted = parse_worker_check(body)?;
+    let mode = task.spec.verify_mode();
+    // Resubmission on the same attempt: a submission replaces the stored report; an
+    // omission never re-asserts one. Only a stored FAILED still counts as evidence (so a
+    // failed self-check cannot be laundered into a pass by omitting the field), while a
+    // stored pass is dropped — required modes reject the omission outright anyway.
+    let effective = if submitted.is_some() {
+        submitted.clone()
+    } else if attempt.worker_check.as_ref().is_some_and(|r| r.status == WorkerCheckStatus::Failed) {
+        attempt.worker_check.clone()
+    } else {
+        None
+    };
+    // What the attempt should end up holding: the fresh submission when present; nothing
+    // when the call omitted the report (a stale pass is not re-asserted, a stale failure
+    // is kept as rejecting evidence and mirrored below for the error path).
+    let settled = submitted.clone().or_else(|| {
+        (attempt.worker_check.as_ref().map(|r| r.status) == Some(WorkerCheckStatus::Failed))
+            .then(|| attempt.worker_check.clone())
+            .flatten()
+    });
+    let persist = |report: Option<&WorkerCheckReport>| {
+        let _ = core.drove.store.update_attempt(&attempt.id, |a| {
+            if a.outcome.is_none() && a.ended_at.is_none() {
+                a.worker_check = report.cloned();
+            }
+        });
+    };
+    let err = match evaluate_worker_check(mode, effective.as_ref()) {
+        WorkerCheckDecision::Ok => {
+            persist(settled.as_ref());
+            return Ok(submitted);
+        }
+        WorkerCheckDecision::Failed(msg) => ApiErr::new(422, "worker_check_failed", msg),
+        WorkerCheckDecision::Required(msg) => ApiErr::new(422, "worker_check_required", msg),
+    };
+    persist(settled.as_ref());
+    core.drove.store.append_daemon_event(NewDaemonEvent {
+        run_id: Some(run.id.clone()),
+        task_id: Some(task.id.clone()),
+        attempt_id: Some(attempt.id.clone()),
+        worker_id: Some(attempt.worker_id.clone()),
+        message_id: None,
+        category: "verify".into(),
+        kind: "worker_check".into(),
+        status: "rejected".into(),
+        title: format!("Task `{}` worker check rejected", task.key),
+        detail: Some(err.message.clone()),
+        duration_ms: None,
+        tokens: None,
+        cost: None,
+    });
+    Err(err)
+}
+
 /// Task author information used only by the ACP rework path.
 pub(super) struct Author<'a> {
     pub worker: &'a Worker,
@@ -416,6 +580,7 @@ pub(super) async fn run_level_verify_gate(
                 ownership: None,
                 acceptance: format!("`{cmd_str}` passes cleanly"),
                 verify: Some(VerifySpec::Cmd(cmd_str.to_string())),
+                verify_mode: None,
             },
             tags: vec!["auto-repair".into()],
             files: Vec::new(),
@@ -487,4 +652,102 @@ pub(super) async fn run_level_verify_gate(
         });
     })?;
     Err(ApiErr::new(422, "run_verify_failed", format!("Run verification failed: `{cmd_str}`\n{tail}")))
+}
+
+#[cfg(test)]
+mod worker_check_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn report(status: WorkerCheckStatus, summary: &str) -> WorkerCheckReport {
+        WorkerCheckReport { status, summary: summary.into() }
+    }
+
+    #[test]
+    fn independent_mode_only_rejects_explicit_failures() {
+        assert_eq!(evaluate_worker_check(VerifyMode::Independent, None), WorkerCheckDecision::Ok);
+        assert_eq!(
+            evaluate_worker_check(VerifyMode::Independent, Some(&report(WorkerCheckStatus::Passed, ""))),
+            WorkerCheckDecision::Ok
+        );
+        assert_eq!(
+            evaluate_worker_check(VerifyMode::Independent, Some(&report(WorkerCheckStatus::Skipped, "n/a"))),
+            WorkerCheckDecision::Ok
+        );
+        match evaluate_worker_check(VerifyMode::Independent, Some(&report(WorkerCheckStatus::Failed, "cargo test"))) {
+            WorkerCheckDecision::Failed(msg) => assert!(msg.contains("cargo test"), "{msg}"),
+            other => panic!("expected Failed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn required_modes_demand_explicit_passed_report_with_summary() {
+        for mode in [VerifyMode::Worker, VerifyMode::Both] {
+            match evaluate_worker_check(mode, None) {
+                WorkerCheckDecision::Required(msg) => assert!(msg.contains("workerCheck"), "{msg}"),
+                other => panic!("{mode:?}: expected Required, got {other:?}"),
+            }
+            assert!(matches!(
+                evaluate_worker_check(mode, Some(&report(WorkerCheckStatus::Skipped, "no tests"))),
+                WorkerCheckDecision::Required(_)
+            ));
+            assert!(matches!(
+                evaluate_worker_check(mode, Some(&report(WorkerCheckStatus::Passed, "  "))),
+                WorkerCheckDecision::Required(_)
+            ));
+            assert!(matches!(
+                evaluate_worker_check(mode, Some(&report(WorkerCheckStatus::Failed, "red"))),
+                WorkerCheckDecision::Failed(_)
+            ));
+            assert_eq!(
+                evaluate_worker_check(mode, Some(&report(WorkerCheckStatus::Passed, "cargo test -p x: 12 passed"))),
+                WorkerCheckDecision::Ok
+            );
+        }
+    }
+
+    #[test]
+    fn parse_accepts_aliases_but_rejects_conflicts_and_garbage() {
+        assert!(parse_worker_check(&json!({})).unwrap().is_none());
+        assert!(parse_worker_check(&json!({"workerCheck": null})).unwrap().is_none());
+        let via_camel = parse_worker_check(&json!({"workerCheck": {"status": "passed", "summary": " s "}})).unwrap();
+        assert_eq!(via_camel, Some(report(WorkerCheckStatus::Passed, "s")));
+        let via_snake = parse_worker_check(&json!({"worker_check": {"status": "skipped"}})).unwrap();
+        assert_eq!(via_snake, Some(report(WorkerCheckStatus::Skipped, "")));
+        let conflict = parse_worker_check(&json!({
+            "workerCheck": {"status": "passed", "summary": "a"},
+            "worker_check": {"status": "failed"}
+        }));
+        assert_eq!(conflict.unwrap_err().code, "invalid_worker_check");
+        let bad = parse_worker_check(&json!({"workerCheck": {"status": "maybe"}}));
+        assert_eq!(bad.unwrap_err().code, "invalid_worker_check");
+        let shape = parse_worker_check(&json!({"workerCheck": "passed"}));
+        assert_eq!(shape.unwrap_err().code, "invalid_worker_check");
+    }
+
+    #[test]
+    fn spec_defaults_keep_independent_mode_and_treat_blank_verify_as_absent() {
+        let mut spec = Spec {
+            target: "t".into(),
+            change: "c".into(),
+            constraints: None,
+            ownership: None,
+            acceptance: "a".into(),
+            verify: None,
+            verify_mode: None,
+        };
+        assert_eq!(spec.verify_mode(), VerifyMode::Independent);
+        assert!(spec.verify_cmd().is_none());
+        spec.verify = Some(VerifySpec::Cmd("   ".into()));
+        assert!(spec.verify_cmd().is_none(), "blank verify cmd must not count as a gate");
+        spec.verify = Some(VerifySpec::Obj(VerifySpecObj {
+            cmd: "cargo test".into(),
+            timeout_sec: None,
+            max_rejections: None,
+            max_stagnant_rejections: None,
+        }));
+        assert_eq!(spec.verify_cmd(), Some("cargo test"));
+        spec.verify_mode = Some(VerifyMode::Both);
+        assert_eq!(spec.verify_mode(), VerifyMode::Both);
+    }
 }

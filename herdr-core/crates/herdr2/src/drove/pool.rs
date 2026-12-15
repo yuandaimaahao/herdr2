@@ -1858,6 +1858,7 @@ async fn try_in_place_model_failover(core: &Arc<Core>, worker: &Worker, attempt:
         last_tree_sha: attempt.last_tree_sha.clone(),
         verify_log_artifact_id: None,
         verify_ai_digest: None,
+        worker_check: None,
         ai_diagnosis: None,
         spinning_detected_at: None,
     };
@@ -2141,6 +2142,7 @@ fn build_attempt_record(
         last_tree_sha: None,
         verify_log_artifact_id: None,
         verify_ai_digest: None,
+        worker_check: None,
         ai_diagnosis: None,
         spinning_detected_at: None,
     }

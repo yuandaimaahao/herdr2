@@ -37,6 +37,7 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
         last_tree_sha: None,
         verify_log_artifact_id: None,
         verify_ai_digest: None,
+        worker_check: None,
         ai_diagnosis: None,
         spinning_detected_at: None,
     };

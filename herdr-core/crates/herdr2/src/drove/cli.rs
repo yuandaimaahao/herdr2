@@ -685,6 +685,12 @@ pub enum WorkerAction {
         /// Declare explicitly that this task required zero code/file modifications (skips `.patch` requirement).
         #[arg(long)]
         no_changes: bool,
+        /// Self-reported check verdict (`passed`/`failed`/`skipped`); required by verifyMode `worker`/`both`.
+        #[arg(long)]
+        check_status: Option<String>,
+        /// Commands run and their outcomes for the self-reported check (required when status is passed).
+        #[arg(long)]
+        check_summary: Option<String>,
         /// Optional explicit attempt ID (defaults to worker's live active attempt).
         #[arg(long)]
         attempt: Option<String>,
@@ -1674,7 +1680,7 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
         DroveAction::Takeover(a) => {
             takeover::run_takeover(paths, &a.task, a.release, a.token, a.candidate, a.run, a.on)
         }
-        DroveAction::Verify(a) => takeover::run_verify(paths, &a.task, &a.token, a.summary, a.data, a.run, a.on),
+        DroveAction::Verify(a) => takeover::run_verify(paths, &a),
         DroveAction::Retry {
             task,
             from_attempt,
@@ -2246,7 +2252,18 @@ fn execute_worker_action(action: WorkerAction) -> Result<(Value, String), RpcErr
                 from_file.as_deref(),
             )
         }
-        WorkerAction::Done { outcome, summary, reason, data, files, no_retry, no_changes, attempt } => {
+        WorkerAction::Done {
+            outcome,
+            summary,
+            reason,
+            data,
+            files,
+            no_retry,
+            no_changes,
+            check_status,
+            check_summary,
+            attempt,
+        } => {
             let (att_id, explicit) = resolve_attempt(attempt)?;
             let parsed_data = match data {
                 Some(raw) if !raw.trim().is_empty() => Some(
@@ -2272,6 +2289,18 @@ fn execute_worker_action(action: WorkerAction) -> Result<(Value, String), RpcErr
             }
             if !files.is_empty() {
                 body["filesModified"] = json!(files);
+            }
+            if check_status.is_some() || check_summary.is_some() {
+                let status = check_status.unwrap_or_default();
+                if !matches!(status.as_str(), "passed" | "failed" | "skipped") {
+                    return Err(RpcError::invalid_params(format!(
+                        "--check-status must be passed, failed or skipped (got {status:?})"
+                    )));
+                }
+                body["workerCheck"] = json!({
+                    "status": status,
+                    "summary": check_summary.unwrap_or_default(),
+                });
             }
             let val = worker_http_post(&url, &tok, "/api/worker/done", &body)?;
             Ok((val, "reported worker result".into()))

@@ -273,6 +273,7 @@ fn prepare_task(run_id: &str, raw: &Value) -> Result<Task, ApiErr> {
             ownership: raw["ownership"].as_str().map(String::from),
             acceptance: raw["acceptance"].as_str().unwrap_or("Complete cleanly").to_string(),
             verify: None,
+            verify_mode: None,
         }
     };
     if let Some(verify) = field(raw, "verify")? {
@@ -280,6 +281,16 @@ fn prepare_task(run_id: &str, raw: &Value) -> Result<Task, ApiErr> {
             return Err(ApiErr::new(400, "invalid_field", format!("conflicting spec.verify and verify on {key}")));
         }
         spec.verify = Some(verify);
+    }
+    if let Some(mode) = field::<VerifyMode>(raw, "verifyMode")? {
+        if spec.verify_mode.is_some_and(|other| other != mode) {
+            return Err(ApiErr::new(
+                400,
+                "invalid_field",
+                format!("conflicting spec.verifyMode and verifyMode on {key}"),
+            ));
+        }
+        spec.verify_mode = Some(mode);
     }
     let deps = dependencies(&raw["deps"])?;
     let tags = field(raw, "tags")?.unwrap_or_default();
@@ -365,6 +376,42 @@ pub(super) fn validate_task_contract(task: &Task, cfg: &DroveConfig) -> Result<(
     }
     if task.output_schema.as_ref().is_some_and(|v| !v.is_object()) {
         return Err(ApiErr::new(400, "invalid_field", format!("{} needs an object for outputSchema", task.key)));
+    }
+    // Verification-mode contract: `independent` (or absent) keeps the historical Core gate.
+    // A worker self-report can only replace or augment it for agent tasks that explicitly opt in.
+    let mode = task.spec.verify_mode();
+    if mode != VerifyMode::Independent {
+        if task.kind.as_deref() == Some("exec") {
+            return Err(ApiErr::new(
+                422,
+                "unsupported_exec_verify_mode",
+                format!(
+                    "{}: exec tasks have no agent to self-report checks; verifyMode must stay independent",
+                    task.key
+                ),
+            ));
+        }
+        let has_cmd = task.spec.verify_cmd().is_some();
+        if mode == VerifyMode::Worker && has_cmd {
+            return Err(ApiErr::new(
+                422,
+                "conflicting_verify_mode",
+                format!(
+                    "{}: verifyMode worker must not also set spec.verify; use mode both if the command should still run",
+                    task.key
+                ),
+            ));
+        }
+        if mode == VerifyMode::Both && !has_cmd {
+            return Err(ApiErr::new(
+                422,
+                "conflicting_verify_mode",
+                format!(
+                    "{}: verifyMode both requires a spec.verify command to run alongside the worker report",
+                    task.key
+                ),
+            ));
+        }
     }
     if task.kind.as_deref() != Some("exec") {
         return Ok(());

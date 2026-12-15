@@ -183,6 +183,36 @@ pub struct VerifySpecObj {
     pub max_stagnant_rejections: Option<u32>,
 }
 
+/// Task verification evidence source. Absent means `independent` (the historical
+/// Core-owned `spec.verify` command). `worker` trusts only an explicit worker
+/// self-report; `both` requires that report AND the command.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum VerifyMode {
+    #[default]
+    Independent,
+    Worker,
+    Both,
+}
+
+/// Worker self-reported check verdict. Core never generates this itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkerCheckStatus {
+    Passed,
+    Failed,
+    Skipped,
+}
+
+/// One worker self-report, bound to the attempt that submitted it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerCheckReport {
+    pub status: WorkerCheckStatus,
+    #[serde(default)]
+    pub summary: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecoveryRule {
@@ -447,6 +477,8 @@ pub struct Spec {
     pub acceptance: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<VerifySpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_mode: Option<VerifyMode>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -862,6 +894,9 @@ pub struct Attempt {
     pub verify_log_artifact_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_ai_digest: Option<String>,
+    /// Worker self-report bound to this attempt. Absent means the worker never reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_check: Option<WorkerCheckReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_diagnosis: Option<AttemptAiDiagnosis>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

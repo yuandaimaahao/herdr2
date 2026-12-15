@@ -47,6 +47,14 @@ When invoked, you act as the **Coordinator** for a single Drove Run inside `herd
           Implement indexed lookup and atomic persistence.
         acceptance: Clean unit tests and API compatibility
         verify: "cargo test storage"
+    - key: audit
+      title: Self-checked audit (no command runnable here)
+      role: coder
+      spec:
+        target: .
+        change: Run the task's real checks yourself and report them at completion.
+        acceptance: Checks reported via worker_check
+        verifyMode: worker          # independent (default) | worker | both; see notes below
     - key: tests
       title: Add integration tests
       role: tester
@@ -75,6 +83,7 @@ When invoked, you act as the **Coordinator** for a single Drove Run inside `herd
 Roles (`coder`, `tester`, `writer`, `illustrator`, `reviewer`, `researcher`, plus custom roles) and their candidate `Agent + Model + Thinking Effort + Strengths + Note` plus optional global routing `note` (e.g., time-window or quota-cost policies) are configured by the user (or auto-configured via AI) in **`Herdr2 App -> Settings -> Drove`**.
 
 - Assign tasks by `role:` in YAML or `--role` in CLI; add concise `tags:` (e.g. `[前端UI]`, `[后端架构]`, `[快速修复]`) or clear `title`/`files` so the Drove router automatically picks the candidate whose configured `strengths` and `note` best fit the task and current local time (with AI routing evaluation, Magpie quota skipping, and `#1 -> #2 -> #3` retry rotation). The worker task spec lists `files` beside the verify gate as advisory context. Role access stays the configured restriction.
+- `spec.verifyMode` picks the verification evidence (default `independent`): `independent` keeps the Core-run `spec.verify` command gate; `worker` (no `spec.verify` allowed) trusts only an explicit passed self-report — `worker_check: {status: "passed", summary: "<commands and outcomes>"}` on `drove_finish`, or `h2 drove worker done --check-status passed --check-summary "..."`; `both` requires the report AND the command. Missing, skipped or summary-less reports never pass a `worker`/`both` task; an explicit `failed` report never passes any mode and sticks to the attempt until re-reported. Exec tasks must stay `independent`. Coordinator `takeover`/`verify` follows the same contract (`h2 drove verify ... --check-status passed --check-summary ...` for `worker`-mode tasks).
 - You can inspect all roles, candidate models, their `strengths`, and global/per-candidate `note` at any time via `h2 drove settings`; if you ever choose or override `--agent`/`--model` manually when spawning sub-agents, always read `config.note` and each candidate's `note` first and follow those constraints (e.g., avoiding double-quota models during restricted hours unless no alternative is available).
 - Access guardrails are enforced in **two layers** (pre-tool ACP permission interception / `h2 drove worker guard-hook` before disk writes, plus post-turn baseline diff verification on completion):
   - `reviewer`: prompt-governed read-only discipline (`prompt-readonly` — unrestricted local/remote MCP reads & read-only diagnostics without tool prompts, auditing programmer-exported per-round `.patch` artifacts with post-turn local mutation revert/diff guards).

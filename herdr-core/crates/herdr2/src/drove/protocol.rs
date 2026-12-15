@@ -138,12 +138,18 @@ pub fn build_task_prompt_with_drove(
     if let Some(o) = &task.spec.ownership {
         spec_lines.push(format!("- Ownership: {o}"));
     }
-    if let Some(v) = &task.spec.verify {
-        let cmd = match v {
-            VerifySpec::Cmd(s) => s.clone(),
-            VerifySpec::Obj(o) => o.cmd.clone(),
+    let verify_mode = task.spec.verify_mode();
+    if let Some(cmd) = task.spec.verify_cmd() {
+        let mode_note = match verify_mode {
+            VerifyMode::Both => " (+ your own passed worker_check report at done)",
+            VerifyMode::Independent => "",
+            VerifyMode::Worker => "",
         };
-        spec_lines.push(format!("- Verify gate: `{cmd}`"));
+        spec_lines.push(format!("- Verify gate: `{cmd}`{mode_note}"));
+    } else if verify_mode == VerifyMode::Worker {
+        spec_lines.push(
+            "- Verify mode: worker self-check. Run the task's real checks yourself and report them via `worker_check` on completion.".into(),
+        );
     }
     // `files` tells the worker where to look. Role access above stays the restriction.
     if !task.files.is_empty() {
@@ -303,6 +309,16 @@ pub fn build_task_prompt_with_drove(
     } else {
         ""
     };
+    let check_note = match task.spec.verify_mode() {
+        VerifyMode::Worker | VerifyMode::Both => concat!(
+            "\n- Worker self-check (REQUIRED for this task's verifyMode): ",
+            "run the task's real checks yourself, then include `worker_check: {\"status\": \"passed\", \"summary\": \"<commands run and outcomes>\"}` ",
+            "in `drove_finish` (CLI: `--check-status passed --check-summary \"...\"`). ",
+            "A missing, skipped or summary-less report is rejected; report `failed` honestly instead of faking a pass; ",
+            "a test filter that matched zero tests counts as skipped, not passed."
+        ),
+        VerifyMode::Independent => "",
+    };
     let protocol_instr = format!(
         "Completion protocol (REQUIRED):\n\
          Prefer the injected `drove` MCP tools (strong JSON schema, no shell escaping needed):\n\
@@ -313,7 +329,7 @@ pub fn build_task_prompt_with_drove(
          - Report completion: `h2 drove worker done --outcome done --summary \"...\" [--no-changes] {data_flag}`\n\
          - Report failure: `h2 drove worker done --outcome failed --reason \"...\"`\n\
          - Ask coordinator: `h2 drove worker ask \"Question?\" [--options \"A,B\"]`\n\
-         - Read pointer/contract: `h2 drove worker read <target> [--path <json.path>]`\n\
+         - Read pointer/contract: `h2 drove worker read <target> [--path <json.path>]`{check_note}\n\
          Current `attemptId`: `{}` (`h2 drove worker` and `drove_*` MCP tools resolve your active attempt automatically).\n\
          NEVER call `drove_finish` / `drove worker done` until all checks for this attempt are complete.",
         attempt.id
@@ -541,6 +557,7 @@ mod tests {
                 ownership: None,
                 acceptance: "Done".into(),
                 verify: None,
+                verify_mode: None,
             },
             tags: Vec::new(),
             files: Vec::new(),
@@ -625,6 +642,7 @@ mod tests {
             last_tree_sha: None,
             verify_log_artifact_id: None,
             verify_ai_digest: None,
+            worker_check: None,
             ai_diagnosis: None,
             spinning_detected_at: None,
         }
@@ -812,5 +830,30 @@ mod tests {
         assert_eq!(access_line(&ro_plain), access_line(&ro_files));
         assert!(access_line(&ro_files).contains("READONLY"));
         assert!(ro_files.contains("advisory context only"), "{ro_files}");
+    }
+
+    #[test]
+    fn verify_mode_requirement_is_spelled_out_in_worker_prompt() {
+        let run = demo_run();
+        let attempt = demo_attempt();
+        let writable = demo_role();
+
+        let mut plain = demo_task();
+        plain.spec.verify = Some(VerifySpec::Cmd("cargo test".into()));
+        let baseline = build_task_prompt(&run, &plain, &attempt, "coder", &writable, &[], None);
+        assert!(baseline.contains("Verify gate: `cargo test`"), "{baseline}");
+        assert!(!baseline.contains("worker self-check"), "{baseline}");
+        assert!(!baseline.contains("worker_check"), "{baseline}");
+
+        plain.spec.verify_mode = Some(VerifyMode::Both);
+        let both = build_task_prompt(&run, &plain, &attempt, "coder", &writable, &[], None);
+        assert!(both.contains("your own passed worker_check report"), "{both}");
+        assert!(both.contains("--check-status passed"), "{both}");
+
+        let mut worker_only = demo_task();
+        worker_only.spec.verify_mode = Some(VerifyMode::Worker);
+        let worker_prompt = build_task_prompt(&run, &worker_only, &attempt, "coder", &writable, &[], None);
+        assert!(worker_prompt.contains("Verify mode: worker self-check"), "{worker_prompt}");
+        assert!(worker_prompt.contains("zero tests counts as skipped"), "{worker_prompt}");
     }
 }

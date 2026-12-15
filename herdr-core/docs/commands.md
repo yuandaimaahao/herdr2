@@ -1907,13 +1907,15 @@ Arguments:
   <TASK>  Task key or ID
 
 Options:
-      --json               JSON output even in a terminal
-      --token <TOKEN>      Fencing token from the takeover result
-      --summary <SUMMARY>  Optional completion summary recorded on the verification attempt
-      --data <DATA>        Optional JSON matching the task outputSchema
-      --run <RUN>          Run ID for a task key
-      --on <MACHINE>       Target remote machine
-  -h, --help               Print help
+      --json                           JSON output even in a terminal
+      --token <TOKEN>                  Fencing token from the takeover result
+      --summary <SUMMARY>              Optional completion summary recorded on the verification attempt
+      --data <DATA>                    Optional JSON matching the task outputSchema
+      --check-status <CHECK_STATUS>    Self-reported check verdict; required when the task's verifyMode is `worker` or `both`
+      --check-summary <CHECK_SUMMARY>  Commands run and their outcomes for the self-reported check (required when status is passed)
+      --run <RUN>                      Run ID for a task key
+      --on <MACHINE>                   Target remote machine
+  -h, --help                           Print help
 ```
 
 ## h2 drove wait
@@ -2052,16 +2054,18 @@ Submit task attempt completion or explicit failure to the Drove daemon gates
 Usage: h2 drove worker done [OPTIONS]
 
 Options:
-      --json               JSON output even in a terminal
-      --outcome <OUTCOME>  [default: done]
-      --summary <SUMMARY>  
-      --reason <REASON>    
-      --data <DATA>        
-      --files <FILES>      
-      --no-retry           
-      --no-changes         Declare explicitly that this task required zero code/file modifications (skips `.patch` requirement)
-      --attempt <ATTEMPT>  Optional explicit attempt ID (defaults to worker's live active attempt)
-  -h, --help               Print help
+      --json                           JSON output even in a terminal
+      --outcome <OUTCOME>              [default: done]
+      --summary <SUMMARY>              
+      --reason <REASON>                
+      --data <DATA>                    
+      --files <FILES>                  
+      --no-retry                       
+      --no-changes                     Declare explicitly that this task required zero code/file modifications (skips `.patch` requirement)
+      --check-status <CHECK_STATUS>    Self-reported check verdict (`passed`/`failed`/`skipped`); required by verifyMode `worker`/`both`
+      --check-summary <CHECK_SUMMARY>  Commands run and their outcomes for the self-reported check (required when status is passed)
+      --attempt <ATTEMPT>              Optional explicit attempt ID (defaults to worker's live active attempt)
+  -h, --help                           Print help
 ```
 
 ## h2 drove worker guard-hook

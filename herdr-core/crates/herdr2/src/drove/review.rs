@@ -662,6 +662,7 @@ pub(super) async fn run_adversarial_review_gate(
                 last_tree_sha: None,
                 verify_log_artifact_id: None,
                 verify_ai_digest: None,
+                worker_check: None,
                 ai_diagnosis: None,
                 spinning_detected_at: None,
             };
@@ -752,6 +753,7 @@ pub(super) async fn run_adversarial_review_gate(
                 last_tree_sha: None,
                 verify_log_artifact_id: None,
                 verify_ai_digest: None,
+                worker_check: None,
                 ai_diagnosis: None,
                 spinning_detected_at: None,
             };
@@ -1490,6 +1492,7 @@ async fn run_adversarial_breaker_pass(
             last_tree_sha: None,
             verify_log_artifact_id: None,
             verify_ai_digest: None,
+            worker_check: None,
             ai_diagnosis: None,
             spinning_detected_at: None,
         });

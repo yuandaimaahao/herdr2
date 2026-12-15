@@ -215,6 +215,7 @@ fn cancel_test_fixture(store: &Arc<Store>) -> (Task, Attempt) {
             ownership: None,
             acceptance: "a".into(),
             verify: None,
+            verify_mode: None,
         },
         tags: vec![],
         files: vec![],
@@ -276,6 +277,7 @@ fn cancel_test_fixture(store: &Arc<Store>) -> (Task, Attempt) {
         verify_ai_digest: None,
         ai_diagnosis: None,
         spinning_detected_at: None,
+        worker_check: None,
     };
     store.insert_attempt(attempt.clone());
     store.mark_task_running_if_ready(&task, |_| {}).expect("start");

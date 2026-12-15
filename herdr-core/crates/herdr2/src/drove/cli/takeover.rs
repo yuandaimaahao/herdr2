@@ -38,6 +38,12 @@ pub struct VerifyArgs {
     /// Optional JSON matching the task outputSchema.
     #[arg(long)]
     pub data: Option<String>,
+    /// Self-reported check verdict; required when the task's verifyMode is `worker` or `both`.
+    #[arg(long)]
+    pub check_status: Option<String>,
+    /// Commands run and their outcomes for the self-reported check (required when status is passed).
+    #[arg(long)]
+    pub check_summary: Option<String>,
     /// Run ID for a task key.
     #[arg(long)]
     pub run: Option<String>,
@@ -79,15 +85,8 @@ pub(super) fn run_takeover(
     Ok((res, human))
 }
 
-pub(super) fn run_verify(
-    paths: &Paths,
-    task: &str,
-    token: &str,
-    summary: Option<String>,
-    data: Option<String>,
-    run: Option<String>,
-    on: Option<String>,
-) -> Result<(Value, String), RpcError> {
+pub(super) fn run_verify(paths: &Paths, a: &VerifyArgs) -> Result<(Value, String), RpcError> {
+    let VerifyArgs { task, token, summary, data, check_status, check_summary, run, on } = a;
     if std::env::var_os("H2_DROVE_WORKER_ID").is_some() {
         return Err(RpcError::invalid_params("Only the coordinator can verify a held task"));
     }
@@ -98,14 +97,25 @@ pub(super) fn run_verify(
         .map(serde_json::from_str::<Value>)
         .transpose()
         .map_err(|e| RpcError::invalid_params(format!("--data must be valid JSON: {e}")))?;
-    let tid = resolve_task_id(paths, on.as_deref(), run, task, ResolveMode::Write)?;
+    let worker_check = if check_status.is_some() || check_summary.is_some() {
+        let status = check_status.clone().unwrap_or_default();
+        if !matches!(status.as_str(), "passed" | "failed" | "skipped") {
+            return Err(RpcError::invalid_params(format!(
+                "--check-status must be passed, failed or skipped (got {status:?})"
+            )));
+        }
+        Some(json!({"status": status, "summary": check_summary.clone().unwrap_or_default()}))
+    } else {
+        None
+    };
+    let tid = resolve_task_id(paths, on.as_deref(), run.clone(), task, ResolveMode::Write)?;
     let res = proxy_call(
         paths,
         on.as_deref(),
         "POST",
         &format!("/api/tasks/{tid}/verify"),
         "",
-        Some(json!({"token": token, "summary": summary, "data": parsed_data})),
+        Some(json!({"token": token, "summary": summary, "data": parsed_data, "workerCheck": worker_check})),
     )?;
     let candidate = res["candidate"].as_str().unwrap_or("");
     let human = if res["awaitingApproval"] == true {

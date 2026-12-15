@@ -407,16 +407,18 @@ pub(super) async fn verify_task_http(
         ));
     }
     // A real verification command is mandatory: coordinator edits are never exempt from gates.
-    let verify_cmd = task
-        .spec
-        .verify
-        .as_ref()
-        .map(|v| match v {
-            VerifySpec::Cmd(c) => c.clone(),
-            VerifySpec::Obj(o) => o.cmd.clone(),
-        })
-        .unwrap_or_default();
-    if verify_cmd.trim().is_empty() {
+    // The one exception mirrors the worker contract: a `verifyMode: worker` task has no
+    // command by design, so the coordinator must instead file the same explicit passed
+    // self-report the worker would have supplied.
+    let mode = task.spec.verify_mode();
+    let worker_check = super::verify::parse_worker_check(body)?;
+    let check_rejection = match super::verify::evaluate_worker_check(mode, worker_check.as_ref()) {
+        super::verify::WorkerCheckDecision::Ok => None,
+        super::verify::WorkerCheckDecision::Failed(msg) => Some(("worker_check_failed", msg)),
+        super::verify::WorkerCheckDecision::Required(msg) => Some(("worker_check_required", msg)),
+    };
+    let verify_cmd = task.spec.verify_cmd().map(str::to_string).unwrap_or_default();
+    if verify_cmd.trim().is_empty() && mode != VerifyMode::Worker {
         return Err(ApiErr::new(
             422,
             "verify_required",
@@ -425,6 +427,9 @@ pub(super) async fn verify_task_http(
                 task.key
             ),
         ));
+    }
+    if let Some((code, msg)) = check_rejection {
+        return Err(ApiErr::new(422, code, msg));
     }
     // After coordinator edits the live tree no longer matches the old pin; validate the
     // checkout without the claim-time drift comparison.
@@ -472,6 +477,7 @@ pub(super) async fn verify_task_http(
         last_tree_sha: None,
         verify_log_artifact_id: None,
         verify_ai_digest: None,
+        worker_check: worker_check.clone(),
         ai_diagnosis: None,
         spinning_detected_at: None,
     };

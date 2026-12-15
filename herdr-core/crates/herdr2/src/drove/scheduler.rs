@@ -833,6 +833,7 @@ mod tests {
                     ownership: None,
                     acceptance: "z".into(),
                     verify: None,
+                    verify_mode: None,
                 },
                 tags: Vec::new(),
                 files: Vec::new(),

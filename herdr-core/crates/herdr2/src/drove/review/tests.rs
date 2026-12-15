@@ -74,6 +74,7 @@ fn build_reviewer_candidates_orders_fallbacks_and_respects_different_agent() {
         verify_ai_digest: None,
         ai_diagnosis: None,
         spinning_detected_at: None,
+        worker_check: None,
     };
     let cands_after_fail = build_reviewer_candidates(
         &cfg,
@@ -148,6 +149,7 @@ fn review_circuit_state_machine_enforces_two_rounds_handoff_then_single_post_han
             ownership: None,
             acceptance: "Approved".into(),
             verify: None,
+            verify_mode: None,
         },
         tags: Vec::new(),
         files: Vec::new(),

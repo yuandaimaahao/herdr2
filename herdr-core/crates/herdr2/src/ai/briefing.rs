@@ -788,6 +788,7 @@ mod tests {
                 ownership: None,
                 acceptance: String::new(),
                 verify: None,
+                verify_mode: None,
             },
             tags: vec![],
             files: vec![],

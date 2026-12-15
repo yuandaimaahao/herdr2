@@ -722,6 +722,7 @@ mod tests {
                 ownership: None,
                 acceptance: "passes".into(),
                 verify: None,
+                verify_mode: None,
             },
             tags: vec![],
             files: vec![],
@@ -809,6 +810,7 @@ mod tests {
                 last_tree_sha: None,
                 verify_log_artifact_id: None,
                 verify_ai_digest: None,
+                worker_check: None,
                 spinning_detected_at: None,
                 review_round: None,
             });

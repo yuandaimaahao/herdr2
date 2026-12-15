@@ -545,6 +545,10 @@ pub(super) async fn worker_done_http(
             .filter(|s| !s.is_empty())
             .unwrap_or("Worker reported failure")
             .to_string();
+        // A self-report arriving with an explicit failure is attribution only; it never
+        // authorizes anything and is bound to this attempt like every other report.
+        // Parsed and validated before any settle accounting runs.
+        let reported_check = super::verify::parse_worker_check(body)?;
         settle_attempt_done_runtime(core, &worker.id, &att.id);
         let ended = now_iso();
         // Guarded failure settle: cancellation wins over a stale failure callback.
@@ -552,6 +556,9 @@ pub(super) async fn worker_done_http(
             a.outcome = Some(Outcome::Failed);
             a.ended_at = Some(ended);
             a.failure = Some(AttemptFailure { kind: FailureKind::WorkerReported, message: reason.clone() });
+            if reported_check.is_some() {
+                a.worker_check = reported_check.clone();
+            }
         });
         let no_retry = body["noRetry"].as_bool() == Some(true);
         // `worker_reported` is an explicit business/review conclusion (e.g., a read-only reviewer
@@ -732,6 +739,9 @@ pub(super) async fn worker_done_http(
     } else {
         None
     };
+
+    // M3 Gate 0: `spec.verifyMode` worker self-report contract (fail-closed opt-in).
+    let _worker_check = super::verify::run_worker_check_gate(core, &run, &task, &att, body)?;
 
     // M3 Gate 1: Task `spec.verify` (aborts immediately on the task's cancellation signal).
     let _ = super::verify::run_task_verify_gate(
@@ -1528,6 +1538,9 @@ pub(super) async fn edit_task_http(
             if spec_obj.contains_key("verify") {
                 t.spec.verify = super::plan::field(&body["spec"], "verify")?;
             }
+            if spec_obj.contains_key("verifyMode") {
+                t.spec.verify_mode = super::plan::field(&body["spec"], "verifyMode")?;
+            }
         }
         // Also accept top-level shorthand fields (`target`, `change`, `acceptance`, `constraints`, `ownership`, `verify`).
         for (k, setter) in [("target", 0u8), ("change", 1u8), ("acceptance", 2u8)] {
@@ -1547,6 +1560,9 @@ pub(super) async fn edit_task_http(
         }
         if obj.contains_key("verify") {
             t.spec.verify = super::plan::field(body, "verify")?;
+        }
+        if obj.contains_key("verifyMode") {
+            t.spec.verify_mode = super::plan::field(body, "verifyMode")?;
         }
         if let Some(files) = obj.get("files").and_then(Value::as_array) {
             t.files = files
@@ -1914,6 +1930,7 @@ mod tests {
             last_tree_sha: None,
             verify_log_artifact_id: None,
             verify_ai_digest: None,
+            worker_check: None,
             ai_diagnosis: None,
             spinning_detected_at: None,
         };

@@ -9,6 +9,8 @@ mod drive;
 mod gates;
 #[path = "drove/recap.rs"]
 mod recap;
+#[path = "drove/worker_check.rs"]
+mod worker_check;
 
 use common::*;
 use serde_json::{Value, json};

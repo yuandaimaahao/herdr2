@@ -73,6 +73,16 @@ h2 drove plan --file plan.yaml
 - 重复键、未知角色、引用不存在或循环依赖都会让整批提交失败。循环报错会列出路径，例如 `build -> test -> build`。批量 `drove add` 也会校验已有任务和新增任务组成的图，失败时保留原计划。
 - 为 `kind: exec` 声明 `outputSchema` 时，标准输出必须是符合约定的 JSON。校验失败会阻止后续验证和候选提交。命令任务可以配置内联 `review`。审查器会收到候选补丁和最多 4096 个字符的标准输出，请避免输出密钥。审查拒绝或审查器不可用时，任务失败，依赖它的任务不会按成功分支继续。修复问题后可用 `h2 drove retry <任务键>` 重试。命令任务不能启用 `keepRegressionTests`，需要保留回归测试时可单独安排测试任务。
 
+#### 任务验证证据：`spec.verifyMode`
+
+任务级 `spec.verifyMode` 决定验证证据的来源，默认 `independent` 保持既有行为（Core 在一次性检出里独立运行 `spec.verify` 命令，含零测试过滤保护）：
+
+- `worker`：仅信任 Worker 的显式自报。完成任务时必须在 `drove_finish` 里附带 `worker_check: {status: "passed", summary: "运行的命令与结果"}`，或 CLI `h2 drove worker done --check-status passed --check-summary "..."`。该模式不允许再配置 `spec.verify` 命令（计划会被拒绝）；适合无法在 Core 沙盒里复现验证命令的场景。
+- `both`：自报与独立命令都要求通过，配置时必须提供非空 `spec.verify`。
+- 缺失、`skipped` 或缺少 summary 的自报都不能让 `worker`/`both` 任务通过；显式 `failed` 的自报在任何模式下都不放行，且会留在该次 attempt 上，重新提交时省略自报也无法洗白，必须重新上报。报告与 attempt 绑定，重试从新 attempt 重新累积证据。
+- `kind: exec` 任务没有可自报的 Agent，只能使用默认的 `independent`；计划提交和 `h2 drove edit` 都会拒绝违规组合（exec+非 independent、worker+verify 命令、both 缺命令、未知取值）。
+- 协调者接管后执行 `h2 drove verify` 遵循同一契约：`worker` 模式任务改为要求 `--check-status passed --check-summary "..."` 自报，`both` 模式两者都要。
+
 #### 让 Core 在任务结束后自动验收
 
 默认由主控执行 `h2 drove complete RUN`。如果希望最后一个任务通过后立即验收，在计划顶层配置 Run 验证命令并开启自动验收。

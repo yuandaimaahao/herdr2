@@ -355,6 +355,14 @@ export interface DaemonAiConfigPatch {
   loopDetect?: AiLoopDetectMode;
 }
 
+/** Task verification evidence source. Absent = `independent` Core command gate. */
+export type VerifyMode = "independent" | "worker" | "both";
+/** Worker self-reported check verdict; Core never generates it itself. */
+export type WorkerCheckStatus = "passed" | "failed" | "skipped";
+export interface WorkerCheckReport {
+  status: WorkerCheckStatus;
+  summary?: string;
+}
 export interface Spec {
   target: string;
   change: string;
@@ -362,6 +370,7 @@ export interface Spec {
   ownership?: string;
   acceptance: string;
   verify?: string | VerifySpec;
+  verifyMode?: VerifyMode;
 }
 export interface Assign {
   agent?: string;
@@ -515,6 +524,8 @@ export interface Attempt {
   lastTreeSha?: string;
   verifyLogArtifactId?: string;
   verifyAiDigest?: string;
+  /** Worker self-report bound to this attempt; absent means the worker never reported. */
+  workerCheck?: WorkerCheckReport;
   aiDiagnosis?: AttemptAiDiagnosis;
   spinningDetectedAt?: string;
 }

@@ -434,3 +434,33 @@ cases:
       - "Deltas are byte-exact git tree diffs (no ext diff/textconv, no trimming) with SHA-validated tree ids; full fallback reuses the delivery diff code including provider truncation and drift guards."
     ai_probe_hints:
       - "In herdr-core run CARGO_TARGET_DIR=<cache> cargo test --locked -p herdr2 --test drove incremental_inspect."
+
+  - id: TC-CORE-065
+    feature: F11
+    title: Drove 任务 workerCheck 自报与 spec.verifyMode 门禁 (verifyMode worker/both completion gating)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: []
+      cli: ["h2 drove plan", "h2 drove edit", "h2 drove show", "h2 drove worker done"]
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated `herdr2` daemon with `drove.json` coder role wired to fake ACP agent, temp Git repo."
+    steps:
+      - "Dry-run plans with invalid configs: exec + verifyMode worker; worker + spec.verify command; both without a command; unknown mode string; top-level verifyMode conflicting with spec.verifyMode."
+      - "Submit a pending task with verify + verifyMode both, then `h2 drove edit` it to verifyMode worker (expect conflicting_verify_mode) and to verify=null + verifyMode worker (expect success)."
+      - "Run three coder tasks: verifyMode worker (no command), independent with verify command, and both. Each first calls `h2 drove worker done` without --check-status (or with --check-status failed / blank --check-status passed), then completes with `--check-status passed --check-summary \"...\"`."
+      - "On the independent task, after an explicit failed self-report, resubmit done omitting the report entirely."
+      - "Inspect attempts via `h2 drove show` and daemon events."
+    oracles:
+      - "Invalid mode/config combos are rejected at plan, dry-run and edit time with no run or task created; exec tasks must stay independent."
+      - "Missing, skipped or summary-less reports never pass worker/both tasks; an explicit failed report never passes any mode."
+      - "Omitting the report on a resubmission cannot clear a previously failed self-check on the same attempt (stale failure sticks) and never re-asserts a prior pass; evidence is bound per attempt and a retry starts fresh."
+      - "Worker mode leaves no verify log artifact; both mode records the passed report AND runs the independent command; every rejection emits a verify/worker_check daemon event."
+      - "Coordinator takeover verify enforces the same contract: worker-mode tasks need --check-status passed instead of a command."
+    ai_probe_hints:
+      - "In herdr-core run CARGO_TARGET_DIR=<cache> cargo test --locked -p herdr2 --test drove_reviewer worker_check and --lib drove::verify::worker_check_tests."
