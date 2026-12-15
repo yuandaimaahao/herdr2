@@ -1080,3 +1080,85 @@ fn grok_hint_and_structured_transcript_discovery_and_parsing_work() {
     );
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn cleared_pty_session_excludes_old_transcript_and_picks_only_post_clear_session() {
+    let root = tmp_dir("claude-clear");
+    let project = "/tmp/my/clear-repo";
+    let proj_dir = root.join("projects").join(claude_slug(project));
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    let old_sid = "11111111-2222-3333-4444-555555555555";
+    let old_path = proj_dir.join(format!("{old_sid}.jsonl"));
+    let old_lines = [
+        serde_json::json!({
+            "type": "user",
+            "cwd": project,
+            "sessionId": old_sid,
+            "timestamp": "2026-11-17T10:00:00.000Z",
+            "message": { "role": "user", "content": "Old conversation prompt" }
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "cwd": project,
+            "sessionId": old_sid,
+            "timestamp": "2026-11-17T10:00:05.000Z",
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": "Old reply" }] }
+        }),
+    ];
+    fs::write(&old_path, old_lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+
+    let clear_ms = parse_ts_ms("2026-11-17T10:05:00.000Z");
+    let cleared_snap = PtySnapshot {
+        cwd: project.into(),
+        started_ms: clear_ms,
+        agent_hint: Some("claude".into()),
+        sent_prompts: Vec::new(),
+        turn: 0,
+        resumed: false,
+        fg_pid: None,
+        pinned_session_id: None,
+        excluded_session_ids: HashSet::from([old_sid.to_string()]),
+        session_cleared_ms: Some(clear_ms),
+    };
+    let (entries_after_clear, meta_after_clear) = extract_transcript_with_home(&cleared_snap, &root, Some(&root), None);
+    assert!(
+        entries_after_clear.is_empty(),
+        "cleared session must not resurrect old transcript: {entries_after_clear:?}"
+    );
+    assert_eq!(meta_after_clear.as_ref().and_then(|m| m.provider.as_deref()), Some("claude"));
+
+    // Even if `old_sid` was NOT known beforehand, `session_cleared_ms` blocks older sessions
+    // without falling back.
+    let cleared_no_sid_snap = PtySnapshot { excluded_session_ids: HashSet::new(), ..cleared_snap.clone() };
+    let (entries_no_sid, _) = extract_transcript_with_home(&cleared_no_sid_snap, &root, Some(&root), None);
+    assert!(entries_no_sid.is_empty(), "older session must not bypass session_cleared_ms: {entries_no_sid:?}");
+
+    // Once the user starts a new conversation after `/clear`, discovery selects the new session.
+    let new_sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let new_path = proj_dir.join(format!("{new_sid}.jsonl"));
+    let new_lines = [
+        serde_json::json!({
+            "type": "user",
+            "cwd": project,
+            "sessionId": new_sid,
+            "timestamp": "2026-11-17T10:05:02.000Z",
+            "message": { "role": "user", "content": "Fresh prompt after clear" }
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "cwd": project,
+            "sessionId": new_sid,
+            "timestamp": "2026-11-17T10:05:04.000Z",
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": "Fresh reply" }] }
+        }),
+    ];
+    fs::write(&new_path, new_lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+
+    let (entries_new, meta_new) = extract_transcript_with_home(&cleared_snap, &root, Some(&root), None);
+    assert_eq!(meta_new.as_ref().and_then(|m| m.session_id.as_deref()), Some(new_sid));
+    assert_eq!(entries_new.len(), 2);
+    assert!(matches!(&entries_new[0], Entry::User { turn: 1, text, .. } if text == "Fresh prompt after clear"));
+    assert!(matches!(&entries_new[1], Entry::Assistant { turn: 1, text, .. } if text == "Fresh reply"));
+    fs::remove_dir_all(root).ok();
+}
