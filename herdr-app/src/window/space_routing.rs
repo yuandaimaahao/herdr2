@@ -409,12 +409,8 @@ impl AppWindow {
             || is_trashed_record(rec)
             || is_side_chat_record(rec)
             || is_pair_child_record(rec)
+            || is_drove_worker_record(rec)
             || rec.pointer("/labels/herdr.parked").and_then(Value::as_str) == Some("1")
-        {
-            return false;
-        }
-        if rec.pointer("/labels/drove.worker").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
-            || rec.pointer("/labels/drove.run").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
         {
             return false;
         }
@@ -458,20 +454,37 @@ impl AppWindow {
             if self.closing_terminals.contains_key(child_addr)
                 || is_trashed_record(r)
                 || r.get("state").and_then(Value::as_str) != Some("live")
-                || r.get("parent").and_then(Value::as_str) != Some(addr)
             {
+                return false;
+            }
+            let pair_child = is_pair_child_record(r);
+            let owned = r.get("parent").and_then(Value::as_str) == Some(addr)
+                || (pair_child && is_sub_agent_of(child_addr, r, addr));
+            if !owned {
                 return false;
             }
             if self.is_cross_space_shell_launched_acp(child_addr, r) {
                 return false;
             }
-            if let Some(p_sid) = parent_space_id
+            if !pair_child
+                && let Some(p_sid) = parent_space_id
                 && let Some(c_sid) = self.model.any_pane_of(child_addr).and_then(|p| self.model.space_of(&p)).map(|s| s.id.as_str())
                 && c_sid != p_sid
             {
                 return false;
             }
             true
+        })
+    }
+
+    pub(super) fn has_configured_pair_binding(&self, addr: &str) -> bool {
+        self.live.get(addr).is_some_and(|r| {
+            !is_trashed_record(r)
+                && r.get("state").and_then(Value::as_str) == Some("live")
+                && (r.pointer("/labels/pair.agent").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+                    || r.pointer("/labels/pair.reviewer.agent")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty()))
         })
     }
 

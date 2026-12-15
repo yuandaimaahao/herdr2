@@ -24,7 +24,7 @@ async function fixture(language = "en") {
   const binding: any = { history: [rec], activeTask: task, subLive: true, subState: "idle", subAddr: "a2" };
   const d: any = {
     mainLocal: "a1", machine: "builder", binding,
-    commitInput: input(), verifyInput: input(), steerInput: input(), dismissRollbackPreview() {},
+    commitInput: input(), steerInput: input(), dismissRollbackPreview() {},
     pill: (id: string, label: string, _active: boolean, fn: Function) => element().id(id).child(label).on_click(fn),
     callPair: async (args: string[]) => {
       calls.push(args);
@@ -32,13 +32,31 @@ async function fixture(language = "en") {
       return d.reply(args);
     },
   };
-  const tree = () => ui.render(d, {}).node;
+  const tree = () => ui.render(d, {})?.node;
   const click = (id: string) => findById(tree(), "pair-" + id).click({}, cx);
   return { d, rec, task, binding, tree, click, calls, ui };
 }
 
 for (const lang of ["en", "zh-CN"]) {
   const zh = lang === "zh-CN";
+  test(lang + " shows CLI hook progress and copies a first dispatch request without sending it", async () => {
+    const { d, tree, calls } = await fixture(lang);
+    d.binding = { status: "ready", bindingEpoch: 2, fullSpecInjectedEpoch: 1, history: [] };
+    expect(tree()).toBeUndefined();
+    d.mainLocal = "t4";
+    expect(textOf(tree())).toContain("/hooks");
+    let copied = "";
+    findById(tree(), "pair-copy-dispatch").click({}, { ...cx, write_to_clipboard: (s: string) => { copied = s; } });
+    expect(copied).toContain("h2 pair status --compact");
+    expect(copied).toContain("h2 pair dispatch --stdin --compact");
+    expect(calls).toEqual([]);
+    d.binding.fullSpecInjectedEpoch = 2;
+    expect(textOf(tree())).not.toContain("/hooks");
+    expect(textOf(tree())).toContain(zh ? "等待首次派单" : "Awaiting first dispatch");
+    d.binding.activeDispatchId = "dp1";
+    expect(tree()).toBeUndefined();
+  });
+
   test(lang + " separates idle, waiting, pending and integration outcomes", async () => {
     const { ui, binding, tree, rec, task, click, d } = await fixture(lang);
     expect(ui.worker(binding).label).toBe(zh ? "副手空闲" : "Worker idle");
@@ -51,7 +69,7 @@ for (const lang of ["en", "zh-CN"]) {
     binding.pendingQuestion = { questions: [{ question: "Which directory?" }] };
     expect(ui.worker(binding).label).toBe(zh ? "副手等待回复" : "Worker waiting");
     for (const s of ["builder/a2", "Read config?", "Which directory?"]) expect(textOf(tree())).toContain(s);
-    for (const id of ["merge", "steer", "verify"]) expect(findById(tree(), "pair-" + id)).toBeNull();
+    for (const id of ["merge", "steer", "finish"]) expect(findById(tree(), "pair-" + id)).toBeNull();
     delete binding.pendingPermission;
     delete binding.pendingQuestion;
     task.phase = "pending";
@@ -75,7 +93,7 @@ for (const lang of ["en", "zh-CN"]) {
     expect(textOf(tree())).toContain("deadc0de");
   });
 
-  test(lang + " keeps takeover findings and pins verification to both IDs", async () => {
+  test(lang + " keeps takeover findings and pins finish to both IDs", async () => {
     const { binding, rec, task, tree, click, calls, d } = await fixture(lang);
     rec.status = task.phase = "rejected";
     rec.summary = "obsolete merge instructions";
@@ -86,24 +104,29 @@ for (const lang of ["en", "zh-CN"]) {
     expect(calls[0]).toEqual(["takeover", "--main", "a1", "--dispatch-id", "dp2"]);
     binding.takeover = { taskId: "dp1", verifyCmd: "cargo test", recoveryRef: "refs/recover", findings: [{ file: "a.rs", message: "fix panic" }] };
     task.phase = "taken_over";
-    task.nextActions = ["verify", "live"];
+    task.nextActions = ["finish", "live"];
     const hint = zh ? "展开主会话" : "Expand the main session";
     expect(textOf(tree())).toContain(hint);
     binding.subLive = false;
     expect(textOf(tree())).not.toContain(hint);
     binding.reviewerLive = true;
     expect(textOf(tree())).toContain(hint);
-    for (const s of ["builder", "/work/pkg", "fix panic", "refs/recover", "cargo test"]) expect(textOf(tree())).toContain(s);
+    for (const s of ["builder", "/work/pkg", "fix panic", "refs/recover"]) expect(textOf(tree())).toContain(s);
     expect(textOf(tree())).not.toContain("obsolete merge");
-    d.reply = () => ({ dispatchId: "dp3", taskId: "dp1", byMain: true, status: "pending",
-      verify: { ok: true, verifiedCommit: "new" }, candidate: { commit: "new" } });
-    await click("verify");
-    expect(calls[2]).toEqual(["verify", "--main", "a1", "--dispatch-id", "dp2", "--task-id", "dp1", "--verify", "cargo test"]);
-    expect(d.notice).toContain(zh ? "新候选" : "new candidate");
-    d.reply = () => ({ dispatchId: "dp4", taskId: "dp1", byMain: true, status: "verify_failed", verify: { ok: false, reason: "zero_tests" } });
-    await click("verify");
+    d.reply = () => ({ dispatchId: "dp3", merged: true, status: "merged", landedCommit: "new" });
+    await click("finish");
+    expect(calls[2]).toEqual(["finish", "--main", "a1", "--dispatch-id", "dp2", "--task-id", "dp1"]);
+    expect(d.notice).toContain("new");
+    d.reply = () => ({ dispatchId: "dp4", merged: false, status: "manual_required", reason: "overlap" });
+    await click("finish");
     expect(d.notice).toBeNull();
-    expect(d.error).toContain("zero_tests");
+    expect(d.error).toContain("overlap");
+    d.reply = () => ({ dispatchId: "dp5", merged: false, status: "done" });
+    await click("finish");
+    expect(d.notice).toContain(zh ? "无改动" : "no changes");
+    rec.workerCheck = { status: "skipped", summary: "missing SDK" };
+    expect(textOf(tree())).toContain(zh ? "副手自验 · 跳过" : "Worker check · Skipped");
+    expect(textOf(tree())).toContain("missing SDK");
   });
 }
 
@@ -166,7 +189,7 @@ test("older targets hide unsupported writes and failed reads disable actions unt
   expect(findById(tree(), "pair-steer")).toBeTruthy();
   delete binding.activeTask;
   expect(textOf(tree())).toContain("Legacy Core");
-  for (const id of ["merge", "steer", "takeover", "verify"]) expect(findById(tree(), "pair-" + id)).toBeNull();
+  for (const id of ["merge", "steer", "takeover", "finish"]) expect(findById(tree(), "pair-" + id)).toBeNull();
 });
 
 test("unbinding a pending checkout previews affected files without discarding", async () => {

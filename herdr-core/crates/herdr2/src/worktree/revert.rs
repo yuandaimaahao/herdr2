@@ -94,8 +94,10 @@ fn checked_revert(owner: &Path, record: &LandedRecord) -> Result<(PathBuf, RepoM
     }
     // Fail closed on any staged or unstaged tracked change at all (an errored diff is treated
     // as dirty, never as clean).
-    let mut tracked_changes = git_z(repo, &["diff", "HEAD", "--name-only", "-z"], &[])?;
-    tracked_changes.extend(git_z(repo, &["diff", "--cached", "HEAD", "--name-only", "-z"], &[])?);
+    // A clean diff may refresh the real index after an mtime-only change.
+    let env = [("GIT_OPTIONAL_LOCKS", "0")];
+    let mut tracked_changes = git_z(repo, &["diff", "HEAD", "--name-only", "-z"], &env)?;
+    tracked_changes.extend(git_z(repo, &["diff", "--cached", "HEAD", "--name-only", "-z"], &env)?);
     tracked_changes.sort();
     tracked_changes.dedup();
     if !tracked_changes.is_empty() {

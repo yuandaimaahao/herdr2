@@ -111,6 +111,31 @@ pub enum TaskPhase {
     Integrating,
 }
 
+/// A Coordinator task takeover holds one retained Git delivery checkout for direct
+/// coordinator edits. While present, the scheduler, retry, edits, delivery decisions,
+/// cancellation and auto-recovery all leave the task alone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskTakeover {
+    /// Fencing token; `verify` and `release` requests must repeat it exactly.
+    pub token: String,
+    /// Coordinator host session that claimed the hold.
+    pub by: String,
+    pub taken_at: String,
+    /// Task status snapshot restored on release and on failed coordinator verification.
+    pub status_before: TaskStatus,
+    pub exec_phase_before: Option<TaskPhase>,
+    /// Delivery snapshot restored on failed verification; protects a pinned pending candidate.
+    /// Boxed to keep the hot `Task` copy small for scheduler and HTTP futures.
+    pub delivery_before: Option<Box<Delivery>>,
+    /// Candidate commit pinned at takeover time (pending candidates only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_candidate: Option<String>,
+    /// Open coordinator verification attempt (settled as interrupted after a daemon restart).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RunStatus {
@@ -737,6 +762,10 @@ pub struct Task {
     /// Subscribed shared contract channels (`main` is always visible).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<String>,
+    /// Active coordinator takeover hold on the retained delivery checkout. Boxed to keep
+    /// the hot `Task` copy small inside scheduler and HTTP futures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover: Option<Box<TaskTakeover>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1586,6 +1615,26 @@ pub struct DroveRolesAiConfigureResult {
     pub settings: Option<DroveSettingsResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// A coordinator's explicitly acknowledged read of the CURRENT frozen pending candidate.
+/// Stored in a separate map (never on `Task`) so it cannot invalidate approvals, batch
+/// risk decisions or execution versions, and never pins additional refs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskReadReceipt {
+    /// Candidate commit (or provider digest) that was acknowledged.
+    pub candidate: String,
+    /// Frozen candidate tree at read time; empty for provider deliveries.
+    pub tree: String,
+    /// Base commit the candidate was pinned against.
+    pub base: String,
+    /// Run coordinator generation at read time (a bump forces a full fallback).
+    pub generation: u32,
+    /// Coordinator host session that acknowledged the read.
+    pub session: String,
+    /// ISO-8601 timestamp of the acknowledgement.
+    pub read_at: String,
 }
 
 /// A coordinator decision always refers to a particular attempt and immutable candidate.

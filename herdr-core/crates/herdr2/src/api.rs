@@ -512,11 +512,8 @@ methods! { Ctx<'_>;
     "pair.takeover" => pair_takeover, crate::pair::types::PairTakeoverParams => crate::pair::types::PairTakeoverResult,
         "Main takes over a retained worker checkout after a failed or rejected dispatch.",
         errors ["not_found", "busy", "invalid_state", "invalid_params", "machine_unknown", "unavailable"];
-    "pair.verify.active" => pair_verify_active, crate::pair::types::PairVerifyParams => crate::pair::types::PairMainVerifyResult,
-        "Match the observed dispatch before running pair.verify.",
-        errors ["not_found","invalid_params","invalid_state","busy","machine_unknown","unavailable"];
-    "pair.verify" => pair_verify, crate::pair::types::PairVerifyParams => crate::pair::types::PairMainVerifyResult,
-        "Verify Main edits in a disposable checkout and pin a new candidate for explicit approval.",
+    "pair.finish" => pair_finish, crate::pair::types::PairFinishParams => crate::pair::types::PairMergeResult,
+        "Finish a Main takeover by directly integrating the retained checkout.",
         errors ["not_found", "busy", "invalid_state", "invalid_params", "machine_unknown", "unavailable"];
     "pair.merge" => pair_merge, crate::pair::types::PairMergeParams => crate::pair::types::PairMergeResult,
         "Owner-only: fast-forward a pinned pending candidate into the owner branch (drift-checked, preserving unrelated owner work).",
@@ -1269,50 +1266,62 @@ async fn resolve_perm(core: Ctx<'_>, p: ApproveParams, approve: bool) -> Result<
     }
     if let Ok(tid) = pty::resolve_pty(core, &p.agent) {
         let addr = crate::terminals::address(tid);
-        let (req_id, key_to_send) =
-            {
-                let mut st = core.lock();
-                let t =
-                    st.pty_reg.terminals.get_mut(&tid).ok_or_else(|| {
-                        RpcError::new("not_found", format!("{addr} was removed"), "see `h2 ls --all`")
-                    })?;
-                let perm = t.pending_permission.take().ok_or_else(|| {
-                    RpcError::new("not_blocked", format!("{addr} has no pending permission prompt"), "")
-                })?;
-                let keys = t.pending_perm_keys.take().unwrap_or((None, None));
-                let chosen =
-                    p.option.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).or(if approve {
-                        keys.0
-                    } else {
-                        keys.1
-                    });
-                (perm.request_id, chosen)
-            };
-        let Some(key_tok) = key_to_send else {
-            return Err(RpcError::new(
-                "unavailable",
-                format!("{addr} requires interactive confirmation in its terminal view"),
-                format!("open terminal {addr} in Herdr2 or run `h2 send --force {addr} <choice>`"),
-            ));
+        let (req_id, key_to_send, startup) = {
+            let mut st = core.lock();
+            let t = st
+                .pty_reg
+                .terminals
+                .get_mut(&tid)
+                .ok_or_else(|| RpcError::new("not_found", format!("{addr} was removed"), "see `h2 ls --all`"))?;
+            let perm = t
+                .pending_permission
+                .take()
+                .ok_or_else(|| RpcError::new("not_blocked", format!("{addr} has no pending permission prompt"), ""))?;
+            let keys = t.pending_perm_keys.take().unwrap_or((None, None));
+            let chosen =
+                p.option.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).or(if approve {
+                    keys.0
+                } else {
+                    keys.1
+                });
+            let startup = (perm.kind.as_deref() == Some("startup_dialog")).then(|| {
+                approve && perm.options.iter().any(|o| o.kind == "allow_once" && Some(&o.option_id) == chosen.as_ref())
+            });
+            (perm.request_id, chosen, startup)
         };
-        match key_tok.as_str() {
-            "enter" => {
-                let _ = core.pty_send(tid, "", true, None).await?;
-            }
-            "esc" => {
-                let _ = core.pty_interrupt(tid, Duration::from_millis(400)).await?;
-            }
-            seq if seq.contains(',') => {
-                let keys: Vec<String> =
-                    seq.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
-                if !keys.is_empty() {
-                    let _ = core.keys(tid, &keys).await?;
+        let sent = async {
+            let Some(key_tok) = key_to_send else {
+                return Err(RpcError::new(
+                    "unavailable",
+                    format!("{addr} requires interactive confirmation in its terminal view"),
+                    format!("open terminal {addr} in Herdr2 or run `h2 send --force {addr} <choice>`"),
+                ));
+            };
+            match key_tok.as_str() {
+                "enter" => {
+                    let _ = core.pty_send(tid, "", true, None).await?;
+                }
+                "esc" => {
+                    let _ = core.pty_interrupt(tid, Duration::from_millis(400)).await?;
+                }
+                seq if seq.contains(',') => {
+                    let keys: Vec<String> =
+                        seq.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
+                    if !keys.is_empty() {
+                        let _ = core.keys(tid, &keys).await?;
+                    }
+                }
+                other => {
+                    let _ = core.pty_send(tid, other, true, None).await?;
                 }
             }
-            other => {
-                let _ = core.pty_send(tid, other, true, None).await?;
-            }
+            Ok::<_, RpcError>(key_tok)
         }
+        .await;
+        if let Some(approved) = startup {
+            core.pair.resolve_startup(&req_id, approved && sent.is_ok());
+        }
+        let key_tok = sent?;
         core.pty_saw(p.caller.as_deref(), tid);
         core.flush_saved().await?;
         let outcome = if approve { "approved" } else { "denied" }.into();

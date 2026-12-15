@@ -145,6 +145,14 @@ pub fn build_task_prompt_with_drove(
         };
         spec_lines.push(format!("- Verify gate: `{cmd}`"));
     }
+    // `files` tells the worker where to look. Role access above stays the restriction.
+    if !task.files.is_empty() {
+        let shown = task.files.len().min(12);
+        let listed = task.files.iter().take(shown).map(String::as_str).collect::<Vec<_>>().join(", ");
+        let more = task.files.len() - shown;
+        let extra = if more > 0 { format!(" (+{more} more)") } else { String::new() };
+        spec_lines.push(format!("- Files (advisory context only; role access is unchanged): {listed}{extra}"));
+    }
     sections.push(format!("Task spec:\n{}", spec_lines.join("\n")));
 
     if !dep_tasks.is_empty() {
@@ -484,9 +492,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn build_task_prompt_renders_output_schema_and_compact_summary() {
-        let run = Run {
+    fn demo_run() -> Run {
+        Run {
             id: "run_1".into(),
             objective: "Demo".into(),
             cwd: "/tmp".into(),
@@ -517,8 +524,11 @@ mod tests {
             machine: None,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
-        };
-        let dep = Task {
+        }
+    }
+
+    fn demo_task() -> Task {
+        Task {
             id: "tsk_dep".into(),
             run_id: "run_1".into(),
             key: "discover".into(),
@@ -579,13 +589,12 @@ mod tests {
             fork_from: None,
             fork_mode: None,
             channels: Vec::new(),
-        };
-        let mut task = dep.clone();
-        task.id = "tsk_2".into();
-        task.key = "impl".into();
-        task.result = None;
-        task.output_schema = Some(json!({ "type": "object", "required": ["ok"] }));
-        let attempt = Attempt {
+            takeover: None,
+        }
+    }
+
+    fn demo_attempt() -> Attempt {
+        Attempt {
             id: "att_1".into(),
             task_id: "tsk_2".into(),
             run_id: "run_1".into(),
@@ -618,8 +627,11 @@ mod tests {
             verify_ai_digest: None,
             ai_diagnosis: None,
             spinning_detected_at: None,
-        };
-        let role_cfg = RoleConfig {
+        }
+    }
+
+    fn demo_role() -> RoleConfig {
+        RoleConfig {
             label: None,
             summary: None,
             access: Some(RoleAccessMode::Writable),
@@ -635,7 +647,20 @@ mod tests {
             },
             fallbacks: Vec::new(),
             prompt: None,
-        };
+        }
+    }
+
+    #[test]
+    fn build_task_prompt_renders_output_schema_and_compact_summary() {
+        let run = demo_run();
+        let dep = demo_task();
+        let mut task = dep.clone();
+        task.id = "tsk_2".into();
+        task.key = "impl".into();
+        task.result = None;
+        task.output_schema = Some(json!({ "type": "object", "required": ["ok"] }));
+        let attempt = demo_attempt();
+        let role_cfg = demo_role();
         let prompt = build_task_prompt(&run, &task, &attempt, "coder", &role_cfg, std::slice::from_ref(&dep), None);
         assert!(prompt.contains("Compact handover sentence"), "{prompt}");
         assert!(!prompt.contains("Very long raw summary"), "{prompt}");
@@ -730,5 +755,62 @@ mod tests {
             "superseded contract summary must not pollute prompt: {ptr_prompt}"
         );
         assert!(!ptr_prompt.contains("not_inlined_into_prompt"), "{ptr_prompt}");
+    }
+
+    fn access_line(prompt: &str) -> &str {
+        prompt.lines().find(|l| l.starts_with("Access mode:")).unwrap_or("")
+    }
+
+    #[test]
+    fn zero_tests_task_files_hint_is_advisory_in_spec_prompt() {
+        let run = demo_run();
+        let mut task = demo_task();
+        task.id = "tsk_2".into();
+        task.key = "impl".into();
+        task.status = TaskStatus::Ready;
+        task.result = None;
+        task.spec.verify = Some(VerifySpec::Cmd("cargo test zero_tests".into()));
+        let attempt = demo_attempt();
+        let writable = demo_role();
+        let role = |access: RoleAccessMode, allowed: Vec<String>| {
+            let mut role = demo_role();
+            role.access = Some(access);
+            role.allowed_paths = allowed;
+            role
+        };
+        let plain = build_task_prompt(&run, &task, &attempt, "coder", &writable, &[], None);
+        assert!(!plain.contains("- Files ("), "{plain}");
+        assert!(plain.contains("- Verify gate: `cargo test zero_tests`"), "{plain}");
+
+        let mut hinted = task.clone();
+        let mut paths: Vec<String> = (0..12).map(|i| format!("src/keep_{i}.rs")).collect();
+        paths.push("src/dropped.rs".into());
+        hinted.files = paths;
+        let with_files = build_task_prompt(&run, &hinted, &attempt, "coder", &writable, &[], None);
+        assert!(with_files.contains("- Verify gate: `cargo test zero_tests`"), "{with_files}");
+        assert!(
+            with_files.contains(
+                "- Files (advisory context only; role access is unchanged): src/keep_0.rs, src/keep_1.rs, src/keep_2.rs, src/keep_3.rs, src/keep_4.rs, src/keep_5.rs, src/keep_6.rs, src/keep_7.rs, src/keep_8.rs, src/keep_9.rs, src/keep_10.rs, src/keep_11.rs (+1 more)"
+            ),
+            "{with_files}"
+        );
+        assert!(!with_files.contains("src/dropped.rs"), "{with_files}");
+        assert_eq!(access_line(&plain), access_line(&with_files));
+        assert!(access_line(&with_files).contains("WRITABLE"));
+
+        let scoped = role(RoleAccessMode::ScopedWrite, vec!["src/drove/**".into()]);
+        let scoped_plain = build_task_prompt(&run, &task, &attempt, "coder", &scoped, &[], None);
+        let scoped_files = build_task_prompt(&run, &hinted, &attempt, "coder", &scoped, &[], None);
+        assert_eq!(access_line(&scoped_plain), access_line(&scoped_files));
+        assert!(access_line(&scoped_files).contains("SCOPED_WRITE"));
+        assert!(access_line(&scoped_files).contains("src/drove/**"));
+        assert!(!access_line(&scoped_files).contains("keep_0.rs"));
+
+        let readonly = role(RoleAccessMode::Readonly, Vec::new());
+        let ro_plain = build_task_prompt(&run, &task, &attempt, "researcher", &readonly, &[], None);
+        let ro_files = build_task_prompt(&run, &hinted, &attempt, "researcher", &readonly, &[], None);
+        assert_eq!(access_line(&ro_plain), access_line(&ro_files));
+        assert!(access_line(&ro_files).contains("READONLY"));
+        assert!(ro_files.contains("advisory context only"), "{ro_files}");
     }
 }

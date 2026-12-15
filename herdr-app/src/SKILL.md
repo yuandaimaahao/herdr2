@@ -6,9 +6,9 @@ what the person sees. For starting, reading, messaging, waiting on or cleaning
 up agents and programs, read `h2 --skill` and use h2.
 Your terminal address is `$H2_TERMINAL_ID`; it is not a pane ID.
 
-The Spaces sidebar hides dedicated Pair worker spaces. Expand the main session in Agents to read the worker and reviewer conversations, including during Main takeover. `herdr2 ls` still lists all spaces.
+The Spaces sidebar hides dedicated Pair worker, reviewer and explorer spaces, and Drove worker spaces. Expand the main session in Agents to read the worker and reviewer conversations, including during Main takeover. `herdr2 ls` still lists all spaces.
 
-The Pair dialog separates worker status from task progress. Check the target machine and checkout before taking over. Reverify Main edits and inspect the new candidate before merging. Applied changes still need a commit. The dialog shows live discard paths and known rollback conflicts. Confirming a discard sends the previewed dispatch ID and checkout fingerprint. Preview again after any changes.
+The Pair dialog separates worker status from task progress. Before the first CLI dispatch it shows whether Core has returned Pair instructions. Copy implementation request prepares a message for the main session without sending it. Check the target machine and checkout before taking over. Read worker-reported checks. After takeover use Finish and integrate to land Main edits directly. Applied changes still need a commit. The dialog shows live discard paths and known rollback conflicts. Confirming a discard sends the previewed dispatch ID and checkout fingerprint. Preview again after any changes.
 
 The Pair dialog offers prompt-based review with post-turn local checks, or restricted ACP review. Restricted mode requires the sandbox and Linux bwrap on the target host. Remote services control their own permissions.
 

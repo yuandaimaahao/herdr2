@@ -60,7 +60,11 @@ impl PairRuntime {
                 main_addr,
                 pre_ref,
                 post_ref,
-                files: isolation::changed_file_stats(&d.files),
+                files: {
+                    let mut stats = isolation::changed_file_stats(&d.files);
+                    isolation::fill_diff_stats(&mut stats, &d.patch);
+                    stats
+                },
                 patch: d.patch,
                 truncated: d.truncated,
                 live: false,
@@ -211,7 +215,11 @@ impl PairRuntime {
             main_addr,
             pre_ref: view.base,
             post_ref: "live".into(),
-            files: isolation::changed_file_stats(&live.files),
+            files: {
+                let mut stats = isolation::changed_file_stats(&live.files);
+                isolation::fill_diff_stats(&mut stats, &live.patch);
+                stats
+            },
             patch: live.patch,
             truncated: live.truncated,
             live: true,
@@ -479,6 +487,7 @@ impl PairRuntime {
                 return Err(RpcError::invalid_params("dispatch has landed, preview the revert again"));
             }
             let applied = landed.worktree_applied;
+            let managed = landed.candidate.as_ref().is_some_and(|c| !c.provider_repos.is_empty());
             let manual = landed.manual || !landed.auto_revert_safe;
             let original = landed.landed_commit.clone();
             let mode = match (manual, applied, dry_run) {
@@ -490,7 +499,7 @@ impl PairRuntime {
             };
             let result = tokio::task::spawn_blocking(move || {
                 let owner = Path::new(&cwd);
-                if landed.candidate.as_ref().is_some_and(|c| !c.provider_repos.is_empty()) {
+                if managed {
                     if dry_run {
                         provider::action(owner, "preview-rollback", &landed.landed_commit, None)
                             .map(|()| (touched.clone(), None))
@@ -535,7 +544,9 @@ impl PairRuntime {
             let mut warnings = Vec::new();
             let (affected_files, restored_ref, conflicts) = match result {
                 Ok((paths, sha)) => {
-                    if dry_run && !applied {
+                    if dry_run && managed {
+                        warnings.push("The workspace provider will recheck each repository before rollback.".into());
+                    } else if dry_run && !applied {
                         warnings.push(
                             "Git will recheck before creating a revert commit. Conflicts are still possible.".into(),
                         );

@@ -60,7 +60,7 @@ By default (`inject_mcp = true`, disable per-run with `--no-mcp`), `herdr2` inje
 ## Core subsystems
 
 ```sh
-# 1-to-1 Pair Mode (eager ACP sub-agent binding, checkpoints, independent verify)
+# 1-to-1 Pair Mode (eager ACP sub-agent binding, checkpoints, worker-reported checks)
 h2 pair bind --agent codex
 h2 pair dispatch "Add parser unit tests" --verify "cargo test"
 

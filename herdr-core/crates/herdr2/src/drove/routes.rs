@@ -1041,18 +1041,32 @@ pub(super) async fn cancel_run_http(core: &Arc<Core>, run_id: &str) -> Result<Va
     Ok(json!({ "ok": true, "run": updated }))
 }
 
-fn has_live_running_attempt(core: &Core, task: &Task) -> bool {
+pub(super) fn has_live_running_attempt(core: &Core, task: &Task) -> bool {
     core.drove.store.list_attempts(None, Some(&task.id), None).iter().any(|a| {
         if a.outcome.is_some() || a.ended_at.is_some() {
             return false;
         }
-        if a.worker_id == "exec" {
+        if a.worker_id == "exec" || a.worker_id == "coordinator" {
             return true;
         }
         core.drove.store.get_worker(&a.worker_id).is_some_and(|w| {
             matches!(w.state, WorkerState::Busy | WorkerState::Starting) && core.drove.has_worker_token(&w.id)
         })
     })
+}
+
+fn held_guard(task: &Task) -> Result<(), ApiErr> {
+    if let Some(hold) = task.takeover.as_ref() {
+        return Err(ApiErr::new(
+            409,
+            "task_held",
+            format!(
+                "Task `{}` is held by a coordinator takeover (since {}). Verify or release it first: h2 drove verify {} --token {}, or h2 drove takeover {} --release --token {}.",
+                task.key, hold.taken_at, task.key, hold.token, task.key, hold.token
+            ),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) async fn retry_task_http(
@@ -1062,6 +1076,7 @@ pub(super) async fn retry_task_http(
     body: &Value,
 ) -> Result<Value, ApiErr> {
     let mut task = core.drove.store.get_task(id).ok_or_else(|| ApiErr::new(404, "not_found", "Task not found"))?;
+    held_guard(&task)?;
     if task.status == TaskStatus::AwaitingApproval || task.exec_phase == Some(TaskPhase::Integrating) {
         return Err(ApiErr::new(409, "awaiting_approval", "Resolve the current candidate first"));
     }
@@ -1399,7 +1414,7 @@ fn initial_retried_task_status(tasks: &[Task], task: &Task) -> TaskStatus {
     }
 }
 
-fn reopen_skipped_dependents(core: &Arc<Core>, root: &Task) {
+pub(super) fn reopen_skipped_dependents(core: &Arc<Core>, root: &Task) {
     let tasks = core.drove.store.list_tasks(&root.run_id);
     let mut reopened: std::collections::HashSet<String> = [root.id.clone(), root.key.clone()].into_iter().collect();
     if let Some(tpl_id) = &root.expanded_from
@@ -1452,6 +1467,7 @@ pub(super) async fn edit_task_http(
     body: &Value,
 ) -> Result<Value, ApiErr> {
     let task = core.drove.store.get_task(id).ok_or_else(|| ApiErr::new(404, "not_found", "Task not found"))?;
+    held_guard(&task)?;
     if task.status == TaskStatus::AwaitingApproval || task.exec_phase == Some(TaskPhase::Integrating) {
         return Err(ApiErr::new(409, "awaiting_approval", "Resolve the current candidate first"));
     }
@@ -1616,18 +1632,33 @@ pub(super) async fn edit_task_http(
 
 pub(super) async fn cancel_task_http(core: &Arc<Core>, id: &str, body: &Value) -> Result<Value, ApiErr> {
     let task = core.drove.store.get_task(id).ok_or_else(|| ApiErr::new(404, "not_found", "Task not found"))?;
-    cancel_task_snapshot(core, task, body).await
+    held_guard(&task)?;
+    cancel_task_snapshot(core, task, body, None).await
 }
 
-pub(super) async fn cancel_task_snapshot(core: &Arc<Core>, task: Task, body: &Value) -> Result<Value, ApiErr> {
+/// `discard_guard` carries `(git_fp, expected_tree)` for a confirmed pending discard; it
+/// is re-verified against the live graph inside the cancellation's store lock.
+pub(super) async fn cancel_task_snapshot(
+    core: &Arc<Core>,
+    task: Task,
+    body: &Value,
+    discard_guard: Option<(String, String)>,
+) -> Result<Value, ApiErr> {
     let skip_ok = body["skipOk"].as_bool() == Some(true);
+    if skip_ok && discard_guard.is_some() {
+        return Err(ApiErr::new(
+            409,
+            "rollback_stale",
+            "skipOk would detach downstream tasks from the confirmed invalidation plan. Re-run h2 drove rollback --dry-run without skip semantics.",
+        ));
+    }
 
     // Atomic, generation-guarded cancellation: settles active attempts (including reviewer
     // attempts tied to the task) as Failed/Cancelled in ONE store transaction.
     let cancel_res = core
         .drove
         .store
-        .cancel_task_atomic(&task)
+        .cancel_task_atomic(&task, discard_guard.as_ref().map(|(g, e)| ("discard", g.as_str(), e.as_str())))
         .ok_or_else(|| ApiErr::new(409, "stale_attempt", "Task changed before cancellation. Inspect it again."))?;
     match cancel_res.status {
         super::store::CancelStatus::RejectedSucceeded => {

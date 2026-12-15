@@ -335,14 +335,6 @@ pub(super) fn candidate<T: serde::de::DeserializeOwned>(
     }
     invoke(root, &args)
 }
-pub(super) fn verify_command(root: &Path, dir: &Path, id: &str) -> Result<tokio::process::Command, String> {
-    if !supported(root) {
-        return Err("missing legacy provider".into());
-    }
-    let mut cmd = crate::platform::bg_tokio_command(root.join("bin/harness"));
-    cmd.current_dir(root).args(["candidate", "check", "--id", id, "--worktree"]).arg(dir);
-    Ok(cmd)
-}
 /// Collects `(external_abs_prefix, logical_rel_prefix)` pairs bound to `workspace_root` by an
 /// AOSP Harness workspace (`aosp` / `ext/<alias>` symlinks locally, or `.harness-target.json` /
 /// `.harness-worktree.json` / `.harness-ext-repos.json` remote `buildlink` roots) so `ScopedWrite`

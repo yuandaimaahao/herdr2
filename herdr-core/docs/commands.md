@@ -1147,7 +1147,7 @@ Commands:
   merge            Integrate the verified candidate on the coordinator branch
   merged           Register a manually integrated commit
   reject           Send the isolated checkout back for rework
-  rollback         Discard an unmerged task or revert its isolated landing
+  rollback         Discard an unmerged task or revert its isolated landing (preview with --dry-run)
   status           Show Drove web server, configured roles, AI status, and active runs
   web              Print or open the Drove Web UI URL in the browser
   runs             List Drove runs (read-only) [alias: ls]
@@ -1169,6 +1169,8 @@ Commands:
   reply            Reply to a worker question or escalation message
   send             Send guidance to a running task worker (or interrupt current turn)
   inspect          Inspect structured diagnostics and recent items for a task or attempt
+  takeover         Hold a retained task checkout for direct coordinator edits (or release the hold)
+  verify           Verify coordinator edits on a held task as a new attributable attempt
   retry            Retry a task with optional hint or new role/agent/model
   route            Override role/agent/model/effort assignment on a pending/ready task (or switch a running worker's model in place with `--in-place`)
   edit             Edit an unstarted (`pending`/`ready`/`skipped`/`failed`) task's spec, dependencies, isolation, or timeouts in place
@@ -1409,14 +1411,17 @@ Inspect structured diagnostics and recent items for a task or attempt
 Usage: h2 drove inspect [OPTIONS] <TARGET>
 
 Arguments:
-  <TARGET>  
+  <TARGET>  Task key or ID
 
 Options:
-      --json          JSON output even in a terminal
-      --run <RUN>     
-      --tail <TAIL>   Number of recent transcript items to return (1..=200, default 30) [default: 30]
-      --on <MACHINE>  
-  -h, --help          Print help
+      --json                   JSON output even in a terminal
+      --since-read             Show only what changed since your last acknowledged read of the frozen candidate
+      --record-read            Acknowledge the current frozen candidate as your latest read
+      --candidate <CANDIDATE>  Exact pinned candidate commit, required with --record-read
+      --run <RUN>              Run ID for a task key
+      --tail <TAIL>            Number of recent transcript items to return (1..=200, default 30) [default: 30]
+      --on <MACHINE>           Target remote machine
+  -h, --help                   Print help
 ```
 
 ## h2 drove install
@@ -1722,18 +1727,20 @@ Options:
 ## h2 drove rollback
 
 ```text
-Discard an unmerged task or revert its isolated landing
+Discard an unmerged task or revert its isolated landing (preview with --dry-run)
 
-Usage: h2 drove rollback [OPTIONS] --candidate <CANDIDATE> <TASK>
+Usage: h2 drove rollback [OPTIONS] <TASK>
 
 Arguments:
   <TASK>  Task key or ID
 
 Options:
       --json                   JSON output even in a terminal
-      --run <RUN>              Run ID when using a task key
-      --on <ON>                Target remote machine
-      --candidate <CANDIDATE>  Exact candidate commit or provider digest from h2 drove diff TASK
+      --run <RUN>              Run ID for a task key
+      --on <MACHINE>           Target remote machine
+      --candidate <CANDIDATE>  Exact candidate commit or provider digest from h2 drove diff TASK (required unless --dry-run)
+      --dry-run                Preview the discard or revert without mutating tasks, refs, worktrees, the owner checkout or the index
+      --expected-tree <TOKEN>  Fingerprint token from a --dry-run preview; the rollback refuses to run if the checkout, task, run or downstream state drifted
   -h, --help                   Print help
 ```
 
@@ -1854,6 +1861,26 @@ Options:
   -h, --help          Print help
 ```
 
+## h2 drove takeover
+
+```text
+Hold a retained task checkout for direct coordinator edits (or release the hold)
+
+Usage: h2 drove takeover [OPTIONS] <TASK>
+
+Arguments:
+  <TASK>  Task key or ID
+
+Options:
+      --json                   JSON output even in a terminal
+      --release                Release an existing hold and restore the pre-takeover state (edits are kept)
+      --token <TOKEN>          Fencing token from the takeover result (required with --release)
+      --candidate <CANDIDATE>  Exact pinned candidate commit, required when taking over a pending candidate
+      --run <RUN>              Run ID for a task key
+      --on <MACHINE>           Target remote machine
+  -h, --help                   Print help
+```
+
 ## h2 drove use
 
 ```text
@@ -1867,6 +1894,26 @@ Arguments:
 Options:
       --json  JSON output even in a terminal
   -h, --help  Print help
+```
+
+## h2 drove verify
+
+```text
+Verify coordinator edits on a held task as a new attributable attempt
+
+Usage: h2 drove verify [OPTIONS] --token <TOKEN> <TASK>
+
+Arguments:
+  <TASK>  Task key or ID
+
+Options:
+      --json               JSON output even in a terminal
+      --token <TOKEN>      Fencing token from the takeover result
+      --summary <SUMMARY>  Optional completion summary recorded on the verification attempt
+      --data <DATA>        Optional JSON matching the task outputSchema
+      --run <RUN>          Run ID for a task key
+      --on <MACHINE>       Target remote machine
+  -h, --help               Print help
 ```
 
 ## h2 drove wait
@@ -3030,12 +3077,12 @@ Commands:
   result      Read one section of a retained dispatch without rerunning the task
   ls          List all active 1-to-1 pair bindings and default Pair Mode configuration [alias: list]
   explore     Investigate the owner baseline with a fresh read-only ACP worker (Linux bwrap and sandbox required)
-  dispatch    Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and verify result
+  dispatch    Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and reported checks
   steer       Send mid-turn steering guidance to the paired sub-agent
   inspect     Show changes since the last recorded read. Does not approve or merge
   diff        Inspect the pinned diff for the latest or specified dispatch, or its live worktree with `--live`
   takeover    Take over a failed or rejected dispatch in its original isolated checkout
-  verify      Verify Main edits after takeover. A successful candidate still requires explicit merge
+  finish      Finish the active Main takeover and integrate the checkout directly
   merge       Accept a pending candidate by fast-forward or apply its snapshot delta to the working tree
   merged      Owner-only: record the real commit produced by a manual integration of a pending candidate
   reject      Owner-only: return a pending candidate to the worker for edits (rework, nothing discarded)
@@ -3115,9 +3162,6 @@ Options:
 
       --timeout <TIMEOUT>
           Default wait timeout in seconds per dispatch
-
-      --verify-timeout <VERIFY_TIMEOUT>
-          Default timeout in seconds for independent `--verify` execution (default 200; `0` disables hard cap)
 
       --idle-ttl <IDLE_TTL>
           Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation)
@@ -3268,9 +3312,6 @@ Options:
       --timeout <TIMEOUT>
           Default wait timeout in seconds per dispatch
 
-      --verify-timeout <VERIFY_TIMEOUT>
-          Default timeout in seconds for independent `--verify` execution (default 200; `0` disables hard cap)
-
       --idle-ttl <IDLE_TTL>
           Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation)
 
@@ -3367,7 +3408,7 @@ Options:
 ## h2 pair dispatch
 
 ```text
-Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and verify result
+Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and reported checks
 
 Usage: h2 pair dispatch [OPTIONS] [TASK]
 
@@ -3404,7 +3445,7 @@ Options:
           Optional lightweight syntax/type-check command the sub-agent may run before final `--verify`
 
       --verify <VERIFY>
-          Optional shell verification command run independently after the sub-agent completes
+          Optional check for the worker to run and report. Core never runs it
 
       --sync-context <SYNC_CONTEXT>
           Force or skip first-turn main->sub context sync
@@ -3412,12 +3453,7 @@ Options:
           [possible values: true, false]
 
       --strict-files
-          Require relative `--files` paths. Restore only this round’s out-of-scope edits before verification
-
-      --auto-fix <AUTO_FIX>
-          Enable/disable the 1-round auto-fix retry when `--verify` fails (default: enabled)
-          
-          [possible values: true, false]
+          Require relative `--files` paths. Restore only this round’s out-of-scope edits before publication
 
       --no-wait
           Return immediately without waiting for the sub-agent turn to settle
@@ -3429,15 +3465,12 @@ Options:
           Independent review policy for this dispatch: `auto` (default), `force` (even without local file changes), or `skip`
 
           Possible values:
-          - auto:  Review runs after a clean verify when local files changed (default)
+          - auto:  Review runs after worker completion when local files changed (default)
           - force: Always run review, even with no local file changes (e.g. remote/external workspace edits)
           - skip:  Skip review for this dispatch (low-risk mechanical slices)
 
       --timeout <TIMEOUT>
           Timeout in seconds for waiting on this dispatch
-
-      --verify-timeout <VERIFY_TIMEOUT>
-          Timeout in seconds for independent `--verify` execution on this dispatch (default 200; `0` disables hard cap)
 
       --on <MACHINE>
           Target remote machine (`h2 machine ls`)
@@ -3461,6 +3494,22 @@ Options:
       --main <MAIN>   Main agent or terminal. Defaults to the current session
       --on <MACHINE>  Target remote machine
   -h, --help          Print help
+```
+
+## h2 pair finish
+
+```text
+Finish the active Main takeover and integrate the checkout directly
+
+Usage: h2 pair finish [OPTIONS]
+
+Options:
+      --dispatch-id <DISPATCH_ID>  Require this specific latest dispatch
+      --json                       JSON output even in a terminal
+      --main <MAIN>                Bound main agent or terminal
+      --task-id <TASK_ID>          Require this specific takeover task
+      --on <MACHINE>               Target remote machine
+  -h, --help                       Print help
 ```
 
 ## h2 pair inspect
@@ -3586,14 +3635,13 @@ Recommend direct work, investigation, implementation, review or takeover without
 Usage: h2 pair plan [OPTIONS]
 
 Options:
-      --json             JSON output even in a terminal
-      --risk <RISK>      Use low for a tiny localized edit. Unknown requests scope discovery [default: unknown] [possible values: low, normal, high, unknown]
-      --files <FILES>    Comma-separated paths for estimating scope and risk
-      --verify <VERIFY>  Proposed verification command (never executed)
-      --new-task         Plan an unrelated task without inheriting rework
-      --main <MAIN>      Main agent or terminal. Defaults to the current session
-      --on <MACHINE>     Target remote machine
-  -h, --help             Print help
+      --json           JSON output even in a terminal
+      --risk <RISK>    Use low for a tiny localized edit. Unknown requests scope discovery [default: unknown] [possible values: low, normal, high, unknown]
+      --files <FILES>  Comma-separated paths for estimating scope and risk
+      --new-task       Plan an unrelated task without inheriting rework
+      --main <MAIN>    Main agent or terminal. Defaults to the current session
+      --on <MACHINE>   Target remote machine
+  -h, --help           Print help
 ```
 
 ## h2 pair reject
@@ -3713,12 +3761,12 @@ Options:
 ```text
 Take over a failed or rejected dispatch in its original isolated checkout
 
-Usage: h2 pair takeover [OPTIONS] --dispatch-id <DISPATCH_ID>
+Usage: h2 pair takeover [OPTIONS]
 
 Options:
       --json                       JSON output even in a terminal
       --main <MAIN>                Bound main agent or terminal. Defaults to the calling session
-      --dispatch-id <DISPATCH_ID>  Latest worker dispatch ID
+      --dispatch-id <DISPATCH_ID>  Require this specific latest worker dispatch
       --on <MACHINE>               Target remote machine
   -h, --help                       Print help
 ```
@@ -3737,32 +3785,6 @@ Options:
       --force         Force destructive unbind even if a pending candidate or Main takeover is unresolved
       --on <MACHINE>  Target remote machine (`h2 machine ls`)
   -h, --help          Print help
-```
-
-## h2 pair verify
-
-```text
-Verify Main edits after takeover. A successful candidate still requires explicit merge
-
-Usage: h2 pair verify [OPTIONS] --task-id <TASK_ID>
-
-Options:
-      --dispatch-id <DISPATCH_ID>
-          Only act on this dispatch ID
-      --json
-          JSON output even in a terminal
-      --main <MAIN>
-          Bound main agent or terminal. Defaults to the calling session
-      --task-id <TASK_ID>
-          Task ID returned by takeover
-      --verify <VERIFY>
-          Required when the original task has no verification command
-      --verify-timeout <VERIFY_TIMEOUT_SEC>
-          Verification timeout in seconds. Zero disables the time limit
-      --on <MACHINE>
-          Target remote machine
-  -h, --help
-          Print help
 ```
 
 ## h2 put

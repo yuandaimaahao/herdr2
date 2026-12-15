@@ -200,3 +200,89 @@ fn non_7501_cursor_pty_preserves_work_ms_across_ticks(cx: &mut gpui::TestAppCont
         assert_eq!(this.model.agents["t_cur"].total_work_ms, tm);
     });
 }
+
+#[test]
+fn reboot_pair_binding_stays_visible_in_sidebar_and_cleans_dead_pty_children() {
+    in_own_process("pair_pty_status::reboot_pair_binding_stays_visible_in_sidebar_and_cleans_dead_pty_children_inner");
+}
+
+#[gpui::test]
+fn reboot_pair_binding_stays_visible_in_sidebar_and_cleans_dead_pty_children_inner(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("pair_pty_status::reboot_pair_binding_stays_visible_in_sidebar_and_cleans_dead_pty_children_inner") {
+        return;
+    }
+    let layout = json!({"id": "context", "type": "block", "content": {"tab": "active"}});
+    let (view, cx) = open_window(cx, "agents", "export default () => null;", layout);
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("sp-main", "herdr2", "/repo", crate::window::Tab::new("tb-main", "", "p-main", "t1"));
+        this.model.add_space("sp-wt", "wt", "/tmp/wt", crate::window::Tab::new("tb-sub", "", "p-sub", "t2"));
+        this.model.add_tab_unselected("sp-wt", crate::window::Tab::new("tb-rev", "", "p-rev", "t3"));
+
+        // After reboot, main `t1` may still be booting its CLI (no status yet, shell argv)
+        // while already carrying persisted `pair.agent` + `pair.reviewer.agent` labels.
+        this.live.insert(
+            "t1".into(),
+            json!({
+                "address": "t1",
+                "state": "live",
+                "keep": true,
+                "reason": "stopped_by_restart",
+                "argv": ["/usr/bin/zsh"],
+                "cwd": "/repo",
+                "labels": {
+                    "herdr.space": "sp-main",
+                    "herdr.tab": "tb-main",
+                    "pair.agent": "claude",
+                    "pair.kind": "cli",
+                    "pair.model": "sonnet",
+                    "pair.reviewer.agent": "codex",
+                    "pair.reviewer.kind": "cli",
+                    "pair.reviewer.model": "gpt-5.4"
+                }
+            }),
+        );
+        this.publish(cx);
+        let agents_now = crate::mods::agents().as_array().cloned().unwrap_or_default();
+        assert!(
+            agents_now.iter().any(|v| v["address"] == json!("t1")),
+            "rebooted main terminal with configured pair/reviewer labels must stay visible in agents() so pending rows render: {agents_now:?}"
+        );
+
+        // Stale finished PTY pair sub-agent and reviewer tabs (e.g. `stopped_by_restart`)
+        // must be closed cleanly by `checked_closed` and drop their empty worktree space.
+        this.checked_closed(
+            this.core_generation,
+            vec![
+                (
+                    "p-sub".into(),
+                    "t2".into(),
+                    Ok(json!({
+                        "address": "t2",
+                        "state": "finished",
+                        "reason": "stopped_by_restart",
+                        "parent": "t1",
+                        "labels": { "pair.role": "sub", "pair.main": "t1" }
+                    })),
+                ),
+                (
+                    "p-rev".into(),
+                    "t3".into(),
+                    Ok(json!({
+                        "address": "t3",
+                        "state": "finished",
+                        "reason": "stopped_by_restart",
+                        "parent": "t1",
+                        "labels": { "pair.role": "reviewer", "pair.main": "t1" }
+                    })),
+                ),
+            ],
+            window,
+            cx,
+        );
+        assert!(this.model.pane_of("t2").is_none(), "dead PTY pair sub-agent tab must close after reboot");
+        assert!(this.model.pane_of("t3").is_none(), "dead PTY pair reviewer tab must close after reboot");
+        assert!(this.model.space("sp-wt").is_none(), "empty pair worktree space must close once stale pair child tabs are gone");
+    });
+}

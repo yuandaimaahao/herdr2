@@ -13,7 +13,7 @@ pub enum Risk {
     Unknown,
 }
 
-pub(crate) fn plan(response: &Value, risk: Risk, files: &[String], verify: Option<&str>, new_task: bool) -> Value {
+pub(crate) fn plan(response: &Value, risk: Risk, files: &[String], new_task: bool) -> Value {
     let b = &response["binding"];
     let a = &b["activeTask"];
 
@@ -28,18 +28,17 @@ pub(crate) fn plan(response: &Value, risk: Risk, files: &[String], verify: Optio
     let repair = !new_task && super::isolation::repairable_status(phase);
     let reviewer = b["spec"]["reviewer"]["enabled"] == true;
     let high = risk == Risk::High || sensitive || repair;
-    let check = verify.is_some_and(|s| !s.trim().is_empty());
     let (action, reason) = if !b["pendingPermission"].is_null()
         || !b["pendingQuestion"].is_null()
         || (phase == "blocked" && !b["activeDispatchId"].is_null())
     {
         ("resolve", "blocked")
-    } else if !b["activeDispatchId"].is_null() || matches!(phase, "dispatching" | "reviewing" | "verifying") {
+    } else if !b["activeDispatchId"].is_null() || matches!(phase, "dispatching" | "reviewing" | "finishing") {
         ("wait", "active_dispatch")
     } else if phase == "pending" {
         ("inspect", "pending_candidate")
     } else if !b["takeover"].is_null() {
-        ("verify", "main_owns_checkout")
+        ("finish", "main_owns_checkout")
     } else if !new_task
         && (!b["reviewHandoffTurn"].is_null()
             || (repair && last["review"]["handoffToMain"] == true)
@@ -51,8 +50,8 @@ pub(crate) fn plan(response: &Value, risk: Risk, files: &[String], verify: Optio
         ("direct", "single_low_risk_file")
     } else if b.is_null() {
         ("bind", "no_worker")
-    } else if !check || (risk == Risk::Unknown && !high) {
-        ("explore", if !check { "define_verification" } else { "clarify_scope" })
+    } else if risk == Risk::Unknown && !high {
+        ("explore", "clarify_scope")
     } else if high {
         ("implement_review", if repair { "rework" } else { "high_risk" })
     } else {
@@ -153,12 +152,12 @@ fn summarize(id: &str, records: &[&Value], shared: &BTreeSet<(u64, Option<u64>)>
         if v["autoRetried"] == true {
             auto += 1;
         }
-        if v["ok"] == true {
+        if v["ok"] == true || r["workerCheck"]["status"] == "passed" {
             checks += 1;
         }
         elapsed += r["elapsedMs"].as_u64().unwrap_or(0);
         rounds.push(json!({"dispatchId":r["id"],"delivery":m["delivery"],"status":r["status"],
-            "elapsedMs":r["elapsedMs"],"byMain":by_main,"verifyMs":v["durationMs"],"verified":v["ok"],
+            "elapsedMs":r["elapsedMs"],"byMain":by_main,"verifyMs":v["durationMs"],"verified":v["ok"], "workerCheck":r["workerCheck"]["status"],
             "reviewMs":review["durationMs"],"verdict":review["verdict"],"handoff":review["handoffToMain"]==true,
             "autoRetried":v["autoRetried"]==true,"coreAiMs":m["coreAiMs"],"mainTurn":m["mainTurn"],"mainTurnMs":m["mainTurnMs"],"workerWaitMs":m["workerWaitMs"]}));
     }
@@ -182,10 +181,10 @@ fn summarize(id: &str, records: &[&Value], shared: &BTreeSet<(u64, Option<u64>)>
         || matches!(status, "merged" | "done" | "rolled_back" | "cancelled");
     let first_pass = (!incomplete && settled).then(|| {
         matches!(first["status"].as_str(), Some("merged" | "done"))
-            && first["verify"]["ok"] == true
+            && (first["verify"]["ok"] == true || first["workerCheck"]["status"] == "passed")
             && first["verify"]["autoRetried"] != true
     });
-    let main_checks = records.iter().filter(|r| r["byMain"] == true).count();
+    let main_checks = records.iter().filter(|r| r["byMain"] == true && r["verify"].is_object()).count();
     let window = first["createdMs"]
         .as_u64()
         .zip(last["createdMs"].as_u64())
@@ -193,7 +192,7 @@ fn summarize(id: &str, records: &[&Value], shared: &BTreeSet<(u64, Option<u64>)>
     json!({"taskId":id,"attempts":rounds,"dispatchMs":elapsed,"observedWindowMs":window,
         "firstPassVerifiedAndAccepted":first_pass,"firstAttemptMissing":incomplete,
         "verifiedRounds":checks,"autoRepairs":auto,"workerReworks":worker.len().saturating_sub(usize::from(!incomplete)),
-        "mainChecks":main_checks,"takeovers":usize::from(main_checks>0 || records.iter().any(|r|r["takenOver"]==true)),"roles":roles,
+        "mainChecks":main_checks,"takeovers":usize::from(records.iter().any(|r|r["takenOver"]==true || r["byMain"]==true)),"roles":roles,
         "reportedCostUsd":(!costs.is_empty()).then(||costs.iter().sum::<f64>()),
         "costIncomplete":shared_or_partial || incomplete || missing_meters>0,
         "sharedMainTurns":shared_turns,"missingMeters":missing_meters})
@@ -249,9 +248,7 @@ mod tests {
 
     #[test]
     fn decisions_prioritize_blockers_and_handoff() {
-        let p = |b: Value, risk| {
-            plan(&json!({"binding":b}), risk, &["one.rs".into()], Some("test"), false)["action"].clone()
-        };
+        let p = |b: Value, risk| plan(&json!({"binding":b}), risk, &["one.rs".into()], false)["action"].clone();
         assert_eq!(p(json!({}), Risk::Low), "direct");
         assert_eq!(p(json!({}), Risk::Unknown), "explore");
         assert_eq!(p(json!({}), Risk::Normal), "implement");
@@ -261,7 +258,18 @@ mod tests {
         assert_eq!(p(json!({"reviewHandoffTurn":3,"pendingQuestion":{}}), Risk::Low), "resolve");
         assert_eq!(p(json!({"activeTask":{"phase":"rejected"}}), Risk::Low), "implement_review");
         assert_eq!(p(json!({"activeDispatchId":"running"}), Risk::Normal), "wait");
-        assert_eq!(p(json!({"takeover":{}}), Risk::Low), "verify");
+        assert_eq!(p(json!({"takeover":{}}), Risk::Low), "finish");
+    }
+
+    #[test]
+    fn worker_checks_count_only_reported_passes() {
+        for (status, passed) in [("skipped", false), ("failed", false), ("passed", true)] {
+            let record = json!({"id":"a","status":"merged","workerCheck":{"status":status}});
+            let s = stats(&json!({"binding":{"history":[record]}}), None).unwrap();
+            let task = &s["tasks"][0];
+            assert_eq!(task["firstPassVerifiedAndAccepted"], passed);
+            assert_eq!(task["verifiedRounds"], usize::from(passed));
+        }
     }
 
     #[test]
@@ -280,6 +288,7 @@ mod tests {
         assert_eq!(t["firstPassVerifiedAndAccepted"], false);
         assert_eq!(t["autoRepairs"], 1);
         assert_eq!(t["takeovers"], 1);
+        assert_eq!(t["mainChecks"], 0);
         assert_eq!(t["workerReworks"], 0);
         let result =
             stats(&json!({"binding":{"totalDispatches":9,"history":[a,b,{"id":"x","meter":a["meter"]}]}}), Some("d"))

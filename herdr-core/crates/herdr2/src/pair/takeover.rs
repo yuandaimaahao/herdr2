@@ -1,5 +1,5 @@
 //! A Main takeover retains the task and its checkout, but delegates no more turns.
-//! Verification creates a fresh history entry. Only explicit integration writes the owner.
+//! Finish pins and integrates the checkout under the same dispatch lock.
 use super::*;
 use crate::worktree;
 use isolation::IsolationCtx;
@@ -105,7 +105,11 @@ impl PairRuntime {
 
     pub async fn takeover(&self, core: &Arc<Core>, p: PairTakeoverParams) -> Result<PairTakeoverResult, RpcError> {
         let (b, _guard) = self.owner_binding(core, p.main.as_deref(), p.caller.as_deref())?;
-        let rec = b.history.last().filter(|r| r.id == p.dispatch_id).ok_or_else(|| invalid("stale dispatch ID"))?;
+        let rec = b
+            .history
+            .last()
+            .filter(|r| p.dispatch_id.as_ref().is_none_or(|id| id == &r.id))
+            .ok_or_else(|| invalid("stale dispatch ID"))?;
         if b.takeover.is_some() || !isolation::repairable_status(&rec.status) {
             return Err(invalid("takeover needs a failed, interrupted or rejected worker dispatch"));
         }
@@ -167,54 +171,46 @@ impl PairRuntime {
         })
     }
 
-    pub async fn verify_main(&self, core: &Arc<Core>, p: PairVerifyParams) -> Result<PairMainVerifyResult, RpcError> {
+    pub async fn finish_takeover(&self, core: &Arc<Core>, p: PairFinishParams) -> Result<PairMergeResult, RpcError> {
         let (b, guard) = self.owner_binding(core, p.main.as_deref(), p.caller.as_deref())?;
         let takeover = b
             .takeover
             .as_ref()
-            .filter(|t| t.task_id == p.task_id)
+            .filter(|t| p.task_id.as_ref().is_none_or(|id| id == &t.task_id))
             .ok_or_else(|| invalid("no matching Main takeover"))?;
         let prev = b
             .history
             .last()
             .filter(|r| isolation::repairable_status(&r.status))
-            .ok_or_else(|| invalid("resolve the pending candidate before verifying again"))?;
-        if p.dispatch_id.as_ref().is_some_and(|id| id != &prev.id) {
-            return Err(invalid("dispatch changed, refresh before verifying"));
+            .ok_or_else(|| invalid("resolve the pending candidate before finishing again"))?;
+        if p.dispatch_id.as_ref().is_some_and(|id| id != &prev.id)
+            || prev.task_id.as_ref().unwrap_or(&prev.id) != &takeover.task_id
+        {
+            return Err(invalid("dispatch changed, refresh before finishing"));
         }
-        let cmd =
-            p.verify_cmd.or_else(|| takeover.verify_cmd.clone()).filter(|s| !s.trim().is_empty()).ok_or_else(|| {
-                RpcError::invalid_params("provide --verify for a task without a verification command")
-            })?;
-        let timeout = p
-            .verify_timeout_sec
-            .map(|t| if t == 0 { 0 } else { t.clamp(5, 86400) })
-            .unwrap_or(b.spec.verify_timeout_sec);
         let snapshot = b.clone();
         let iso = tokio::task::spawn_blocking(move || checkout(&snapshot))
             .await
             .map_err(|e| RpcError::internal(e.to_string()))??;
         let record = PairDispatchRecord {
             id: crate::drove::crypto::rand_id("dp"),
-            task_id: Some(p.task_id),
+            task_id: Some(takeover.task_id.clone()),
             by_main: true,
             external_repos: prev.external_repos.clone(),
             external_files: prev.external_files.clone(),
-            verify_cmd: Some(cmd.clone()),
             task_title: prev.task_title.clone(),
             task: prev.task.clone(),
             worktree: b.active_worktree.clone(),
             status: "dispatching".into(),
-            summary: "Main verification in progress".into(),
+            summary: "Preparing Main candidate".into(),
             created_ms: now_ms(),
-            review_skipped_reason: Some("Main takeover, no reviewer approval".into()),
+            review_skipped_reason: Some("Main takeover".into()),
             ..Default::default()
         };
         let mut attempt = attempt::Attempt::begin(core, &b, guard, record.clone())?;
         let core = core.clone();
         tokio::spawn(async move {
-            let result =
-                meter::scope(&core, &b.main_addr, core.pair.finish_main(&core, &b, iso, record, cmd, timeout)).await;
+            let result = meter::scope(&core, &b.main_addr, core.pair.finish_main(&core, &b, iso, record)).await;
             match &result {
                 Ok(_) => attempt.complete(),
                 Err(e) => attempt.finish(PairStatus::Error, &e.message),
@@ -231,54 +227,25 @@ impl PairRuntime {
         b: &PairBinding,
         iso: IsolationCtx,
         mut record: PairDispatchRecord,
-        cmd: String,
-        timeout: u64,
-    ) -> Result<PairMainVerifyResult, RpcError> {
+    ) -> Result<PairMergeResult, RpcError> {
         let mut scoped = scope::pin(&iso, &scope::Start::base(&iso), &[], false).await?;
         let candidate = scoped.candidate.as_ref();
-        let verify = verify_env::run(&iso, self.state_dir().join("verify"), candidate, &cmd, timeout).await;
-        let check = iso.clone();
-        let pinned = candidate.cloned();
-        let drift = tokio::task::spawn_blocking(move || isolation::drift(&check, pinned.as_ref()))
-            .await
-            .map_err(|e| RpcError::internal(e.to_string()))?;
-        let (status, message) = if let Some(detail) = drift {
-            ("workspace_changed", format!("The Main checkout changed during verification: {detail}. Verify again."))
-        } else if !verify.changed_files.is_empty() {
-            (
-                "workspace_changed",
-                format!(
-                    "Verification modified {:?} in the temporary checkout. Changes discarded.",
-                    verify.changed_files
-                ),
-            )
-        } else if !verify.ok {
-            (
-                "verify_failed",
-                format!(
-                    "Main verification failed ({}). Fix the retained checkout and verify again.",
-                    verify.reason.as_deref().unwrap_or("failed")
-                ),
-            )
-        } else if let Some(c) = candidate {
-            (
-                "pending",
-                format!(
-                    "Main verification passed. Inspect pair diff --id {} before pair merge --id {} --candidate {}",
-                    record.id, record.id, c.commit
-                ),
-            )
+        let drift = if candidate.is_none() || provider::managed(&iso.worktree_dir) {
+            isolation::check_drift(Some(&iso), candidate).await
         } else {
-            ("done", "Main verification passed with no remaining local changes.".into())
+            None
+        };
+        let status = if drift.is_some() {
+            "workspace_changed"
+        } else if candidate.is_some() {
+            "dispatching"
+        } else {
+            "done"
         };
         record.status = status.into();
-        record.summary = message;
-        if !record.external_repos.is_empty() {
-            record
-                .summary
-                .push_str(&format!(" Local verification only. Check separately: {}", record.external_repos.join(", ")));
-        }
-        record.verify = Some(verify);
+        record.summary = drift.clone().unwrap_or_else(|| {
+            if candidate.is_some() { "Integrating Main changes.".into() } else { "No remaining local changes.".into() }
+        });
         record.files = candidate.map(isolation::candidate_file_stats).unwrap_or_default();
         record.post_ref = candidate
             .filter(|c| c.provider_repos.is_empty())
@@ -291,32 +258,59 @@ impl PairRuntime {
         self.publish_owner(core, b, &expected, |current| {
             let last = current.history.last_mut().unwrap();
             record.meter = last.meter.take().map(|mut m| {
-                m.finish(status, cli_usage);
+                m.finish(if status == "dispatching" { "finishing" } else { status }, cli_usage);
                 m
             });
             *last = record.clone();
+            if status == "dispatching" {
+                return;
+            }
             current.status = PairStatus::Ready;
             current.active_dispatch_id = None;
             current.total_dispatches = current.total_dispatches.saturating_add(1);
-            if let Some(t) = current.takeover.as_mut() {
-                t.verify_cmd = Some(cmd);
-            }
             if status == "done" {
                 current.takeover = None;
                 current.review_handoff_turn = None;
                 current.review_round = 0;
                 current.review_base_ref = None;
-            }
-            if matches!(status, "done" | "pending") {
                 current.consecutive_failures = 0;
-            } else if status == "verify_failed" {
-                current.consecutive_failures = current.consecutive_failures.saturating_add(1);
             }
         })?;
         scoped.candidate.take();
         if let Some(old) = b.history.last().and_then(|r| r.candidate.as_ref()) {
             let _ = worktree::drop_candidate_ref(&iso.repo_root, old);
         }
-        Ok(PairMainVerifyResult { main_addr: b.main_addr.clone(), dispatch_id: record.id.clone(), record })
+        if status != "dispatching" {
+            return Ok(PairMergeResult {
+                main_addr: b.main_addr.clone(),
+                dispatch_id: record.id,
+                external_repos: record.external_repos,
+                merged: false,
+                status: if drift.is_some() { "rejected_stale" } else { "done" }.into(),
+                landed_commit: None,
+                target_branch: iso.target_branch,
+                reason: drift,
+                files: vec![],
+                hint: None,
+            });
+        }
+        let expected_commit = record.candidate.as_ref().map(|c| c.commit.clone());
+        let result = self.integrate_locked(core, b.main_addr.clone(), b.cwd.clone(), record, expected_commit).await?;
+        if !result.merged {
+            self.publish_owner(core, b, &expected, |current| {
+                let last = current.history.last_mut().unwrap();
+                last.status =
+                    if result.status == "rejected_stale" { "workspace_changed" } else { "manual_required" }.into();
+                if let Some(m) = &mut last.meter {
+                    m.delivery = Some(last.status.clone());
+                }
+                last.elapsed_ms = now_ms().saturating_sub(last.created_ms);
+                last.summary = result.reason.clone().unwrap_or_else(|| result.status.clone());
+                current.active_dispatch_id = None;
+                current.status = PairStatus::Ready;
+                current.total_dispatches = current.total_dispatches.saturating_add(1);
+            })?;
+        }
+        Ok(result)
     }
 }

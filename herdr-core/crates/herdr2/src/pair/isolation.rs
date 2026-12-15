@@ -21,13 +21,13 @@ pub(crate) struct IsolationCtx {
     /// the binding so repairs keep the original target even if the owner switches branches.
     pub target_branch: String,
     /// Owner sub-directory (repo-relative, `""` for the root) mirrored into the worktree for
-    /// the spawned sub-agent cwd and verify command execution.
+    /// the spawned sub-agent cwd.
     pub exec_subdir: String,
     pub notice: String,
 }
 
 impl IsolationCtx {
-    /// cwd the sub-agent process and verify commands execute in: the owner subdirectory
+    /// cwd the sub-agent process executes in: the owner subdirectory
     /// preserved inside the isolated worktree.
     pub fn exec_cwd(&self) -> PathBuf {
         let dir = if self.exec_subdir.is_empty() {
@@ -67,6 +67,7 @@ pub(super) fn repairable_status(status: &str) -> bool {
     matches!(
         status,
         "workspace_changed"
+            | "manual_required"
             | "verify_failed"
             | "changes_requested"
             | "blocked"
@@ -331,6 +332,18 @@ pub(crate) fn changed_file_stats(files: &[crate::worktree::ChangedFile]) -> Vec<
             binary: false,
         })
         .collect()
+}
+
+pub(super) fn fill_diff_stats(files: &mut [crate::checkpoint::CheckpointFileStat], patch: &str) {
+    let stats: std::collections::HashMap<_, _> =
+        super::diff_parse::parse_unified_diff_stats(patch).into_iter().map(|s| (s.path.clone(), s)).collect();
+    for file in files {
+        if let Some(stat) = stats.get(&file.path) {
+            file.added = stat.added;
+            file.deleted = stat.deleted;
+            file.binary = stat.binary;
+        }
+    }
 }
 
 /// Maps a pinned candidate's changed files to checkpoint-style file stats.

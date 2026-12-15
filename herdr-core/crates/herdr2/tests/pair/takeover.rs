@@ -57,19 +57,9 @@ fn takeover_keeps_both_conversations_and_reuses_the_same_processes_after_merge()
     assert_eq!(transcripts(), original_chats);
 
     std::fs::write(std::path::Path::new(t["execCwd"].as_str().unwrap()).join("hello.txt"), "fixed\n").unwrap();
-    let v = rpc_ok(&s, "pair.verify", json!({"caller":main,"taskId":t["taskId"]}));
-    assert_eq!(v["status"], "pending", "{v}");
+    let v = rpc_ok(&s, "pair.finish", json!({"caller":main,"taskId":t["taskId"]}));
+    assert_eq!(v["status"], "merged", "{v}");
     assert_eq!(transcripts(), original_chats);
-    s.json(&[
-        "pair",
-        "merge",
-        "--main",
-        &main,
-        "--id",
-        v["dispatchId"].as_str().unwrap(),
-        "--candidate",
-        v["candidate"]["commit"].as_str().unwrap(),
-    ]);
     let next =
         s.json(&["pair", "dispatch", "--main", &main, "--verify", "grep fixed hello.txt", "SH:echo next >> hello.txt"]);
     assert_eq!(next["subAddr"], sub);
@@ -93,7 +83,7 @@ fn handoff_is_owner_only_and_survives_restart_without_a_new_review() {
     let t = rpc_ok(&s, "pair.takeover", json!({"caller":main,"dispatchId":id}));
     assert_eq!(t["findings"][0]["message"], "incomplete", "{t}");
     assert_eq!(t["verifyCmd"], "test -s hello.txt");
-    let denied = rpc_err(&s, "pair.verify", json!({"main":main,"caller":other,"taskId":t["taskId"]}));
+    let denied = rpc_err(&s, "pair.finish", json!({"main":main,"caller":other,"taskId":t["taskId"]}));
     assert_eq!(denied["error"]["data"]["kind"], "invalid_params");
     s.json(&["server", "restart"]);
     let st = s.json(&["pair", "status", "--main", &main]);
@@ -101,10 +91,9 @@ fn handoff_is_owner_only_and_survives_restart_without_a_new_review() {
     assert!(st["binding"]["subAddr"].is_null() && st["binding"]["reviewerAddr"].is_null());
     let wt = std::path::Path::new(t["worktree"].as_str().unwrap());
     std::fs::write(wt.join("hello.txt"), "corrected\n").unwrap();
-    let result = rpc_ok(&s, "pair.verify", json!({"caller":main,"taskId":t["taskId"]}));
-    assert_eq!(result["status"], "pending", "{result}");
-    assert_eq!(result["byMain"], true);
-    assert!(result["review"].is_null());
+    let result = rpc_ok(&s, "pair.finish", json!({"caller":main,"taskId":t["taskId"]}));
+    assert_eq!(result["status"], "merged", "{result}");
+    assert_eq!(result["merged"], true);
     assert_eq!(review_prompt_log(&plan), prior);
-    assert_eq!(std::fs::read_to_string(repo.join("hello.txt")).unwrap(), "initial\n");
+    assert_eq!(std::fs::read_to_string(repo.join("hello.txt")).unwrap(), "corrected\n");
 }

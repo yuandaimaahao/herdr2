@@ -36,6 +36,8 @@ export function statusMeta(status) {
   switch (String(status ?? "ready").toLowerCase()) {
     case "dispatching":
       return { label: tr("Coding…", "编码中…"), color: "#3b82f6" };
+    case "finishing":
+      return { label: tr("Integrating…", "正在合入…"), color: "#06b6d4" };
     case "verifying":
       return { label: tr("Verifying…", "验证中…"), color: "#06b6d4" };
     case "reviewing":
@@ -550,6 +552,9 @@ export function renderHistorySection(d, t) {
                       .child(tr(`Out-of-scope files: ${rec.unhintedFiles.join(", ")}`, `越界修改文件：${rec.unhintedFiles.join(", ")}`)),
                   ),
                 )
+                .when(Boolean(rec.workerCheck), (s) =>
+                  s.child(div().text_size(12).child(tr("Worker check · ", "副手自验 · ") +
+                    [rec.workerCheck?.status, rec.workerCheck?.summary].filter(Boolean).join(" · "))))
                 .when(Boolean(rec.verify), (s) =>
                   s.child(
                     div()

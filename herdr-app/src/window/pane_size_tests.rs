@@ -248,7 +248,72 @@ fn terminal_chat_split(cx: &mut gpui::TestAppContext) {
         assert_eq!(this.copies["p1#peek"].id, chat_id);
         this.dispatch("terminal.view", &json!({"view":"toggle"}), false, window, cx);
         assert!(this.terms.contains_key("p1"));
-        assert!(!this.copies.contains_key("p1#peek"));
+        assert!(!this.is_copy_shown("p1#peek"), "p1#peek should be hidden after toggling back to terminal");
+        assert_eq!(this.copies["p1#peek"].id, chat_id, "p1#peek should stay warm while terminal is live");
         assert!(this.live["t1"]["labels"].get("herdr.view").is_none());
+        this.dispatch("terminal.view", &json!({"view":"peek"}), false, window, cx);
+        assert!(!this.terms.contains_key("p1"));
+        assert!(this.is_copy_shown("p1#peek"), "p1#peek should be shown again when returning to chat view");
+        assert_eq!(this.copies["p1#peek"].id, chat_id, "returning to chat view must reuse warm peek copy");
+    });
+}
+
+#[test]
+fn tab_switch_reuses_acp_and_pty_peek_copies() {
+    in_own_process("tab_switch_reuses_peek_copies_inner");
+}
+
+#[gpui::test]
+fn tab_switch_reuses_peek_copies_inner(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("tab_switch_reuses_peek_copies_inner") { return; }
+    let layout = json!({"id": "context", "type": "block", "content": {"tab": "active"}});
+    let (view, cx) = open_window(cx, "peek", "export default () => null;", layout);
+    let (acp_id, pty_chat_id) = view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        let acp_tab = super::Tab::with_pane("tab-acp", "ACP", super::AppWindow::acp_pane_node("p-acp", "a1"));
+        let pty_tab = super::Tab::new("tab-pty", "PTY", "p-pty", "t1");
+        let plain_tab = super::Tab::new("tab-plain", "Shell", "p-plain", "t2");
+        this.model.add_space("space", "test", "/", acp_tab);
+        this.model.spaces[0].tabs.push(pty_tab);
+        this.model.spaces[0].tabs.push(plain_tab);
+        this.live.insert("a1".into(), json!({"state":"live", "acp":true, "address":"a1", "labels":{}}));
+        this.live.insert("t1".into(), json!({"state":"live", "address":"t1", "labels":{"herdr.view":"peek"}}));
+        this.live.insert("t2".into(), json!({"state":"live", "address":"t2", "labels":{}}));
+        this.sync(window, cx);
+
+        assert!(this.is_copy_shown("p-acp"));
+        let acp_id = this.copies["p-acp"].id;
+
+        // Switch to PTY chat tab -> ACP tab stays warm in background, PTY chat spawns.
+        this.model.focus_pane("p-pty");
+        this.sync(window, cx);
+        assert!(!this.is_copy_shown("p-acp"));
+        assert_eq!(this.copies["p-acp"].id, acp_id, "ACP peek copy must stay warm across tab switch");
+        assert!(this.is_copy_shown("p-pty#peek"));
+        let pty_chat_id = this.copies["p-pty#peek"].id;
+
+        // Switch to plain terminal tab -> both chat copies remain warm.
+        this.model.focus_pane("p-plain");
+        this.sync(window, cx);
+        assert!(!this.is_copy_shown("p-acp"));
+        assert!(!this.is_copy_shown("p-pty#peek"));
+        assert_eq!(this.copies["p-acp"].id, acp_id);
+        assert_eq!(this.copies["p-pty#peek"].id, pty_chat_id);
+        (acp_id, pty_chat_id)
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    view.update_in(cx, |this, window, cx| {
+        // Return to ACP tab -> exact same copy ID reused.
+        this.model.focus_pane("p-acp");
+        this.sync(window, cx);
+        assert!(this.is_copy_shown("p-acp"));
+        assert_eq!(this.copies["p-acp"].id, acp_id, "returning to ACP tab must reuse warm peek copy");
+
+        // Return to PTY chat tab -> exact same copy ID reused.
+        this.model.focus_pane("p-pty");
+        this.sync(window, cx);
+        assert!(this.is_copy_shown("p-pty#peek"));
+        assert_eq!(this.copies["p-pty#peek"].id, pty_chat_id, "returning to PTY chat tab must reuse warm #peek copy");
     });
 }

@@ -12,6 +12,7 @@ mod delivery;
 pub mod diagnose;
 mod exec;
 pub mod http;
+mod inspect_read;
 pub mod integrate;
 mod live;
 pub mod magpie;
@@ -32,6 +33,7 @@ pub mod routes;
 pub mod sandbox;
 pub mod scheduler;
 pub mod store;
+mod takeover;
 pub(crate) mod tracking;
 pub mod types;
 pub mod verify;
@@ -778,6 +780,7 @@ pub fn start_background(core: &Arc<Core>) {
     // Resolve claims from the previous process before accepting the first RPC
     // or HTTP snapshot. Worker reconciliation may await external processes.
     coordinator::recover_interrupted(core);
+    takeover::recover_interrupted(core);
     if let Err(e) = core.drove.store.recover_batches() {
         eprintln!("drove: batch recovery: {}", e.message);
     }

@@ -343,23 +343,36 @@ features:
       Drove worker OS process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS,
       `restricted-token` on Windows) protecting `secrets/` and `drove.json`, `roles.rs`
       `readonly`/`scoped_write` diff violation (`422 role_scope_violation`), `verify.rs` gate &
-      stagnant output hash tracking, disposable Git verification checkouts, batch-scoped Git snapshots, candidate-bound Git/AOSP worktree integration, downstream rollback invalidation, multi-round
+      stagnant output hash tracking, shared libtest zero-tests rejection (`[zero-tests]`, no auto-repair, Breaker ignores invalid verification), disposable Git verification checkouts, batch-scoped Git snapshots, candidate-bound Git/AOSP worktree integration, downstream rollback invalidation, multi-round
       workspace provider v1 with per-repository reverts,
       adversarial `review.rs` (R1 full diff, R2+ delta diff), and three-stage Review Circuit
       Breaker (`handoff_to_coordinator` -> single `post_handoff_review` 1/1 ->
-      `awaiting_user_decision` hard stop with `--user-override` & `complete --force`).
+      `awaiting_user_decision` hard stop with `--user-override` & `complete --force`),
+      plus explicit per-task coordinator takeover (`h2 drove takeover/verify TASK`) holding a
+      retained Git delivery behind a fencing token with attributable no-worker verification,
+      held-state fencing of scheduler/retry/edit/cancel/approval/recovery, and restart-safe hold recovery,
+      plus non-mutating rollback preview (`h2 drove rollback --dry-run`) with an expectedTree fingerprint
+      (checkout, task, run, downstream graph) re-verified under the graph claim and guarded pending cancel,
+      plus coordinator-only incremental candidate inspection (`h2 drove inspect TASK --since-read/--record-read`)
+      with per-task read receipts persisted outside tasks (never invalidating batch approvals or execution versions),
+      previous-tree→current-tree deltas with reversions, and full fallback on base change, coordinator
+      transfer/generation change, missing tree or unsupported delta.
     tiers: [L1-core-isolated]
     source_globs:
       - "herdr-core/crates/herdr2/src/drove/sandbox.rs"
       - "herdr-core/crates/herdr2/src/drove/roles.rs"
       - "herdr-core/crates/herdr2/src/drove/verify.rs"
       - "herdr-core/crates/herdr2/src/drove/verify/checkout.rs"
+      - "herdr-core/crates/herdr2/src/verify_quality.rs"
       - "herdr-core/crates/herdr2/src/drove/delivery.rs"
+      - "herdr-core/crates/herdr2/src/drove/takeover.rs"
       - "herdr-core/crates/herdr2/src/worktree/provider.rs"
       - "herdr-core/crates/herdr2/src/worktree/provider/**/*.rs"
       - "herdr-core/crates/herdr2/src/drove/store/rollback.rs"
       - "herdr-core/crates/herdr2/src/drove/integrate.rs"
       - "herdr-core/crates/herdr2/src/drove/review.rs"
+      - "herdr-core/crates/herdr2/src/drove/inspect_read.rs"
+      - "herdr-core/crates/herdr2/src/drove/store/read_receipt.rs"
     covers:
       rpc: []
       app_commands: []
@@ -744,18 +757,23 @@ features:
     description: >
       1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled
       `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command).
+      Binding during planning keeps first-dispatch guidance active across discussion turns.
+      CLI status and PairDialog distinguish waiting for a prompt hook from waiting for dispatch.
+      Copying an implementation request does not send terminal input or change hook trust.
       CLI and MCP offer compact dispatch and status views plus ID-scoped result sections from retained history.
+      Main delegates a verifiable outcome with constraints, acceptance criteria and optional check hints.
+      The worker locates implementation and tests. File hints are optional unless strict scope is enabled.
       Read-only investigation uses a fresh restricted ACP process. Read receipts retain candidate and evidence identity.
       Risk advice and task-level accounting use retained history. Shared turns and missing usage are explicit.
       Pair reads pinned Git diffs without local patch files. Workspace provider v1 requires trust and capability negotiation before preparing isolated checkouts.
-      PairDialog separates worker state from activeTask, shows cumulative and per-attempt diffs, and pins steering and Main verification to dispatch IDs.
+      PairDialog separates worker state from activeTask, shows cumulative and per-attempt diffs, and pins steering and Main integration to dispatch IDs.
       Main and worker sessions support CLI and ACP. Workers and reviewers reuse one isolated Git checkout with refreshed workspace snapshots.
       Reuse checks live context usage and reports changed baseline paths. Failed dispatches retain eligible edits.
       Rework preserves taskId and limits strict cleanup to each attempt. Review handoff survives new turns.
       Background and synchronous failures retire the active dispatch and retain diagnostics.
       External batches retain repository identity and content hashes. Restricted ACP review requires
       Linux bwrap and rejects non-read permission requests. Default review uses prompts and local checks.
-      Verify runs in a disposable checkout at a specific commit. Main takeover keeps idle worker and reviewer sessions visible for reuse while Main verifies and integrates changes. Pending candidates require owner
+      Workers report their own checks. Core never reruns them. Main takeover retains idle sessions and finishes directly without review. Pending candidates require owner
       integration or rework. Discard confirmations check the live checkout fingerprint.
       Revert previews run owner checks. Detached workers keep their checkout until exit. Legacy records support
       hash-bound patch reversal and explicit full-snapshot restoration.
@@ -788,8 +806,7 @@ features:
         - pair.steer.active
         - pair.diff
         - pair.takeover
-        - pair.verify
-        - pair.verify.active
+        - pair.finish
         - pair.merge
         - pair.merged
         - pair.reject

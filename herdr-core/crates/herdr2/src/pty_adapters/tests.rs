@@ -132,9 +132,9 @@ fn fork_claude_jsonl_truncates_after_target_turn_and_rewrites_session_id() {
 fn fork_codex_jsonl_cuts_preamble_of_dropped_turn_and_rewrites_session_meta() {
     let dir = crate::test_tmp().join(format!("h2-codex-fork-{}", crate::platform::random_hex()));
     std::fs::create_dir_all(&dir).unwrap();
-    let src = dir.join("rollout-2026-11-18T10-00-00-orig-codex.jsonl");
+    let src = dir.join("rollout-2026-11-18T10-22-13-01a273dc-171a-76e0-8dc2-bead29162b59.jsonl");
     let lines = [
-        json!({"type":"session_meta","payload":{"id":"orig-codex","cwd":"/repo"}}),
+        json!({"type":"session_meta","payload":{"id":"01a273dc-171a-76e0-8dc2-bead29162b59","session_id":"01a273dc-171a-76e0-8dc2-bead29162b59","timestamp":"2026-11-18T02:22:13.492Z","cwd":"/repo"}}),
         json!({"type":"turn_context","payload":{"model":"gpt-5"}}),
         json!({"type":"event_msg","payload":{"type":"user_message","message":"step 1"}}),
         json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done 1"}]}}),
@@ -146,12 +146,31 @@ fn fork_codex_jsonl_cuts_preamble_of_dropped_turn_and_rewrites_session_meta() {
     ];
     std::fs::write(&src, lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n").unwrap();
 
-    let (forked, prompt) = fork_codex_jsonl(&src, 1, "new-codex-id").unwrap();
+    let (forked, prompt) = fork_codex_jsonl(&src, 1, "8e23a203-0636-40fe-bd1b-74e33eed03bd").unwrap();
+    assert_eq!(
+        forked.file_name().and_then(|s| s.to_str()),
+        Some("rollout-2026-11-18T10-22-13-8e23a203-0636-40fe-bd1b-74e33eed03bd.jsonl"),
+        "forked Codex rollout must preserve canonical YYYY-MM-DDTHH-MM-SS timestamp prefix"
+    );
     assert_eq!(prompt.as_deref(), Some("step 2 bad"));
     let out_raw = std::fs::read_to_string(&forked).unwrap();
     let out_lines: Vec<Value> = out_raw.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(out_lines.len(), 5, "step 2 preamble + user_message + assistant must be trimmed");
-    assert_eq!(out_lines[0]["payload"]["id"], "new-codex-id");
+    assert_eq!(out_lines[0]["payload"]["id"], "8e23a203-0636-40fe-bd1b-74e33eed03bd");
+    assert_eq!(out_lines[0]["payload"]["session_id"], "8e23a203-0636-40fe-bd1b-74e33eed03bd");
+
+    // Non-canonical source filename falls back to session_meta timestamp (or UTC clock) to stay canonical.
+    let legacy_src = dir.join("rollout-legacy.jsonl");
+    std::fs::write(&legacy_src, lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n").unwrap();
+    let (legacy_forked, _) = fork_codex_jsonl(&legacy_src, 1, "f4f97b59-7742-4672-b517-e8c5dae04da2").unwrap();
+    assert_eq!(
+        legacy_forked.file_name().and_then(|s| s.to_str()),
+        Some("rollout-2026-11-18T02-22-13-f4f97b59-7742-4672-b517-e8c5dae04da2.jsonl")
+    );
+
+    let fallback_prefix = rollback::codex_rollout_prefix("rollout-custom", None);
+    assert_eq!(fallback_prefix.len(), "rollout-YYYY-MM-DDTHH-MM-SS".len());
+    assert!(fallback_prefix.starts_with("rollout-"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

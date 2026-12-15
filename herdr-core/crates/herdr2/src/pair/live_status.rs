@@ -123,7 +123,7 @@ fn task_view(core: &Core, view: &PairBindingView) -> Option<super::types::PairTa
     let phase = if waiting {
         "blocked"
     } else if running && r.by_main {
-        "verifying"
+        "finishing"
     } else if running {
         b.status.as_str()
     } else if r.status == "merged" && r.landed.as_ref().is_some_and(|l| l.worktree_applied) {
@@ -144,7 +144,7 @@ fn task_view(core: &Core, view: &PairBindingView) -> Option<super::types::PairTa
         actions.push("live".into())
     }
     // Same predicate the RPC enforces: only a steerable worker-turn stage of the live dispatch
-    // advertises `steer` (never during pin/verify/review, N2/#7) — bound to the exact displayed
+    // advertises `steer` (never during pin/review, N2/#7) — bound to the exact displayed
     // dispatch record (review finding 8).
     let can_steer = running
         && !waiting
@@ -167,7 +167,10 @@ fn task_view(core: &Core, view: &PairBindingView) -> Option<super::types::PairTa
             && view.sub_state.as_deref() != Some("working")
             && view.reviewer_state.as_deref() != Some("working")
         {
-            actions.push(if owned { "verify" } else { "takeover" }.into());
+            if owned && r.status == "manual_required" {
+                actions.push("merged".into());
+            }
+            actions.push(if owned { "finish" } else { "takeover" }.into());
         }
         if r.status != "rolled_back"
             && (r.landed.is_some()

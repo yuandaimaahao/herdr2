@@ -171,7 +171,7 @@ pub(crate) fn ready_timeout() -> std::time::Duration {
 
 /// Extended timeout while a CLI is parked on an interactive startup gate (e.g. Claude's folder trust check)
 /// so the user has time to review and accept before the queued first/handoff message is delivered.
-fn startup_dialog_timeout() -> std::time::Duration {
+pub(crate) fn startup_dialog_timeout() -> std::time::Duration {
     let ms = std::env::var("H2_STARTUP_DIALOG_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(300_000);
     std::time::Duration::from_millis(ms)
 }

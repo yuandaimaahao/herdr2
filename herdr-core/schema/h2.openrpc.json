@@ -6459,6 +6459,14 @@
         ],
         "type": "object"
       },
+      "PairCheckStatus": {
+        "enum": [
+          "passed",
+          "failed",
+          "skipped"
+        ],
+        "type": "string"
+      },
       "PairCitation": {
         "properties": {
           "line": {
@@ -6696,7 +6704,7 @@
             ]
           },
           "revertedUnhintedFiles": {
-            "description": "Collateral files (outside `files_hint`) reverted by Core before independent verification.",
+            "description": "Collateral files (outside `files_hint`) reverted by Core before candidate publication.",
             "items": {
               "type": "string"
             },
@@ -6777,11 +6785,22 @@
             ]
           },
           "verifyCmd": {
-            "description": "Requested check, retained even when the worker failed before verification.",
+            "description": "Optional command hint sent to the worker.",
             "type": [
               "string",
               "null"
             ]
+          },
+          "workerCheck": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairWorkerCheck"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Worker-reported checks. Missing means the worker supplied no structured report."
           },
           "worktree": {
             "description": "Daemon-owned isolated worktree this dispatch executed in (v2 isolation).",
@@ -6926,7 +6945,7 @@
             ]
           },
           "revertedUnhintedFiles": {
-            "description": "Collateral files (outside `files_hint`) reverted by Core before independent verification.",
+            "description": "Collateral files (outside `files_hint`) reverted by Core before candidate publication.",
             "items": {
               "type": "string"
             },
@@ -6997,6 +7016,17 @@
                 "type": "null"
               }
             ]
+          },
+          "workerCheck": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairWorkerCheck"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Worker-reported checks. Missing means the worker supplied no structured report."
           },
           "worktree": {
             "description": "Isolated worktree this dispatch executed in (v2 isolation).",
@@ -7240,254 +7270,6 @@
         ],
         "type": "object"
       },
-      "PairMainVerifyResult": {
-        "description": "Historical record of one delegated task execution.",
-        "properties": {
-          "attemptBase": {
-            "description": "Immutable tree at worker handoff for a rework round, retained by preRef.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "byMain": {
-            "description": "Main verified this round directly after taking ownership.",
-            "type": "boolean"
-          },
-          "candidate": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Candidate"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Pinned candidate commit snapshot of the full isolated tree (v2 isolation). Present from\nfirst successful pin until the dispatch concludes (`merged` / `rejected` / `rolled_back`)."
-          },
-          "createdMs": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "dispatchId": {
-            "type": "string"
-          },
-          "elapsedMs": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "evidenceIssues": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "externalFiles": {
-            "description": "Remote or external file paths touched outside the local `<cwd>` Git repository.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "externalPatches": {
-            "description": "Separate, hash-bound review material. Never integrated into the local candidate.",
-            "items": {
-              "$ref": "#/components/schemas/PairExternalPatch"
-            },
-            "type": "array"
-          },
-          "externalRepos": {
-            "description": "Remote or external repository roots touched by this dispatch (from `<pair-result>` or Core AI fallback).",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "files": {
-            "items": {
-              "$ref": "#/components/schemas/CheckpointFileStat"
-            },
-            "type": "array"
-          },
-          "id": {
-            "type": "string"
-          },
-          "inspection": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PairReadReceipt"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Only a reading bookmark. No approval or change to task state."
-          },
-          "landed": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/LandedRecord"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Landing registration once the candidate reached the owner branch (auto ff or manual)."
-          },
-          "mainAddr": {
-            "type": "string"
-          },
-          "meter": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PairMeter"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "patchFile": {
-            "description": "Local temporary unified patch. For an isolated Git candidate this covers all retained changes against the task base.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "patchHash": {
-            "description": "SHA-256 of the sub-authored `.patch` content bound at dispatch finalize; rollback refuses\nto reverse a patch whose on-disk content no longer matches this hash.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "patchTruncated": {
-            "description": "`true` when the saved `.patch` file exceeded the 2 MiB safety cap and was truncated.",
-            "type": "boolean"
-          },
-          "postRef": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "preRef": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "revertedUnhintedFiles": {
-            "description": "Collateral files (outside `files_hint`) reverted by Core before independent verification.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "review": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PairReviewResult"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Independent reviewer audit attached when a reviewer is bound and the dispatch was eligible."
-          },
-          "reviewSkippedReason": {
-            "description": "Why the independent reviewer did not run (skipped by `review_mode` / no local file changes).",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "status": {
-            "description": "`\"dispatching\" | \"done\" | \"pending\" | \"workspace_changed\" | \"merged\" | \"rejected\" | \"verify_failed\" | \"changes_requested\" | \"blocked\" | \"error\" | \"timeout\" | \"rolled_back\"`.",
-            "type": "string"
-          },
-          "subAddr": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "summary": {
-            "type": "string"
-          },
-          "takenOver": {
-            "type": "boolean"
-          },
-          "task": {
-            "type": "string"
-          },
-          "taskId": {
-            "description": "First dispatch of the current task. Stable across rework, absent on older cores.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "taskTitle": {
-            "type": "string"
-          },
-          "unhintedFiles": {
-            "description": "Files modified outside the caller's `files_hint` scope, if `files_hint` was non-empty.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "usage": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PairTokenUsage"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "verify": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PairVerifyResult"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "verifyCmd": {
-            "description": "Requested check, retained even when the worker failed before verification.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "worktree": {
-            "description": "Daemon-owned isolated worktree this dispatch executed in (v2 isolation).",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "mainAddr",
-          "dispatchId",
-          "id",
-          "taskTitle",
-          "task",
-          "status",
-          "summary",
-          "createdMs",
-          "elapsedMs"
-        ],
-        "type": "object"
-      },
       "PairMergeResult": {
         "properties": {
           "dispatchId": {
@@ -7535,7 +7317,7 @@
             ]
           },
           "status": {
-            "description": "`\"merged\" | \"applied\" | \"manual_required\" | \"rejected_stale\"`.",
+            "description": "`\"merged\" | \"applied\" | \"manual_required\" | \"rejected_stale\" | \"done\" (finish without changes)`.",
             "type": "string"
           },
           "targetBranch": {
@@ -7807,7 +7589,7 @@
         "oneOf": [
           {
             "const": "auto",
-            "description": "Review runs after a clean verify when local files changed (default).",
+            "description": "Review runs after worker completion when local files changed (default).",
             "type": "string"
           },
           {
@@ -8162,13 +7944,6 @@
               "string",
               "null"
             ]
-          },
-          "verifyTimeoutSec": {
-            "default": 200,
-            "description": "Timeout in seconds for independent `--verify` shell execution (`0` = no hard cap; default 200).",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
           }
         },
         "required": [
@@ -8406,7 +8181,7 @@
         "type": "object"
       },
       "PairVerifyResult": {
-        "description": "Result of an optional independent verification command executed after a dispatch.",
+        "description": "Read-only compatibility with historical Core verification results.",
         "properties": {
           "autoRetried": {
             "description": "`true` when Core sent one automatic self-fix prompt and re-ran verification after it.",
@@ -8455,7 +8230,7 @@
             ]
           },
           "skippedDuplicate": {
-            "description": "Legacy wire-compat field: `true` only on historical records where verification was skipped\nbecause the sub-agent had already run this exact command cleanly. Core now always executes\nthe verify command itself, so new results always carry `false`.",
+            "description": "Older Core versions could skip a duplicate worker check.",
             "type": "boolean"
           },
           "truncated": {
@@ -8475,6 +8250,22 @@
           "ok",
           "output",
           "durationMs"
+        ],
+        "type": "object"
+      },
+      "PairWorkerCheck": {
+        "description": "Self-report supplied by the worker. Core does not run the checks.",
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/PairCheckStatus"
+          },
+          "summary": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
         ],
         "type": "object"
       },
@@ -10941,7 +10732,7 @@
       "name": "Apache-2.0"
     },
     "title": "herdr2",
-    "version": "2.0.44"
+    "version": "2.0.45"
   },
   "methods": [
     {
@@ -23308,18 +23099,6 @@
               "null"
             ]
           }
-        },
-        {
-          "name": "verifyTimeoutSec",
-          "required": false,
-          "schema": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          }
         }
       ],
       "result": {
@@ -23839,18 +23618,6 @@
               "null"
             ]
           }
-        },
-        {
-          "name": "verifyTimeoutSec",
-          "required": false,
-          "schema": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          }
         }
       ],
       "result": {
@@ -24356,19 +24123,21 @@
           }
         },
         {
-          "description": "Allow Core one automatic self-fix prompt + re-verify round when independent verification fails (default true).",
-          "name": "autoFix",
-          "required": false,
-          "schema": {
-            "default": true,
-            "description": "Allow Core one automatic self-fix prompt + re-verify round when independent verification fails (default true).",
-            "type": "boolean"
-          }
-        },
-        {
           "name": "caller",
           "required": false,
           "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional lightweight syntax/type-check command the sub-agent may run before final `verify_cmd`.",
+          "name": "checkCmd",
+          "required": false,
+          "schema": {
+            "description": "Optional lightweight syntax/type-check command the sub-agent may run before final `verify_cmd`.",
             "type": [
               "string",
               "null"
@@ -24440,12 +24209,12 @@
           }
         },
         {
-          "description": "Require relative file hints and restore out-of-scope edits to their state at the start of this attempt before verification (default false).",
+          "description": "Require relative file hints and restore out-of-scope edits to their state at the start of this attempt before publication (default false).",
           "name": "strictFiles",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Require relative file hints and restore out-of-scope edits to their state at the start of this attempt before verification (default false).",
+            "description": "Require relative file hints and restore out-of-scope edits to their state at the start of this attempt before publication (default false).",
             "type": "boolean"
           }
         },
@@ -24496,27 +24265,13 @@
           }
         },
         {
-          "description": "Optional shell command run independently by Core after the sub-agent finishes.",
+          "description": "Optional check requested of the worker. Pair never executes this command.",
           "name": "verifyCmd",
           "required": false,
           "schema": {
-            "description": "Optional shell command run independently by Core after the sub-agent finishes.",
+            "description": "Optional check requested of the worker. Pair never executes this command.",
             "type": [
               "string",
-              "null"
-            ]
-          }
-        },
-        {
-          "description": "Optional timeout in seconds for independent `--verify` command execution (`0` = no hard cap; defaults to bound `verifyTimeoutSec`, 200s).",
-          "name": "verifyTimeoutSec",
-          "required": false,
-          "schema": {
-            "description": "Optional timeout in seconds for independent `--verify` command execution (`0` = no hard cap; defaults to bound `verifyTimeoutSec`, 200s).",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
               "null"
             ]
           }
@@ -25061,12 +24816,15 @@
           }
         },
         {
-          "description": "Latest failed or rejected dispatch to take over.",
+          "description": "Defaults to the latest failed or rejected dispatch.",
           "name": "dispatchId",
-          "required": true,
+          "required": false,
           "schema": {
-            "description": "Latest failed or rejected dispatch to take over.",
-            "type": "string"
+            "description": "Defaults to the latest failed or rejected dispatch.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         {
@@ -25098,137 +24856,7 @@
       }
     },
     {
-      "description": "Match the observed dispatch before running pair.verify.",
-      "errors": [
-        {
-          "code": -32000,
-          "data": {
-            "kind": "not_found"
-          },
-          "message": "not_found"
-        },
-        {
-          "code": -32602,
-          "data": {
-            "kind": "invalid_params"
-          },
-          "message": "invalid_params"
-        },
-        {
-          "code": -32000,
-          "data": {
-            "kind": "invalid_state"
-          },
-          "message": "invalid_state"
-        },
-        {
-          "code": -32000,
-          "data": {
-            "kind": "busy"
-          },
-          "message": "busy"
-        },
-        {
-          "code": -32000,
-          "data": {
-            "kind": "machine_unknown"
-          },
-          "message": "machine_unknown"
-        },
-        {
-          "code": -32000,
-          "data": {
-            "kind": "unavailable"
-          },
-          "message": "unavailable"
-        }
-      ],
-      "name": "pair.verify.active",
-      "paramStructure": "by-name",
-      "params": [
-        {
-          "name": "caller",
-          "required": false,
-          "schema": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        {
-          "description": "Match the dispatch observed by the caller before acting.",
-          "name": "dispatchId",
-          "required": false,
-          "schema": {
-            "description": "Match the dispatch observed by the caller before acting.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        {
-          "name": "main",
-          "required": false,
-          "schema": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        {
-          "name": "on",
-          "required": false,
-          "schema": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        {
-          "name": "taskId",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "description": "Override the last verification command. Required if none exists.",
-          "name": "verifyCmd",
-          "required": false,
-          "schema": {
-            "description": "Override the last verification command. Required if none exists.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        {
-          "name": "verifyTimeoutSec",
-          "required": false,
-          "schema": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          }
-        }
-      ],
-      "result": {
-        "name": "result",
-        "schema": {
-          "$ref": "#/components/schemas/PairMainVerifyResult"
-        }
-      }
-    },
-    {
-      "description": "Verify Main edits in a disposable checkout and pin a new candidate for explicit approval.",
+      "description": "Finish a Main takeover by directly integrating the retained checkout.",
       "errors": [
         {
           "code": -32000,
@@ -25273,7 +24901,7 @@
           "message": "unavailable"
         }
       ],
-      "name": "pair.verify",
+      "name": "pair.finish",
       "paramStructure": "by-name",
       "params": [
         {
@@ -25287,11 +24915,11 @@
           }
         },
         {
-          "description": "Match the dispatch observed by the caller before acting.",
+          "description": "Optional guards for a previously observed takeover.",
           "name": "dispatchId",
           "required": false,
           "schema": {
-            "description": "Match the dispatch observed by the caller before acting.",
+            "description": "Optional guards for a previously observed takeover.",
             "type": [
               "string",
               "null"
@@ -25320,31 +24948,10 @@
         },
         {
           "name": "taskId",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "description": "Override the last verification command. Required if none exists.",
-          "name": "verifyCmd",
           "required": false,
           "schema": {
-            "description": "Override the last verification command. Required if none exists.",
             "type": [
               "string",
-              "null"
-            ]
-          }
-        },
-        {
-          "name": "verifyTimeoutSec",
-          "required": false,
-          "schema": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
               "null"
             ]
           }
@@ -25353,7 +24960,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/PairMainVerifyResult"
+          "$ref": "#/components/schemas/PairMergeResult"
         }
       }
     },

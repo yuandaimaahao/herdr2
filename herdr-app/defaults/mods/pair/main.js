@@ -100,7 +100,6 @@ export default class PairDialog extends View {
     this.reviewerModelPickerOpen = false;
 
     this.taskRead = 0;
-    this.verifyInput = InputState.new({value: "",placeholder: tr("Verification command", "验证命令")});
     this.steerInput = InputState.new({value: "",placeholder: tr("Additional instructions", "补充指令")});
     this.commitInput = InputState.new({
       value: "",
@@ -165,6 +164,7 @@ export default class PairDialog extends View {
       const last = taskUi.latest(this.binding);
       const hasLiveWork = Boolean(
         this.binding.activeDispatchId
+        || taskUi.awaitingFirstDispatch(this.mainLocal, this.binding)
         || this.binding.pendingPermission
         || this.binding.pendingQuestion
         || this.binding.takeover
@@ -414,10 +414,13 @@ export default class PairDialog extends View {
         if (this.mainCwd) bindArgs.push("--cwd", this.mainCwd);
         const res = await this.callPair(bindArgs, 60000);
         const subTag = res?.subAddr ? ` [${res.subAddr}]` : "";
+        const hookHint = taskUi.awaitingFirstDispatch(this.mainLocal, res) && res.fullSpecInjectedEpoch < res.bindingEpoch
+          ? tr(" · If the next message misses Pair, check the Pair panel for hook status.", " · 下一轮若未派单，可在 Pair 面板查看钩子状态。")
+          : "";
         if (typeof notify === "function") {
           notify({
             title: isCli ? tr("Paired CLI Sub-Agent", "已绑定 CLI 副 Agent") : tr("Paired ACP Sub-Agent", "已绑定 ACP 副 Agent"),
-            body: `${this.mainFull} → ${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}${revTag}${subTag}`,
+            body: `${this.mainFull} → ${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}${revTag}${subTag}${hookHint}`,
             level: "info",
           });
         }

@@ -1303,14 +1303,6 @@ fn deadline_for(core: &Core, method: &str, params: &Value) -> Duration {
         // Sync pair dispatches monitor active liveness on the remote daemon without a 30s RPC cap (N8).
         return Duration::MAX;
     }
-    if matches!(method, "pair.verify" | "pair.verify.active") {
-        let secs = params["verifyTimeoutSec"].as_u64().or_else(|| params["timeout"].as_u64());
-        return match secs {
-            Some(0) => Duration::MAX,
-            Some(s) => config.machine_timeout() + Duration::from_secs(s.clamp(30, 86_400)),
-            None => config.machine_timeout() + Duration::from_secs(600),
-        };
-    }
     if method == "pair.bind" {
         return config.machine_timeout() + Duration::from_secs(60);
     }

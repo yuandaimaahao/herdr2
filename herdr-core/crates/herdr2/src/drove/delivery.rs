@@ -5,7 +5,10 @@ use crate::{
     worktree::{self, MergeOutcome, RepoMergeGuard},
 };
 use serde_json::{Value, json};
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 fn invalid(reason: impl Into<String>) -> ApiErr {
     ApiErr::new(409, "invalid_state", reason)
@@ -23,7 +26,10 @@ fn drift(phase: &str, why: impl std::fmt::Display) -> ApiErr {
     )
 }
 pub(super) fn reserved(task: &Task) -> bool {
-    task.status == TaskStatus::AwaitingApproval
+    // A coordinator takeover hold (idle or mid-verification) keeps the checkout reserved:
+    // no warm worker reuse, no reset, no cleanup while the coordinator owns it.
+    task.takeover.is_some()
+        || task.status == TaskStatus::AwaitingApproval
         || task.exec_phase == Some(TaskPhase::Rework)
         || (!matches!(task.status, TaskStatus::Cancelled | TaskStatus::Succeeded | TaskStatus::Skipped)
             && task.review_circuit.as_ref().is_some_and(|c| c.handoff_to_coordinator))
@@ -105,6 +111,27 @@ fn manifest_patch(run: &Run, id: &str) -> Result<String, ApiErr> {
         return Err(drift("review", "incomplete Provider diff"));
     }
     Ok(diff.patch)
+}
+
+/// Patch of the frozen candidate exactly as the `diff` decision reports it:
+/// commit-backed candidates diff their pinned tree, provider manifests diff their
+/// pinned manifest, and legacy live provider diffs are re-hashed with a drift guard.
+pub(super) fn candidate_patch(run: &Run, d: &Delivery) -> Result<String, ApiErr> {
+    let token = d.candidate.as_ref().map(|c| c.commit.as_str()).or(d.provider_hash.as_deref());
+    if let Some(c) = d.candidate.as_ref() {
+        return worktree::diff_patch(Path::new(&run.cwd), c, &[]).map_err(invalid);
+    }
+    if d.provider_base.is_some() {
+        return manifest_patch(run, d.provider_hash.as_deref().ok_or_else(stale)?);
+    }
+    if d.provider_hash.is_some() {
+        let (hash, diff) = legacy_diff(run, &d.worktree)?;
+        if Some(hash.as_str()) != token {
+            return Err(drift("diff", "provider changed"));
+        }
+        return Ok(diff.patch);
+    }
+    Err(invalid("No pinned candidate to inspect"))
 }
 
 pub(super) fn export_provider_review(run: &Run, d: &Delivery, expected: &str) -> Result<(), ApiErr> {
@@ -246,34 +273,38 @@ async fn decide(
         return Err(stale());
     }
     let d = task.delivery.clone().ok_or_else(|| invalid("No isolated delivery"))?;
+    if action != "diff"
+        && let Some(hold) = task.takeover.as_ref()
+    {
+        return Err(ApiErr::new(
+            409,
+            "task_held",
+            format!(
+                "Task `{}` is held by a coordinator takeover (since {}). Verify or release it before deciding the delivery.",
+                task.key, hold.taken_at
+            ),
+        ));
+    }
     let candidate = d.candidate.as_ref();
     let token = candidate.map(|c| c.commit.as_str()).or(d.provider_hash.as_deref());
     if action != "diff" {
-        let expected = body["candidate"].as_str().filter(|v| !v.trim().is_empty()).ok_or_else(|| {
-            ApiErr::new(
+        let preview = action == "rollback" && body["dryRun"].as_bool() == Some(true);
+        let expected = body["candidate"].as_str().filter(|v| !v.trim().is_empty());
+        if expected.is_none() && !preview {
+            return Err(ApiErr::new(
                 400,
                 "candidate_required",
                 "Pass the exact candidate commit or provider digest from h2 drove diff TASK",
-            )
-        })?;
-        if Some(expected) != token {
+            ));
+        }
+        if let Some(expected) = expected
+            && Some(expected) != token
+        {
             return Err(stale());
         }
     }
     if action == "diff" {
-        let patch = if let Some(c) = candidate {
-            worktree::diff_patch(Path::new(&run.cwd), c, &[]).map_err(invalid)?
-        } else if d.provider_base.is_some() {
-            manifest_patch(&run, d.provider_hash.as_deref().ok_or_else(stale)?)?
-        } else if d.provider_hash.is_some() {
-            let (hash, diff) = legacy_diff(&run, &d.worktree)?;
-            if Some(hash.as_str()) != token {
-                return Err(drift("diff", "provider changed"));
-            }
-            diff.patch
-        } else {
-            return Err(invalid("No pinned candidate to inspect"));
-        };
+        let patch = candidate_patch(&run, &d)?;
         return Ok(json!({"delivery":d,"patch":patch,"taskId":id,"status":task.status}));
     }
     if task.exec_phase == Some(TaskPhase::Integrating) {
@@ -285,6 +316,7 @@ async fn decide(
             && t.execution_version == task.execution_version
             && t.delivery == task.delivery
             && t.exec_phase == task.exec_phase
+            && t.takeover.is_none()
     };
     if action == "reject" {
         if !pending {
@@ -307,8 +339,61 @@ async fn decide(
         return Ok(json!({"task":t,"ok":true}));
     }
     if action == "rollback" {
+        let dry = body["dryRun"].as_bool() == Some(true);
+        let expected_tree = parse_expected_tree(body)?;
         if pending {
-            return super::routes::cancel_task_snapshot(core, task, body).await;
+            if dry {
+                return preview_discard(core, &run, &task, &d, token).await;
+            }
+            if d.base.is_empty() {
+                // Provider pending discards keep their legacy behavior: no local Git
+                // fingerprint exists to confirm, so no token is accepted either.
+                if expected_tree.is_some() {
+                    return Err(unsupported_preview(
+                        "Provider deliveries have no safe discard preview; confirm without --expected-tree.",
+                    ));
+                }
+                return super::routes::cancel_task_snapshot(core, task, body, None).await;
+            }
+            worktree::validate_owned_worktree(Path::new(&run.cwd), Path::new(&d.worktree))
+                .map_err(|e| ApiErr::new(422, "no_safe_checkout", e))?;
+            let mut discard_guard = None;
+            match expected_tree {
+                Some(expected) => {
+                    // Fingerprint the checkout and the live task/run/downstream state, then
+                    // confirm the whole token; the guarded cancellation re-verifies the
+                    // graph half inside its own store lock before any mutation.
+                    let dir = Path::new(&d.worktree).to_path_buf();
+                    let base = d.base.clone();
+                    let git_fp = tokio::task::spawn_blocking(move || worktree::inspect_discard(&dir, &base))
+                        .await
+                        .map_err(|e| invalid(e.to_string()))?
+                        .map_err(|e| drift("rollback", e))?
+                        .0;
+                    let live = core.drove.store.get_task(id).unwrap_or_else(|| task.clone());
+                    let live_run = core.drove.store.get_run(&run.id).unwrap_or_else(|| run.clone());
+                    let plan = core.drove.store.rollback_plan(&live_run, &live, false, "discard", &git_fp)?;
+                    if plan.token != expected {
+                        return Err(stale_rollback_token());
+                    }
+                    discard_guard = Some((git_fp, expected.to_string()));
+                }
+                None => {
+                    // Legacy discard: refuse to silently throw away edits that drifted
+                    // since the pin. A confirmation token from a fresh preview is required.
+                    check(&run, &d, "rollback").map_err(|e| {
+                        ApiErr::new(
+                            e.status,
+                            "workspace_changed",
+                            format!(
+                                "{} Run h2 drove rollback --dry-run and confirm the new expectedTree to discard the drift.",
+                                e.message
+                            ),
+                        )
+                    })?;
+                }
+            }
+            return super::routes::cancel_task_snapshot(core, task, body, discard_guard).await;
         }
         if d.reverted.is_some() {
             return Ok(json!({"task":task,"ok":true}));
@@ -317,16 +402,45 @@ async fn decide(
             return Err(stale());
         }
         let record = d.landed.clone().ok_or_else(|| invalid("No isolated landed commit. Revert manually."))?;
+        let mode = if record.worktree_applied { "applied_delta" } else { "revert" };
+        if dry {
+            return preview_landed(core, &run, &task, &d, &record, token).await;
+        }
+        // Provider landings have no preview primitive, so they stay legacy (no token).
+        if d.provider_base.is_some() && expected_tree.is_some() {
+            return Err(unsupported_preview(
+                "Provider landings have no non-mutating revert preview; roll back without --expected-tree after inspecting the receipt.",
+            ));
+        }
         let permit = core
             .drove
             .try_complete_run(&run.id)
             .ok_or_else(|| ApiErr::new(409, "completion_in_progress", "Wait for completion or rollback to finish"))?;
         let guard = core.drove.run_merge_lock(&run.id).lock_owned().await;
         let store = store.clone();
+        let owned_expected = expected_tree.map(str::to_string);
+        let provider = d.provider_base.is_some();
+        let worktree_applied = record.worktree_applied;
         // Keep both locks and the state transition alive even if the HTTP caller disconnects.
         return tokio::task::spawn_blocking(move || {
             let _locks = (guard, permit);
-            let affected = store.claim_rollback(&run, &task)?;
+            // Gather the Git half of the fingerprint AFTER the locks, immediately before
+            // the claim: the pre-lock value must never be trusted past the wait. The claim
+            // rebuilds the state half and compares inside its own store lock.
+            let git_fp = if provider {
+                String::new()
+            } else {
+                let owner = Path::new(&run.cwd);
+                let head = worktree::git_head_of(owner).map_err(|e| drift("rollback", e))?;
+                let paths = if worktree_applied {
+                    worktree::snapshot::undo(owner, &record, true)
+                } else {
+                    worktree::preview_revert(owner, &record)
+                }
+                .map_err(|e| drift("rollback", e))?;
+                format!("{head}\0{}\0{}", record.landed_commit, paths.join("\0"))
+            };
+            let affected = store.claim_rollback(&run, &task, mode, &git_fp, owned_expected.as_deref())?;
             let owner = Path::new(&run.cwd);
             let applied = record.worktree_applied;
             let mut provider_reverts = None;
@@ -509,4 +623,123 @@ fn manual_required(why: String) -> ApiErr {
             "{why}. Resolve manually and register the commit with h2 drove merged TASK --candidate REVIEWED --commit LANDED."
         ),
     )
+}
+
+fn unsupported_preview(why: &str) -> ApiErr {
+    ApiErr::new(422, "unsupported_preview", why.to_string())
+}
+
+fn stale_rollback_token() -> ApiErr {
+    ApiErr::new(
+        409,
+        "rollback_stale",
+        "The rollback fingerprint changed since the dry-run preview (checkout, task, run or downstream state). Re-run h2 drove rollback --dry-run and confirm the new expectedTree.",
+    )
+}
+
+/// `expectedTree` must be a well-formed confirmation token when supplied at all.
+fn parse_expected_tree(body: &Value) -> Result<Option<&str>, ApiErr> {
+    let Some(raw) = body.get("expectedTree").filter(|v| !v.is_null()) else { return Ok(None) };
+    let Some(token) = raw.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err(ApiErr::new(
+            400,
+            "bad_request",
+            "expectedTree must be a non-empty token from h2 drove rollback --dry-run",
+        ));
+    };
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ApiErr::new(400, "bad_request", "expectedTree is malformed; re-run h2 drove rollback --dry-run"));
+    }
+    Ok(Some(token))
+}
+
+/// Non-mutating preview of a pending-candidate discard: fingerprints the retained
+/// checkout and the task/run/downstream state into one `expectedTree` confirmation
+/// token, lists what would be thrown away and which dependents would be skipped.
+async fn preview_discard(
+    core: &Arc<Core>,
+    run: &Run,
+    task: &Task,
+    d: &Delivery,
+    token: Option<&str>,
+) -> Result<Value, ApiErr> {
+    if d.base.is_empty() {
+        return Err(unsupported_preview(
+            "Provider deliveries have no safe non-mutating discard preview. Inspect the manifest diff instead.",
+        ));
+    }
+    worktree::validate_owned_worktree(Path::new(run.cwd.as_str()), Path::new(&d.worktree))
+        .map_err(|e| ApiErr::new(422, "no_safe_checkout", e))?;
+    let dir = PathBuf::from(&d.worktree);
+    let base = d.base.clone();
+    let (git_fp, paths) = tokio::task::spawn_blocking(move || worktree::inspect_discard(&dir, &base))
+        .await
+        .map_err(|e| invalid(e.to_string()))?
+        .map_err(|e| drift("rollback preview", e))?;
+    let plan = core.drove.store.rollback_plan(run, task, false, "discard", &git_fp)?;
+    Ok(json!({
+        "ok": true, "dryRun": true, "mode": "discard",
+        "taskId": task.id, "candidate": token, "expectedTree": plan.token,
+        "affectedPaths": paths, "blockers": plan.blockers, "wouldInvalidate": plan.would_invalidate,
+        "worktree": d.worktree,
+        "summary": format!("would cancel `{}` and discard the listed files in the retained checkout", task.key),
+    }))
+}
+
+/// Non-mutating preview of a landed Git revert or worktree snapshot undo. Git-side
+/// unsafety (dirty tree, moved HEAD, unsafe record) surfaces as in-band blockers.
+async fn preview_landed(
+    core: &Arc<Core>,
+    run: &Run,
+    task: &Task,
+    d: &Delivery,
+    record: &crate::worktree::LandedRecord,
+    token: Option<&str>,
+) -> Result<Value, ApiErr> {
+    if d.provider_base.is_some() {
+        return Err(unsupported_preview(
+            "Provider landings have no non-mutating revert preview. Roll back the provider explicitly after inspecting its receipt.",
+        ));
+    }
+    let mode = if record.worktree_applied { "applied_delta" } else { "revert" };
+    let owner = PathBuf::from(&run.cwd);
+    let rec = record.clone();
+    let git = tokio::task::spawn_blocking(move || -> Result<(String, Vec<String>), String> {
+        let head = worktree::git_head_of(&owner)?;
+        let paths = if rec.worktree_applied {
+            worktree::snapshot::undo(&owner, &rec, true)?
+        } else {
+            worktree::preview_revert(&owner, &rec)?
+        };
+        Ok((format!("{head}\0{}\0{}", rec.landed_commit, paths.join("\0")), paths))
+    })
+    .await
+    .map_err(|e| invalid(e.to_string()))?;
+    let (git_fp, paths) = match git {
+        Ok(pair) => pair,
+        Err(reason) => {
+            let mut blockers = core.drove.store.rollback_plan(run, task, true, mode, "")?.blockers;
+            blockers.push(reason);
+            return Ok(json!({
+                "ok": true, "dryRun": true, "mode": mode,
+                "taskId": task.id, "candidate": token, "expectedTree": Value::Null,
+                "affectedPaths": [], "blockers": blockers, "wouldInvalidate": [],
+                "landedCommit": record.landed_commit,
+                "summary": format!("cannot yet revert landing {} of `{}`", record.landed_commit, task.key),
+            }));
+        }
+    };
+    let plan = core.drove.store.rollback_plan(run, task, true, mode, &git_fp)?;
+    Ok(json!({
+        "ok": true, "dryRun": true, "mode": mode,
+        "taskId": task.id, "candidate": token, "expectedTree": plan.token,
+        "affectedPaths": paths, "blockers": plan.blockers, "wouldInvalidate": plan.would_invalidate,
+        "landedCommit": record.landed_commit,
+        "summary": format!(
+            "would revert landing {} of `{}` and invalidate {} downstream task(s)",
+            record.landed_commit,
+            task.key,
+            plan.would_invalidate.len()
+        ),
+    }))
 }

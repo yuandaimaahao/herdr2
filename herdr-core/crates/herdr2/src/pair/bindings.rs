@@ -13,7 +13,6 @@ fn is_reviewer_only_bind(p: &PairBindParams) -> bool {
         || p.auto_checkpoint.is_some()
         || p.auto_sync_context.is_some()
         || p.dispatch_timeout_sec.is_some()
-        || p.verify_timeout_sec.is_some()
         || p.idle_ttl_sec.is_some()
         || p.system_prompt.is_some()
         || p.cwd.is_some();
@@ -36,7 +35,7 @@ fn check_unbind_guard(b: &PairBinding) -> Result<(), RpcError> {
         return Err(RpcError::new(
             "invalid_state",
             "main takeover is still active on this binding",
-            "finish with `h2 pair verify` + `h2 pair merge` or `h2 pair rollback`, or pass `--force` to discard",
+            "finish with `h2 pair finish` or `h2 pair rollback`, or pass `--force` to discard",
         ));
     }
     if let Some(dir) = b.active_worktree.as_deref()
@@ -212,9 +211,6 @@ impl PairRuntime {
             }
             if let Some(to) = p.dispatch_timeout_sec {
                 spec.dispatch_timeout_sec = if to == 0 { 0 } else { to.clamp(10, 86_400) };
-            }
-            if let Some(vto) = p.verify_timeout_sec {
-                spec.verify_timeout_sec = if vto == 0 { 0 } else { vto.clamp(5, 86_400) };
             }
             if let Some(ttl) = p.idle_ttl_sec {
                 spec.idle_ttl_sec = ttl;

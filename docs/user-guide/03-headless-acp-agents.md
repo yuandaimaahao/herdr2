@@ -173,11 +173,15 @@ h2 answer a2 --cancel
 1. **桌面端一键绑定**：在任意受支持的原生 CLI 主会话（`claude`、`codex`、`antigravity`、`zcode`、`dsh-tui`）或无头 ACP 主会话窗格顶栏，点击 **`+ 副手`** 按钮弹出 `PairDialog`——下拉选择副手的 Agent 预设、具体模型、思考强度与 **Fast 极速模式开关**；绑定后顶栏会实时统计副手累计消耗的 **Token 与估算 USD 费用**，副手节点自动折叠挂在左侧 `Agents` 列表主会话下方。
 2. **对话内 `/pair` 驱动**：确认已执行 `h2 skill install --all` 注入 `pair` 技能后，直接在主会话里输入 `/pair`（或在需求中让主 Agent 委派副手执行），主 Agent 就会自动承担「架构师 + Reviewer」，把明确的实现与补测试任务通过 `h2 pair dispatch` / `h2_pair` 派给副手。
 
+讨论方案期间也可以添加副手。主 Agent 会在下一次收到 Pair 上下文时看到绑定，首次派单前会持续收到提示。确认开始实施时，主 Agent 应将已商定的目标、约束和验收条件交给副手。绑定本身不会中断当前回答或自动启动编码。可在任务卡或 `h2 pair status` 中查看实际派单记录。
+
+**Codex CLI 首次派单排查**。发送新消息后，若 Pair 面板仍显示“等待主会话的下一次提交钩子”，在 Codex 中打开 `/hooks`，核对 `UserPromptSubmit` 的可执行文件路径和 `checkpoint hook --source codex --phase pre` 参数，确认可信后再启用并发送下一条消息。若显示“已向 CLI 返回 Pair 提示”，说明 Core 已响应钩子，实际派单仍以任务记录为准。也可以点击“复制实施请求”，查看内容后粘贴到主会话发送。复制操作不会修改 Codex 设置或提交消息。
+
 ### 6.2 Pair 模式的五大工程机制
 
 - **热备秒开与空闲自动休眠**：默认绑定时立即拉起副手进程并分配 `a*` 地址（优先复用 `WarmPool` 热备池；传 `--lazy` 可延迟到首次派单再启动）；每轮自动向主会话注入隐式 `<h2-pair>` 状态与调用协议提示。副手和审查员默认空闲满 **30 分钟** 后可自动休眠，内存充足时会继续运行。绑定时传 `--idle-ttl 0` 可关闭 Pair 的空闲休眠。下次派发会按需重新启动已休眠的 Agent。关闭主会话会一并回收两者。
-- **副手在独立 worktree 中工作**。新任务默认继承主工作区当前文件，包括已暂存、未暂存及普通未跟踪文件。返工沿用原基线。合入、回滚或取消后，只要进程健康且目录有效，下一次派单就复用原副手和审查员，原地刷新隔离目录。返工保留已有修改，待合入的候选会阻止新任务覆盖。用 `h2 pair status` 查看 `subAddr` 和 `reviewerAddr`。Core 在 Verify 前固定候选提交，执行独立验证和可选审查。收到 `pending` 后，主 Agent 检查差异并决定是否合入。
-- **独立 `--verify` 验收门禁**：支持在 `dispatch` 时指定独立验收命令（如 `--verify "cargo test rate_limit"`），守护进程在副手交单后自动实跑校验，未通过时明确标记 `verify_failed` 连同报错输出一并返回给主 Agent。
+- **副手在独立 worktree 中工作**。新任务默认继承主工作区当前文件，包括已暂存、未暂存及普通未跟踪文件。返工沿用原基线。合入、回滚或取消后，只要进程健康且目录有效，下一次派单就复用原副手和审查员，原地刷新隔离目录。返工保留已有修改，待合入的候选会阻止新任务覆盖。用 `h2 pair status` 查看 `subAddr` 和 `reviewerAddr`。Core 在副手交付后固定候选提交，按配置启动审查。收到 `pending` 后，主 Agent 检查差异并决定是否合入。
+- **副手自行验证**。副手自行选择并运行检查，`--check` 与 `--verify` 可提供命令提示。Core 不执行这些命令，也不会自动重试。`workerCheck.status` 为 `passed`、`failed` 或 `skipped`，`summary` 记录命令和结果或跳过原因。未报告和跳过均不计为通过。明确失败时返回 `verify_failed`，保留现场，跳过审查并阻止合入。若范围清理改变了已测内容，原通过结果会标为跳过。
 - **返工与审查上限**。连续两次验证失败、超时或执行出错会提示主 Agent 接管。独立审查达到上限后，Core 会阻止继续派发这项任务。换一条用户消息、修改文件列表或重置副手都不会解除限制。切换到无关任务时用 `--new-task`，已有 `pending` 需要先处理。
 - **回滚副手改动**。合入前丢弃候选改动。快照合入只写回副手增量，保留 HEAD 和暂存区。回滚时如果涉及的文件已被再次修改，Core 会拒绝整次操作。独立提交仍通过 `git revert` 撤销。手动混合提交需要主 Agent 自行撤销。仅旧派单支持 `--force` 恢复完整快照。
 
@@ -189,8 +193,10 @@ Pair 和 Drove 使用同一套[工作区协议](../workspace-provider-v1.md)。�
 
 普通 Git 任务从固定的候选提交生成差异，无需传递本地补丁。在可信的主 Harness 目录运行 `./bin/harness candidate --help` 确认支持新版协议。完成本机 AOSP 或 Buildlink 绑定后，在这个目录启动主会话。Pair 自动为 feature 的各个子仓准备隔离目录。副手只编辑分配到的工作区，返工沿用这个目录。远端 Git 对象保存在源码机。
 
+CLI 副手等待启动确认时，派单返回 `blocked` 和 `pendingPermission`。核对弹窗并获得授权后，运行 `h2 approve <副手地址>`，Core 会继续原派单。用 `h2 deny <副手地址>` 拒绝。通过 `h2 pair status` 跟踪原 `dispatchId`，无需重复派单。
+
 ```bash
-h2 pair dispatch --verify provider:check "修复侧栏状态恢复，并补充测试"
+h2 pair dispatch "修复侧栏状态恢复，并补充测试"
 h2 pair diff --id "$ID" --path frameworks/base
 h2 pair diff --id "$ID"
 h2 pair merge --id "$ID" --candidate "$DIGEST"
@@ -206,7 +212,7 @@ h2 pair merge --id "$ID" --candidate "$DIGEST"
 
 也可以在对话框输入 `/pair bind codex --reviewer claude --reviewer-access restricted`。用 `/pair diff --external-repo NAME` 查看指定仓库的文件统计，完整补丁可通过下方 CLI 命令读取。
 
-受限模式只控制发给 Core 的权限请求和上述本地挂载。适配器自行发起的网络访问、远端账号权限和工作区外的文件仍需单独管理。构建和测试请配置到 `--verify`。
+受限模式只控制发给 Core 的权限请求和上述本地挂载。适配器自行发起的网络访问、远端账号权限和工作区外的文件仍需单独管理。构建和测试由副手执行。
 
 本地修改由 Core 自动固定。涉及外部仓库时，副手在每个仓库生成本轮差异，使用与回执 `repos` 一致的标识导入。后续批次加 `--append`。
 
@@ -222,25 +228,25 @@ h2 pair diff --id "$ID" --external-repo remote/api
 
 Pair 对话框顶部将副手进程和任务分开展示。副手空闲时，任务仍可能待合入。查看 `h2 --json pair status` 的 `binding.activeTask`，按 `phase`、`round` 和 `nextActions` 选择操作。执行中可用 `h2 pair steer --id "$ID" "补充指令"`，等待回复时先核对机器和目标 Agent。返工时，若有“本轮差异”，可用 `h2 pair diff --id "$ID" --attempt` 查看本轮开始至固定候选的变化。合入前还应核对累计差异和外部材料。
 
-接管后，在「智能体」中展开主会话，仍可查看副手和审查员的对话。请在卡片所示机器的隔离目录中修改，再重新验证。界面显示“已应用到工作区，尚未提交”时仍需自行提交。对话框里的 `/pair rollback` 会先预览，确认前请核对目标和影响文件。若操作过期，先刷新并重新核对。旧版 Core 缺少任务信息时仅提供兼容入口。
+接管后，在「智能体」中展开主会话，仍可查看副手和审查员的对话。请在卡片所示机器的隔离目录中修改，按需验证后点击「完成并合入」。界面显示“已应用到工作区，尚未提交”时仍需自行提交。对话框里的 `/pair rollback` 会先预览，确认前请核对目标和影响文件。若操作过期，先刷新并重新核对。旧版 Core 缺少任务信息时仅提供兼容入口。
 
 首次派发的 `dispatchId` 也是这项任务的 `taskId`。返工会产生新的 `dispatchId`，沿用同一 `taskId`。例如首轮修改 A 和 B，执行 `reject` 后只需修改 B，下一轮可传 `--strict-files --files B`。即使副手又改了 A，Core 也会把 A 恢复到本轮开始时的内容。`pair diff` 仍显示 A 和 B 的累计变化。严格模式必须列出相对路径或通配符。若绑定在 `pkg/`，可写 `src/foo.txt` 或 `pkg/src/foo.txt`。若本轮改动全部越界并被撤回，且没有其他执行或验证错误，结果为 `workspace_changed`。检查 `revertedUnhintedFiles` 并修正范围后再派发。
 
-后台执行失败时，用 `h2 --json pair status` 查看 `binding.lastError` 和最新派发记录。排除故障后在原工作区重试。每次验证都从候选提交创建临时 Git 工作区。没有本地修改时使用任务基线。验证结束后 Core 清理临时目录，修复后重新验证也会使用新目录。用 `verify.verifiedCommit` 查看验证对象，`verify.reason` 查看结果原因。若验证写入了非缓存源码文件，即使退出码为 0，结果也是 `workspace_changed`。检查 `verify.changedFiles`，将生成物改写到临时目录或缓存。工作区隔离无法阻止命令访问外部绝对路径或远程服务。
+后台执行失败时，用 `h2 --json pair status` 查看 `binding.lastError` 和最新派发记录。排除故障后在原工作区重试。新版本移除了 Pair 的 `--auto-fix`、`--verify-timeout` 和 `pair verify`，请同步升级客户端和目标 Core。历史验证结果仍可查看。
 
-#### 主会话接管与重新验收
+#### 主会话接管与直接交付
 
 审查达到上限、验证失败或已经拒绝候选时，主会话可以接管最近一次派发。若仍有权限请求或进程在写入，先处理阻塞。接管会保留隔离工作区，让副手和审查员保持空闲。接管结束后，在同一绑定上派发新任务会复用仍可用的进程。原有的空闲休眠和手动重置规则仍然生效。使用 `--on <机器名>` 时，下面的每条命令都应指定同一台机器，返回的路径也属于该机器。
 
 ```bash
-h2 --json pair takeover --id "$LAST_DISPATCH_ID"
-# 在返回的 execCwd 中修改，用 taskId 指定当前任务
-h2 --json pair verify --id "$LAST_DISPATCH_ID" --task-id "$TASK_ID" --verify 'cargo test rate_limit'
-h2 pair diff --id "$NEW_DISPATCH_ID"
-h2 pair merge --id "$NEW_DISPATCH_ID" --candidate "$CANDIDATE_SHA"
+h2 --json pair takeover
+# 在返回的 execCwd 中继续修改，按需运行检查
+h2 --json pair finish
 ```
 
-已有验证命令时可省略 `--verify`。重验失败可以继续编辑，重验成功且有改动时会产生新的 `pending` 候选。主会话重验不会伪造审查批准。若还需要修改，先 `reject` 再编辑和重验。接管期间无法派发新任务，重置副手也会保留接管状态。可通过 `h2 --json pair status` 查看 `binding.takeover` 及恢复引用。
+两条命令默认作用于当前任务，也可用 `--id` 指定最新派发，`finish` 还可用 `--task-id` 指定任务。MCP 对应 `takeover` 和 `finish`。完成时直接合入，无需再次审查、等待审批或另行合并。无改动返回 `done`，快进返回 `merged`，仅应用到工作区返回 `applied`。若出现 `manual_required`，处理冲突后重试，或手动合入并用 `h2 pair merged --id ID --commit SHA` 登记。
+
+接管期间无法派发新任务，重置副手也会保留接管状态。可通过 `h2 --json pair status` 查看 `binding.takeover` 及恢复引用。
 
 放弃接管前，先运行 `h2 pair rollback --dry-run`，核对尚未固定的改动，再用 `h2 pair rollback --id "$DISPATCH_ID" --expected-tree "$TREE"` 确认。预览后若文件发生变化，需要重新预览。
 
@@ -261,12 +267,12 @@ h2 pair diff --id "$ID"
 
 `result` 只读取当前绑定保留的指定派单，默认返回摘要。记录已淘汰、解绑或 ID 错误时会报错。ACP 主会话在 `h2_pair` 的 `dispatch` 或 `status` 中传 `compact: true`，读取详情时传 `action: "result"`、`dispatch_id` 和 `section`。
 
-`verify` 或 `review` 为 `null` 表示没有相应结果。出现越界计数时查 `files`，涉及外部仓库时查 `evidence` 并逐仓库核对补丁。返工可先看 `diff --attempt`，合入前仍须审阅累计差异。大改动可先查文件列表，再用 `diff --id "$ID" --path 路径` 逐个检查。
+`--section verify` 返回副手自验 `workerCheck` 和旧版记录中的 `verify`。出现越界计数时查 `files`，涉及外部仓库时查 `evidence` 并逐仓库核对补丁。返工可先看 `diff --attempt`，合入前仍须审阅累计差异。大改动可先查文件列表，再用 `diff --id "$ID" --path 路径` 逐个检查。
 
 #### 选择分工和只读调查
 
 ```bash
-h2 pair plan --risk normal --files src/lib.rs,tests/check.rs --verify 'cargo test check'
+h2 pair plan --risk normal --files src/lib.rs,tests/check.rs
 h2 pair explore '请求经过哪些函数到达限流判断？请列出入口和关键分支。'
 ```
 
@@ -283,13 +289,15 @@ h2 pair inspect --id "$ID" --candidate "$SHA"
 h2 pair stats --task-id "$TASK_ID"
 ```
 
-`inspect` 面向最新未合入的本地候选。首次返回 `full`。已读标记只绑定该任务、派单、基线、候选提交、树和外部证据摘要。返工后用新 ID 查询，`incremental` 对比上次读过的树，包含撤销的改动。同一候选再查为 `unchanged`。跨任务、基线或外部证据变化、旧树不可用时回到全量。发现工作树漂移或证据不完整时停止确认。若 `truncated` 为真，按路径查 `pair diff`，外部仓库用 `--external-repo` 单独检查。合入前仍核对累计差异、验证 SHA 和审查结论，按最新 ID 和 SHA 显式合入。
+`inspect` 面向最新未合入的本地候选。首次返回 `full`。已读标记只绑定该任务、派单、基线、候选提交、树和外部证据摘要。返工后用新 ID 查询，`incremental` 对比上次读过的树，包含撤销的改动。同一候选再查为 `unchanged`。跨任务、基线或外部证据变化、旧树不可用时回到全量。发现工作树漂移或证据不完整时停止确认。若 `truncated` 为真，按路径查 `pair diff`，外部仓库用 `--external-repo` 单独检查。合入前仍核对累计差异、副手自验和审查结论，按最新 ID 和 SHA 显式合入。
 
-`stats` 省略任务 ID 时显示当前绑定保留的全部任务。按派单 ID 去重，自动修复归入原派单，主会话多次重验只算一次接管。角色分别统计输入、输出、缓存读取、观测上下文最大值、正向增量与已上报美元费用。每项的 `missing` 和 `missingRate` 给出缺测数和比例，无法区分缺测的旧版零值按缺测处理。费用是已知小计。主 ACP 在发起派单的整轮结束后入账，同一轮跨任务用量列入 `sharedMainAcrossBinding`。终端仅统计派单期间已定位日志的新增用量和可读上下文。Core AI 只计当前派单内有响应的网络请求。独立调查用量随调查返回。完整用户耗时、工具补读、压缩次数和模型账单须额外记录。
+`stats` 省略任务 ID 时显示当前绑定保留的全部任务。按派单 ID 去重，同一任务多次尝试完成只算一次接管。角色分别统计输入、输出、缓存读取、观测上下文最大值、正向增量与已上报美元费用。每项的 `missing` 和 `missingRate` 给出缺测数和比例，无法区分缺测的旧版零值按缺测处理。费用是已知小计。主 ACP 在发起派单的整轮结束后入账，同一轮跨任务用量列入 `sharedMainAcrossBinding`。终端仅统计派单期间已定位日志的新增用量和可读上下文。Core AI 只计当前派单内有响应的网络请求。独立调查用量随调查返回。完整用户耗时、工具补读、压缩次数和模型账单须额外记录。
 
-MCP 的四个 action 同名。`plan` 用 `risk`、`files_hint`、`verify_cmd`，`explore` 用 `task`，`inspect` 用 `dispatch_id`、`candidate`、`evidence_digest`，`stats` 可传 `task_id`。
+MCP 的四个 action 同名。`plan` 用 `risk`、`files_hint`，`explore` 用 `task`，`inspect` 用 `dispatch_id`、`candidate`、`evidence_digest`，`stats` 可传 `task_id`。
 
 ### 6.3 常用 `h2 pair` CLI 命令参考
+
+每次派单交付**一个可独立验证的结果**。主会话说明预期行为、涉及模块、约束和验收标准，副手自行定位实现、调用方和测试。默认无需列出文件。已知入口时可用 `--files` 提供线索，需要限制修改范围时再加 `--strict-files`。
 
 ```bash
 # 为当前主会话绑定一个 Codex 无头副手（开启 Fast 模式）
@@ -298,10 +306,9 @@ h2 pair bind --agent codex --fast true
 # 查看当前配对状态、累计用量与最近派单记录
 h2 pair status
 
-# 委派具体编码与单测任务，并附带独立验收命令
+# 委派一个完整可验证的结果，可选附带副手检查命令（文件清单可选）
 h2 pair dispatch "实现令牌桶限流中间件并补齐边界单测" \
-  --files src/rate_limit.rs,tests/rate_limit_test.rs \
-  --acceptance "全部限流单测通过，不破坏现有中间件签名" \
+  --acceptance "超出限额返回 HTTP 429，额度恢复后允许请求，保持中间件签名不变" \
   --verify "cargo test rate_limit"
 
 # 主 Agent 每轮会看到简短的改动摘要。按需检查副手当前工作区，可加 --path 过滤

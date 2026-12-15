@@ -979,3 +979,156 @@ export default class extends View {
         "mid-scroll offset should survive page switch with async markdown remount: got {y_mid_after}"
     );
 }
+
+#[gpui::test]
+fn conversation_mid_scroll_survives_page_switch_with_peek_autofollow_tracking(cx: &mut TestAppContext) {
+    use gpui::{ParentElement as _, Styled as _};
+    struct SwitchableMount {
+        root: gpui::Entity<ShellRoot>,
+        show_root: bool,
+    }
+    impl Render for SwitchableMount {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            if self.show_root {
+                self.root.clone().into_any_element()
+            } else {
+                gpui::div().size_full().child("other page").into_any_element()
+            }
+        }
+    }
+
+    cx.update(gpui_shell::init);
+    // Simulates peek/main.js's autoFollow + on_scroll + syncAutoFollowFromScroll pattern
+    // across a page switch with >4KB markdown blocks (whose height temporarily shrinks on remount).
+    let fixture = Fixture::new(r#"
+import { View, div } from "gpui-kit";
+import { v_flex, TextView, ScrollHandle } from "gpui-base";
+import { report } from "fixture";
+const BIG_PARAGRAPH = Array.from({ length: 70 }, (_, i) => `Line ${i}: ` + "abcdefghij ".repeat(8)).join("\n\n");
+export default class extends View {
+  init(_, cx) {
+    this.autoFollow = true;
+    this._lastObservedScrollY = null;
+    this.scroll = ScrollHandle.new();
+    this.scroll.set_stick_to_bottom(true);
+    this.scroll.on_scroll((_e, scrollCx) => {
+      const off = this.scroll.offset();
+      const max = this.scroll.max_offset();
+      const prevY = this._lastObservedScrollY;
+      this._lastObservedScrollY = off.y;
+      if (this.autoFollow && this.scroll.is_stick_to_bottom() === false) {
+        this.autoFollow = false;
+        scrollCx.notify();
+        return;
+      }
+      if (!this.autoFollow && max.y > 0 && max.y + off.y <= 2 && prevY != null && off.y < prevY - 0.5) {
+        this.autoFollow = true;
+        this.scroll.set_stick_to_bottom(true);
+        scrollCx.notify();
+      }
+    });
+    this.focus = cx.focus_handle();
+    this.focus.focus();
+  }
+  syncAutoFollowFromScroll() {
+    if (this.autoFollow && this.scroll.is_stick_to_bottom() === false) {
+      this.autoFollow = false;
+    }
+  }
+  render() {
+    this.syncAutoFollowFromScroll();
+    return div().size_full().track_focus(this.focus)
+      .on_key_down((e, cx) => {
+        if (e.key === "r") {
+          const off = this.scroll.offset();
+          const max = this.scroll.max_offset();
+          report(off.y, max.y, this.autoFollow ? 1 : 0, this.scroll.is_stick_to_bottom() ? 1 : 0);
+        } else if (e.key === "m") {
+          this.autoFollow = false;
+          this.scroll.set_stick_to_bottom(false);
+          this.scroll.set_offset(0, -400);
+          cx.notify();
+        }
+      })
+      .child(
+        v_flex()
+          .id("acp-transcript")
+          .w(420)
+          .h(220)
+          .gap(12)
+          .overflow_y_scrollbar()
+          .track_scroll(this.scroll)
+          .children([0, 1, 2, 3].map((i) =>
+            div().id("msg-" + i).w_full().flex_none().child(
+              TextView.markdown("acp-md-" + i, `### Turn ${i}\n\n${BIG_PARAGRAPH}`).w_full().scrollable(false)
+            )
+          ))
+      );
+  }
+}"#);
+    let snapshots = Rc::new(RefCell::new(Vec::<(f64, f64, f64, f64)>::new()));
+    let sink = snapshots.clone();
+    gpui_shell::policy::set_default(Policy::new().with_host_module(
+        HostModule::new("fixture").function("report", move |a| {
+            sink.borrow_mut().push((a.number(0)?, a.number(1)?, a.number(2)?, a.number(3)?));
+            Ok(HostValue::Null)
+        })
+    ).unwrap());
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let (view, visual) = cx.add_window_view(|window, cx| SwitchableMount {
+        root: runtime.try_load(&fixture.0, window, cx).unwrap(),
+        show_root: true,
+    });
+    let draw_and_settle = |visual: &mut VisualTestContext, rounds: usize| {
+        for _ in 0..rounds {
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+            visual.run_until_parked();
+        }
+    };
+    let read_metrics = |visual: &mut VisualTestContext, snapshots: &Rc<RefCell<Vec<(f64, f64, f64, f64)>>>| {
+        snapshots.borrow_mut().clear();
+        visual.simulate_keystrokes("r");
+        visual.run_until_parked();
+        *snapshots.borrow().last().expect("report callback fired")
+    };
+
+    draw_and_settle(visual, 4);
+    let (_, initial_max, auto_init, _) = read_metrics(visual, &snapshots);
+    assert!(initial_max > 1000.0);
+    assert_eq!(auto_init, 1.0);
+
+    // User scrolls up to mid-conversation (-400).
+    visual.simulate_keystrokes("m");
+    draw_and_settle(visual, 2);
+    let (y_before, _, auto_before, sticky_before) = read_metrics(visual, &snapshots);
+    assert!((y_before + 400.0).abs() <= 2.0, "expected -400 before leaving, got {y_before}");
+    assert_eq!(auto_before, 0.0);
+    assert_eq!(sticky_before, 0.0);
+
+    // Switch away -> GPUI evicts TextViewState; return and render multiple frames while markdown re-parses.
+    view.update(visual, |m, cx| { m.show_root = false; cx.notify(); });
+    draw_and_settle(visual, 2);
+    view.update(visual, |m, cx| { m.show_root = true; cx.notify(); });
+    for _ in 0..2 {
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        // Trigger JS render mid-remount (the exact frame where max_offset is transiently clamped).
+        let _ = read_metrics(visual, &snapshots);
+    }
+    draw_and_settle(visual, 4);
+
+    let (y_after, max_after, auto_after, sticky_after) = read_metrics(visual, &snapshots);
+    assert!(max_after > 1000.0, "full markdown height should restore, got {max_after}");
+    assert_eq!(auto_after, 0.0, "remount clamp must not falsely re-enable autoFollow");
+    assert_eq!(sticky_after, 0.0, "remount clamp must not falsely re-enable stick_to_bottom");
+    assert!(
+        (y_after + 400.0).abs() <= 2.0,
+        "mid-scroll position must be preserved instead of snapping to bottom: y={y_after}, max={max_after}"
+    );
+}

@@ -28,6 +28,7 @@ pub(crate) struct SubResultReceipt {
     pub changed: bool,
     pub repos: Vec<String>,
     pub targets: Vec<String>,
+    pub worker_check: Option<super::types::PairWorkerCheck>,
 }
 
 pub(crate) fn dispatch_patch_dir() -> PathBuf {
@@ -470,7 +471,7 @@ pub(crate) fn cli_patch_export_from_file(
 /// exact `--files` the sub-agent modified so concurrent human/build edits are excluded) into
 /// `<sys_temp>/herdr2-pair-diffs/<dispatch_id>.patch`.
 ///
-/// Preserves `<dispatch_id>.ledger.tsv` across exports so `--auto-fix` retries and corrected
+/// Preserves `<dispatch_id>.ledger.tsv` across exports so retries and corrected
 /// `--files` re-runs stay anchored to the dispatch-start baseline (Core cleans it on finalize/evict).
 pub(crate) fn cli_patch_export(
     dispatch_id: &str,
@@ -882,6 +883,9 @@ pub(crate) fn build_missing_patch_nudge_prompt(dispatch_id: &str, patch_path: &P
 pub(crate) fn merge_sub_receipts(base: Option<SubResultReceipt>, extra: SubResultReceipt) -> SubResultReceipt {
     let mut merged = base.unwrap_or_default();
     merged.changed |= extra.changed;
+    if extra.worker_check.is_some() || extra.changed {
+        merged.worker_check = extra.worker_check;
+    }
     for rp in extra.repos {
         if !merged.repos.contains(&rp) {
             merged.repos.push(rp);
@@ -930,7 +934,14 @@ fn parse_receipt_json(raw: &str) -> Option<SubResultReceipt> {
     let targets = collect_string_list(&obj, &["targets", "files", "changedFiles", "changed_files"]);
     let changed =
         obj.get("changed").or_else(|| obj.get("modified")).and_then(Value::as_bool).unwrap_or(!targets.is_empty());
-    Some(SubResultReceipt { changed, repos, targets })
+    let worker_check = obj
+        .get("workerCheck")
+        .and_then(|v| serde_json::from_value::<super::types::PairWorkerCheck>(v.clone()).ok())
+        .map(|mut check| {
+            check.summary = super::prompts::truncate_utf8(check.summary.trim(), 2048).0;
+            check
+        });
+    Some(SubResultReceipt { changed, repos, targets, worker_check })
 }
 
 fn collect_string_list(obj: &Value, keys: &[&str]) -> Vec<String> {
@@ -1001,11 +1012,8 @@ pub(crate) async fn salvage_review_reply_ai(ai: &crate::ai::AiRuntime, raw_reply
     }
     let lang = ai.preferred_prompt_lang();
     let clipped = super::reviewer_parse::clip_head_and_tail_utf8(raw_reply, 4000);
-    let user_prompt = crate::ai::prompts::format_op_user_message(
-        "pair_review_parse",
-        lang,
-        &json!({ "reply": clipped }),
-    );
+    let user_prompt =
+        crate::ai::prompts::format_op_user_message("pair_review_parse", lang, &json!({ "reply": clipped }));
     let req = crate::ai::AiCompleteRequest {
         op: "pair_review_parse".into(),
         tier: crate::ai::AiTaskTier::Nano,

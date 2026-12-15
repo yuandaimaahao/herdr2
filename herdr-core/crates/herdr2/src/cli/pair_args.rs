@@ -55,9 +55,6 @@ pub enum PairSub {
         /// Default wait timeout in seconds per dispatch.
         #[arg(long)]
         timeout: Option<u64>,
-        /// Default timeout in seconds for independent `--verify` execution (default 200; `0` disables hard cap).
-        #[arg(long)]
-        verify_timeout: Option<u64>,
         /// Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation).
         #[arg(long)]
         idle_ttl: Option<u64>,
@@ -157,9 +154,6 @@ pub enum PairSub {
         /// Default wait timeout in seconds per dispatch.
         #[arg(long)]
         timeout: Option<u64>,
-        /// Default timeout in seconds for independent `--verify` execution (default 200; `0` disables hard cap).
-        #[arg(long)]
-        verify_timeout: Option<u64>,
         /// Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation).
         #[arg(long)]
         idle_ttl: Option<u64>,
@@ -251,8 +245,8 @@ pub enum PairSub {
         /// Comma-separated paths for estimating scope and risk.
         #[arg(long, value_delimiter = ',')]
         files: Vec<String>,
-        /// Proposed verification command (never executed).
-        #[arg(long)]
+        /// Legacy argument.
+        #[arg(long, hide = true)]
         verify: Option<String>,
         /// Plan an unrelated task without inheriting rework.
         #[arg(long)]
@@ -309,7 +303,7 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and verify result.
+    /// Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and reported checks.
     Dispatch {
         /// Return a summary without worker reply, patch or logs. Inspect pair diff and pair result by ID.
         #[arg(long)]
@@ -337,18 +331,15 @@ pub enum PairSub {
         /// Optional lightweight syntax/type-check command the sub-agent may run before final `--verify`.
         #[arg(long)]
         check: Option<String>,
-        /// Optional shell verification command run independently after the sub-agent completes.
+        /// Optional check for the worker to run and report. Core never runs it.
         #[arg(long)]
         verify: Option<String>,
         /// Force or skip first-turn main->sub context sync.
         #[arg(long)]
         sync_context: Option<bool>,
-        /// Require relative `--files` paths. Restore only this round’s out-of-scope edits before verification.
+        /// Require relative `--files` paths. Restore only this round’s out-of-scope edits before publication.
         #[arg(long)]
         strict_files: bool,
-        /// Enable/disable the 1-round auto-fix retry when `--verify` fails (default: enabled).
-        #[arg(long)]
-        auto_fix: Option<bool>,
         /// Return immediately without waiting for the sub-agent turn to settle.
         #[arg(long)]
         no_wait: bool,
@@ -361,9 +352,6 @@ pub enum PairSub {
         /// Timeout in seconds for waiting on this dispatch.
         #[arg(long)]
         timeout: Option<f64>,
-        /// Timeout in seconds for independent `--verify` execution on this dispatch (default 200; `0` disables hard cap).
-        #[arg(long)]
-        verify_timeout: Option<u64>,
         /// Target remote machine (`h2 machine ls`).
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
@@ -432,30 +420,24 @@ pub enum PairSub {
         /// Bound main agent or terminal. Defaults to the calling session.
         #[arg(long)]
         main: Option<String>,
-        /// Latest worker dispatch ID.
+        /// Require this specific latest worker dispatch.
         #[arg(long, alias = "id")]
-        dispatch_id: String,
+        dispatch_id: Option<String>,
         /// Target remote machine.
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Verify Main edits after takeover. A successful candidate still requires explicit merge.
-    Verify {
-        /// Only act on this dispatch ID.
+    /// Finish the active Main takeover and integrate the checkout directly.
+    Finish {
+        /// Require this specific latest dispatch.
         #[arg(long, alias = "id")]
         dispatch_id: Option<String>,
-        /// Bound main agent or terminal. Defaults to the calling session.
+        /// Bound main agent or terminal.
         #[arg(long)]
         main: Option<String>,
-        /// Task ID returned by takeover.
+        /// Require this specific takeover task.
         #[arg(long)]
-        task_id: String,
-        /// Required when the original task has no verification command.
-        #[arg(long)]
-        verify: Option<String>,
-        /// Verification timeout in seconds. Zero disables the time limit.
-        #[arg(long = "verify-timeout")]
-        verify_timeout_sec: Option<u64>,
+        task_id: Option<String>,
         /// Target remote machine.
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,

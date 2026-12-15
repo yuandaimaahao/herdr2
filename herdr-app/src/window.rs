@@ -9,6 +9,7 @@ mod agent_restore;
 mod agent_trash;
 mod files_routing;
 mod floats;
+mod mod_retention;
 mod movable;
 mod pair_close;
 mod pane_drag;
@@ -2126,84 +2127,6 @@ impl AppWindow {
         (terms, mods)
     }
 
-    /// Mod slots whose copy may stay alive: every one in the layout (hidden
-    /// nodes, inactive stack children, hidden floats), every pane mod of every
-    /// tab (zoomed or not shown), and the overlays.
-    fn owned_mods(&self) -> HashMap<String, Instance> {
-        let mut out = HashMap::new();
-        let inst = |name: &String, props: &Value| Instance { name: name.clone(), props: props.clone() };
-        for n in self.chrome.walk() {
-            if let Some(Content::Mod { name, props }) = n.content() {
-                out.insert(n.id.clone(), inst(name, props));
-                if n.id == "side-chat" {
-                    out.insert(
-                        "side-chat#term-header".into(),
-                        Instance {
-                            name: "peek".into(),
-                            props: json!({ "sidePanel": true, "sideTermHeader": true }),
-                        },
-                    );
-                }
-            }
-            if let Kind::Stack { header: Some(h), .. } = &n.kind
-                && let HeaderContent::Mod { name, props } = &h.content
-            {
-                out.insert(format!("{}#header", n.id), inst(name, props));
-            }
-            for f in &n.floating {
-                if let Content::Mod { name, props } = &f.content {
-                    let (slot, i) = float_mod(&f.id, name, props);
-                    out.insert(slot, i);
-                }
-            }
-        }
-        // The layout's pane header, shown or not (`pane_frame` says what's drawn now).
-        let header = self
-            .chrome
-            .walk()
-            .into_iter()
-            .find_map(|n| match n.content() {
-                Some(Content::Context { pane: Some(f), .. }) => f.header.as_ref(),
-                _ => None,
-            })
-            .and_then(|h| match &h.content {
-                HeaderContent::Mod { name, props } => Some((name.clone(), props.clone())),
-                HeaderContent::Builtin(_) => None,
-            });
-        if let Some(c) = self.model.active_tab() {
-            for n in c.root.walk() {
-                if let Some(Content::Mod { name, props }) = n.content() {
-                    out.insert(n.id.clone(), inst(name, props));
-                }
-                if let Some(terminal) = n.terminal()
-                    && self.tab_pty_view(&n.id, terminal).has_chat()
-                {
-                    let (slot, i) = Self::structured_peek_mod(&n.id, terminal);
-                    out.insert(slot, i);
-                }
-                if let Some((name, props)) = &header
-                    && n.is_pane()
-                {
-                    let (slot, i) = pane_header_mod(n, name, props);
-                    out.insert(slot, i);
-                }
-            }
-        }
-        for o in &self.overlays {
-            if let Some(c) = self.copies.get(&o.slot) {
-                out.insert(o.slot.clone(), c.inst.clone());
-            }
-            if let Some(l) = &o.layout {
-                for n in l.visible_blocks() {
-                    if let Some(Content::Mod { name, props }) = n.content() {
-                        out.insert(n.id.clone(), inst(name, props));
-                    }
-                }
-            }
-        }
-        out
-    }
-
     /// Another layout: its mods start fresh. Pane mods (they belong to their
     /// tab) and overlays stay.
     fn drop_layout_copies(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2412,7 +2335,7 @@ impl AppWindow {
     }
 
     fn sync_inner(&mut self, window: &mut Window, cx: &mut Context<Self>, mark_viewed_seen: bool) {
-        let had_structured_focus = self.focused_pane.as_deref().is_some_and(|p| self.copies.contains_key(&format!("{p}#peek")));
+        let had_structured_focus = self.focused_pane.as_deref().is_some_and(|p| self.is_copy_shown(&format!("{p}#peek")));
         self.model.order_spaces();
         self.split_ratios.retain(|id, _| self.model.tab_of(id).is_some());
         self.sync_side_chat_panel();
@@ -3246,6 +3169,7 @@ impl AppWindow {
                     }
                     let Some(status) = pane_status
                         .or_else(|| self.has_live_owned_child(addr).then_some("idle"))
+                        .or_else(|| self.has_configured_pair_binding(addr).then_some("idle"))
                         .or_else(|| self.is_agent_pty(addr).then_some("idle"))
                     else {
                         continue;
@@ -4129,7 +4053,7 @@ impl AppWindow {
                 let Some(addr) = n.terminal() else { return false };
                 let view = self.tab_pty_view(&n.id, addr);
                 let term = self.terms.get(&n.id);
-                view.has_chat() != self.copies.contains_key(&format!("{}#peek", n.id))
+                view.has_chat() != self.is_copy_shown(&format!("{}#peek", n.id))
                     || (view == PtyView::Split && term.is_none())
                     || (view == PtyView::Peek && term.is_some_and(|t| !t.view.read(cx).has_open_search()))
             })
@@ -4205,7 +4129,7 @@ impl AppWindow {
         let ephemeral_ended: Vec<String> = self
             .ended_acp
             .iter()
-            .filter(|(_, rec)| is_side_chat_record(rec) || is_pair_child_record(rec))
+            .filter(|(_, rec)| is_side_chat_record(rec) || is_pair_child_record(rec) || is_drove_worker_record(rec))
             .map(|(a, _)| a.clone())
             .collect();
         let mut evicted_ephemeral_ended = false;
@@ -4225,6 +4149,7 @@ impl AppWindow {
                 && self.model.acp_pane_of(a).is_some()
                 && !is_side_chat_record(rec)
                 && !is_pair_child_record(rec)
+                && !is_drove_worker_record(rec)
         });
         // Side-chat agents belong strictly in their parent's right-side panel, never in tabs.
         let mounted_side_chats: Vec<String> = self
@@ -4245,7 +4170,7 @@ impl AppWindow {
             self.check_closed(missing, window, cx);
         }
         let mut orphans = self.live.iter()
-            .filter(|(a, r)| !is_acp_addr(a) && r.get("acp").and_then(Value::as_bool) != Some(true) && !is_trashed_record(r) && !is_side_chat_record(r) && !is_pair_child_record(r))
+            .filter(|(a, r)| !is_acp_addr(a) && r.get("acp").and_then(Value::as_bool) != Some(true) && !is_trashed_record(r) && !is_side_chat_record(r) && !is_pair_child_record(r) && !is_drove_worker_record(r))
             .filter(|(a, _)| self.model.pane_of(a).is_none() && !self.changing_terminals.contains(*a) && !self.closing_terminals.contains_key(*a))
             .filter_map(|(a, r)| {
                 let machine = a.split_once('/').map(|(m, _)| m);
@@ -4933,7 +4858,7 @@ impl AppWindow {
                     let user_closing = self.closing_terminals.contains_key(&addr);
                     let is_spawn_failed = result.as_ref().is_ok_and(|v| v["reason"].as_str() == Some("spawn_failed"));
                     let is_ephemeral_finished = result.as_ref().is_ok_and(|v| {
-                        v["state"] == "finished" && (is_side_chat_record(v) || is_pair_child_record(v))
+                        v["state"] == "finished" && (is_side_chat_record(v) || is_pair_child_record(v) || is_drove_worker_record(v))
                     });
                     let close = match &result {
                         Ok(_) => user_closing || is_ephemeral_finished,
@@ -4979,7 +4904,10 @@ impl AppWindow {
                         let keep_open = !user_closing
                             && v["reason"].as_str() == Some("exited")
                             && v.pointer("/labels/herdr.keep_open").and_then(Value::as_str) == Some("1");
+                        let ephemeral_finished =
+                            v["state"] == "finished" && (is_pair_child_record(v) || is_drove_worker_record(v));
                         (!keep_open && matches!(v["reason"].as_str(), Some("exited" | "killed")))
+                            || ephemeral_finished
                             || (is_acp_addr(&addr) && v["state"] == "finished")
                     }
                     Err(e) => crate::hc::error_kind(e) == Some("not_found"),
@@ -4994,7 +4922,8 @@ impl AppWindow {
                     } else {
                         self.notify_launch_failure(&addr, window, cx);
                     }
-                    self.model.remove_pane(&pane);
+                    let (_, pane_space_closed) = self.model.remove_pane(&pane);
+                    space_closed |= pane_space_closed;
                     if was_agent
                         && let Some(sp_id) = sp_id
                     {
@@ -7581,7 +7510,8 @@ impl AppWindow {
                 if let Some(addr) = active_addr {
                     if self.use_chat_composer(&addr, window, cx) {
                         if let Some(copy) = self.copies.values().find(|c| {
-                            c.inst.name == "peek"
+                            mods::is_shown_copy(c.id)
+                                && c.inst.name == "peek"
                                 && c.inst.props.get("terminal").and_then(Value::as_str) == Some(addr.as_str())
                         }) {
                             mods::send_command_to(copy.id, "polish");
@@ -7631,7 +7561,8 @@ impl AppWindow {
                 if let Some(addr) = active_addr {
                     if self.use_chat_composer(&addr, window, cx) {
                         if let Some(copy) = self.copies.values().find(|c| {
-                            c.inst.name == "peek"
+                            mods::is_shown_copy(c.id)
+                                && c.inst.name == "peek"
                                 && c.inst.props.get("terminal").and_then(Value::as_str) == Some(addr.as_str())
                         }) {
                             mods::send_command_to(copy.id, "polish_undo");
@@ -7695,7 +7626,8 @@ impl AppWindow {
                     if self.use_chat_composer(&addr, window, cx) {
                         let cmd = if bypass_cache { "predict_fresh" } else { "predict" };
                         if let Some(copy) = self.copies.values().find(|c| {
-                            c.inst.name == "peek"
+                            mods::is_shown_copy(c.id)
+                                && c.inst.name == "peek"
                                 && c.inst.props.get("terminal").and_then(Value::as_str) == Some(addr.as_str())
                         }) {
                             mods::send_command_to(copy.id, cmd);
@@ -8471,7 +8403,12 @@ impl AppWindow {
             let mut out: Vec<String> = self
                 .live
                 .iter()
-                .filter(|(a, r)| !self.closing_terminals.contains_key(*a) && !is_trashed_record(r) && r.get("parent").and_then(Value::as_str) == Some(addr))
+                .filter(|(a, r)| {
+                    !self.closing_terminals.contains_key(*a)
+                        && !is_trashed_record(r)
+                        && (r.get("parent").and_then(Value::as_str) == Some(addr)
+                            || (is_pair_child_record(r) && is_sub_agent_of(a, r, addr)))
+                })
                 .map(|(a, _)| a.clone())
                 .collect();
             out.sort();
@@ -9508,9 +9445,26 @@ fn is_pair_reviewer_record(rec: &Value) -> bool {
         .is_some_and(|v| v == "reviewer")
 }
 
-/// Returns `true` for any paired child of a pair binding: the sub-agent or the reviewer.
+/// Returns `true` for read-only pair explorers (`labels["pair.role"] == "explorer"`).
+fn is_pair_explorer_record(rec: &Value) -> bool {
+    rec.pointer("/labels/pair.role")
+        .and_then(Value::as_str)
+        .is_some_and(|v| v == "explorer")
+}
+
+/// Returns `true` for any paired child of a pair binding: the sub-agent, the reviewer, or an explorer.
 fn is_pair_child_record(rec: &Value) -> bool {
-    is_pair_sub_record(rec) || is_pair_reviewer_record(rec)
+    is_pair_sub_record(rec) || is_pair_reviewer_record(rec) || is_pair_explorer_record(rec)
+}
+
+/// Returns `true` for Drove pool workers and reviewers (non-empty `drove.worker` or `drove.run` labels).
+fn is_drove_worker_record(rec: &Value) -> bool {
+    rec.pointer("/labels/drove.worker")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+        || rec.pointer("/labels/drove.run")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
 }
 
 /// Qualifies a local address with the machine prefix of `sibling_addr` when needed.
@@ -9563,14 +9517,7 @@ fn is_acp_subagent(rec: &Value) -> bool {
             .get("parent")
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty())
-        || rec
-            .pointer("/labels/drove.worker")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-        || rec
-            .pointer("/labels/drove.run")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
+        || is_drove_worker_record(rec)
 }
 
 fn is_side_chat_record(rec: &Value) -> bool {
@@ -9656,7 +9603,7 @@ fn effective_running_argv(rec: &serde_json::Map<String, Value>, child_seen: bool
 /// it still runs. A listing taken just before it ended still shows it running,
 /// and labels outlive the program: putting it back would show a dead pane.
 fn adoptable(record: &Value, space: &str, tab: Option<&str>, machine: Option<&str>) -> bool {
-    if record["acp"] == true || record["address"].as_str().is_some_and(is_acp_addr) || is_side_chat_record(record) || is_pair_child_record(record) {
+    if record["acp"] == true || record["address"].as_str().is_some_and(is_acp_addr) || is_side_chat_record(record) || is_pair_child_record(record) || is_drove_worker_record(record) {
         return false;
     }
     let label = record.pointer("/labels/herdr.space").and_then(Value::as_str);

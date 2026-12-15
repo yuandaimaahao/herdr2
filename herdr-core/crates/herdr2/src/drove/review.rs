@@ -539,7 +539,16 @@ pub(super) async fn run_adversarial_review_gate(
             return Err(ApiErr::new(409, "task_cancelled", "task was cancelled during review"));
         }
         if mode == ReviewMode::Breaker && breaker_ran {
-            record_review_passed(&core.drove.store, &task.id);
+            let inconclusive = core
+                .drove
+                .store
+                .get_attempt(&attempt.id)
+                .and_then(|a| a.review_round)
+                .and_then(|r| r.verdict)
+                .is_some_and(|v| v == "inconclusive");
+            if !inconclusive {
+                record_review_passed(&core.drove.store, &task.id);
+            }
             return Ok(());
         }
     }
@@ -1675,15 +1684,31 @@ async fn run_adversarial_breaker_pass(
     };
 
     // Daemon-side empirical falsification check: run `verify_cmd` independently in `brk_cwd`.
+    let mut empirical_note: Option<String> = None;
     if !touched.is_empty() {
         let brk_patch = capture_candidate_patch(&brk_cwd, &super::roles::capture_dirty_baseline(work_cwd));
         let brk_art_id = format!("breaker-{}-r{round}", attempt.id);
         let _ = core.drove.store.write_artifact(&run.id, &format!("{brk_art_id}.patch"), brk_patch.as_bytes());
 
         let vres = super::verify::run_verify_command(&brk_cwd, &verify_cmd, verify_timeout, cancel.clone()).await;
-        if !vres.success && is_breaker_broken_claim(&parsed.verdict) {
-            let out_tail: String =
-                vres.combined_output.chars().rev().take(1800).collect::<String>().chars().rev().collect();
+        let proof = crate::verify_quality::VerifySnapshot {
+            success: vres.success,
+            exit_code: vres.exit_code,
+            timed_out: vres.timed_out,
+            cancelled: vres.cancelled,
+            output: &vres.combined_output,
+        };
+        let observed = crate::verify_quality::classify_verification(proof);
+        if observed == crate::verify_quality::VerifyVerdict::Cancelled {
+            return Err(ApiErr::new(409, "task_cancelled", "task was cancelled during breaker verification"));
+        }
+        let empirical =
+            crate::verify_quality::breaker_may_claim_defect(proof, is_breaker_broken_claim(&parsed.verdict));
+        if observed != crate::verify_quality::VerifyVerdict::Passed {
+            empirical_note = Some(observed.as_str().to_string());
+        }
+        if empirical {
+            let out_tail: String = proof.output.chars().rev().take(1800).collect::<String>().chars().rev().collect();
             let summary = format!("Breaker falsified candidate via `{verify_cmd}`: {}", parsed.summary);
             let round_info = AttemptReview {
                 round,
@@ -1794,13 +1819,20 @@ async fn run_adversarial_breaker_pass(
             };
         }
 
-        if vres.success && spec.keep_regression_tests == Some(true) {
+        if observed == crate::verify_quality::VerifyVerdict::Passed && spec.keep_regression_tests == Some(true) {
             super::integrate::copy_breaker_tests_into_candidate(&brk_cwd, work_cwd, &touched);
         }
     }
 
     if spec.mode == Some(ReviewMode::Breaker) {
-        let pass_summary = format!("Breaker R{round} passed (`{verify_cmd}`): {}", parsed.summary);
+        let pass_summary = if let Some(reason) = empirical_note.as_deref() {
+            format!(
+                "Breaker R{round} inconclusive (`{verify_cmd}`, {reason}); not a candidate defect: {}",
+                parsed.summary
+            )
+        } else {
+            format!("Breaker R{round} passed (`{verify_cmd}`): {}", parsed.summary)
+        };
         let round_info = AttemptReview {
             round,
             max_rounds: Some(max_rounds),
@@ -1808,7 +1840,7 @@ async fn run_adversarial_breaker_pass(
             tree_sha: tree_sha.clone(),
             patch_artifact_id: Some(artifact_id.to_string()),
             delta_patch_artifact_id: delta_artifact_id,
-            verdict: Some("approved".into()),
+            verdict: Some((if empirical_note.is_some() { "inconclusive" } else { "approved" }).into()),
             summary: Some(pass_summary.clone()),
             findings: None,
         };
@@ -1821,7 +1853,7 @@ async fn run_adversarial_breaker_pass(
                 base_tree_sha: None,
                 last_reviewed_tree_sha: tree_sha.clone(),
                 current_tree_sha: tree_sha.clone(),
-                approved_tree_sha: tree_sha.clone(),
+                approved_tree_sha: empirical_note.is_none().then(|| tree_sha.clone()).flatten(),
                 patch_artifact_id: Some(artifact_id.to_string()),
                 findings: None,
                 last_summary: Some(pass_summary.clone()),
@@ -1835,8 +1867,12 @@ async fn run_adversarial_breaker_pass(
             message_id: None,
             category: "review".into(),
             kind: format!("breaker_r{round}"),
-            status: "ok".into(),
-            title: format!("Breaker R{round} on `{}`: pass", task.key),
+            status: (if empirical_note.is_some() { "inconclusive" } else { "ok" }).into(),
+            title: format!(
+                "Breaker R{round} on `{}`: {}",
+                task.key,
+                if empirical_note.is_some() { "inconclusive" } else { "pass" }
+            ),
             detail: Some(parsed.summary),
             duration_ms: None,
             tokens: None,
@@ -1844,8 +1880,14 @@ async fn run_adversarial_breaker_pass(
         });
     } else {
         // Hybrid mode: record the passing Breaker round on its own review attempt before static review runs.
-        let pass_summary =
-            format!("Breaker R{round} passed (`{verify_cmd}`); proceeding to static review: {}", parsed.summary);
+        let pass_summary = if let Some(reason) = empirical_note.as_deref() {
+            format!(
+                "Breaker R{round} inconclusive (`{verify_cmd}`, {reason}); not a candidate defect; proceeding to static review: {}",
+                parsed.summary
+            )
+        } else {
+            format!("Breaker R{round} passed (`{verify_cmd}`); proceeding to static review: {}", parsed.summary)
+        };
         let round_info = AttemptReview {
             round,
             max_rounds: Some(max_rounds),
@@ -1853,7 +1895,7 @@ async fn run_adversarial_breaker_pass(
             tree_sha,
             patch_artifact_id: Some(artifact_id.to_string()),
             delta_patch_artifact_id: delta_artifact_id,
-            verdict: Some("approved".into()),
+            verdict: Some((if empirical_note.is_some() { "inconclusive" } else { "approved" }).into()),
             summary: Some(pass_summary),
             findings: None,
         };
@@ -1866,8 +1908,12 @@ async fn run_adversarial_breaker_pass(
             message_id: None,
             category: "review".into(),
             kind: format!("breaker_r{round}"),
-            status: "ok".into(),
-            title: format!("Breaker R{round} on `{}`: pass (hybrid -> static)", task.key),
+            status: (if empirical_note.is_some() { "inconclusive" } else { "ok" }).into(),
+            title: format!(
+                "Breaker R{round} on `{}`: {} (hybrid -> static)",
+                task.key,
+                if empirical_note.is_some() { "inconclusive" } else { "pass" }
+            ),
             detail: Some(parsed.summary),
             duration_ms: None,
             tokens: None,

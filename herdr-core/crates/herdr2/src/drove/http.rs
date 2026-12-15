@@ -401,7 +401,8 @@ async fn dispatch_http_inner(
 
     // Live data can contain unsubmitted files. Fence before forwarding to another daemon.
     let live = query.get("live").is_some_and(|v| matches!(v.as_str(), "1" | "true"));
-    let candidates = matches!(segs.as_slice(), ["api", "runs", _, "candidates" | "ack" | "takeover"]);
+    let candidates = matches!(segs.as_slice(), ["api", "runs", _, "candidates" | "ack" | "takeover"])
+        || matches!(segs.as_slice(), ["api", "tasks", _, "takeover" | "verify" | "inspect-since" | "inspect-ack"]);
     if candidates || (method == "GET" && segs.last() == Some(&"diff") && (live || segs.get(1) == Some(&"runs"))) {
         if header(&req.headers, "x-drove-worker-token", "x-co-worker-token").is_some() {
             return Err(ApiErr::new(403, "forbidden", "Worker token cannot inspect or approve coordinator deliveries"));
@@ -748,8 +749,17 @@ async fn dispatch_http_inner(
             core.drove.store.ack_notice(id, session, body["noticeId"].as_str().unwrap_or_default())
         }
         ("GET" | "POST", ["api", "runs", id, "candidates"]) => {
-            let session = header(&req.headers, "x-drove-coordinator", "x-co-coordinator");
-            super::approval::candidates(core, id, session, &query, (method == "POST").then_some(&body)).await
+            // Batch replay goes through the full delivery pipeline. Poll it off the
+            // RPC stack, keeping cancellation tied to the lifetime of this request.
+            let session = header(&req.headers, "x-drove-coordinator", "x-co-coordinator").map(String::from);
+            let core = core.clone();
+            let id = id.to_string();
+            let selection = (method == "POST").then_some(body);
+            let mut batch = tokio::task::JoinSet::new();
+            batch.spawn(async move {
+                super::approval::candidates(&core, &id, session.as_deref(), &query, selection.as_ref()).await
+            });
+            batch.join_next().await.expect("one batch task").map_err(|e| ApiErr::new(500, "internal", e.to_string()))?
         }
         ("GET", ["api", "runs", id, "diff"]) => {
             let run = core.drove.store.get_run(id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
@@ -775,6 +785,16 @@ async fn dispatch_http_inner(
             {
                 return Err(ApiErr::new(403, "fenced", "Only the run coordinator can manage this delivery"));
             }
+            if method == "POST" && *action == "rollback" {
+                // Rollback (preview, guarded discard, revert) rides a fresh tokio stack:
+                // its subtree is deep and must not overflow the HTTP dispatch stack.
+                let core2 = core.clone();
+                let id2 = id.to_string();
+                let body2 = body.clone();
+                return tokio::spawn(async move { super::delivery::action(&core2, &id2, "rollback", &body2).await })
+                    .await
+                    .map_err(|e| ApiErr::new(500, "internal", format!("rollback action panicked: {e}")))?;
+            }
             super::delivery::action(core, id, action, &body).await
         }
         ("POST", ["api", "tasks", id, op @ ("retry" | "retry-attempt")]) => {
@@ -782,6 +802,28 @@ async fn dispatch_http_inner(
                 return Err(ApiErr::new(400, "invalid_attempt", "Missing failed attempt ID"));
             }
             retry_task_http(core, id, header(&req.headers, "x-drove-coordinator", "x-co-coordinator"), &body).await
+        }
+        ("POST", ["api", "tasks", id, op @ ("takeover" | "verify")]) => {
+            // Coordinator-only: both a matching live session header and no worker token.
+            if header(&req.headers, "x-drove-worker-token", "x-co-worker-token").is_some() {
+                return Err(ApiErr::new(403, "forbidden", "Worker tokens cannot manage coordinator takeovers"));
+            }
+            let session = header(&req.headers, "x-drove-coordinator", "x-co-coordinator").map(String::from);
+            // Spawn onto a fresh tokio stack: the verification subtree is deep and must not
+            // overflow the HTTP dispatch stack. A detached client cannot cancel the gates.
+            let is_takeover = *op == "takeover";
+            let core2 = core.clone();
+            let id2 = id.to_string();
+            let body2 = body.clone();
+            tokio::spawn(async move {
+                if is_takeover {
+                    super::takeover::takeover_task_http(&core2, &id2, session.as_deref(), &body2).await
+                } else {
+                    super::takeover::verify_task_http(&core2, &id2, session.as_deref(), &body2).await
+                }
+            })
+            .await
+            .map_err(|e| ApiErr::new(500, "internal", format!("takeover task panicked: {e}")))?
         }
         ("PATCH", ["api", "tasks", id]) => {
             edit_task_http(core, id, header(&req.headers, "x-drove-coordinator", "x-co-coordinator"), &body).await
@@ -799,6 +841,27 @@ async fn dispatch_http_inner(
                 super::ai::generate_task_diagnosis(core, &mut diag, refresh, lang).await;
             }
             Ok(json!(diag))
+        }
+        ("POST", ["api", "tasks", id, op @ ("inspect-since" | "inspect-ack")]) => {
+            // Coordinator-only incremental candidate inspection, fenced like takeover/verify.
+            if header(&req.headers, "x-drove-worker-token", "x-co-worker-token").is_some() {
+                return Err(ApiErr::new(403, "forbidden", "Worker tokens cannot inspect coordinator reads"));
+            }
+            let session = header(&req.headers, "x-drove-coordinator", "x-co-coordinator").map(String::from);
+            let core2 = core.clone();
+            let id2 = id.to_string();
+            let body2 = body.clone();
+            let is_ack = *op == "inspect-ack";
+            // Spawn onto a fresh tokio stack like takeover/verify: the diff subtree is deep.
+            tokio::spawn(async move {
+                if is_ack {
+                    super::inspect_read::record_read_http(&core2, &id2, session.as_deref(), &body2).await
+                } else {
+                    super::inspect_read::since_read_http(&core2, &id2, session.as_deref()).await
+                }
+            })
+            .await
+            .map_err(|e| ApiErr::new(500, "internal", format!("inspect task panicked: {e}")))?
         }
         ("POST", ["api", "worker", "context"]) => worker_context_http(&core.drove, &req.headers, &body),
         ("POST", ["api", "worker", "inbox"]) => {

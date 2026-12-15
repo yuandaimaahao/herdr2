@@ -291,8 +291,8 @@ impl Core {
         core.drove.attach_core(&core);
         crate::exec::sweep_leftovers(&core.paths.state);
         core.reconcile_startup();
-        core.pair.reconcile_startup(&core);
         core.attach_all()?;
+        core.pair.reconcile_startup(&core);
         Ok(core)
     }
 

@@ -480,6 +480,13 @@ impl AppWindow {
         if host_memory_is_abundant() { 6 } else { 2 }
     }
 
+    /// Number of background tabs whose already-loaded pane mods (such as structured
+    /// chat views) stay warm in memory so switching tabs returns instantly without
+    /// reloading transcripts or resetting scroll position.
+    pub(super) fn max_warm_bg_mod_tabs() -> usize {
+        if host_memory_is_abundant() { 12 } else { 6 }
+    }
+
     /// Proactively wakes mounted/kept ACP agents that were previously parked (`reason == "parked"`)
     /// as soon as the user views or focuses their pane, overlapping ACP handshake with reading/typing.
     pub(super) fn wake_viewed_parked_agents(&mut self, addresses: &[String], cx: &mut Context<Self>) {

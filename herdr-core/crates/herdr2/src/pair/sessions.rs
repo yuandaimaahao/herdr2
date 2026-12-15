@@ -100,11 +100,10 @@ impl PairRuntime {
                     None => false,
                 };
                 let detached_dead = !is_acp_sub_healthy(a)
-                    && inner
-                        .state
-                        .bindings
-                        .get(main_local)
-                        .is_none_or(|b| b.sub_addr.as_deref() != Some(a.address.as_str()));
+                    && inner.state.bindings.get(main_local).is_none_or(|b| {
+                        b.sub_addr.as_deref() != Some(a.address.as_str())
+                            && b.reviewer_addr.as_deref() != Some(a.address.as_str())
+                    });
                 let tk = TargetKey::Agent(a.id());
                 if (!main_open || detached_dead) && !orphan_targets.contains(&tk) {
                     orphan_targets.push(tk);
@@ -128,11 +127,10 @@ impl PairRuntime {
                     None => false,
                 };
                 let detached_dead = (t.pid.is_none() || t.program_lost())
-                    && inner
-                        .state
-                        .bindings
-                        .get(main_local)
-                        .is_none_or(|b| b.sub_addr.as_deref() != Some(t.address.as_str()));
+                    && inner.state.bindings.get(main_local).is_none_or(|b| {
+                        b.sub_addr.as_deref() != Some(t.address.as_str())
+                            && b.reviewer_addr.as_deref() != Some(t.address.as_str())
+                    });
                 let tk = TargetKey::Terminal(t.id());
                 if (!main_open || detached_dead) && !orphan_targets.contains(&tk) {
                     orphan_targets.push(tk);

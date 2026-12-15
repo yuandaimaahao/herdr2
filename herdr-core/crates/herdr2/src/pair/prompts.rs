@@ -62,6 +62,16 @@ pub(crate) fn build_unbound_pair_notice() -> String {
         .into()
 }
 
+// Binding can happen halfway through planning. A discussion turn may consume the
+// onboarding message, so keep the instruction until an actual dispatch starts.
+fn first_dispatch_hint(b: &PairBinding) -> &'static str {
+    if b.status == PairStatus::Ready && b.active_dispatch_id.is_none() && b.history.is_empty() && b.takeover.is_none() {
+        "No dispatch yet. Planning alone authorizes no edits. On approval to implement, dispatch the agreed plan before local edits. "
+    } else {
+        ""
+    }
+}
+
 pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>) -> String {
     if let Some(context) = takeover_context(b) {
         return context;
@@ -69,9 +79,9 @@ pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_n
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
     let spec_brief = format_sub_spec_brief(&b.spec);
     let how_to_call = if is_acp {
-        "Call MCP tool `h2_pair` with `action: \"dispatch\"`, passing `compact: true`, `task`, `files_hint`, `acceptance`, `constraints`, `verify_cmd`. For details use `action: \"result\"`, `dispatch_id` and `section`."
+        "Call MCP tool `h2_pair` with `action: \"dispatch\"`, passing `compact: true`, `task`, `acceptance` and `constraints`. `files_hint` is optional. Set `strict_files` only to restrict edits to those paths. For details use `action: \"result\"`, `dispatch_id` and `section`."
     } else {
-        "Run `h2 pair dispatch --stdin --compact --files 'a,b' --acceptance '...' --verify '<cmd>' <<'EOF'\\n<task spec>\\nEOF` via shell (use single quotes on CLI flags and put code/backticks inside `<<'EOF'`; details via `h2 pair result --id ID --section SECTION`)."
+        "Run `h2 pair dispatch --stdin --compact --acceptance '...' <<'EOF'\\n<task spec>\\nEOF` via shell. Single-quote flag values and put code inside the quoted heredoc. `--files` is optional. Add `--strict-files` only to restrict edits to those paths. See `h2 pair result --id ID --section SECTION`."
     };
     let last_note = b
         .history
@@ -91,13 +101,12 @@ pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_n
     format!(
         "<h2-pair event=\"bound\" main=\"{main}\" sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
          {sub_plane} (`{sub_label}`, {spec_brief}) is bound to your workspace for 1-to-1 Pair Mode (no wall-clock time cap while actively working). Keep all user conversation in YOUR session.\n\
-         1. Identify the contract and relevant paths. Let the worker trace implementation details.\n\
-         2. DELEGATION GATE (before editing files): Use pair plan for unclear risk, pair explore for read-only ACP investigation (sandbox + bwrap), independent review for high risk.\n\
-            - KEEP LOCAL: Q&A, planning, or small localized edits (1 file AND <15 lines changed, no build-fix loop).\n\
-            - DELEGATE TO SUB-AGENT: multi-file edits (>=2 files), non-trivial implementations/refactors (>=20 lines), unit/integration test authoring, or compile/test/fix loops. Scope each dispatch to ONE complete, independently verifiable slice (bundle coupled interface, implementation, call-site, and test files together so the workspace compiles cleanly; split only across independent stages). Specify interfaces, invariants, target files, and the EXACT verify command per dispatch (e.g. the precise `cargo test <filter>`), never paste full implementation code for the sub-agent to transcribe.\n\
+         1. {first}Include the relevant decisions from earlier turns, expected behavior, constraints and acceptance criteria in the task. Let the worker locate the implementation, callers and tests.\n\
+         2. DELEGATION GATE: Handle planning and Q&A locally. Delegate code exploration, implementation, tests and repair loops. Use pair explore for a read-only investigation (sandboxed ACP + bwrap). Ask for conclusions, evidence and gaps. Use pair plan for unclear risk and independent review for high risk. Delegate one independently verifiable outcome and let the worker choose, run and report relevant checks. Keep coupled changes together so the workspace compiles. Give file hints only when useful and never paste full implementation code for the worker to transcribe.\n\
          3. HOW TO DISPATCH: {how_to_call} The sub works in an isolated checkout of your current working files (uncommitted edits included; per-repo `git config herdr2.workspaceBase head|snapshot|auto` overrides). For pending results inspect the candidate, then merge (clean HEAD fast-forwards; snapshot baselines apply only the worker delta to your working tree, leaving HEAD/index untouched), record a manual landing with merged --commit, or reject for rework. For unrelated work use --new-task (MCP new_task=true). Changing files or starting a new turn alone continues the prior repair. You own dirty workspace decisions and conflicts.\n\
-         4. REVIEW & 2-ROUND BREAKER: Check verify and review. Fetch result sections verify/review/files/evidence for failures, findings, scope or external changes. Pair inspect tracks changes since the last explicit read. Neither a read nor a summary approves code. Inspect cumulative diff by dispatch ID before merge (large changes by path). After 2 failed dispatches on the same subtask, use pair takeover with the latest dispatch ID, edit in the returned worktree and run pair verify.{reviewer_attr}{last_note}{notice_line}\n\
+         4. REVIEW & 2-ROUND BREAKER: Check workerCheck and review. Missing or skipped checks are not passes. Fetch result sections verify/review/files/evidence for failures, findings, scope or external changes. Pair inspect tracks changes since the last explicit read. Neither a read nor a summary approves code. Inspect cumulative diff by dispatch ID before merge (large changes by path). After 2 failed dispatches on the same subtask, use pair takeover with the latest dispatch ID, edit in the returned worktree and run pair finish.{reviewer_attr}{last_note}{notice_line}\n\
          </h2-pair>",
+        first = first_dispatch_hint(b),
         main = b.main_addr,
         status = b.status.as_str(),
     )
@@ -108,9 +117,9 @@ fn takeover_context(b: &PairBinding) -> Option<String> {
         let action = if b.history.last().is_some_and(|r| r.status == "pending") {
             "Inspect pair diff. Merge explicitly with the latest dispatch ID and candidate SHA, or reject before further editing."
         } else if b.active_dispatch_id.is_some() {
-            "Verification in progress. Wait for completion."
+            "Integration in progress. Wait for completion."
         } else {
-            "Edit only the retained worktree. Run pair verify with this task ID and inspect the new candidate."
+            "Edit only the retained worktree. Check as needed. Run pair finish to integrate directly."
         };
         return Some(format!(
             "<h2-pair owner=\"main\" task=\"{}\">Main takeover active. Do not dispatch. {action} See pair status for worktree and findings.</h2-pair>",
@@ -127,7 +136,7 @@ fn reviewer_context_attrs(b: &PairBinding) -> String {
         return String::new();
     };
     let handoff_note = if b.review_handoff_turn.is_some() {
-        " NOW IN HANDOFF: stop dispatching this subtask to the sub-agent — use pair takeover, fix the valid findings in its worktree, run pair verify, then inspect and explicitly merge."
+        " NOW IN HANDOFF: stop dispatching this subtask to the sub-agent — use pair takeover, fix the valid findings in its worktree, then run pair finish."
     } else if b.review_round > 0 {
         " The last review requested changes: audit the findings, drop false positives, then dispatch ONLY the valid issues as rework to the sub-agent (the reviewer checks resolution next round)."
     } else {
@@ -135,7 +144,7 @@ fn reviewer_context_attrs(b: &PairBinding) -> String {
     };
     format!(
         "\n\
-         5. INDEPENDENT REVIEWER: Core runs an independent reviewer (`{agent}`, max {max} rounds per subtask) after `verify` passes for both local and remote/multi-repo edits; read its `review` verdict and findings before reporting completion. Use `--review skip` for low-risk mechanical slices and `--review force` for zero-diff verification-only dispatches.{handoff_note}",
+         5. INDEPENDENT REVIEWER: Core runs an independent reviewer (`{agent}`, max {max} rounds per subtask) after the worker finishes for both local and remote/multi-repo edits; read its `review` verdict and findings before reporting completion. Use `--review skip` for low-risk mechanical slices and `--review force` for zero-diff verification-only dispatches.{handoff_note}",
         agent = reviewer_brief(rev),
         max = rev.max_rounds,
     )
@@ -165,22 +174,32 @@ pub(crate) fn build_micro_pair_anchor(b: &PairBinding, is_acp: bool, workspace_n
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
     let spec_brief = format_sub_spec_brief(&b.spec);
     let call_hint = if is_acp { "`h2_pair` (dispatch, compact=true)" } else { "`h2 pair dispatch --stdin --compact`" };
-    let blocked_note =
-        if b.status == PairStatus::Blocked { " [Sub-agent currently blocked awaiting approval/answer]" } else { "" };
-    let breaker_note = if b.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT {
-        format!(
-            " [CIRCUIT BREAKER: {} consecutive failed dispatches — take over via pair takeover, then run pair verify]",
-            b.consecutive_failures
-        )
+
+    let action = if b.status == PairStatus::Blocked {
+        "Resolve the pending approval or question before continuing.".into()
+    } else if b.active_dispatch_id.is_some() {
+        "A dispatch is active. Check status before sending more work.".into()
+    } else if b.history.last().is_some_and(|r| r.status == "pending") {
+        "Inspect workerCheck, findings and cumulative diff, then merge or reject before dispatching again.".into()
+    } else if b.review_handoff_turn.is_some() || b.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT {
+        "Stop delegating this task. Use pair takeover, edit the retained checkout and run pair finish.".into()
     } else {
-        String::new()
+        let first = first_dispatch_hint(b);
+        let guidance = if first.is_empty() {
+            "Check workerCheck, findings and cumulative diff before merge. Take over after 2 failures."
+        } else {
+            "Include prior decisions and acceptance."
+        };
+        let review_note = micro_reviewer_note(b);
+        format!(
+            "{first}Delegate 1 complete verifiable outcome via {call_hint}. {guidance} File hints are optional. Send goals, never full implementation code.{review_note}"
+        )
     };
-    let review_note = micro_reviewer_note(b);
     let notice_line =
         workspace_notice.map(str::trim).filter(|s| !s.is_empty()).map(|n| format!(" ⚠ {n}")).unwrap_or_default();
     format!(
         "<h2-pair sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
-         Pair sub-agent active{blocked_note}{breaker_note}. Keep small edits local. Delegate 1 complete verifiable slice via {call_hint} with contract, files and exact check, never full implementation code. Check verify, findings and cumulative diff before merge. Take over after 2 failures.{review_note}{notice_line}\n\
+         {action}{notice_line}\n\
          </h2-pair>",
         status = b.status.as_str(),
     )
@@ -190,12 +209,6 @@ fn micro_reviewer_note(b: &PairBinding) -> String {
     let Some(rev) = b.spec.active_reviewer() else {
         return String::new();
     };
-    if b.review_handoff_turn.is_some() {
-        return format!(
-            " Independent reviewer (max {} rounds) handed this subtask back: use pair takeover, fix findings in its checkout, then run pair verify.",
-            rev.max_rounds
-        );
-    }
     if b.review_round > 0 {
         format!(
             " Review round {}/{} requested changes: audit findings, drop false positives, dispatch rework for valid ones only.",
@@ -302,7 +315,11 @@ pub(crate) fn build_dispatch_prompt(
     }
     let mut body = format!("[Pair Dispatch {dispatch_id}]\nTask:\n{}", p.task.trim());
     if !p.files_hint.is_empty() {
-        body.push_str("\n\nFocus files:\n");
+        body.push_str(if p.strict_files {
+            "\n\nEdit only these paths or matching files. Report any required change outside this scope.\n"
+        } else {
+            "\n\nSuggested starting points:\n"
+        });
         for f in &p.files_hint {
             let t = f.trim();
             if !t.is_empty() {
@@ -310,7 +327,7 @@ pub(crate) fn build_dispatch_prompt(
             }
         }
     } else if !inferred_files.is_empty() {
-        body.push_str("\n\nFocus files (inferred from task):\n");
+        body.push_str("\n\nSuggested starting points (inferred from task):\n");
         for f in inferred_files.iter().take(8) {
             body.push_str(&format!("- {}\n", f.trim()));
         }
@@ -328,29 +345,25 @@ pub(crate) fn build_dispatch_prompt(
     if let Some(ccmd) = p.check_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         body.push_str(&format!("\n\nReference check: `{ccmd}`"));
     }
-    if let Some(vcmd) = p.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        body.push_str(&format!(
-            "\n\nIndependent verification: `{vcmd}`\n\
-             (Core always runs `verify_cmd` itself after your turn; your own run is never a substitute.)"
-        ));
+    if !matches!(mode, WorkspaceMode::Provider)
+        && let Some(vcmd) = p.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    {
+        body.push_str(&format!("\n\nRequested worker check: `{vcmd}`"));
     }
+    body.push_str("\n\nLocate the relevant implementation, callers and tests. Keep related changes together.");
     body.push_str(
-        "\n\n(Focus files are starting hints, not a hard boundary. When finished, reply concisely with what changed, files touched, and any caveats.)",
-    );
-    body.push_str(
-        "\n\nScope guardrail: stay strictly on this task. Run ONLY the provided check/verify commands — never repo-wide formatters, linters, or full test suites unless the task explicitly requests them — and ignore unrelated pre-existing failures in files you did not touch. Keep the final reply concise (changes, files touched, caveats — no step-by-step narration).",
+        "\n\nScope guardrail: stay strictly on this task. Choose and run relevant checks yourself, fix actionable failures and report commands, results or reasons for skipping. Core will not rerun checks — avoid repo-wide formatters, linters, or full test suites unless the task explicitly requests them — and ignore unrelated pre-existing failures in files you did not touch. Keep the final reply concise (changes, files touched, caveats — no step-by-step narration).",
     );
     let patch_path = super::patch_file::dispatch_patch_path(dispatch_id);
     if matches!(mode, WorkspaceMode::Provider) {
-        body.push_str("\n\nWorkspace: edit only the assigned provider checkout, using its scoped tools. Do not commit, export patches, switch branches or edit the owner. Core records Git commits per repository. provider:check checks only the manifest, not compilation. Report changed logical paths and validation.");
+        body.push_str("\n\nWorkspace: edit only the assigned provider checkout, using its scoped tools. Do not commit, export patches, switch branches or edit the owner. Core records Git commits per repository. Report any unavailable build or device checks. Report changed logical paths and validation.");
     } else if matches!(mode, WorkspaceMode::Git) {
         // v2: the sub-agent executes in a daemon-owned isolated Git worktree. Core pins the
         // full tree as one candidate via real Git — no sub-authored `.patch` export is needed
         // (or prompted for). Only remote/external repos still require the patch protocol.
         body.push_str(&format!(
             "\n\nWorkspace: you are executing in an ISOLATED Git worktree of the target repository; work only in your assigned cwd. The same directory may have been refreshed since your previous task. Re-read relevant files before editing. Never edit the owner checkout or switch branches. Core snapshots your full tree as one reviewed candidate — do NOT run `h2 pair patch record/export` for this repository.\n\
-             - For separately isolated remote Git worktrees only, export review evidence: record the pre-edit tree/commit, then transfer the unified diff and import via `h2 pair patch export --id {id} --source <repo> --from-file <local_file>` (or `--stdin`; use the exact receipt repo label and pass `--append` across batches).\n\
-             - End your reply with one trailing receipt line (stripped from user output): `<pair-result>{{\"changed\":true|false,\"repos\":[\"...\"],\"targets\":[\"...\"]}}</pair-result>` (`repos` lists remote/external repo roots when applicable).",
+             - For separately isolated remote Git worktrees only, export review evidence: record the pre-edit tree/commit, then transfer the unified diff and import via `h2 pair patch export --id {id} --source <repo> --from-file <local_file>` (or `--stdin`; use the exact receipt repo label and pass `--append` across batches).",
             id = dispatch_id,
         ));
     } else {
@@ -361,12 +374,14 @@ pub(crate) fn build_dispatch_prompt(
                2) Before finishing, export ONLY the files YOU modified into `{patch}`: `h2 pair patch export --id {id} --files '<comma-separated files you edited>'`.\n\
              - Remote Git repo(s) without `h2` (e.g. SSH):\n\
                1) Before your first edit, record each target repo's pre-edit tree/commit so pre-existing dirty edits are excluded.\n\
-               2) Export ONLY the files you modified (`-- <files>`) as a unified diff, transfer the diff file locally and import via `h2 pair patch export --id {id} --source <repo> --from-file <local_file>` (prefer file transfer over stdout `--stdin` so large diffs are never truncated; pass `--append` across multiple batches).\n\
-             - End your reply with one trailing receipt line (stripped from user output): `<pair-result>{{\"changed\":true|false,\"repos\":[\"...\"],\"targets\":[\"...\"]}}</pair-result>` (`repos` lists remote/external repo roots when applicable).",
+               2) Export ONLY the files you modified (`-- <files>`) as a unified diff, transfer the diff file locally and import via `h2 pair patch export --id {id} --source <repo> --from-file <local_file>` (prefer file transfer over stdout `--stdin` so large diffs are never truncated; pass `--append` across multiple batches).",
             id = dispatch_id,
             patch = patch_path.display(),
         ));
     }
+    body.push_str(r#"
+
+End with one standalone <pair-result>{"changed":true,"repos":[],"targets":[],"workerCheck":{"status":"skipped","summary":"commands and outcomes"}}</pair-result> line. Fill in actual values. Use passed, failed or skipped. If no checks ran or a test filter matched zero tests, report skipped and explain why. List remote/external repo roots in repos."#);
     sections.push(body);
     sections.join("\n\n")
 }
@@ -505,15 +520,15 @@ mod tests {
         assert!(iso_prompt.contains("<pair-result>"), "{iso_prompt}");
         let prompt = build_dispatch_prompt("dp_1", "", &params, None, &[], None, WorkspaceMode::Legacy);
         assert!(prompt.contains("Reference check: `npx tsc --noEmit`"));
-        assert!(prompt.contains("Independent verification: `npm test`"));
-        assert!(prompt.contains("Focus files are starting hints, not a hard boundary."));
+        assert!(prompt.contains("Requested worker check: `npm test`"));
+        assert!(prompt.contains("Suggested starting points:"), "{prompt}");
         assert!(!prompt.contains("Read ONLY"));
         assert!(!prompt.contains("Batch-edit"));
         assert!(!prompt.contains("Preserve full diagnostics"));
 
-        // Scope guardrail: only the provided check/verify commands, no narration.
-        assert!(prompt.contains("Run ONLY the provided check/verify commands"), "{prompt}");
-        assert!(prompt.contains("never repo-wide formatters, linters, or full test suites"), "{prompt}");
+        // Scope guardrail: worker chooses checks, no narration.
+        assert!(prompt.contains("Choose and run relevant checks yourself, fix actionable failures and report commands, results or reasons for skipping. Core will not rerun checks"), "{prompt}");
+        assert!(prompt.contains("avoid repo-wide formatters, linters, or full test suites"), "{prompt}");
         assert!(prompt.contains("ignore unrelated pre-existing failures in files you did not touch"), "{prompt}");
         assert!(prompt.contains("dp_1.patch"), "{prompt}");
         assert!(
@@ -536,8 +551,9 @@ mod tests {
             None,
             WorkspaceMode::Git,
         );
-        assert!(no_verify.contains("Run ONLY the provided check/verify commands"), "{no_verify}");
+        assert!(no_verify.contains("Choose and run relevant checks yourself, fix actionable failures and report commands, results or reasons for skipping. Core will not rerun checks"), "{no_verify}");
 
+        assert!(no_verify.contains("workerCheck") && !no_verify.contains("Independent verification"));
         let binding: PairBinding = serde_json::from_value(json!({
             "mainAddr": "t1",
             "cwd": "/tmp",
@@ -548,14 +564,20 @@ mod tests {
         .unwrap();
         let full_ctx = build_full_pair_context(&binding, true, None);
         let micro_ctx = build_micro_pair_anchor(&binding, false, None);
-        assert!(full_ctx.contains("independently verifiable slice") && !full_ctx.contains("1-3 cohesive files"));
-        assert!(micro_ctx.contains("1 complete verifiable slice") && !micro_ctx.contains("1-3 cohesive files"));
+        assert!(full_ctx.contains("independently verifiable outcome") && !full_ctx.contains("1-3 cohesive files"));
+        assert!(micro_ctx.contains("1 complete verifiable outcome") && !micro_ctx.contains("1-3 cohesive files"));
         assert!(full_ctx.contains("compact: true") && full_ctx.contains("cumulative diff"), "{full_ctx}");
-        assert!(micro_ctx.contains("--compact") && micro_ctx.contains("cumulative diff"), "{micro_ctx}");
+        assert!(micro_ctx.contains("--compact") && micro_ctx.contains("prior decisions"), "{micro_ctx}");
+        assert!(full_ctx.contains("dispatch the agreed plan before local edits"));
+        assert!(micro_ctx.contains("dispatch the agreed plan before local edits"));
         assert!(micro_ctx.len() < 400, "idle reminder grew to {} bytes", micro_ctx.len());
-        // Anti-overspec guidance: spec the contract, never paste implementation code.
+        let cli_ctx = build_full_pair_context(&binding, false, None);
         assert!(full_ctx.contains("never paste full implementation code"), "{full_ctx}");
+        assert!(full_ctx.contains("`files_hint` is optional"), "{full_ctx}");
+        assert!(cli_ctx.contains("`--files` is optional"), "{cli_ctx}");
+        assert!(!cli_ctx.contains("--verify"), "{cli_ctx}");
         assert!(micro_ctx.contains("never full implementation code"), "{micro_ctx}");
+        assert!(micro_ctx.contains("File hints are optional"), "{micro_ctx}");
         // Review-mode hints appear only when a reviewer is bound.
         assert!(!full_ctx.contains("--review skip") && !full_ctx.contains("--review force"));
         assert!(!micro_ctx.contains("--review skip") && !micro_ctx.contains("--review force"));
@@ -575,5 +597,36 @@ mod tests {
         let micro_ctx = build_micro_pair_anchor(&binding, true, None);
         assert!(full_ctx.contains("--review skip") && full_ctx.contains("--review force"), "{full_ctx}");
         assert!(micro_ctx.contains("--review skip") && micro_ctx.contains("--review force"), "{micro_ctx}");
+    }
+
+    #[test]
+    fn dispatch_prompt_distinguishes_explicit_inferred_and_strict_focus_files() {
+        let mut params = PairDispatchParams {
+            task: "Add rate limiting".into(),
+            acceptance: Some("Reject excess requests".into()),
+            verify_cmd: Some("cargo test rate_limit".into()),
+            ..Default::default()
+        };
+        let render = |p: &PairDispatchParams, inferred: &[String]| {
+            build_dispatch_prompt("dp_1", "", p, None, inferred, None, WorkspaceMode::Git)
+        };
+        let plain = render(&params, &[]);
+        assert!(plain.contains("Locate the relevant implementation, callers and tests"));
+        assert!(plain.contains("Reject excess requests") && plain.contains("cargo test rate_limit"));
+        assert!(!plain.contains("Suggested starting points") && !plain.contains("Edit only these paths"));
+
+        let inferred = render(&params, &["src/inferred.rs".into()]);
+        assert!(inferred.contains("Suggested starting points (inferred from task):\n- src/inferred.rs"));
+        assert!(!inferred.contains("Edit only these paths"));
+
+        params.files_hint.push("src/limit/*.rs".into());
+        let hinted = render(&params, &[]);
+        assert!(hinted.contains("Suggested starting points:\n- src/limit/*.rs"));
+        assert!(!hinted.contains("Edit only these paths"));
+
+        params.strict_files = true;
+        let strict = render(&params, &[]);
+        assert!(strict.contains("Edit only these paths") && strict.contains("- src/limit/*.rs"));
+        assert!(!strict.contains("Suggested starting points"));
     }
 }

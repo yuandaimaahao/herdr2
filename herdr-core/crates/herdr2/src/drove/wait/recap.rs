@@ -11,13 +11,25 @@ fn clip(text: &str, n: usize) -> String {
     out
 }
 
-fn decision(kind: FailureKind, repeated: bool, preserved: bool, exec: bool) -> (&'static str, &'static str) {
+fn decision(
+    kind: FailureKind,
+    message: &str,
+    repeated: bool,
+    preserved: bool,
+    exec: bool,
+) -> (&'static str, &'static str) {
     use FailureKind::*;
     if preserved || matches!(kind, Cancelled | MergeConflict) {
         return ("inspect", "Inspect the retained workspace and any side effects before deciding.");
     }
     if repeated {
         return ("replan", "The same failure recurred. Inspect dependencies and change the plan before retrying.");
+    }
+    if crate::verify_quality::failure_is_bad_filter(message) {
+        return (
+            "replan",
+            "Fix the verify command in the task plan. A filter that matched nothing is not a code defect.",
+        );
     }
     match kind {
         QuotaExhausted => ("replan", "Check the budget or select a different available role or model."),
@@ -46,8 +58,13 @@ pub(super) fn explain(tasks: &[Task], failures: &BTreeMap<String, FailureContext
         }
         let Some(id) = a["taskId"].as_str() else { continue };
         let (Some(t), Some(ctx)) = (by_id.get(id), failures.get(id)) else { continue };
-        let (choice, reason) =
-            decision(ctx.failure.kind, ctx.repeated, t.exec_phase == Some(TaskPhase::Rework), t.exec.is_some());
+        let (choice, reason) = decision(
+            ctx.failure.kind,
+            &ctx.failure.message,
+            ctx.repeated,
+            t.exec_phase == Some(TaskPhase::Rework),
+            t.exec.is_some(),
+        );
         a["recommendation"] = json!(choice);
         a["reason"] = json!(reason);
         a["attemptId"] = json!(ctx.attempt_id);
@@ -212,12 +229,28 @@ mod tests {
     #[test]
     fn stable_recovery_hints_respect_retained_work_and_circuit_breakers() {
         use FailureKind::*;
-        assert_eq!(decision(Timeout, false, false, false).0, "retry");
-        assert_eq!(decision(Timeout, true, false, false).0, "replan");
-        assert_eq!(decision(Timeout, true, true, false).0, "inspect");
-        assert_eq!(decision(MergeConflict, true, false, false).0, "inspect");
-        assert_eq!(decision(VerificationFailed, false, false, false).0, "repair");
-        assert_eq!(decision(QuotaExhausted, false, false, false).0, "replan");
+        assert_eq!(decision(Timeout, "", false, false, false).0, "retry");
+        assert_eq!(decision(Timeout, "", true, false, false).0, "replan");
+        assert_eq!(decision(Timeout, "", true, true, false).0, "inspect");
+        assert_eq!(decision(MergeConflict, "", true, false, false).0, "inspect");
+        assert_eq!(decision(VerificationFailed, "verify_failed: 1 failed", false, false, false).0, "repair");
+        assert_eq!(decision(QuotaExhausted, "", false, false, false).0, "replan");
         assert_eq!(clip("你好世界", 2), "你好…");
+    }
+
+    #[test]
+    fn zero_tests_filter_recommends_fixing_verify_in_the_plan() {
+        let (choice, reason) = decision(
+            FailureKind::VerificationFailed,
+            "verify_zero_tests: [zero-tests] filter matched nothing",
+            false,
+            false,
+            false,
+        );
+        assert_eq!(choice, "replan");
+        assert_ne!(choice, "repair");
+        assert!(reason.contains("verify command") && reason.contains("task plan"), "{reason}");
+        let ordinary = decision(FailureKind::VerificationFailed, "1 test failed", false, false, false);
+        assert_eq!(ordinary.0, "repair");
     }
 }

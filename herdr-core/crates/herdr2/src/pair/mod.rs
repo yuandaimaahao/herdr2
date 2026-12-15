@@ -2,7 +2,7 @@
 //! or background PTY CLI `t*` when `spec.kind` is `cli`) collaboration.
 //!
 //! Provides lazy-spawned, warm-reused sub-agents with automatic Git Ref checkpoints,
-//! optional first-turn distilled context sync, independent verify execution, incremental diff
+//! optional first-turn distilled context sync, incremental diff
 //! extraction, one-click rollback, and reactive label mirroring onto the parent session.
 //! An optional independent Reviewer agent (`spec.reviewer`) audits completed
 //! dispatches with an N-round circuit breaker before fixes hand off to the main agent.
@@ -25,6 +25,7 @@ pub(crate) mod diff_parse;
 mod dispatch;
 mod evidence;
 mod explore;
+mod explore_env;
 mod finalize;
 pub(crate) mod insights;
 pub(crate) mod live_status;
@@ -43,7 +44,6 @@ mod takeover;
 pub(crate) mod telemetry;
 pub mod types;
 pub(crate) mod verify;
-mod verify_env;
 
 pub use types::{is_pair_child_label, is_pair_child_role};
 
@@ -76,7 +76,6 @@ use telemetry::{extract_cli_sub_post_turn, wait_while_sub_working};
 use types::*;
 use verify::*;
 
-const VERIFY_TIMEOUT_SECS: u64 = types::DEFAULT_VERIFY_TIMEOUT_SEC;
 const LIVENESS_HEARTBEAT_SECS: u64 = 30;
 const DEAD_STALL_WATCHDOG_SECS: u64 = 900;
 const MAX_SPEC_FIELD_BYTES: usize = 8 * 1024;
@@ -131,6 +130,7 @@ pub struct PairRuntime {
     state_path: PathBuf,
     session_slug: String,
     inner: Mutex<PairInner>,
+    startup_prompts: Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
     dispatch_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     sub_usage_turns: Mutex<HashMap<(u32, u64), SubTurnOutcome>>,
     stages: Mutex<HashMap<String, ActiveStage>>,
@@ -144,7 +144,9 @@ impl PairRuntime {
         let state_path = state_path_from_state_dir(&paths.state);
         let config = load_config(&config_path);
         let state = load_state(&state_path);
-        verify_env::sweep(&paths.state.join("pair/verify"), &state);
+        explore_env::sweep(&paths.state.join("pair/explore"), &state);
+        // Clean abandoned checkouts created by older Core versions.
+        explore_env::sweep(&paths.state.join("pair/verify"), &state);
         let session_raw =
             paths.state.file_name().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("default");
         let session_slug = checkpoint::slug_segment(session_raw);
@@ -153,6 +155,7 @@ impl PairRuntime {
             state_path,
             session_slug,
             inner: Mutex::new(PairInner { config, state }),
+            startup_prompts: Mutex::new(HashMap::new()),
             dispatch_locks: Mutex::new(HashMap::new()),
             sub_usage_turns: Mutex::new(HashMap::new()),
             stages: Mutex::new(HashMap::new()),
@@ -444,7 +447,7 @@ impl PairRuntime {
             }
             if b.status != PairStatus::Dispatching {
                 return Err(RpcError::invalid_params(
-                    "worker turn is not steerable right now (verify/review in progress, worker idle, or dispatch changed); refresh before steering",
+                    "worker turn is not steerable right now (delivery in progress, worker idle, or dispatch changed); refresh before steering",
                 ));
             }
             let addr = b.sub_addr.clone().ok_or_else(|| {
@@ -463,7 +466,7 @@ impl PairRuntime {
         };
         // Steer is accepted ONLY inside an active worker-turn wait of the live dispatch —
         // with or without `dispatch_id` — and admission reserves the in-flight slot atomically,
-        // so it can never slip past a concurrent close (pin/verify/review stay steer-free).
+        // so it can never slip past a concurrent close (pin/review stay steer-free).
         let steer_guard = self.try_begin_steer(&main_addr, p.dispatch_id.as_deref(), &admission)?;
         let sub_target = parse_sub_target(&sub_addr)
             .ok_or_else(|| RpcError::internal(format!("invalid sub-agent address {sub_addr}")))?;
@@ -941,7 +944,6 @@ pub(crate) struct DispatchFinalizeCtx {
     files_hint: Vec<String>,
     verify_cmd: Option<String>,
     strict_files: bool,
-    auto_fix: bool,
     acceptance: Option<String>,
     constraints: Option<String>,
     pre_ref: Option<String>,
@@ -958,7 +960,6 @@ pub(crate) struct DispatchFinalizeCtx {
     /// (<2s) follow-ups never double-count the previous turn and timeless prior entries never bleed in.
     cli_boundary: cli_telemetry::CliTurnBoundary,
     stall_timeout_secs: f64,
-    pub(crate) verify_timeout_secs: u64,
     created_ms: u64,
     started_at: Instant,
     /// Active reviewer spec snapshot (None = no review for this dispatch).
@@ -973,7 +974,7 @@ pub(crate) struct DispatchFinalizeCtx {
     /// Per-dispatch review policy (`--review auto|force|skip`).
     review_mode: PairReviewMode,
     /// v2 Git isolation context: the sub-agent executed in this detached worktree and all
-    /// verification/pinning happens there (None only for legacy in-flight dispatches).
+    /// pinning happens there (None only for legacy in-flight dispatches).
     isolation: Option<isolation::IsolationCtx>,
 }
 

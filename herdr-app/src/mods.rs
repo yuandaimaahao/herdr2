@@ -963,6 +963,11 @@ pub fn set_shown_copies(copies: std::collections::HashSet<u64>) {
     SHOWN_COPIES.with(|s| *s.borrow_mut() = copies);
 }
 
+/// Whether `copy` is currently rendered on screen.
+pub fn is_shown_copy(copy: u64) -> bool {
+    SHOWN_COPIES.with(|s| s.borrow().contains(&copy))
+}
+
 pub fn new_overlay_id() -> String {
     OVERLAY_SEQ.with(|s| {
         s.set(s.get() + 1);

@@ -103,9 +103,15 @@ Mod pane props are stored as given, never machine-qualified. Space order is loca
 machine first, then machines by name; `space.move` stays inside its machine's block.
 In the expanded Spaces sidebar, drag a space to reorder it within its machine;
 the highlighted line shows where it will land.
-The Spaces sidebar hides a space used solely by a Pair worker and its optional
-reviewer. Expand the main session in Agents to see the worker. `spaces()` and
-`herdr2 ls` still include the space.
+The Spaces sidebar hides a space used solely by a Pair worker, its optional
+reviewer or explorer, or a Drove worker. Expand the main session in Agents to
+see the worker. `spaces()` and `herdr2 ls` still include the space.
+
+Before a CLI main dispatches its first task, the Pair dialog shows whether
+Core returned the Pair instructions. If a new Codex message leaves the hook
+waiting, review the Herdr2 UserPromptSubmit command in `/hooks`. Use **Copy
+implementation request** to prepare a message for the main session. Review it
+and send it when ready to implement.
 
 - A **space** is a place to work, on one machine: this one, or another
   from `h2 machine ls` (`spaces()[i].machine`). Herdr2 leaves out machines
@@ -895,7 +901,7 @@ has 125 programs (agents, editors, runtimes, tools, databases, infra);
 - All 29 shipped defaults are mods too — read them as examples:
   `agents`, `changes`, `checkpoints`, `confirm`, `cron` (the Tasks panel),
   `files`, `flash-note`, `handoff`, `help`, `machine-add`, `menu`, `new-menu`,
-  `pair` (inspect worker and task states separately, compare cumulative, latest-round and live changes, queue guidance while the worker is active, take over a returned checkout, read the idle worker and reviewer conversations under Main in Agents, and verify Main edits, choose prompt-based review with local checks or restricted ACP review requiring Linux bwrap and sandbox via `/pair bind <agent> --reviewer <reviewer> --reviewer-access restricted`, inspect external file counts via `/pair diff --external-repo NAME` or local candidates, confirm or record a merge, request rework, preview discard or revert and confirm the same dispatch and checkout fingerprint), `pane` (pane header),
+  `pair` (inspect worker and task states separately, compare cumulative, latest-round and live changes, queue guidance while the worker is active, take over a returned checkout, read the idle worker and reviewer conversations under Main in Agents, read worker-reported checks, and finish Main edits with direct integration, choose prompt-based review with local checks or restricted ACP review requiring Linux bwrap and sandbox via `/pair bind <agent> --reviewer <reviewer> --reviewer-access restricted`, inspect external file counts via `/pair diff --external-repo NAME` or local candidates, confirm or record a merge, request rework, preview discard or revert and confirm the same dispatch and checkout fingerprint), `pane` (pane header),
   `peek` (structured ACP & CLI conversation view + side-chat), `picker`,
   `polish-progress`, `prompt`, `prompt-predict`, `sessions` (CLI session history),
   `spaces`, `tabs` (the tab bar), `terminals-bar`, `terminals-pane`, `toast`,

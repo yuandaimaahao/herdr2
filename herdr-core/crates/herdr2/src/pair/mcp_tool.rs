@@ -39,11 +39,10 @@ pub(crate) fn invoke(
         struct Advice {
             risk: super::insights::Risk,
             files_hint: Vec<String>,
-            verify_cmd: Option<String>,
             new_task: bool,
         }
         let a: Advice = serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
-        return Ok(super::insights::plan(&response, a.risk, &a.files_hint, a.verify_cmd.as_deref(), a.new_task));
+        return Ok(super::insights::plan(&response, a.risk, &a.files_hint, a.new_task));
     }
     let detail = if action == "result" {
         let id = obj
@@ -103,7 +102,6 @@ pub(crate) fn route_with_role(
         ("verify_cmd", "verifyCmd"),
         ("sync_context", "syncContext"),
         ("strict_files", "strictFiles"),
-        ("auto_fix", "autoFix"),
         ("task_id", "taskId"),
         ("evidence_digest", "evidenceDigest"),
         ("external_repo", "externalRepo"),
@@ -114,7 +112,6 @@ pub(crate) fn route_with_role(
         ("auto_checkpoint", "autoCheckpoint"),
         ("auto_sync_context", "autoSyncContext"),
         ("dispatch_timeout_sec", "dispatchTimeoutSec"),
-        ("verify_timeout_sec", "verifyTimeoutSec"),
         ("idle_ttl_sec", "idleTtlSec"),
         ("system_prompt", "systemPrompt"),
         ("new_task", "newTask"),
@@ -172,8 +169,7 @@ pub(crate) fn route_with_role(
             }
         }
         "takeover" => "pair.takeover",
-        "verify" if obj.contains_key("dispatchId") => "pair.verify.active",
-        "verify" => "pair.verify",
+        "finish" => "pair.finish",
         "merge" => "pair.merge",
         "merged" => "pair.merged",
         "reject" => "pair.reject",
@@ -181,7 +177,7 @@ pub(crate) fn route_with_role(
         "config" => "pair.config.get",
         other => {
             return Err(format!(
-                "unknown h2_pair action {other:?} (use status, result, plan, stats, explore, inspect, list, bind, unbind, dispatch, steer, diff, takeover, verify, merge, merged, reject, rollback, reset, config)"
+                "unknown h2_pair action {other:?} (use status, result, plan, stats, explore, inspect, list, bind, unbind, dispatch, steer, diff, takeover, finish, merge, merged, reject, rollback, reset, config)"
             ));
         }
     };
@@ -193,7 +189,7 @@ pub(crate) fn pair_tool_definition() -> Value {
     let mut props = json!({
         "action": {
             "type": "string",
-            "enum": ["status", "result", "plan", "stats", "explore", "inspect", "list", "bind", "unbind", "dispatch", "steer", "diff", "takeover", "verify", "merge", "merged", "reject", "rollback", "reset", "config"]
+            "enum": ["status", "result", "plan", "stats", "explore", "inspect", "list", "bind", "unbind", "dispatch", "steer", "diff", "takeover", "finish", "merge", "merged", "reject", "rollback", "reset", "config"]
         },
         "main": { "type": "string" },
         "agent": { "type": "string", "description": "ACP preset (codex, claude, agy, qwen, ...); omit for default" },
@@ -220,11 +216,10 @@ pub(crate) fn pair_tool_definition() -> Value {
         "acceptance": { "type": "string" },
         "constraints": { "type": "string" },
         "check_cmd": { "type": "string", "description": "Optional fast syntax/type check command" },
-        "verify_cmd": { "type": "string", "description": "Independent shell verification command" },
+        "verify_cmd": { "type": "string", "description": "Optional command for the worker to run and report. Core never executes it." },
         "sync_context": { "type": "boolean" },
         "wait": { "type": "boolean" },
         "timeout": { "type": "number" },
-        "verify_timeout_sec": { "type": "integer", "minimum": 0, "description": "Independent verify command timeout in seconds (default 200; 0 disables hard timeout)" },
         "new_task": { "type": "boolean", "description": "Save unfinished work and refresh the checkout for an unrelated task. Resolve pending work first." },
         "review_mode": { "type": "string", "enum": ["auto", "force", "skip"], "description": "Review policy for this dispatch: auto (default; skip when no local files changed), force (review even without local file changes, e.g. remote/external edits), skip (low-risk mechanical slices)" },
         "text": { "type": "string", "description": "Steering guidance text" },
@@ -235,17 +230,14 @@ pub(crate) fn pair_tool_definition() -> Value {
         "dry_run": { "type": "boolean", "description": "Preview rollback mode/affectedFiles/conflicts/warnings without side effects" },
         "kill_sub": { "type": "boolean" }
     });
-    props["risk"] = json!({"type":"string","enum":["low","normal","high","unknown"],"description":"plan only. Supply files_hint, verify_cmd and risk to get a recommendation without dispatching."});
+    props["risk"] = json!({"type":"string","enum":["low","normal","high","unknown"],"description":"plan only. Supply risk and optional files_hint to get a recommendation without dispatching."});
     props["compact"] = json!({"type":"boolean","description":"Prefer true for status and coding dispatches. Omits history, worker reply, diff and logs. Inspect diff before merge."});
     props["section"] = json!({"type":"string","enum":["summary","verify","review","files","evidence"],"description":"result only, requires dispatch_id"});
     props["evidence_digest"] = json!({"type":"string","description":"inspect with candidate for external patches"});
     props["external_repo"] = json!({"type":"string","description":"diff only the named external repository"});
     props["reviewer_access"] = json!({"type":"string","enum":["prompt","restricted"],"description":"restricted requires ACP and Linux bwrap, rejects non-read permission requests"});
     props["strict_files"] = json!({ "type": "boolean", "description": "Restrict this round to relative files_hint paths. Earlier work is preserved." });
-    props["auto_fix"] =
-        json!({ "type": "boolean", "description": "Allow one repair after a failed verify with no workspace drift" });
-    props["task_id"] =
-        json!({"type":"string","description":"Task ID for stats or required for verify after takeover."});
+    props["task_id"] = json!({"type":"string","description":"Task ID for stats or optional guard for finish, which directly integrates Main edits."});
     props["attempt"] = json!({"type":"boolean","description":"Show only changes in this worker rework round."});
     props["expected_tree"] =
         json!({"type":"string","description":"Fingerprint from the latest checkout preview. Include dispatch_id."});
@@ -254,7 +246,7 @@ pub(crate) fn pair_tool_definition() -> Value {
     props["commit"] = json!({"type":"string","description":"Landed commit SHA for manual integration"});
     json!({
         "name": "h2_pair",
-        "description": "Use plan for risk advice, explore for read-only ACP investigation, dispatch for coding, inspect for read receipts and stats for usage. Check verify, review and cumulative diff before explicit merge. Read retained details with result by dispatch_id.",
+        "description": "Use plan for risk advice, explore for read-only ACP investigation, dispatch for coding, inspect for read receipts and stats for usage. Check worker reports, review and cumulative diff before explicit worker merge. After takeover, finish integrates Main edits directly. Read retained details with result by dispatch_id.",
         "inputSchema": {
             "type": "object",
             "required": ["action"],
@@ -317,11 +309,11 @@ mod tests {
     #[test]
     fn main_takeover_is_advertised_and_guarded() {
         let def = pair_tool_definition();
-        for action in ["takeover", "verify"] {
+        for action in ["takeover", "finish"] {
             assert!(def["inputSchema"]["properties"]["action"]["enum"].as_array().unwrap().iter().any(|x| x == action));
             let args = json!({"action":action,"task_id":"dp_1","dispatch_id":"dp_2"});
             let (method, params) = route_with_role(Some("a1"), &args, None).unwrap();
-            assert_eq!(method, if action == "verify" { "pair.verify.active" } else { "pair.takeover" });
+            assert_eq!(method, if action == "finish" { "pair.finish" } else { "pair.takeover" });
             assert_eq!(params["taskId"], "dp_1");
             assert_eq!(params["dispatchId"], "dp_2");
             for role in ["sub", "reviewer"] {
@@ -347,7 +339,7 @@ mod tests {
         // Main agents (no role) dispatch freely, with snake_case aliases + caller injected.
         let (method, params) = route_with_role(
             Some("a7"),
-            &json!({ "action": "dispatch", "new_task": true, "strict_files": true, "auto_fix": false, "reviewer_agent": "claude", "review_mode": "force" }),
+            &json!({ "action": "dispatch", "new_task": true, "strict_files": true, "reviewer_agent": "claude", "review_mode": "force" }),
             None,
         )
         .unwrap();
@@ -355,13 +347,12 @@ mod tests {
         assert_eq!(params["caller"], "a7");
         assert_eq!(params["newTask"], true);
         assert_eq!(params["strictFiles"], true);
-        assert_eq!(params["autoFix"], false);
         assert_eq!(params["reviewerAgent"], "claude");
         assert_eq!(params["reviewMode"], "force");
 
         // The advertised tool schema exposes the review_mode enum.
         let def = pair_tool_definition();
-        for key in ["strict_files", "auto_fix", "new_task"] {
+        for key in ["strict_files", "new_task"] {
             assert_eq!(def["inputSchema"]["properties"][key]["type"], "boolean");
         }
         let rm = &def["inputSchema"]["properties"]["review_mode"];

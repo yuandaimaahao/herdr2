@@ -27,7 +27,6 @@ function install(d, data) {
   if (old?.id !== next?.id || old?.status !== next?.status || old?.candidate?.commit !== next?.candidate?.commit ||
       d.binding?.takeover?.taskId !== data.binding?.takeover?.taskId) {
     d.commitInput?.set_value?.("");
-    d.verifyInput?.set_value?.("");
     d.steerInput?.set_value?.("");
     d.taskDiff = d.expandedDispatchId = d.rollbackPreview = d.rollbackForceConfirmId = d.rollbackConflictId = null;
     d.diffCache = {};
@@ -86,14 +85,11 @@ function resultText(action, r, rec) {
     if (!r.delivered) throw new Error(tr("Guidance was not delivered.", "补充指令未送达。"));
     return tr("Guidance queued.", "补充指令已入队。");
   }
-  if (action === "verify") {
-    if (r.taskId !== (rec.taskId || rec.id) || !r.dispatchId || !r.byMain) throw new Error(stale());
-    if (r.status === "pending" && r.verify?.ok && r.candidate?.commit && r.verify.verifiedCommit === r.candidate.commit)
-      return tr("Verified. Inspect the new candidate before merging.", "重新验证通过，请检查新候选后再合入。");
-    if (r.status === "done" && r.verify?.ok) return tr("Verified. No local changes.", "验证通过，无本地改动。");
-    throw new Error(r.verify?.reason || r.summary || tr("Verification failed.", "验证未通过。"));
-  }
-  if (r.dispatchId !== rec.id) throw new Error(stale());
+  if (action === "finish") {
+    if (!r.dispatchId || r.dispatchId === rec.id) throw new Error(stale());
+    if (r.status === "done" && r.merged === false) return tr("Finished with no changes.", "接管已结束，无改动。");
+    action = "merge";
+  } else if (r.dispatchId !== rec.id) throw new Error(stale());
   if (action === "takeover" && r.taskId === (rec.taskId || rec.id) && r.execCwd) return tr("Main took over the checkout.", "主会话已接管隔离工作区。");
   if (action === "reject" && r.status === "rejected") return tr("Checkout kept for edits.", "已保留工作区，可继续修改。");
   if (action === "merge" && r.merged && r.status === "applied") return tr("Applied to working tree. Still uncommitted.", "已应用到工作区，尚未提交。");
@@ -117,24 +113,21 @@ async function act(d, cx, rec, action) {
     if (d.taskStale || !rec.id || rec.id !== last?.id || rec.status !== last.status ||
         rec.candidate?.commit !== last.candidate?.commit || rec.taskId !== last.taskId ||
         !task?.nextActions?.includes(action)) throw new Error(stale());
-    if (decision && (last.status !== "pending" || !last.candidate?.commit)) throw new Error(stale());
+    const manual = action === "merged" && last.status === "manual_required" && last.byMain;
+    if (decision && ((!manual && last.status !== "pending") || !last.candidate?.commit)) throw new Error(stale());
     if (action === "merge") args.push("--candidate", rec.candidate.commit);
     if (action === "merged") {
       const sha = String(d.commitInput.value() || "").trim();
       if (!sha) throw new Error(tr("Enter the landed commit SHA.", "请填写实际合入的提交 SHA。"));
       args.push("--commit", sha);
     }
-    if (action === "verify") {
-      const command = String(d.verifyInput.value() || "").trim() || d.binding.takeover?.verifyCmd;
-      if (!command) throw new Error(tr("Enter a verification command.", "请填写验证命令。"));
-      args.push("--task-id", task.taskId, "--verify", command);
-    }
+    if (action === "finish") args.push("--task-id", task.taskId);
     if (action === "steer") {
       const text = String(d.steerInput.value() || "").trim();
       if (!text) throw new Error(tr("Enter guidance.", "请填写补充指令。"));
       args.push("--no-interrupt", text);
     }
-    const res = await d.callPair(args, action === "verify" ? 300000 : 30000);
+    const res = await d.callPair(args, 30000);
     d.notice = resultText(action, res, rec);
     if (res.externalRepos?.length) d.notice += tr(" · Check separately ", " · 请另行核对 ") + res.externalRepos.join(", ");
     if (action === "steer") d.steerInput.set_value("");
@@ -148,9 +141,37 @@ async function act(d, cx, rec, action) {
   }
 }
 
+function awaitingFirstDispatch(main, b) {
+  return /^t\d+$/.test(main) && b?.status === "ready" && !b.activeDispatchId && !b.takeover &&
+    !b.history?.length && !b.totalDispatches && b.bindingEpoch > 0 && Number.isFinite(b.fullSpecInjectedEpoch);
+}
+
+function firstDispatchCard(d, t) {
+  if (!awaitingFirstDispatch(d.mainLocal, d.binding)) return null;
+  const waiting = d.binding.fullSpecInjectedEpoch < d.binding.bindingEpoch;
+  return v_flex().id("pair-first-dispatch").gap(6).p(10).rounded(8).bg(t.raised)
+    .child(div().text_size(12).child(waiting
+      ? tr("Waiting for the next prompt hook", "已绑定，等待主会话的下一次提交钩子")
+      : tr("Pair instructions returned to the CLI · Awaiting first dispatch", "已向 CLI 返回 Pair 提示，等待首次派单")))
+    .when(waiting, (el) => el.child(div().text_size(11.5).text_color(t.muted).child(tr(
+      "If still waiting after a new message in Codex CLI, review the Herdr2 UserPromptSubmit command in /hooks.",
+      "若已在 Codex CLI 发送新消息仍未触发，请在 /hooks 中核对 Herdr2 的 UserPromptSubmit 命令。",
+    ))))
+    .child(h_flex().gap(6)
+      .child(d.pill("pair-copy-dispatch", tr("Copy implementation request", "复制实施请求"), false, (_e, cx) => {
+        cx.write_to_clipboard(tr(
+          "Implement the agreed plan with the paired worker. Run h2 pair status --compact first. If bound and idle with no existing task, use h2 pair dispatch --stdin --compact with the decisions and acceptance criteria before editing locally. Have the worker investigate, implement and verify.",
+          "请按已讨论的方案开始实施。先运行 h2 pair status --compact 确认副手已绑定、空闲且没有已有任务，再用 h2 pair dispatch --stdin --compact 把方案决策和验收条件交给副手，由副手探索、实现和自验。派单前请勿自行修改代码。",
+        ));
+        d.notice = tr("Copied. Paste into the main session when ready to implement.", "已复制。确认要实施时，粘贴到主会话并发送。");
+        cx.notify();
+      }))
+      .child(d.pill("pair-task-refresh", tr("Refresh", "刷新"), false, (_e, cx) => refresh(d, cx))));
+}
+
 function render(d, t) {
   const b = d.binding, rec = latest(b);
-  if (!rec?.id) return null;
+  if (!rec?.id) return firstDispatchCard(d, t);
   const task = current(b);
   const phase = task?.phase || (rec.status === "merged" && rec.landed?.worktreeApplied ? "applied" : rec.status);
   const meta = statusMeta(phase);
@@ -168,8 +189,12 @@ function render(d, t) {
       if (!d.busy && !d.loading) refresh(d, cx);
     })));
   const verify = rec.verify;
-  const check = phase === "taken_over" ? tr("Main edits unverified", "接管后修改待验证") : verify ? (verify.ok ? tr("Verified", "验证通过") : tr("Verify failed", "验证失败")) : tr("Unverified", "未验证");
-  const review = rec.byMain ? tr("Main verification", "主会话验证") :
+  const check = rec.workerCheck ? tr("Worker check · ", "副手自验 · ") + ({
+    passed: tr("Passed", "通过"), failed: tr("Failed", "失败"), skipped: tr("Skipped", "跳过")
+  }[rec.workerCheck.status] || tr("Unknown", "未知")) :
+    verify ? (verify.ok ? tr("Verified", "验证通过") : tr("Verify failed", "验证失败")) :
+    rec.byMain ? "" : tr("No worker report", "副手未报告验证结果");
+  const review = rec.byMain ? tr("Main takeover", "主会话接管") :
     rec.reviewSkippedReason ? tr("Review skipped", "审查已跳过") :
     rec.review?.verdict === "approved" ? tr("Review approved", "审查通过") :
     rec.review?.verdict === "changes_requested" ? tr("Changes requested", "审查要求返工") :
@@ -186,6 +211,8 @@ function render(d, t) {
   if (rec.candidate && phase === "pending") card.child(line((rec.candidate.targetBranch || "") + " ← " + rec.candidate.commit));
   if (rec.reviewSkippedReason) card.child(line(rec.reviewSkippedReason));
   if (!b.takeover && rec.review?.handoffToMain) card.child(line(tr("Review limit reached. Main can take over.", "已达审查上限，可由主会话接管。"), "#f59e0b"));
+  if (rec.workerCheck?.summary) card.child(line(rec.workerCheck.summary));
+  if (rec.status === "manual_required" && rec.summary) card.child(line(rec.summary, "#f97316"));
   if ((verify?.reason && !verify.ok) || verify?.changedFiles?.length) card.child(line([verify.reason, verify.changedFiles?.join(", ")].filter(Boolean).join(" · "), "#f97316"));
   if (rec.revertedUnhintedFiles?.length) card.child(line(tr("Reverted outside scope · ", "已撤销越界改动 · ") + rec.revertedUnhintedFiles.join(", "), "#f97316"));
   if (rec.unhintedFiles?.length) card.child(line(tr("Outside scope · ", "范围外改动 · ") + rec.unhintedFiles.join(", "), "#f97316"));
@@ -232,12 +259,10 @@ function render(d, t) {
   if (allowed("reject")) actions.child(button("pair-reject", tr("Request edits", "退回修改"), "reject"));
   if (allowed("takeover")) actions.child(button("pair-takeover", tr("Take over checkout", "接管隔离工作区"), "takeover", true));
   if (allowed("rollback")) actions.child(d.pill("pair-task-rollback", tr("Preview rollback", "预览回滚"), false, (_e, cx) => d.doRollbackDispatch(cx, rec.id)));
-  card.child(actions);
+
   if (allowed("merged")) card.child(field(d.commitInput,"pair-manual-sha")).child(button("pair-merged", tr("Record manual merge", "登记手动合入"),"merged"));
-  if (allowed("verify")) {
-    if (b.takeover?.verifyCmd) card.child(line(tr("Default check · ", "默认验证 · ") + b.takeover.verifyCmd));
-    card.child(field(d.verifyInput,"pair-verify-cmd")).child(button("pair-verify", tr("Verify Main edits", "重新验证主会话修改"), "verify", true));
-  }
+  if (allowed("finish")) actions.child(button("pair-finish", tr("Finish and integrate", "完成并合入"), "finish", true));
+  card.child(actions);
   if (allowed("steer")) card.child(field(d.steerInput,"pair-steer-text")).child(button("pair-steer", tr("Queue guidance", "追加指令"), "steer"));
   return card;
 }
@@ -283,4 +308,4 @@ async function expand(d, cx, rec) {
     }
   }
 
-export const taskUi = { unbind, expand, worker, install, refresh, render, act, latest, current };
+export const taskUi = { unbind, expand, worker, install, refresh, render, act, latest, current, awaitingFirstDispatch };

@@ -8,13 +8,21 @@ impl Store {
     /// task as `Outcome::Failed`/`FailureKind::Cancelled`, flips the task to
     /// `TaskStatus::Cancelled`, clears `exec_phase`, and bumps `execution_version`. The
     /// snapshot is persisted first, then change events are emitted.
-    pub fn cancel_task_atomic(&self, expected: &Task) -> Option<CancelTaskResult> {
+    ///
+    /// `token` optionally carries the confirmed rollback fingerprint (`(mode, git_fp,
+    /// expected)`); it is rebuilt from the live graph inside this same lock and must match
+    /// before any mutation, so a child inserted after a preview can never be discarded
+    /// through a stale confirmation.
+    pub fn cancel_task_atomic(&self, expected: &Task, token: Option<(&str, &str, &str)>) -> Option<CancelTaskResult> {
         let task_id = expected.id.as_str();
         let ended = now_iso();
         let (res, snapshot, attempt_ids) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let current = g.data.tasks.get(task_id)?;
-            if current.execution_version != expected.execution_version || current.delivery != expected.delivery {
+            if current.execution_version != expected.execution_version
+                || current.delivery != expected.delivery
+                || current.takeover.is_some()
+            {
                 return None;
             }
             // Decide under an immutable borrow first, then mutate attempts + task together.
@@ -26,6 +34,18 @@ impl Store {
             };
             if let Some(status) = refusal {
                 return Some(CancelTaskResult { status, task: None, workers_to_stop: Vec::new() });
+            }
+            if let Some((mode, git_fp, want)) = token
+                && !g.data.runs.get(&current.run_id).is_some_and(|run| {
+                    let downstream = g.data.downstream(current);
+                    // A pending discard preview reports no landed-descendant blockers;
+                    // rebuild exactly that blocker list so the tokens are comparable.
+                    let blockers = if mode == "discard" { Vec::new() } else { g.data.rollback_blockers(&downstream) };
+                    let state = g.data.rollback_downstream_state(&downstream);
+                    super::rollback::rollback_token(mode, current, run, &state, &blockers, git_fp) == want
+                })
+            {
+                return None;
             }
             let mut workers_to_stop = Vec::new();
             let mut attempt_ids = Vec::new();
@@ -130,7 +150,10 @@ impl Store {
                 return None;
             }
             let task = g.data.tasks.get_mut(&scheduled.id)?;
-            if task.status != TaskStatus::Ready || task.execution_version != scheduled.execution_version {
+            if task.status != TaskStatus::Ready
+                || task.execution_version != scheduled.execution_version
+                || task.takeover.is_some()
+            {
                 return None;
             }
             task.status = TaskStatus::Running;
@@ -238,6 +261,7 @@ impl Store {
                 .filter(|t| {
                     t.run_id == run_id
                         && (t.exec_phase == Some(TaskPhase::Integrating)
+                            || t.takeover.is_some()
                             || (!cancel_run && t.status == TaskStatus::AwaitingApproval))
                 })
                 .map(|t| t.key.clone())
@@ -325,6 +349,7 @@ impl Store {
             if task.execution_version != expected.execution_version
                 || task.status != expected.status
                 || task.exec_phase == Some(TaskPhase::Integrating)
+                || task.takeover.is_some()
             {
                 return None;
             }
