@@ -1,5 +1,35 @@
 # Changelog
 
+## v2.0.47
+
+### 中文
+
+#### 新增功能
+
+- **Pair Worktree 治理与零丢失保护**：新增 worktree 保留策略与恢复引用（`pair.worktrees` / `gc` / `recovery` / `refs`）、延迟检出（lazy checkout），以及桌面端告警提示 UI。
+- **Pair 工作流优化**：在 `/clear` 与 `/compact` 后自动重新注入完整上下文，支持复用已有副手进行 `explore` 探索。
+- **Drove 编排优化**：新增 `workerCheck` 与 `verifyMode` 策略、`inspect --compact/--section/--since-read`、严格文件范围限制（`strictFiles`）、规划诊断、受限审查员模式、统计汇总及并行探索能力。
+- **Flash Note 图片附件与空间隔离**：Flash Note 支持持久化图片附件与 `tab.new --image` 调度，并隔离托管 worktree 的桌面空间路由。
+
+#### 问题修复
+
+- **PTY `/clear` 会话与记录重置**：修复在 Core、Claude 与 Peek 之间执行 PTY `/clear` 时未正确重置转录与会话亲和度的问题。
+- **Pair 未修改回滚解绑**：修复未产生文件改动时执行回滚未能正确解绑副手的问题。
+
+### English
+
+#### New Features
+
+- **Pair Worktree Governance**: Added zero-data-loss retention and recovery refs (`pair.worktrees` / `gc` / `recovery` / `refs`), lazy checkout, and Desktop alert UI.
+- **Pair Workflow Optimizations**: Added full context re-injection on `/clear` and `/compact`, and worker-reusing `explore`.
+- **Drove Orchestration Optimizations**: Added `workerCheck` and `verifyMode` policies, `inspect --compact/--section/--since-read`, `strictFiles`, plan diagnostics, restricted reviewer mode, stats, and parallel explore.
+- **Flash Note Images & Space Isolation**: Added persistent image attachments in Flash Note with `tab.new --image` dispatch, and isolated managed worktree space routing on Desktop.
+
+#### Bug Fixes
+
+- **PTY `/clear` Session Reset**: Fixed PTY `/clear` transcript and session affinity reset across Core, Claude, and Peek.
+- **Pair Unedited Rollback Unbind**: Fixed rollback failing to unbind the worker when no files were modified.
+
 ## v2.0.46
 
 ### 中文

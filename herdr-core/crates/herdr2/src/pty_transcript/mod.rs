@@ -7,6 +7,8 @@ mod parsers;
 mod parsers_ext;
 mod question;
 #[cfg(test)]
+mod session_tests;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use discovery::{

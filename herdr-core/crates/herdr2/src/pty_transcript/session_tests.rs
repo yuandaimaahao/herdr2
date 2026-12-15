@@ -1,0 +1,210 @@
+use super::*;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn tmp_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let dir = crate::test_tmp().join(format!("herdr2-pty-transcript-{tag}-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn codex_resume_session_id_parses_across_leading_flags_and_ignores_last() {
+    let bypass: Vec<String> = vec![
+        "/usr/local/bin/codex".into(),
+        "resume".into(),
+        "--dangerously-bypass-approvals-and-sandbox".into(),
+        "01a26f14-9798-7ac3-8ed4-50bce0a2c4b3".into(),
+    ];
+    assert_eq!(
+        explicit_cli_session_id_from_argv(&bypass, Some("codex")).as_deref(),
+        Some("01a26f14-9798-7ac3-8ed4-50bce0a2c4b3")
+    );
+
+    let with_value_flags: Vec<String> = vec![
+        "codex".into(),
+        "resume".into(),
+        "-m".into(),
+        "gpt-5.4".into(),
+        "-c".into(),
+        "notify=['h2']".into(),
+        "--no-daemon".into(),
+        "01a26f14-9798-7ac3-8ed4-50bce0a2c4b3".into(),
+        "continue fixing tests".into(),
+    ];
+    assert_eq!(
+        explicit_cli_session_id_from_argv(&with_value_flags, Some("codex")).as_deref(),
+        Some("01a26f14-9798-7ac3-8ed4-50bce0a2c4b3")
+    );
+
+    let last_only: Vec<String> = vec!["codex".into(), "resume".into(), "--last".into(), "continue".into()];
+    assert_eq!(explicit_cli_session_id_from_argv(&last_only, Some("codex")), None);
+}
+
+#[test]
+fn populate_session_affinity_overrides_poisoned_checkpoint_with_live_explicit_resume_sid() {
+    let root = tmp_dir("codex-affinity-selfheal");
+    let paths = crate::paths::Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core =
+        crate::runtime::Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let mut st = core.lock();
+
+    let id62 = st
+        .pty_reg
+        .create(
+            crate::terminals::NewTerminal {
+                argv: vec!["/usr/bin/zsh".into()],
+                cwd: "/repo/herdr2".into(),
+                cols: 120,
+                rows: 40,
+                ..Default::default()
+            },
+            100,
+        )
+        .unwrap();
+    let addr62 = crate::terminals::address(id62);
+    if let Some(t) = st.pty_reg.terminals.get_mut(&id62) {
+        t.foreground = Some(crate::foreground::Foreground {
+            pid: 7634,
+            name: "codex".into(),
+            argv: vec![
+                "codex".into(),
+                "resume".into(),
+                "--dangerously-bypass-approvals-and-sandbox".into(),
+                "01a26f14-9798-7ac3-8ed4-50bce0a2c4b3".into(),
+            ],
+            cwd: "/repo/herdr2".into(),
+        });
+    }
+
+    let id64 = st
+        .pty_reg
+        .create(
+            crate::terminals::NewTerminal {
+                argv: vec!["/usr/bin/zsh".into()],
+                cwd: "/repo/herdr2".into(),
+                cols: 120,
+                rows: 40,
+                ..Default::default()
+            },
+            200,
+        )
+        .unwrap();
+    if let Some(t) = st.pty_reg.terminals.get_mut(&id64) {
+        t.saved_cli = Some(crate::terminals::SavedCliResume {
+            kind: "codex".into(),
+            session_id: Some("01a2703b-c7e8-75c1-b920-b8b5f3311023".into()),
+            transcript_path: None,
+            cli_argv: vec!["codex".into()],
+            wrapper_shell: None,
+        });
+    }
+
+    // Poison t62's checkpoints with t64's session ID and no matching cli_fg_pid.
+    st.checkpoints.insert(
+        addr62.clone(),
+        crate::checkpoint::TargetCheckpoints {
+            addr: addr62.clone(),
+            cli_kind: Some("codex".into()),
+            cli_session_id: Some("01a2703b-c7e8-75c1-b920-b8b5f3311023".into()),
+            cli_fg_pid: None,
+            ..Default::default()
+        },
+    );
+
+    let t62 = st.pty_reg.terminals.get(&id62).unwrap().clone();
+    let mut snap = snapshot_from_terminal(&t62, None);
+    populate_session_affinity(&mut snap, &addr62, &core, &mut st);
+    assert_eq!(snap.pinned_session_id.as_deref(), Some("01a26f14-9798-7ac3-8ed4-50bce0a2c4b3"));
+    assert!(snap.excluded_session_ids.contains("01a2703b-c7e8-75c1-b920-b8b5f3311023"));
+    drop(st);
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn cleared_pty_session_excludes_old_transcript_and_picks_only_post_clear_session() {
+    let root = tmp_dir("claude-clear");
+    let project = "/tmp/my/clear-repo";
+    let proj_dir = root.join("projects").join(claude_slug(project));
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    let old_sid = "11111111-2222-3333-4444-555555555555";
+    let old_path = proj_dir.join(format!("{old_sid}.jsonl"));
+    let old_lines = [
+        serde_json::json!({
+            "type": "user",
+            "cwd": project,
+            "sessionId": old_sid,
+            "timestamp": "2026-11-17T10:00:00.000Z",
+            "message": { "role": "user", "content": "Old conversation prompt" }
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "cwd": project,
+            "sessionId": old_sid,
+            "timestamp": "2026-11-17T10:00:05.000Z",
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": "Old reply" }] }
+        }),
+    ];
+    fs::write(&old_path, old_lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+
+    let clear_ms = parse_ts_ms("2026-11-17T10:05:00.000Z");
+    let cleared_snap = PtySnapshot {
+        cwd: project.into(),
+        started_ms: clear_ms,
+        agent_hint: Some("claude".into()),
+        sent_prompts: Vec::new(),
+        turn: 0,
+        resumed: false,
+        fg_pid: None,
+        pinned_session_id: None,
+        excluded_session_ids: HashSet::from([old_sid.to_string()]),
+        session_cleared_ms: Some(clear_ms),
+    };
+    let (entries_after_clear, meta_after_clear) = extract_transcript_with_home(&cleared_snap, &root, Some(&root), None);
+    assert!(
+        entries_after_clear.is_empty(),
+        "cleared session must not resurrect old transcript: {entries_after_clear:?}"
+    );
+    assert_eq!(meta_after_clear.as_ref().and_then(|m| m.provider.as_deref()), Some("claude"));
+
+    // Even if `old_sid` was NOT known beforehand, `session_cleared_ms` blocks older sessions
+    // without falling back.
+    let cleared_no_sid_snap = PtySnapshot { excluded_session_ids: HashSet::new(), ..cleared_snap.clone() };
+    let (entries_no_sid, _) = extract_transcript_with_home(&cleared_no_sid_snap, &root, Some(&root), None);
+    assert!(entries_no_sid.is_empty(), "older session must not bypass session_cleared_ms: {entries_no_sid:?}");
+
+    // Once the user starts a new conversation after `/clear`, discovery selects the new session.
+    let new_sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let new_path = proj_dir.join(format!("{new_sid}.jsonl"));
+    let new_lines = [
+        serde_json::json!({
+            "type": "user",
+            "cwd": project,
+            "sessionId": new_sid,
+            "timestamp": "2026-11-17T10:05:02.000Z",
+            "message": { "role": "user", "content": "Fresh prompt after clear" }
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "cwd": project,
+            "sessionId": new_sid,
+            "timestamp": "2026-11-17T10:05:04.000Z",
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": "Fresh reply" }] }
+        }),
+    ];
+    fs::write(&new_path, new_lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+
+    let (entries_new, meta_new) = extract_transcript_with_home(&cleared_snap, &root, Some(&root), None);
+    assert_eq!(meta_new.as_ref().and_then(|m| m.session_id.as_deref()), Some(new_sid));
+    assert_eq!(entries_new.len(), 2);
+    assert!(matches!(&entries_new[0], Entry::User { turn: 1, text, .. } if text == "Fresh prompt after clear"));
+    assert!(matches!(&entries_new[1], Entry::Assistant { turn: 1, text, .. } if text == "Fresh reply"));
+    fs::remove_dir_all(root).ok();
+}
