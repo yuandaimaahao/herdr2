@@ -6,6 +6,7 @@ pub(crate) mod cancel;
 pub(crate) mod child;
 pub mod cli;
 pub mod config;
+pub(crate) mod context;
 mod coordinator;
 pub mod crypto;
 mod delivery;
@@ -26,11 +27,14 @@ pub mod probe;
 pub(crate) mod probe_models;
 pub mod protocol;
 mod recovery;
+mod retention;
 pub mod review;
 pub mod review_patch;
 mod review_reuse;
 pub(crate) mod reviewer_access;
 pub mod roles;
+mod round_revert;
+mod rounds;
 pub mod router;
 pub mod routes;
 pub mod sandbox;
@@ -40,6 +44,7 @@ mod takeover;
 pub(crate) mod tracking;
 pub mod types;
 pub mod verify;
+mod verify_policy;
 mod wait;
 pub mod worker_patch;
 pub mod yaml;
@@ -113,6 +118,7 @@ pub struct DroveRuntime {
     subs: Mutex<Vec<FramedSub>>,
     pub(crate) tracking: Mutex<tracking::DroveTracking>,
     pub(crate) cancel: Mutex<cancel::CancelRegistry>,
+    coordinator_context: Mutex<context::CoordinatorContextTracker>,
 }
 
 impl DroveRuntime {
@@ -196,6 +202,7 @@ impl DroveRuntime {
             subs: Mutex::new(Vec::new()),
             tracking: Mutex::new(tracking::DroveTracking::with_worker_tokens(persisted_worker_tokens)),
             cancel: Mutex::new(cancel::CancelRegistry::default()),
+            coordinator_context: Mutex::new(context::CoordinatorContextTracker::default()),
         }))
     }
 

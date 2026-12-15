@@ -201,6 +201,7 @@ fn cancel_test_fixture(store: &Arc<Store>) -> (Task, Attempt) {
         max_concurrency: 2,
         budget: None,
         verify: None,
+        verify_policy: None,
         goal: None,
     });
     let task = store.create_task(CreateTaskInput {
@@ -244,6 +245,7 @@ fn cancel_test_fixture(store: &Arc<Store>) -> (Task, Attempt) {
         fork_from: None,
         fork_mode: None,
         channels: vec![],
+        research_refs: vec![],
     });
     let attempt = Attempt {
         id: format!("att_{}", crypto::rand_id("x")),
@@ -274,6 +276,8 @@ fn cancel_test_fixture(store: &Arc<Store>) -> (Task, Attempt) {
         stagnant_rejections: None,
         last_verify_hash: None,
         last_tree_sha: None,
+        round_base_tree: None,
+        round_base_commit: None,
         verify_log_artifact_id: None,
         verify_ms: None,
         approval_wait_ms: None,

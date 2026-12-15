@@ -233,6 +233,13 @@ pub(super) fn codex_post_compact_hook_override(h2_exe: &str) -> Option<String> {
     codex_command_hook_override(h2_exe, "PostCompact", "postcompact")
 }
 
+/// Formats Codex's `-c hooks.PostToolUse=[...]` SessionFlags TOML override so a binding created
+/// mid-turn can inject its automatic notice as `hookSpecificOutput.additionalContext` without
+/// typing into the PTY or inferring CLI state.
+pub(super) fn codex_post_tool_use_hook_override(h2_exe: &str) -> Option<String> {
+    codex_command_hook_override(h2_exe, "PostToolUse", "posttool")
+}
+
 /// Result of launch-time CLI instrumentation for a PTY terminal.
 #[derive(Clone, Debug)]
 pub struct PreparedPtyLaunch {
@@ -290,6 +297,7 @@ pub fn prepare_pty_launch(
                 || cmd_slice.iter().any(|a| a.starts_with("-cnotify=") || a.contains("notify=["));
             let has_prompt_hook = cmd_slice.iter().any(|a| a.contains("hooks.UserPromptSubmit"));
             let has_post_compact_hook = cmd_slice.iter().any(|a| a.contains("hooks.PostCompact"));
+            let has_post_tool_use_hook = cmd_slice.iter().any(|a| a.contains("hooks.PostToolUse"));
             if !has_notify && can_append_flags {
                 argv.push("-c".into());
                 argv.push(codex_notify_override(&h2_exe));
@@ -304,6 +312,13 @@ pub fn prepare_pty_launch(
             if !has_post_compact_hook
                 && can_append_flags
                 && let Some(hook_override) = codex_post_compact_hook_override(&h2_exe)
+            {
+                argv.push("-c".into());
+                argv.push(hook_override);
+            }
+            if !has_post_tool_use_hook
+                && can_append_flags
+                && let Some(hook_override) = codex_post_tool_use_hook_override(&h2_exe)
             {
                 argv.push("-c".into());
                 argv.push(hook_override);

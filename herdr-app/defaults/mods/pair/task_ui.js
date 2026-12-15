@@ -189,17 +189,42 @@ function render(d, t) {
       if (!d.busy && !d.loading) refresh(d, cx);
     })));
   const verify = rec.verify;
+  const running = rec.status === "dispatching";
+  const elapsed = Number.isFinite(rec.elapsedMs) && rec.elapsedMs >= 0
+    ? (rec.elapsedMs < 1000 ? rec.elapsedMs + " ms" : (rec.elapsedMs / 1000).toFixed(1) + " s") : "";
   const check = rec.workerCheck ? tr("Worker check · ", "副手自验 · ") + ({
     passed: tr("Passed", "通过"), failed: tr("Failed", "失败"), skipped: tr("Skipped", "跳过")
-  }[rec.workerCheck.status] || tr("Unknown", "未知")) :
-    verify ? (verify.ok ? tr("Verified", "验证通过") : tr("Verify failed", "验证失败")) :
-    rec.byMain ? "" : tr("No worker report", "副手未报告验证结果");
+  }[rec.workerCheck.status] || tr("Unknown", "未知")) : "";
+  const independent = verify ? tr("Core check · ", "独立验证 · ") + (verify.ok === true
+    ? tr("Verified", "验证通过") : verify.ok === false ? tr("Failed", "未通过") : tr("Unknown", "未知")) :
+    check && !running ? tr("No independent check", "无独立验证记录") : "";
+  const receipt = ({
+    not_submitted: tr("Prompt not sent", "任务未发送"),
+    received: tr("Receipt received", "已收回执"),
+    invalid: tr("Invalid receipt", "回执无效"),
+    stale: tr("Stale receipt", "回执不属本次派单"),
+    echo: tr("Template echo", "仅回显了回执模板"),
+    missing: tr("Missing receipt", "未收到回执"),
+  })[rec.receiptState];
+  const missing = !check && !verify && !running && !rec.byMain && !receipt
+    ? tr("No worker report", "副手未报告验证结果") : "";
   const review = rec.byMain ? tr("Main takeover", "主会话接管") :
     rec.reviewSkippedReason ? tr("Review skipped", "审查已跳过") :
     rec.review?.verdict === "approved" ? tr("Review approved", "审查通过") :
     rec.review?.verdict === "changes_requested" ? tr("Changes requested", "审查要求返工") :
-    rec.review?.verdict === "error" ? tr("Review failed", "审查失败") : tr("No review", "未审查");
-  card.child(line([d.machine || tr("Local", "本机"), rec.id, task && tr("Round ", "第 ") + task.round + tr("", " 轮"), check, review].filter(Boolean).join(" · ")));
+    rec.review?.verdict === "error" ? tr("Reviewer error", "审查进程异常") : running ? "" : tr("No review", "未审查");
+  card.child(line([d.machine || tr("Local", "本机"), rec.id, task && tr("Round ", "第 ") + task.round + tr("", " 轮"), elapsed, receipt, missing, review].filter(Boolean).join(" · ")));
+  if (check || independent) card.child(line([check, independent].filter(Boolean).join(" · "), verify?.ok === false || rec.workerCheck?.status === "failed" ? "#f97316" : t.muted));
+  if (task && b.subLive && b.subAddr && b.subAddr === rec.subAddr) {
+    const requested = b.spec?.model || b.requestedModel;
+    const observed = b.subModel;
+    const source = observed?.source === "cli_status_bar" ? tr("CLI status bar", "CLI 状态栏")
+      : observed?.source === "acp_config" ? tr("ACP config", "ACP 配置") : "";
+    if (requested || (source && observed?.model)) card.child(line([
+      requested && tr("Requested ", "请求模型 ") + requested,
+      source && observed?.model && source + " · " + observed.model,
+    ].filter(Boolean).join("  /  ")));
+  }
   if (rec.landed?.landedCommit && phase === "merged") card.child(line(rec.landed.landedCommit));
   if (b.takeover || allowed("takeover") || allowed("live")) {
     const dir = task?.execCwd || rec.worktree;

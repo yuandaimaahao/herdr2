@@ -46,6 +46,7 @@ impl Store {
         let now = now_iso();
         Run {
             exploration: None,
+            reuse_researcher: None,
             id: crypto::rand_id("run"),
             objective: input.objective,
             cwd: input.cwd,
@@ -64,6 +65,7 @@ impl Store {
             status: RunStatus::Active,
             pause_reason: None,
             verify: input.verify,
+            verify_policy: input.verify_policy,
             goal: input.goal,
             finalization: None,
             verified_at: None,
@@ -128,6 +130,7 @@ impl Store {
             fork_from: input.fork_from,
             fork_mode: input.fork_mode,
             channels: input.channels,
+            research_refs: input.research_refs,
             takeover: None,
         }
     }
@@ -240,6 +243,7 @@ impl Store {
             || original.pause_reason.as_deref() == Some("cancelled")
             || original.trashed_at.is_some()
             || original.verify != expected.verify
+            || original.verify_policy != expected.verify_policy
             || original.goal != expected.goal
             || original.coordinator.generation != expected.coordinator.generation
             || original.finalization != expected.finalization
@@ -361,6 +365,7 @@ mod tests {
             max_concurrency: 2,
             budget: None,
             verify: None,
+            verify_policy: None,
             goal: None,
         });
         let mut tasks: [Task; 1] = [serde_json::from_value(json!({

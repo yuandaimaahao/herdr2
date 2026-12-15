@@ -375,6 +375,7 @@ impl PairRuntime {
                 prev
             } else {
                 PairBinding {
+                    receipt_verifier: None,
                     takeover: None,
                     main_addr: main_addr.clone(),
                     sub_addr: None,
@@ -408,6 +409,9 @@ impl PairRuntime {
                     bound_ms: now,
                     updated_ms: now,
                     history: Vec::new(),
+                    tasks: std::collections::BTreeMap::new(),
+                    explorations: Vec::new(),
+                    explorations_trimmed: false,
                 }
             };
             inner.state.bindings.insert(main_addr.clone(), updated.clone());
@@ -566,6 +570,15 @@ impl PairRuntime {
             }
         }
         self.notify_change(core);
+        if !reviewer_only && !skip_worker_lock {
+            match TargetKey::parse(&main_addr) {
+                Some(TargetKey::Terminal(_)) => self.arm_mid_turn_bind_notice(core, &main_addr, &final_binding),
+                Some(TargetKey::Agent(_)) => {
+                    self.notify_acp_mid_turn_bind(core, &main_addr, &final_binding).await;
+                }
+                None => {}
+            }
+        }
         Ok(enrich_binding(core, final_binding))
     }
 
@@ -609,6 +622,7 @@ impl PairRuntime {
             }
         }
         let removed = self.remove_binding(core, &main_addr, !p.kill_sub, p.force)?;
+        self.cancel_mid_turn_bind_notice(core, &main_addr);
         let kept = removed.as_ref().filter(|_| !p.kill_sub);
         let kept_sub = kept.and_then(|b| b.sub_addr.clone());
         let retained_worktree = kept.and_then(|b| b.active_worktree.clone());
@@ -689,6 +703,7 @@ impl PairRuntime {
         };
         self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(&main_addr);
         self.stage_clear(&main_addr);
+        self.cancel_mid_turn_bind_notice(core, &main_addr);
 
         let mut killed_sub = None;
         if let Some(sub_addr) = old_sub
@@ -798,6 +813,9 @@ impl PairRuntime {
         labels.insert("pair.display".into(), display_label.clone());
 
         let mut env = crate::worktree::reuse::cache_env(&exec_cwd);
+        let key = crate::drove::crypto::rand_secret();
+        let verifier = crate::drove::crypto::sha256_hex(key.as_bytes());
+        env.insert("H2_PAIR_RECEIPT_KEY".into(), key);
         env.insert("H2_PAIR_ROLE".into(), "sub".into());
         env.insert("H2_PAIR_MAIN".into(), binding.main_addr.clone());
         if let Some(exe) = crate::client::exe_path().or_else(|| std::env::current_exe().ok()) {
@@ -825,7 +843,10 @@ impl PairRuntime {
                     },
                 )
                 .await?;
-                self.update_binding_state(core, &binding.main_addr, |b| b.sub_cwd = Some(exec_cwd.clone()));
+                self.update_binding_state(core, &binding.main_addr, |b| {
+                    b.sub_cwd = Some(exec_cwd.clone());
+                    b.receipt_verifier = Some(verifier);
+                });
                 Ok((TargetKey::Agent(spawned.agent_id), spawned.address, true, false))
             }
             PairSubKind::Cli => {
@@ -847,7 +868,10 @@ impl PairRuntime {
                     },
                 )
                 .await?;
-                self.update_binding_state(core, &binding.main_addr, |b| b.sub_cwd = Some(exec_cwd.clone()));
+                self.update_binding_state(core, &binding.main_addr, |b| {
+                    b.sub_cwd = Some(exec_cwd.clone());
+                    b.receipt_verifier = Some(verifier);
+                });
                 Ok((TargetKey::Terminal(spawned.agent_id), spawned.address, true, spawned.use_quiet))
             }
         }

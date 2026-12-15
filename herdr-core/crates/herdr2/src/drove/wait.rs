@@ -77,6 +77,7 @@ pub(super) async fn wait_run_http(
     };
 
     let deadline = Instant::now() + Duration::from_secs(timeout_sec);
+    let cfg = core.drove.config_snapshot();
     loop {
         let notified = core.drove.store.changed.notified();
         tokio::pin!(notified);
@@ -93,7 +94,7 @@ pub(super) async fn wait_run_http(
         } = core
             .drove
             .store
-            .wait_snapshot(run_id, limit.map(|l| (since, l)), Some(&core.drove.config_snapshot()))
+            .wait_snapshot(run_id, limit.map(|l| (since, l)), Some(&cfg))
             .ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
         let all_terminal = !tasks.is_empty() && tasks.iter().all(|t| super::scheduler::is_terminal_status(t.status));
         let newly_completed: Vec<String> = if on_task_done {
@@ -137,29 +138,15 @@ pub(super) async fn wait_run_http(
             for t in &tasks {
                 *counts.entry(super::store::task_status_str(t.status).into()).or_default() += 1;
             }
+            let settled = !timed_out && settled_snapshot(&cur_run, &tasks, &pending, recovering);
+            if let Some(limit) = limit {
+                return Ok(recap_snapshot(
+                    &cur_run, &tasks, &pending, &failures, recovering, &extras, settled, since, limit, budget,
+                ));
+            }
             let review_verdicts = extract_review_verdicts(&tasks);
             let review_circuits = extract_review_circuits(&tasks);
-            let settled = !timed_out && !awaiting && (terminal || cur_run.status != RunStatus::Active);
-            let mut actions = next_actions(&cur_run, &tasks, &pending, settled, &review_verdicts);
-            if recovering {
-                actions = vec![json!({"kind":"recovering"})];
-            }
-            recap::explain(&tasks, &failures, &mut actions);
-            let needs_attention = actions.iter().any(|a| {
-                !matches!(
-                    a["kind"].as_str(),
-                    Some("wait" | "done" | "inactive" | "verifying" | "complete" | "recovering")
-                )
-            });
-            if let Some(limit) = limit {
-                let mut state =
-                    json!({"recap":true,"settled":settled,"needsAttention":needs_attention,"taskCounts":counts});
-                state.as_object_mut().unwrap().extend(extras.as_object().unwrap().clone());
-                let mut recent = tasks;
-                recent.retain(|t| parse_iso_ms(&t.updated_at).unwrap_or_default() >= since);
-                let out = recap::snapshot(state, &cur_run, &recent, &pending, actions, limit);
-                return Ok(recap::bounded(out, budget));
-            }
+            let (actions, needs_attention) = recap_actions(&cur_run, &tasks, &pending, &failures, recovering, settled);
             let messages: Vec<_> = pending.iter().filter(|m| m.seq > since_seq).collect();
             let tasks_json: Value =
                 if compact { Value::Array(tasks.iter().map(compact_task_summary).collect()) } else { json!(tasks) };
@@ -182,6 +169,10 @@ pub(super) async fn wait_run_http(
             }
             if !newly_completed.is_empty() {
                 out["newlyCompleted"] = json!(newly_completed);
+            }
+            let advisories = super::plan_diag::runtime_advisories(&tasks, &cfg);
+            if !advisories.is_empty() {
+                out["advisories"] = Value::Array(advisories);
             }
             return Ok(out);
         }
@@ -257,4 +248,69 @@ fn next_actions(run: &Run, tasks: &[Task], pending: &[Message], settled: bool, v
         actions.push(json!({"kind":kind}));
     }
     actions
+}
+
+/// Shared settled predicate for wait snapshots and coordinator context recovery.
+pub(crate) fn settled_snapshot(run: &Run, tasks: &[Task], pending: &[Message], recovering: bool) -> bool {
+    let all_terminal = !tasks.is_empty() && tasks.iter().all(|t| super::scheduler::is_terminal_status(t.status));
+    let integrating = tasks.iter().any(|t| t.exec_phase == Some(TaskPhase::Integrating));
+    let auto = coordinator::automatic(run) && run.status == RunStatus::Active;
+    let verifying = coordinator::verifying(run);
+    let auto_pending = auto
+        && !coordinator::verify_failed(run)
+        && (verifying || (all_terminal && pending.is_empty() && coordinator::eligible(tasks)));
+    let terminal = all_terminal && !auto_pending && !integrating && !recovering;
+    let awaiting =
+        tasks.iter().any(|t| t.status == TaskStatus::AwaitingApproval && t.exec_phase != Some(TaskPhase::Integrating));
+    !awaiting && (terminal || run.status != RunStatus::Active)
+}
+
+pub(crate) fn recap_actions(
+    run: &Run,
+    tasks: &[Task],
+    pending: &[Message],
+    failures: &BTreeMap<String, super::store::wait::FailureContext>,
+    recovering: bool,
+    settled: bool,
+) -> (Vec<Value>, bool) {
+    let review_verdicts = extract_review_verdicts(tasks);
+    let mut actions = next_actions(run, tasks, pending, settled, &review_verdicts);
+    if recovering {
+        actions = vec![json!({"kind":"recovering"})];
+    }
+    recap::explain(tasks, failures, &mut actions);
+    let needs_attention = actions.iter().any(|a| {
+        !matches!(a["kind"].as_str(), Some("wait" | "done" | "inactive" | "verifying" | "complete" | "recovering"))
+    });
+    (actions, needs_attention)
+}
+
+/// Builds the same bounded recap snapshot used by `drove wait --recap` for
+/// automatic coordinator context recovery.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn recap_snapshot(
+    run: &Run,
+    tasks: &[Task],
+    pending: &[Message],
+    failures: &BTreeMap<String, super::store::wait::FailureContext>,
+    recovering: bool,
+    extras: &Value,
+    settled: bool,
+    since: u64,
+    limit: usize,
+    budget: usize,
+) -> Value {
+    let mut counts = empty_task_counts();
+    for t in tasks {
+        *counts.entry(super::store::task_status_str(t.status).into()).or_default() += 1;
+    }
+    let (actions, needs_attention) = recap_actions(run, tasks, pending, failures, recovering, settled);
+    let mut state = json!({"recap":true,"settled":settled,"needsAttention":needs_attention,"taskCounts":counts});
+    if let Some(extra) = extras.as_object() {
+        state.as_object_mut().unwrap().extend(extra.clone());
+    }
+    let mut recent = tasks.to_vec();
+    recent.retain(|t| parse_iso_ms(&t.updated_at).unwrap_or_default() >= since);
+    let out = recap::snapshot(state, run, &recent, pending, actions, limit);
+    recap::bounded(out, budget)
 }

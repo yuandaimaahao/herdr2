@@ -6195,6 +6195,13 @@
               "null"
             ]
           },
+          "bindNotice": {
+            "description": "Undelivered automatic binding reminder: `\"armed\"` (mid-turn hook window open) or\n`\"queued\"` (ACP notice prompt waiting). A delivered reminder is `None` — which does\nNOT imply a dispatch happened (check `activeDispatchId` / `totalDispatches`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "bindingEpoch": {
             "default": 1,
             "description": "Monotonic configuration revision incremented on initial bind and whenever `spec` changes.",
@@ -6220,6 +6227,15 @@
           },
           "cwd": {
             "type": "string"
+          },
+          "explorations": {
+            "items": {
+              "$ref": "#/components/schemas/PairExploreSample"
+            },
+            "type": "array"
+          },
+          "explorationsTrimmed": {
+            "type": "boolean"
           },
           "fullSpecInjectedEpoch": {
             "default": 0,
@@ -6302,6 +6318,13 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "receiptVerifier": {
+            "description": "Digest of the worker-only receipt credential. The raw credential stays in the child environment.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "reviewBaseRef": {
             "description": "Cumulative base ref (`pre_ref` of review round 1) for the active subtask's review cycle.",
@@ -6415,6 +6438,17 @@
           "subLive": {
             "type": "boolean"
           },
+          "subModel": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairModelView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Observed worker model with provenance (`None` = unknown, never guessed)."
+          },
           "subState": {
             "type": [
               "string",
@@ -6430,6 +6464,13 @@
                 "type": "null"
               }
             ]
+          },
+          "tasks": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PairTaskRecord"
+            },
+            "description": "Bounded per-task requirement records (§5.2) keyed by `taskId`: original goal, acceptance,\nconstraints, steer revisions with delivery/acknowledgement state and observable progress\nmarks. Survives rework rounds and daemon restarts with `state.json`; absent on legacy\nbindings. Text is bounded and filtered for common secret patterns.",
+            "type": "object"
           },
           "totalDispatches": {
             "default": 0,
@@ -6573,6 +6614,15 @@
       "PairDispatchRecord": {
         "description": "Historical record of one delegated task execution.",
         "properties": {
+          "asyncNoticeEpoch": {
+            "description": "Deliver the asynchronous result once, only to this binding generation.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "attemptBase": {
             "description": "Immutable tree at worker handoff for a rework round, retained by preRef.",
             "type": [
@@ -6703,6 +6753,13 @@
               "null"
             ]
           },
+          "receiptState": {
+            "description": "Structured completion-receipt state for this dispatch: `received`, `missing`, `stale`\n(named another dispatch), `echo` (the prompt's own template) or `invalid` (malformed or\nconflicting). `not_submitted` means setup stopped before the prompt was sent.\nLegacy records without it derive from `workerCheck` presence.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "revertedUnhintedFiles": {
             "description": "Collateral files (outside `files_hint`) reverted by Core before candidate publication.",
             "items": {
@@ -6737,6 +6794,17 @@
               "string",
               "null"
             ]
+          },
+          "submittedReceipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSubmittedReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Separate worker submission. Acknowledgement does not approve or publish a candidate."
           },
           "summary": {
             "type": "string"
@@ -6944,6 +7012,13 @@
               "null"
             ]
           },
+          "receiptState": {
+            "description": "Structured receipt state, same values and semantics as the retained history record:\n`received`, `missing`, `stale`, `echo` or `invalid`. Async/blocked early returns carry the\n`missing` initial value until finalize settles the real state.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "revertedUnhintedFiles": {
             "description": "Collateral files (outside `files_hint`) reverted by Core before candidate publication.",
             "items": {
@@ -7107,6 +7182,38 @@
         ],
         "type": "object"
       },
+      "PairExploreSample": {
+        "description": "Binding-wide exploration accounting. Never retain questions, findings or diagnostics.",
+        "properties": {
+          "elapsedMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/PairExploreMode"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairTokenUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "mode",
+          "ok",
+          "elapsedMs"
+        ],
+        "type": "object"
+      },
       "PairExternalPatch": {
         "properties": {
           "base": {
@@ -7266,6 +7373,11 @@
       },
       "PairInspectResult": {
         "properties": {
+          "completeLocalPatch": {
+            "default": false,
+            "description": "A complete local cumulative patch was returned in this response.",
+            "type": "boolean"
+          },
           "cumulativeFiles": {
             "format": "uint",
             "minimum": 0,
@@ -7285,6 +7397,17 @@
           },
           "identity": {
             "$ref": "#/components/schemas/PairReadReceipt"
+          },
+          "navigation": {
+            "description": "Bounded, advisory navigation for this read. Does not authorize a merge.",
+            "items": {
+              "$ref": "#/components/schemas/PairReviewPath"
+            },
+            "type": "array"
+          },
+          "navigationTruncated": {
+            "default": false,
+            "type": "boolean"
           },
           "patch": {
             "type": "string"
@@ -7446,6 +7569,16 @@
       "PairMeter": {
         "description": "Coverage is scoped to a dispatch, or to the enclosing ACP main turn.",
         "properties": {
+          "checkoutMs": {
+            "default": null,
+            "description": "Time spent preparing the checkout before the dispatch clock starts.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "coreAiCalls": {
             "default": 0,
             "format": "uint64",
@@ -7468,6 +7601,16 @@
               }
             ],
             "default": null
+          },
+          "decisionLatencyMs": {
+            "default": null,
+            "description": "Time between delivery and a Main decision, including any time away.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "delivery": {
             "default": null,
@@ -7539,6 +7682,23 @@
         },
         "type": "object"
       },
+      "PairModelView": {
+        "description": "Observed sub-agent model identity with its provenance. The requested override stays in\n`spec.model`; this is only what the worker itself reliably reports — never guessed from\nordinary output, transcript text or billing fields.",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "source": {
+            "description": "`\"acp_config\"` (protocol-advertised current model) or `\"cli_status_bar\"` (explicit\n`Model: … | …` CLI status bar). ACP sub-agents never read a PTY screen.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "source"
+        ],
+        "type": "object"
+      },
       "PairReadReceipt": {
         "properties": {
           "baseCommit": {
@@ -7567,6 +7727,95 @@
           "commit",
           "tree",
           "evidenceDigest"
+        ],
+        "type": "object"
+      },
+      "PairReceiptAck": {
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "dispatchId": {
+            "type": "string"
+          },
+          "receivedMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "taskRev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dispatchId",
+          "taskRev",
+          "receivedMs",
+          "digest"
+        ],
+        "type": "object"
+      },
+      "PairReceiptBody": {
+        "additionalProperties": false,
+        "description": "A single completed worker report. dispatchId identifies the attempt, taskId spans repairs.",
+        "properties": {
+          "bindingEpoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "dispatchId": {
+            "type": "string"
+          },
+          "repos": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "targets": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "taskRev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workerCheck": {
+            "$ref": "#/components/schemas/PairWorkerCheck"
+          }
+        },
+        "required": [
+          "version",
+          "taskId",
+          "dispatchId",
+          "bindingEpoch",
+          "taskRev",
+          "complete",
+          "changed",
+          "workerCheck"
         ],
         "type": "object"
       },
@@ -7885,6 +8134,42 @@
           }
         ]
       },
+      "PairReviewPath": {
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "changedSinceRead": {
+            "type": "boolean"
+          },
+          "findingLines": {
+            "description": "Lines cited by the reviewer on this path, including prior rounds.",
+            "items": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "path": {
+            "type": "string"
+          },
+          "signals": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "path",
+          "category",
+          "signals",
+          "findingLines",
+          "changedSinceRead"
+        ],
+        "type": "object"
+      },
       "PairReviewResult": {
         "description": "Result of one independent reviewer turn auditing a completed dispatch.",
         "properties": {
@@ -8109,6 +8394,15 @@
           },
           "subAddr": {
             "type": "string"
+          },
+          "taskVersion": {
+            "description": "Effective task-record revision version after this steer (absent on legacy bindings\nwithout a task record).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -8117,6 +8411,35 @@
           "delivered",
           "status"
         ],
+        "type": "object"
+      },
+      "PairSteerRevision": {
+        "description": "Structured steer revision against the persistent task record. `append` is the default and\ncompatible with plain steers; `correct`/`replace` must name the target revision version\n(`0` = the original goal) and are refused on mismatch so a stale client never silently\noverwrites a newer requirement.",
+        "properties": {
+          "kind": {
+            "description": "`append` (default), `correct` or `replace`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "targetVersion": {
+            "description": "Revision version this `correct`/`replace` rewrites (`0` = original goal). Required for\ncorrect/replace; validated against the effective version before applying. Accepts the\nsnake_case spelling too: the MCP tool forwards its nested object verbatim, and only\ntop-level keys get renamed on that path.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "taskId": {
+            "description": "Task identity the caller believes it is steering; mismatch refuses (refresh first).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "PairSubKind": {
@@ -8232,6 +8555,21 @@
         ],
         "type": "object"
       },
+      "PairSubmittedReceipt": {
+        "properties": {
+          "ack": {
+            "$ref": "#/components/schemas/PairReceiptAck"
+          },
+          "report": {
+            "$ref": "#/components/schemas/PairReceiptBody"
+          }
+        },
+        "required": [
+          "ack",
+          "report"
+        ],
+        "type": "object"
+      },
       "PairTakeover": {
         "description": "Exclusive owner of the retained checkout until integration or discard.",
         "properties": {
@@ -8330,6 +8668,175 @@
           "files",
           "patch",
           "truncated"
+        ],
+        "type": "object"
+      },
+      "PairTaskProgressMark": {
+        "description": "Observable phase mark for async readability. Only phases Core itself observed — never\nguessed from ordinary output text.",
+        "properties": {
+          "atMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "phase": {
+            "description": "`dispatched` | `steered` | `blocked` | `settled:<record status>` | `takeover`.",
+            "type": "string"
+          },
+          "sequence": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "atMs",
+          "phase"
+        ],
+        "type": "object"
+      },
+      "PairTaskRecord": {
+        "description": "Bounded requirement record for one `taskId`.",
+        "properties": {
+          "acceptance": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "constraints": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "effectiveGoal": {
+            "description": "Effective goal text: the original goal, or the text of the last DELIVERED revision that\nrewrote the goal lineage. Persisted separately so the revision-window limit can never\nresurrect a replaced goal, and a failed replace never takes effect.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "goalVersion": {
+            "default": 0,
+            "description": "Version of the effective goal (`0` = the original goal text above).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "originalGoal": {
+            "type": "string"
+          },
+          "progress": {
+            "items": {
+              "$ref": "#/components/schemas/PairTaskProgressMark"
+            },
+            "type": "array"
+          },
+          "revisions": {
+            "items": {
+              "$ref": "#/components/schemas/PairTaskRevision"
+            },
+            "type": "array"
+          },
+          "scopeFiles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "description": "Monotonic revision version; `0` = original goal only.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "taskId",
+          "createdMs",
+          "updatedMs",
+          "version",
+          "originalGoal"
+        ],
+        "type": "object"
+      },
+      "PairTaskRevision": {
+        "description": "One instruction revision. `version` is the monotonic record version AFTER applying it;\n`correct`/`replace` carry `supersedes` naming the revision (or `0` = the original goal)\nthey rewrite. `delivered` records steer delivery — delivery is NOT worker confirmation.",
+        "properties": {
+          "acknowledged": {
+            "description": "Worker's receipt cited this revision version (explicit confirmation).",
+            "type": "boolean"
+          },
+          "createdMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "delivered": {
+            "description": "Steer reached the worker transport (false = delivery failed; requirement NOT in effect).",
+            "type": "boolean"
+          },
+          "dispatchId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "`append` | `correct` | `replace`.",
+            "type": "string"
+          },
+          "supersedes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "version": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "kind",
+          "text",
+          "createdMs",
+          "delivered",
+          "acknowledged"
         ],
         "type": "object"
       },
@@ -24721,12 +25228,95 @@
             "description": "Wait for the sub-agent turn to settle (default true).",
             "type": "boolean"
           }
+        },
+        {
+          "description": "Request one automatic ACP Main turn on asynchronous completion (wait=false only).",
+          "name": "wakeMain",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Request one automatic ACP Main turn on asynchronous completion (wait=false only).",
+            "type": "boolean"
+          }
         }
       ],
       "result": {
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PairDispatchResult"
+        }
+      }
+    },
+    {
+      "description": "Record a versioned worker receipt for the active local dispatch. Identical retries return the same acknowledgement.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.receipt",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "description": "Opaque proof from the local worker environment, never included in a report.",
+          "name": "key",
+          "required": true,
+          "schema": {
+            "description": "Opaque proof from the local worker environment, never included in a report.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "main",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "report",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/PairReceiptBody"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairReceiptAck"
         }
       }
     },
@@ -24832,6 +25422,22 @@
           }
         },
         {
+          "description": "Optional structured task-record revision for this steer. Omitted = plain append steer\n(legacy clients behave exactly as before).",
+          "name": "revision",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSteerRevision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional structured task-record revision for this steer. Omitted = plain append steer\n(legacy clients behave exactly as before)."
+          }
+        },
+        {
           "name": "text",
           "required": true,
           "schema": {
@@ -24931,6 +25537,22 @@
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Optional structured task-record revision for this steer. Omitted = plain append steer\n(legacy clients behave exactly as before).",
+          "name": "revision",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSteerRevision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional structured task-record revision for this steer. Omitted = plain append steer\n(legacy clients behave exactly as before)."
           }
         },
         {

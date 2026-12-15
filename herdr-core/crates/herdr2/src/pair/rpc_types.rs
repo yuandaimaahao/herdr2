@@ -207,6 +207,9 @@ pub struct PairDispatchParams {
     /// Wait for the sub-agent turn to settle (default true).
     #[serde(default = "default_true")]
     pub wait: bool,
+    /// Request one automatic ACP Main turn on asynchronous completion (wait=false only).
+    #[serde(default)]
+    pub wake_main: bool,
     /// Require relative file hints and restore out-of-scope edits to their state at the start of this attempt before publication (default false).
     #[serde(default)]
     pub strict_files: bool,
@@ -277,6 +280,11 @@ pub struct PairDispatchResult {
     /// Worker-reported checks. Missing means the worker supplied no structured report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_check: Option<PairWorkerCheck>,
+    /// Structured receipt state, same values and semantics as the retained history record:
+    /// `received`, `missing`, `stale`, `echo` or `invalid`. Async/blocked early returns carry the
+    /// `missing` initial value until finalize settles the real state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_state: Option<String>,
     /// Independent reviewer audit for this dispatch (present when a reviewer is bound and eligible).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<PairReviewResult>,
@@ -318,8 +326,33 @@ pub struct PairSteerParams {
     /// Interrupt current sub-agent turn immediately and steer (default true).
     #[serde(default = "default_true")]
     pub interrupt: bool,
+    /// Optional structured task-record revision for this steer. Omitted = plain append steer
+    /// (legacy clients behave exactly as before).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<PairSteerRevision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
+}
+
+/// Structured steer revision against the persistent task record. `append` is the default and
+/// compatible with plain steers; `correct`/`replace` must name the target revision version
+/// (`0` = the original goal) and are refused on mismatch so a stale client never silently
+/// overwrites a newer requirement.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PairSteerRevision {
+    /// `append` (default), `correct` or `replace`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Revision version this `correct`/`replace` rewrites (`0` = original goal). Required for
+    /// correct/replace; validated against the effective version before applying. Accepts the
+    /// snake_case spelling too: the MCP tool forwards its nested object verbatim, and only
+    /// top-level keys get renamed on that path.
+    #[serde(default, alias = "target_version", skip_serializing_if = "Option::is_none")]
+    pub target_version: Option<u64>,
+    /// Task identity the caller believes it is steering; mismatch refuses (refresh first).
+    #[serde(default, alias = "task_id", skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -329,6 +362,10 @@ pub struct PairSteerResult {
     pub sub_addr: String,
     pub delivered: bool,
     pub status: String,
+    /// Effective task-record revision version after this steer (absent on legacy bindings
+    /// without a task record).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_version: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -660,7 +697,26 @@ pub struct PairReadReceipt {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct PairReviewPath {
+    pub path: String,
+    pub category: String,
+    pub signals: Vec<String>,
+    /// Lines cited by the reviewer on this path, including prior rounds.
+    pub finding_lines: Vec<u32>,
+    pub changed_since_read: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct PairInspectResult {
+    /// Bounded, advisory navigation for this read. Does not authorize a merge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub navigation: Vec<PairReviewPath>,
+    #[serde(default)]
+    pub navigation_truncated: bool,
+    /// A complete local cumulative patch was returned in this response.
+    #[serde(default)]
+    pub complete_local_patch: bool,
     pub identity: PairReadReceipt,
     pub recorded: bool,
     /// full, incremental or unchanged. Never permits integration on its own.
@@ -877,4 +933,73 @@ pub struct PairRefEntry {
 pub struct PairRefsResult {
     pub repo_root: String,
     pub entries: Vec<PairRefEntry>,
+}
+
+/// A single completed worker report. dispatchId identifies the attempt, taskId spans repairs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PairReceiptBody {
+    pub version: u8,
+    pub task_id: String,
+    pub dispatch_id: String,
+    pub binding_epoch: u64,
+    pub task_rev: u64,
+    pub complete: bool,
+    pub changed: bool,
+    #[serde(default)]
+    pub repos: Vec<String>,
+    #[serde(default)]
+    pub targets: Vec<String>,
+    pub worker_check: PairWorkerCheck,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PairReceiptParams {
+    pub main: String,
+    pub caller: String,
+    /// Opaque proof from the local worker environment, never included in a report.
+    pub key: String,
+    pub report: PairReceiptBody,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairReceiptAck {
+    pub dispatch_id: String,
+    pub task_rev: u64,
+    pub received_ms: u64,
+    pub digest: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairSubmittedReceipt {
+    pub ack: PairReceiptAck,
+    pub report: PairReceiptBody,
+}
+
+#[cfg(test)]
+mod steer_revision_tests {
+    use super::*;
+
+    #[test]
+    fn steer_revision_accepts_camel_and_snake_nested_keys() {
+        // CLI path sends camelCase; the MCP tool forwards its nested object verbatim, so
+        // snake_case keys must deserialize identically — a correct/replace must never
+        // silently degrade to an untargeted append because the target field was dropped.
+        let camel: PairSteerParams =
+            serde_json::from_str(r#"{"text":"t","revision":{"kind":"replace","targetVersion":3,"taskId":"dp_1"}}"#)
+                .unwrap();
+        let snake: PairSteerParams =
+            serde_json::from_str(r#"{"text":"t","revision":{"kind":"replace","target_version":3,"task_id":"dp_1"}}"#)
+                .unwrap();
+        assert_eq!(camel.revision, snake.revision, "nested keys must be spelling-agnostic");
+        assert_eq!(camel.revision.as_ref().unwrap().target_version, Some(3));
+        assert_eq!(camel.revision.as_ref().unwrap().task_id.as_deref(), Some("dp_1"));
+        // Omitted revision keeps legacy plain-steer behavior.
+        let legacy: PairSteerParams = serde_json::from_str(r#"{"text":"t"}"#).unwrap();
+        assert!(legacy.revision.is_none());
+        assert!(legacy.interrupt);
+    }
 }

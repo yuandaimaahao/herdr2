@@ -192,13 +192,22 @@ def report(root):
     groups = {a: [] for a in ARMS}
     blocks = set()
     stop = []
+    briefs = {key: brief for key, brief, _, _, _ in cases()}
     expected = {k: fingerprint([s, b, h, VERIFY, schedule["settings"]]) for k, b, s, h, _ in cases()}
     if schedule["verify"] != VERIFY:
         raise ValueError("verification mismatch")
     for key, trial in trials.items():
         m, b = measured[key], blind[key]
-        case = trial["case"]
-        if b["case"] != case or b["brief"] != trial["brief"] or m["baseline"] != trial["baseline"] or expected[case] != m["baseline"]:
+        case, arm, repeat = trial["case"], trial["arm"], trial["repeat"]
+        if case not in expected:
+            raise ValueError(f"unknown case {case!r}")
+        if arm not in groups:
+            raise ValueError(f"unknown arm {arm!r}")
+        if type(repeat) is not int or repeat < 0:
+            raise ValueError(f"invalid repeat {repeat!r}")
+        if trial["brief"] != briefs[case] or b["case"] != case or b["brief"] != trial["brief"]:
+            raise ValueError("brief mismatch")
+        if m["baseline"] != trial["baseline"] or expected[case] != m["baseline"]:
             raise ValueError("baseline mismatch")
         if any(type(b[k]) is not bool for k in CHECKS) or type(m["firstPass"]) is not bool:
             raise ValueError("incomplete quality verdicts")
@@ -211,10 +220,12 @@ def report(root):
         ok = all(b[k] for k in CHECKS[:3]) and key not in stop
         costs = [m[k] for k in METRICS if k.endswith("Usd")]
         total = sum(costs) if None not in costs else None
-        groups[trial["arm"]].append(dict(m, ok=ok, totalUsd=total, category=case.split("-")[0]))
-        blocks.add((case, trial["repeat"], trial["arm"]))
+        groups[arm].append(dict(m, ok=ok, totalUsd=total, category=case.split("-")[0]))
+        blocks.add((case, repeat, arm))
     repeats = {r["repeat"] for r in trials.values()}
-    if len(repeats) < 2 or len(blocks) != len(trials) or len(blocks) != len(expected)*len(repeats)*len(ARMS):
+    if len(repeats) < 2 or repeats != set(range(len(repeats))):
+        raise ValueError("invalid repeats")
+    if len(blocks) != len(trials) or len(blocks) != len(expected)*len(repeats)*len(ARMS):
         raise ValueError("unbalanced design")
 
     def aggregate(rows):

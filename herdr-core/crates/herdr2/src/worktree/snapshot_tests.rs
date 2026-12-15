@@ -552,3 +552,209 @@ fn drove_cleanup_worktree_dir_preserves_uncovered_and_removes_clean() {
     crate::drove::integrate::cleanup_worktree_dir(&root.to_string_lossy(), dir);
     assert!(!dir.exists(), "Drove cleanup must remove verified clean worktree");
 }
+
+// ---------------------------------------------------------------------------
+// Keep-ignored task switch (no git clean, no force, bridge via Git only)
+// ---------------------------------------------------------------------------
+
+fn keep_fixture(name: &str, gitignore: &str) -> (PathBuf, String, OwnedWorktree) {
+    let owner = init_repo(name);
+    write(&owner.join("a.txt"), b"base a\n");
+    write(&owner.join(".gitignore"), gitignore.as_bytes());
+    let base = commit_all(&owner, "base");
+    let wt = create_detached_worktree(&owner, &worktree_parent(name)).unwrap();
+    (owner, base, wt)
+}
+
+#[test]
+fn keep_ignored_refresh_switches_tasks_preserving_ignored_and_protected_files() {
+    let (root, base, wt) = keep_fixture("keep-refresh", "/target/\n/node_modules/\n*.log\n/secrets/\n");
+    let dir = &wt.dir;
+    write(&dir.join("a.txt"), b"task A edit\n");
+    write(&dir.join("extra.rs"), b"pub fn f() {}\n");
+    write(&dir.join("target/debug/artifact.o"), b"build");
+    write(&dir.join("node_modules/pkg/index.js"), b"dep");
+    write(&dir.join("run.log"), b"log");
+    write(&dir.join("secrets/.env"), b"TOKEN=1");
+    write(&root.join("new.txt"), b"upstream\n");
+    let new_base = commit_all(&root, "advance");
+    let (notice, saved_ref) =
+        reuse::refresh_owned_worktree_keep_ignored(&root, dir, &base, &new_base, "keep1", None).unwrap();
+    let r = saved_ref.expect("recovery ref captures tracked edit + untracked source");
+    for p in ["target/debug/artifact.o", "node_modules/pkg/index.js", "run.log", "secrets/.env"] {
+        assert!(dir.join(p).is_file(), "{p} must survive the switch");
+    }
+    assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"base a\n");
+    assert!(dir.join("new.txt").is_file());
+    assert_eq!(git(dir, &["rev-parse", "HEAD"]), new_base);
+    assert!(!dir.join("extra.rs").exists(), "untracked source change must not pollute the next candidate");
+    assert_eq!(git(dir, &["show", &format!("{r}:extra.rs")]), "pub fn f() {}");
+    assert_eq!(git(dir, &["show", &format!("{r}:a.txt")]), "task A edit");
+    assert!(
+        !Command::new("git")
+            .args(["cat-file", "-e", &format!("{r}:secrets/.env")])
+            .current_dir(dir)
+            .output()
+            .unwrap()
+            .status
+            .success(),
+        "ignored .env must never enter Git"
+    );
+    assert!(notice.contains(&base) && notice.contains(&new_base), "{notice}");
+    discard_owned_worktree(&root, dir).unwrap();
+}
+
+#[test]
+fn keep_ignored_refresh_refuses_same_name_collisions_and_restores_the_scene() {
+    let (root, base, wt) = keep_fixture("keep-collide", "*.out\n");
+    let dir = &wt.dir;
+    write(&dir.join("a.txt"), b"task A edit\n");
+    write(&dir.join("build.out"), b"precious ignored\n");
+    write(&root.join("build.out"), b"tracked upstream\n");
+    git(&root, &["add", "-f", "build.out"]);
+    let new_base = commit_all(&root, "track build.out");
+    let err = reuse::refresh_owned_worktree_keep_ignored(&root, dir, &base, &new_base, "keep2", None).unwrap_err();
+    assert!(err.contains("refused the task switch"), "{err}");
+    assert_eq!(std::fs::read(dir.join("build.out")).unwrap(), b"precious ignored\n");
+    assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"task A edit\n", "tracked edit survives the refusal");
+    assert_eq!(git(dir, &["rev-parse", "HEAD"]), base);
+    assert_eq!(git(dir, &["write-tree"]), git(dir, &["rev-parse", &format!("{base}^{{tree}}")]));
+    // After the colliding tracked path is gone from the target baseline, the same scene switches.
+    write(&root.join("build.out"), b"");
+    std::fs::remove_file(root.join("build.out")).unwrap();
+    let new_base2 = commit_all(&root, "drop build.out");
+    reuse::refresh_owned_worktree_keep_ignored(&root, dir, &base, &new_base2, "keep2b", None).unwrap();
+    assert_eq!(std::fs::read(dir.join("build.out")).unwrap(), b"precious ignored\n");
+    discard_owned_worktree(&root, dir).unwrap();
+}
+
+#[test]
+fn keep_ignored_refresh_lands_identical_candidate_files_and_replaces_diverging_ones() {
+    let (root, base, wt) = keep_fixture("keep-landed", "");
+    let dir = &wt.dir;
+    write(&dir.join("feature.rs"), b"impl shipped\n");
+    write(&dir.join("other.rs"), b"worker version\n");
+    write(&root.join("feature.rs"), b"impl shipped\n");
+    write(&root.join("other.rs"), b"owner evolved\n");
+    let new_base = commit_all(&root, "land candidate files");
+    let (_, saved_ref) =
+        reuse::refresh_owned_worktree_keep_ignored(&root, dir, &base, &new_base, "keep3", None).unwrap();
+    assert_eq!(
+        std::fs::read(dir.join("feature.rs")).unwrap(),
+        b"impl shipped\n",
+        "identical landed file switches normally"
+    );
+    assert_eq!(std::fs::read(dir.join("other.rs")).unwrap(), b"owner evolved\n");
+    assert_eq!(git(dir, &["rev-parse", "HEAD"]), new_base);
+    let r = saved_ref.expect("diverging worker content preserved");
+    assert_eq!(git(dir, &["show", &format!("{r}:other.rs")]), "worker version");
+    discard_owned_worktree(&root, dir).unwrap();
+}
+
+#[test]
+fn keep_ignored_refresh_refuses_attached_branch_and_never_moves_it() {
+    let (root, base, wt) = keep_fixture("keep-attached", "");
+    let dir = &wt.dir;
+    write(&dir.join("a.txt"), b"task A edit\n");
+    git(dir, &["checkout", "-b", "worker-branch"]);
+    write(&root.join("new.txt"), b"upstream\n");
+    let new_base = commit_all(&root, "advance");
+    let err = reuse::refresh_owned_worktree_keep_ignored(&root, dir, &base, &new_base, "keep4", None).unwrap_err();
+    assert!(err.contains("attached to a branch"), "{err}");
+    assert_eq!(git(dir, &["rev-parse", "worker-branch"]), base, "the branch itself never moved");
+    assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"task A edit\n");
+    discard_owned_worktree(&root, dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn keep_ignored_refresh_refuses_symlink_blocking_a_tracked_path() {
+    let (root, base, wt) = keep_fixture("keep-symlink", "");
+    let dir = &wt.dir;
+    write(&dir.join("a.txt"), b"task A edit\n");
+    std::os::unix::fs::symlink("/tmp", dir.join("link.txt")).unwrap();
+    write(&root.join("link.txt"), b"tracked\n");
+    let new_base = commit_all(&root, "track link.txt");
+    let err = reuse::refresh_owned_worktree_keep_ignored(&root, dir, &base, &new_base, "keep5", None).unwrap_err();
+    assert!(err.contains("refused the task switch"), "{err}");
+    assert_eq!(std::fs::read_link(dir.join("link.txt")).unwrap(), std::path::Path::new("/tmp"));
+    assert_eq!(git(dir, &["rev-parse", "HEAD"]), base);
+    assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"task A edit\n");
+    discard_owned_worktree(&root, dir).unwrap();
+}
+
+#[test]
+fn keep_ignored_refresh_allows_pure_rule_additions_and_rule_changes_without_exposure() {
+    // Purely ADDING rules never blocks, even with ignored entries on disk.
+    let (root, base, wt) = keep_fixture("expose-add", "opaque/\n");
+    let dir = &wt.dir;
+    write(&dir.join("opaque/private.txt"), b"secret scratch");
+    write(&root.join(".gitignore"), b"opaque/\nextra/\n");
+    let new_base = commit_all(&root, "add extra rule");
+    reuse::refresh_owned_worktree_keep_ignored(&root, dir, &base, &new_base, "exp2", None).unwrap();
+    assert!(dir.join("opaque/private.txt").is_file());
+    // A rule removal with NOTHING ignored on disk proceeds normally.
+    let (root2, base2, wt2) = keep_fixture("expose-none", "oldstuff/\n");
+    let dir2 = &wt2.dir;
+    write(&root2.join(".gitignore"), b"");
+    let new_base2 = commit_all(&root2, "drop rule, nothing exposed");
+    reuse::refresh_owned_worktree_keep_ignored(&root2, dir2, &base2, &new_base2, "exp3", None).unwrap();
+    discard_owned_worktree(&root, dir).unwrap();
+    discard_owned_worktree(&root2, dir2).unwrap();
+}
+
+#[test]
+fn keep_ignored_refresh_refuses_rule_removal_exposure_preserving_the_scene() {
+    let (root, base, wt) = keep_fixture("expose", "opaque/\n");
+    let dir = &wt.dir;
+    write(&dir.join("opaque/private.txt"), b"secret scratch");
+    write(&dir.join("a.txt"), b"task A edit\n");
+    write(&root.join(".gitignore"), b"");
+    let new_base = commit_all(&root, "drop opaque rule");
+    let err = reuse::refresh_owned_worktree_keep_ignored(&root, dir, &base, &new_base, "exp1", None).unwrap_err();
+    assert!(err.contains("may become exposed") && err.contains("opaque"), "{err}");
+    assert!(!err.contains("opaque/\\n"), "rule contents must not be echoed: {err}");
+    assert_eq!(git(dir, &["rev-parse", "HEAD"]), base);
+    assert_eq!(std::fs::read(dir.join("opaque/private.txt")).unwrap(), b"secret scratch");
+    assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"task A edit\n");
+    write(&root.join(".gitignore"), b"opaque/\n");
+    let new_base2 = commit_all(&root, "restore rule");
+    reuse::refresh_owned_worktree_keep_ignored(&root, dir, &base, &new_base2, "exp1b", None).unwrap();
+    assert!(dir.join("opaque/private.txt").is_file());
+    discard_owned_worktree(&root, dir).unwrap();
+}
+
+#[test]
+fn keep_ignored_refresh_blocks_negation_append_and_allows_pure_addition() {
+    // Appending `!opaque/` cancels the ignore and would expose the private file: refuse.
+    let (root, base, wt) = keep_fixture("expose-neg", "opaque/\n");
+    let dir = &wt.dir;
+    write(&dir.join("opaque/private.txt"), b"secret scratch");
+    write(&root.join(".gitignore"), b"opaque/\n!opaque/\n");
+    let neg = commit_all(&root, "negate opaque");
+    let err = reuse::refresh_owned_worktree_keep_ignored(&root, dir, &base, &neg, "exp2", None).unwrap_err();
+    assert!(err.contains("may become exposed"), "{err}");
+    assert_eq!(git(dir, &["rev-parse", "HEAD"]), base);
+    // Pure ordered append of non-negation rules passes with ignored entries on disk.
+    write(&root.join(".gitignore"), b"opaque/\nextra/\n");
+    let add = commit_all(&root, "add extra rule");
+    reuse::refresh_owned_worktree_keep_ignored(&root, dir, &base, &add, "exp2b", None).unwrap();
+    assert!(dir.join("opaque/private.txt").is_file());
+    discard_owned_worktree(&root, dir).unwrap();
+    // Rule removal with NOTHING ignored on disk proceeds; disk-side (worker-edited) rules count.
+    let (root2, base2, wt2) = keep_fixture("expose-none", "oldstuff/\n");
+    let dir2 = &wt2.dir;
+    write(&root2.join(".gitignore"), b"");
+    let nb2 = commit_all(&root2, "drop unused rule");
+    reuse::refresh_owned_worktree_keep_ignored(&root2, dir2, &base2, &nb2, "exp3", None).unwrap();
+    // Worker locally added a rule the target lacks: going there removes it — with an exposed
+    // entry under its scope the switch must refuse (old side is the disk, not prev_base).
+    let (root3, base3, wt3) = keep_fixture("expose-disk", "");
+    let dir3 = &wt3.dir;
+    write(&dir3.join(".gitignore"), b"scratch/\n");
+    write(&dir3.join("scratch/note"), b"private");
+    let err3 = reuse::refresh_owned_worktree_keep_ignored(&root3, dir3, &base3, &base3, "exp4", None).unwrap_err();
+    assert!(err3.contains("may become exposed"), "{err3}");
+    discard_owned_worktree(&root2, dir2).unwrap();
+    discard_owned_worktree(&root3, dir3).unwrap();
+}

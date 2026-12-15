@@ -4,7 +4,11 @@ use crate::runtime::Core;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-pub(super) fn validate_policy(goal: Option<&GoalPolicy>, verify: Option<&VerifySpec>) -> Result<(), ApiErr> {
+pub(super) fn validate_policy(
+    goal: Option<&GoalPolicy>,
+    verify: Option<&VerifySpec>,
+    has_verify_policy: bool,
+) -> Result<(), ApiErr> {
     if let Some(goal) = goal {
         if goal.reviewer_access == Some(super::reviewer_access::ReviewerAccess::Restricted) {
             super::reviewer_access::require_mounts(super::sandbox::sandbox_backend())?;
@@ -29,6 +33,7 @@ pub(super) fn validate_policy(goal: Option<&GoalPolicy>, verify: Option<&VerifyS
         return Err(ApiErr::new(400, "invalid_policy", "goal.batchApproval must be off, low or medium"));
     }
     if goal.and_then(|g| g.auto_complete) == Some(true)
+        && !has_verify_policy
         && !verify.is_some_and(|v| {
             let cmd = match v {
                 VerifySpec::Cmd(c) => c,
@@ -125,7 +130,7 @@ pub(super) fn on_settled(core: &Arc<Core>, run: &Run, tasks: Vec<Task>) {
         ready_notice(core, run, &tasks);
         return;
     }
-    if validate_policy(run.goal.as_ref(), run.verify.as_ref()).is_err() {
+    if validate_policy(run.goal.as_ref(), run.verify.as_ref(), run.verify_policy.is_some()).is_err() {
         return;
     }
     let Some(permit) = core.drove.try_complete_run(&run.id) else { return };
@@ -249,6 +254,13 @@ pub(super) async fn complete_run_http(core: &Arc<Core>, run_id: &str, body: &Val
         return Err(ApiErr::new(409, "invalid_state", "Only an active run can complete"));
     }
     let force = body["force"].as_bool() == Some(true);
+    if force && run.verify_policy.is_some() {
+        return Err(ApiErr::new(
+            409,
+            "verify_policy_requires_run_verify",
+            "verifyPolicy requires the final Run verification; resolve tasks and complete without --force",
+        ));
+    }
     let tasks = core.drove.store.list_tasks(run_id);
     let active_left = tasks.iter().any(|t| {
         matches!(t.status, TaskStatus::Pending | TaskStatus::Ready | TaskStatus::Running | TaskStatus::Blocked)

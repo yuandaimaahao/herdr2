@@ -70,6 +70,8 @@ fn build_reviewer_candidates_orders_fallbacks_and_respects_different_agent() {
         stagnant_rejections: None,
         last_verify_hash: None,
         last_tree_sha: None,
+        round_base_tree: None,
+        round_base_commit: None,
         verify_log_artifact_id: None,
         verify_ms: None,
         approval_wait_ms: None,
@@ -137,6 +139,7 @@ fn review_circuit_state_machine_enforces_two_rounds_handoff_then_single_post_han
         max_concurrency: 2,
         budget: None,
         verify: None,
+        verify_policy: None,
         goal: None,
     });
     let task = store.create_task(super::super::store::CreateTaskInput {
@@ -180,6 +183,7 @@ fn review_circuit_state_machine_enforces_two_rounds_handoff_then_single_post_han
         fork_from: None,
         fork_mode: None,
         channels: Vec::new(),
+        research_refs: Vec::new(),
     });
     assert!(is_standalone_reviewer_task(&task));
 
@@ -389,4 +393,97 @@ fn breaker_verdict_parser_and_scope_globs_enforce_test_only_mutations() {
         super::super::roles::find_scope_violations(&scope_cfg, &["tests/auth_edge.rs".into(), "src/auth.rs".into()]),
         vec!["src/auth.rs".to_string()]
     );
+}
+
+#[test]
+fn external_round_patch_remains_default_delta_and_truncation_flag_is_preserved() {
+    let selected = select_review_patches("CUMULATIVE_EXTERNAL".into(), "ROUND2_EXTERNAL_DELTA".into(), true, None);
+    assert_eq!(selected.cumulative, "CUMULATIVE_EXTERNAL");
+    assert_eq!(selected.round, "ROUND2_EXTERNAL_DELTA");
+    assert!(selected.truncated, "legacy round patch truncation must not be lost");
+    assert!(selected.fallback_reason.is_none());
+    assert!(!selected.rework_attempt);
+
+    let fallback = select_review_patches(
+        "cumulative-fallback".into(),
+        "ROUND2_EXTERNAL_DELTA".into(),
+        true,
+        Some(super::super::rounds::ReviewPatches {
+            round: "CUMULATIVE_SNAPSHOT_FALLBACK".into(),
+            cumulative: "CUMULATIVE_SNAPSHOT_FALLBACK".into(),
+            fallback_reason: Some("round baseline unavailable".into()),
+            rework_attempt: false,
+        }),
+    );
+    assert_eq!(fallback.round, "ROUND2_EXTERNAL_DELTA", "unreliable snapshot must not replace the external delta");
+    assert!(fallback.truncated, "fallback keeps the exported patch truncation flag");
+    assert_eq!(fallback.fallback_reason.as_deref(), Some("round baseline unavailable"));
+
+    let reliable = select_review_patches(
+        "CUMULATIVE_SNAPSHOT".into(),
+        "ROUND2_EXTERNAL_DELTA".into(),
+        true,
+        Some(super::super::rounds::ReviewPatches {
+            round: "TRUE_ROUND2_TREE_DIFF".into(),
+            cumulative: "CUMULATIVE_SNAPSHOT".into(),
+            fallback_reason: None,
+            rework_attempt: false,
+        }),
+    );
+    assert_eq!(reliable.round, "TRUE_ROUND2_TREE_DIFF");
+    assert!(!reliable.truncated, "reliable full tree diff replaces the truncated export flag");
+    assert!(reliable.fallback_reason.is_none());
+}
+
+#[test]
+fn reviewer_prompt_fallback_keeps_author_round_patch_unverified_and_cumulative_separate() {
+    use crate::drove::review_patch::{InlineReviewPromptInput, build_inline_review_prompt};
+    use crate::drove::types::{ReviewSpec, Task};
+    use serde_json::json;
+    use std::path::Path;
+    let task: Task = serde_json::from_value(json!({
+        "id": "tsk_fb",
+        "runId": "run_fb",
+        "key": "rework-fallback",
+        "title": "Fallback round review",
+        "spec": {"target": "service.rs", "change": "Fix", "acceptance": "ok"},
+        "status": "running",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": "2026-01-01T00:00:00Z"
+    }))
+    .unwrap();
+    let prompt = build_inline_review_prompt(&InlineReviewPromptInput {
+        task: &task,
+        spec: &ReviewSpec::default(),
+        run_cwd: "/work/repo",
+        work_cwd: "/work/repo",
+        round: 2,
+        max_rounds: 2,
+        is_post_handoff: false,
+        warm_session: false,
+        full_patch_text: "CUMULATIVE_CONTEXT_ONLY_MARKER",
+        delta_patch_text: Some("AUTHOR_EXPORTED_ROUND_PATCH_MARKER"),
+        full_patch_path: Some(Path::new("/tmp/artifacts/review-att-fb-r2.patch")),
+        delta_patch_path: Some(Path::new("/tmp/artifacts/review-att-fb-delta-r2.patch")),
+        prev_round: None,
+        unreported_local_files: &[],
+        patch_truncated: true,
+        round_diff_fallback: Some("round baseline snapshot unavailable; author export is not snapshot-verified"),
+        rework_attempt: false,
+    });
+    assert!(prompt.contains("AUTHOR_EXPORTED_ROUND_PATCH_MARKER"), "{prompt}");
+    assert!(!prompt.contains("CUMULATIVE_CONTEXT_ONLY_MARKER"), "{prompt}");
+    assert!(prompt.contains("ROUND DIFF FALLBACK (UNVERIFIED)"), "{prompt}");
+    assert!(prompt.contains("comes from the author export"), "{prompt}");
+    assert!(prompt.contains("could not be verified against a preserved round snapshot"), "{prompt}");
+    assert!(prompt.contains("attached only as a separate file"), "{prompt}");
+    assert!(prompt.contains("Author-exported round patch file (unverified against round snapshots)"), "{prompt}");
+    assert!(
+        prompt.contains("Cumulative candidate patch file (separate context only, NOT this round's patch)"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Author-Exported Round Diff (NOT snapshot-verified)"), "{prompt}");
+    assert!(!prompt.contains("The patch below is the cumulative candidate patch"), "{prompt}");
+    assert!(!prompt.contains("Fallback cumulative patch file"), "{prompt}");
+    assert!(prompt.contains("Exported `.patch` exceeded the 2 MiB safety cap"), "{prompt}");
 }

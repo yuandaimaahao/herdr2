@@ -9,6 +9,8 @@ pub use memory::{SystemMemory, is_memory_abundant, system_memory, trim_process_h
 pub use session::{LoginSession, holder_current};
 
 pub mod fs_watch;
+mod round_file;
+pub(crate) use round_file::*;
 
 #[cfg(unix)]
 mod unix;

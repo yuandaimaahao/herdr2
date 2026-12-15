@@ -257,8 +257,18 @@ fn claim_hold(core: &Arc<Core>, run: &Run, task: &Task, session: &str, body: &Va
     }) {
         return Err(ApiErr::new(409, "worktree_shared", "Another retained task reserves this checkout."));
     }
+    let token = super::crypto::rand_id("tko");
+    let (round_base_tree, round_base_commit) =
+        if !delivery.base.is_empty() && delivery.provider_base.is_none() && !super::integrate::is_external(&run.cwd) {
+            let snap = worktree::pin_round_start(Path::new(&delivery.worktree), &delivery.base).map_err(|e| {
+                ApiErr::new(422, "round_baseline_unavailable", format!("Cannot preserve takeover round baseline: {e}"))
+            })?;
+            (Some(snap.tree), Some(snap.commit))
+        } else {
+            (None, None)
+        };
     let hold = TaskTakeover {
-        token: super::crypto::rand_id("tko"),
+        token,
         by: session.to_string(),
         taken_at: now_iso(),
         status_before: task.status,
@@ -266,6 +276,8 @@ fn claim_hold(core: &Arc<Core>, run: &Run, task: &Task, session: &str, body: &Va
         delivery_before: Some(Box::new(delivery.clone())),
         expected_candidate: delivery.candidate.as_ref().map(|c| c.commit.clone()),
         attempt_id: None,
+        round_base_tree,
+        round_base_commit,
     };
     let expected = hold.clone();
     let updated = core
@@ -312,6 +324,8 @@ fn claim_hold(core: &Arc<Core>, run: &Run, task: &Task, session: &str, body: &Va
         "base": delivery.base,
         "branch": delivery.branch,
         "expectedCandidate": hold.expected_candidate,
+        "roundBaseTree": hold.round_base_tree,
+        "roundBaseCommit": hold.round_base_commit,
         "evidence": evidence,
     });
     hold_json["verifyCmd"] = evidence["verifyCmd"].clone();
@@ -443,8 +457,14 @@ pub(super) async fn verify_task_http(
         .chars()
         .take(400)
         .collect::<String>();
-    let data = body.get("data").filter(|v| !v.is_null()).cloned();
-    super::routes::validate_task_output(&task, data.as_ref())?;
+    let raw_data = body.get("data").filter(|v| !v.is_null()).cloned();
+    super::routes::validate_task_output(&task, raw_data.as_ref())?;
+    let data = if run.exploration == Some(true) {
+        let report = super::explore::validate_report(raw_data.as_ref(), std::path::Path::new(&run.cwd))?;
+        Some(serde_json::to_value(report).map_err(|e| ApiErr::new(500, "internal", e.to_string()))?)
+    } else {
+        raw_data
+    };
 
     let attempt = Attempt {
         id: super::crypto::rand_id("att"),
@@ -475,6 +495,8 @@ pub(super) async fn verify_task_http(
         stagnant_rejections: None,
         last_verify_hash: None,
         last_tree_sha: None,
+        round_base_tree: hold.round_base_tree.clone(),
+        round_base_commit: hold.round_base_commit.clone(),
         verify_log_artifact_id: None,
         verify_ms: None,
         approval_wait_ms: None,
@@ -589,6 +611,7 @@ pub(super) async fn verify_task_http(
                 super::review::Author::Exec(&summary),
                 &refreshed_att,
                 &delivery.worktree,
+                Some(&delivery),
                 cancel.clone(),
             )
             .await?;
@@ -682,7 +705,8 @@ pub(super) async fn verify_task_http(
                 })
             {
                 // A no-change success frees the retained checkout when no worker holds it.
-                super::integrate::cleanup_worktree_dir(&run.cwd, Path::new(&delivery.worktree));
+                super::retention::retire(core, &run, &delivery.worktree);
+                super::retention::flush(core, Some(&run.id)).await;
             }
             // Descendants skipped while this task was failed must wait on the approval
             // (or immediate success) instead of staying Skipped forever.

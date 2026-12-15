@@ -497,6 +497,9 @@ methods! { Ctx<'_>;
     "pair.dispatch" => pair_dispatch, crate::pair::types::PairDispatchParams => crate::pair::types::PairDispatchResult,
         "Dispatch to an isolated ACP or CLI worker. Changed candidates await owner approval after independent verification and optional review.",
         errors ["not_found", "finished", "busy", "invalid_params", "spawn_failed", "review_handoff", "pending_candidate", "machine_unknown", "unavailable"];
+    "pair.receipt" => pair_receipt, crate::pair::types::PairReceiptParams => crate::pair::types::PairReceiptAck,
+        "Record a versioned worker receipt for the active local dispatch. Identical retries return the same acknowledgement.",
+        errors ["invalid_params","invalid_state","busy","unavailable"];
     "pair.steer.active" => pair_steer_active, crate::pair::types::PairSteerParams => crate::pair::types::PairSteerResult,
         "Match the observed dispatch before running pair.steer.",
         errors ["not_found","invalid_params","invalid_state","busy","machine_unknown","unavailable"];

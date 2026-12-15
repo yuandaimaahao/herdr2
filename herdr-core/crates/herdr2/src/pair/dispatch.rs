@@ -1,4 +1,5 @@
 //! Dispatch setup and delivery for both ACP and CLI workers.
+use super::task_record::PairTaskRecord;
 use super::*;
 
 impl PairRuntime {
@@ -8,6 +9,12 @@ impl PairRuntime {
             return Err(RpcError::invalid_params("dispatch task cannot be empty"));
         }
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), true)?;
+        if p.wake_main && (p.wait || !matches!(TargetKey::parse(&main_addr), Some(TargetKey::Agent(_)))) {
+            return Err(RpcError::invalid_params("wakeMain requires wait=false and an ACP main"));
+        }
+        if p.wake_main {
+            takeover::check_caller(core, &main_addr, p.caller.as_deref())?;
+        }
         // Return the startup question to the caller while Core retains this attempt and its lock.
         let core = core.clone();
         let (blocked, question) = tokio::sync::oneshot::channel();
@@ -81,6 +88,7 @@ impl PairRuntime {
                 "Provider supports --verify provider:check (manifest only). Run builds separately after integration.",
             ));
         }
+        let preparing = Instant::now();
         let (binding, iso) = self.prepare_checkout(binding, p.new_task).await?;
         if iso.freshly_created
             && let Some(tk) = binding.reviewer_addr.as_deref().and_then(parse_sub_target)
@@ -121,13 +129,34 @@ impl PairRuntime {
             created_ms,
             ..Default::default()
         };
-        let mut attempt = attempt::Attempt::begin(core, &binding, guard, record)?;
+        let mut task = binding.tasks.get(&task_id).cloned().unwrap_or_else(|| {
+            PairTaskRecord::refresh_from_dispatch(&task_id, Some(&task_title), &p.task, None, None, &[], created_ms)
+        });
+        task.update_from_dispatch(
+            Some(&task_title),
+            p.acceptance.as_deref(),
+            p.constraints.as_deref(),
+            &p.files_hint,
+            created_ms,
+        );
+        task.push_progress("dispatched", Some(dispatch_id.clone()), created_ms);
+        let task_anchor = (iso.continuing
+            && (task.version > 0 || task.constraints.is_some() || task.acceptance.is_some()))
+        .then(|| task.worker_anchor());
+        let task_rev = task.version;
+        let mut attempt = attempt::Attempt::begin(
+            core,
+            &binding,
+            guard,
+            record,
+            Some((task, started_at.duration_since(preparing).as_millis() as u64)),
+        )?;
         // Record startup failures against the newly selected task, even if the
         // previous task happened to occupy the same directory.
         let (sub_target, sub_addr, freshly_spawned, use_quiet) = match self.ensure_sub_agent(core, &binding).await {
             Ok(worker) => worker,
             Err(e) => {
-                attempt.finish(PairStatus::Error, &e.message);
+                attempt.fail_before_submission(&e.message);
                 return Err(e);
             }
         };
@@ -143,7 +172,7 @@ impl PairRuntime {
             Ok(notices) => notices,
             Err(e) => {
                 terminate_sub_targets(core, &[sub_target], true).await;
-                attempt.finish(PairStatus::Error, &e.message);
+                attempt.fail_before_submission(&e.message);
                 return Err(e);
             }
         };
@@ -158,7 +187,7 @@ impl PairRuntime {
         let start = match scope::Start::capture(&iso.ctx, start_ref).await {
             Ok(start) => start,
             Err(e) => {
-                attempt.finish(PairStatus::Error, &e.message);
+                attempt.fail_before_submission(&e.message);
                 return Err(e);
             }
         };
@@ -210,6 +239,7 @@ impl PairRuntime {
         if !rollback_notices.is_empty() {
             context_sections.push(format!("[Workspace Rollback Notice]\n{}", rollback_notices.join("\n")));
         }
+        context_sections.extend(task_anchor);
         let context_prefix = context_sections.join("\n\n");
 
         // 3. v2: no owner-side pre-dispatch checkpoint. The sub-agent executes in an isolated
@@ -244,6 +274,12 @@ impl PairRuntime {
             inferred_acceptance.as_deref(),
             if is_provider { WorkspaceMode::Provider } else { WorkspaceMode::Git },
         );
+        if freshly_spawned || binding.receipt_verifier.is_some() {
+            let identity = json!({"version":1,"dispatchId":dispatch_id,"taskId":task_id,"bindingEpoch":binding.binding_epoch,"taskRev":task_rev,"complete":true});
+            prompt.push_str(&format!(
+                "\nAlternative when local shell use is authorized and H2_PAIR_RECEIPT_KEY is set: send JSON on stdin to \"$H2_BIN\" pair receipt at the end of the work. Use identity {identity} plus changed, repos, targets and workerCheck from the format above. Use the latest delivered taskRev after a steer. Never print or save the environment key. After acknowledgement reply with prose only. Otherwise use the standalone line."
+            ));
+        }
         // ACP reply/extraction floor: only transcript entries appended from here on belong to
         // this dispatch (prior-task assistant blocks and edit tool calls stay out, N9). The
         // cursor is monotonic across `evict_old`, so a full warm transcript never loses the
@@ -301,9 +337,15 @@ impl PairRuntime {
                                     kind: "reject_once".into(),
                                 });
                             }
-                            let prompt_desc = format!(
-                                "CLI sub-agent {sub_addr} is waiting on a startup confirmation dialog (e.g. folder trust check). Approve via `h2 approve {sub_addr}` to resume this dispatch or use `h2 deny {sub_addr}` to cancel."
-                            );
+                            let prompt_desc = if inferred_keys.0.is_some() {
+                                format!(
+                                    "CLI sub-agent {sub_addr} is waiting on a startup confirmation dialog. Inspect `h2 read {sub_addr}` first. Approve via `h2 approve {sub_addr}` to resume this dispatch or use `h2 deny {sub_addr}` to cancel."
+                                )
+                            } else {
+                                format!(
+                                    "CLI sub-agent {sub_addr} is waiting on an unrecognized startup choice. Inspect `h2 read {sub_addr}` and cancel with `h2 deny {sub_addr}`. Resolve the prompt in the terminal before retrying."
+                                )
+                            };
                             let pp = PublicPermission {
                                 request_id: format!("pty-startup-{dispatch_id}"),
                                 session_id: sub_addr.clone(),
@@ -347,6 +389,7 @@ impl PairRuntime {
                                 diff_truncated: false,
                                 verify: None,
                                 worker_check: None,
+                                receipt_state: Some("missing".into()),
                                 review: None,
                                 review_skipped_reason: None,
                                 usage: None,
@@ -359,11 +402,17 @@ impl PairRuntime {
                                 pending_question: None,
                                 elapsed_ms,
                             });
-                            self.notify_change(core);
+                            // Observable async phase: the dispatch is blocked on a startup
+                            // dialog. Rides the existing binding-change notification.
+                            let _ = self.try_update_binding_state(core, &main_addr, |b| {
+                                if let Some(tr) = b.tasks.get_mut(&task_id) {
+                                    tr.push_progress("blocked", Some(prompt_desc.clone()), now_ms());
+                                }
+                            });
                             if let Err(reason) =
                                 self.await_startup(core, sub_tid, &pp.request_id, decision, use_quiet).await
                             {
-                                attempt.finish(PairStatus::Error, &reason);
+                                attempt.fail_before_submission(&reason);
                                 return Err(RpcError::new("send_failed", reason, ""));
                             }
                         }
@@ -371,7 +420,7 @@ impl PairRuntime {
                             if let Some(ref pre) = pre_ref {
                                 spawn_delete_pair_refs(binding.cwd.clone(), vec![pre.clone()]);
                             }
-                            attempt.finish(PairStatus::Error, &msg);
+                            attempt.fail_before_submission(&msg);
                             return Err(RpcError::new("send_failed", msg, ""));
                         }
                     }
@@ -393,7 +442,12 @@ impl PairRuntime {
                     prompt = flatten_prompt_for_line_cli(&prompt);
                 }
                 cli_boundary = cli_telemetry::capture_cli_turn_boundary(core, sub_tid, &binding.spec.agent).await;
-                match core.pty_send(sub_tid, &prompt, false, None).await {
+                let sent = if needs_initial_gate || term_turn == 0 {
+                    core.send_first_task(sub_tid, &prompt).await
+                } else {
+                    core.pty_send(sub_tid, &prompt, false, None).await
+                };
+                match sent {
                     Ok(s) => s.turn,
                     Err(err) => {
                         if let Some(ref pre) = pre_ref {
@@ -406,12 +460,23 @@ impl PairRuntime {
             }
         };
 
-        if synced_now {
-            self.update_binding_state(core, &main_addr, |b| {
+        self.update_binding_state(core, &main_addr, |b| {
+            if b.active_dispatch_id.as_deref() != Some(&dispatch_id) {
+                return;
+            }
+            if synced_now {
                 b.context_synced = true;
                 b.last_synced_main_turn = current_main_turn;
-            });
-        }
+            }
+            if !p.wait
+                && let Some(record) = b.history.last_mut().filter(|r| r.id == dispatch_id)
+            {
+                record.async_notice_epoch = Some(b.binding_epoch);
+            }
+            if let Some(task) = b.tasks.get_mut(&task_id) {
+                task.push_progress("submitted", Some(dispatch_id.clone()), now_ms());
+            }
+        });
 
         // `0.0` (the universal default) means NO execution time cap while the sub-agent is alive & working;
         // a positive `--timeout` acts as an inactivity/stall threshold (never killing an actively progressing agent).
@@ -470,7 +535,7 @@ impl PairRuntime {
         };
 
         // Core owns completion even when the waiting client disconnects.
-        let completion = tokio::spawn(meter::inherit(attempt.run(fin_ctx, start)));
+        let completion = tokio::spawn(meter::inherit(attempt.run(fin_ctx, start, p.wake_main)));
         if !p.wait {
             let async_elapsed_ms = dispatch_elapsed_ms(created_ms, started_at, now_ms());
             return Ok(PairDispatchResult {
@@ -496,6 +561,7 @@ impl PairRuntime {
                 diff_truncated: false,
                 verify: None,
                 worker_check: None,
+                receipt_state: Some("missing".into()),
                 review: None,
                 review_skipped_reason: None,
                 usage: None,

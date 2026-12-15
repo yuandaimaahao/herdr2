@@ -170,6 +170,39 @@ fn rpc_call(paths: &Paths, method: &str, params: Value) -> Result<Value, RpcErro
 pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
     let caller = current_caller();
     match cli.sub {
+        PairSub::Receipt => {
+            use std::io::{IsTerminal, Read};
+            if std::io::stdin().is_terminal() {
+                return Err(RpcError::invalid_params("pipe receipt JSON on stdin"));
+            }
+            let env = |name| {
+                std::env::var(name)
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| RpcError::invalid_params("receipt requires the assigned Pair worker environment"))
+            };
+            let caller = caller.ok_or_else(|| RpcError::invalid_params("missing Pair worker address"))?;
+            let main = env("H2_PAIR_MAIN")?;
+            let key = env("H2_PAIR_RECEIPT_KEY")?;
+            let mut bytes = Vec::new();
+            std::io::stdin()
+                .take(16385)
+                .read_to_end(&mut bytes)
+                .map_err(|_| RpcError::invalid_params("cannot read receipt JSON"))?;
+            if bytes.len() > 16384 {
+                return Err(RpcError::invalid_params("receipt exceeds 16 KiB"));
+            }
+            let report: crate::pair::types::PairReceiptBody =
+                serde_json::from_slice(&bytes).map_err(|_| RpcError::invalid_params("invalid Pair receipt JSON"))?;
+            let stream = client::connect_existing(paths)
+                .ok_or_else(|| RpcError::new("unavailable", "Pair Core unavailable", ""))?;
+            let r = client::call(
+                &stream,
+                "pair.receipt",
+                json!({"main":main, "caller":caller, "key":key, "report":report}),
+            )?;
+            Ok(Out { human: r.to_string(), json: r })
+        }
         PairSub::Config { on } => {
             let mut params = json!({});
             if let Some(m) = on {
@@ -562,6 +595,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             sync_context,
             strict_files,
             no_wait,
+            wake_main,
             new_task,
             review,
             timeout,
@@ -595,6 +629,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 "task": resolved_task,
                 "wait": !no_wait,
             });
+            if wake_main {
+                params["wakeMain"] = json!(true);
+            }
             if let Some(m) = main {
                 params["main"] = json!(m);
             }
@@ -694,8 +731,22 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             let human = format_dispatch(&r);
             Ok(Out { json: r, human })
         }
-        PairSub::Steer { dispatch_id, text, main, no_interrupt, on } => {
+        PairSub::Steer { dispatch_id, text, main, no_interrupt, rev_kind, target_version, rev_task_id, on } => {
             let mut params = json!({ "text": text, "interrupt": !no_interrupt });
+            if rev_kind.is_some() || target_version.is_some() || rev_task_id.is_some() {
+                // Structured task-record revision: omitted entirely for legacy plain steers.
+                let mut rev = json!({});
+                if let Some(k) = rev_kind {
+                    rev["kind"] = json!(k);
+                }
+                if let Some(v) = target_version {
+                    rev["targetVersion"] = json!(v);
+                }
+                if let Some(tid) = rev_task_id {
+                    rev["taskId"] = json!(tid);
+                }
+                params["revision"] = rev;
+            }
             if let Some(m) = main {
                 params["main"] = json!(m);
             }
@@ -713,7 +764,12 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             };
             let r = rpc_call(paths, method, params)?;
             let sub = r["subAddr"].as_str().unwrap_or("?");
-            let human = format!("Steered paired sub-agent {sub} ({})", r["status"].as_str().unwrap_or("working"));
+            let human = match r["taskVersion"].as_u64() {
+                Some(v) => {
+                    format!("Steered paired sub-agent {sub} ({}, task v{v})", r["status"].as_str().unwrap_or("working"))
+                }
+                None => format!("Steered paired sub-agent {sub} ({})", r["status"].as_str().unwrap_or("working")),
+            };
             Ok(Out { json: r, human })
         }
         PairSub::Inspect { main, on, dispatch_id, candidate, evidence_digest } => Ok(report_output(rpc_call(

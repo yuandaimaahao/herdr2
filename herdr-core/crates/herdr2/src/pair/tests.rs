@@ -134,6 +134,7 @@ fn reboot_reconcile_clears_dead_kept_cli_sub_and_reviewer_while_preserving_main_
     spec.model = Some("sonnet".into());
     spec.reviewer = Some(rev_spec);
     let binding = PairBinding {
+        receipt_verifier: None,
         main_addr: "t1".into(),
         sub_addr: Some("t2".into()),
         cwd: root.to_string_lossy().to_string(),
@@ -166,6 +167,9 @@ fn reboot_reconcile_clears_dead_kept_cli_sub_and_reviewer_while_preserving_main_
         updated_ms: 1002,
         pending_rollback_notices: Vec::new(),
         history: Vec::new(),
+        tasks: std::collections::BTreeMap::new(),
+        explorations: Vec::new(),
+        explorations_trimmed: false,
         takeover: None,
     };
     let mut pair_state = PairStateFile::default();

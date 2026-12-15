@@ -22,8 +22,24 @@ pub(super) fn patch_run_http(
     if obj.contains_key("verify") || obj.contains_key("goal") {
         crate::drove::explore::require_editable(&run)?;
     }
+    if obj.contains_key("verifyPolicy") || obj.contains_key("verifyConvergence") {
+        return Err(ApiErr::new(400, "invalid_verify_policy", "verifyPolicy is fixed when the Run is created"));
+    }
     let verify =
         if obj.contains_key("verify") { crate::drove::plan::field(body, "verify")? } else { run.verify.clone() };
+    if let Some(policy) = run.verify_policy.as_ref()
+        && obj.contains_key("verify")
+    {
+        let want = policy.command.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let got = verify.as_ref().map(crate::drove::verify_policy::verify_cmd).map(str::trim);
+        if got != want {
+            return Err(ApiErr::new(
+                409,
+                "verify_policy_locked",
+                "verifyPolicy locks the Run verify command to the deferred full command",
+            ));
+        }
+    }
     let goal = if obj.contains_key("goal") { crate::drove::plan::field(body, "goal")? } else { run.goal.clone() };
     if run.restricted_review()
         != (goal.as_ref().and_then(|g: &GoalPolicy| g.reviewer_access)
@@ -31,7 +47,7 @@ pub(super) fn patch_run_http(
     {
         return Err(ApiErr::new(409, "invalid_reviewer_access", "Choose reviewer access when creating the Run"));
     }
-    crate::drove::coordinator::validate_policy(goal.as_ref(), verify.as_ref())?;
+    crate::drove::coordinator::validate_policy(goal.as_ref(), verify.as_ref(), run.verify_policy.is_some())?;
     if obj.contains_key("goal") {
         crate::drove::store::drive::validate_graph(goal.as_ref(), &drove.store.list_tasks(id))?;
     }
@@ -40,7 +56,7 @@ pub(super) fn patch_run_http(
         .store
         .change_run(
             &run.id,
-            |r| r.verify == run.verify && r.goal == run.goal,
+            |r| r.verify == run.verify && r.goal == run.goal && r.verify_policy == run.verify_policy,
             |r| {
                 if let Some(name_val) = obj.get("name") {
                     if let Some(s) = name_val.as_str() {
@@ -135,9 +151,11 @@ pub(super) async fn trash_run_http(core: &Arc<Core>, id: &str) -> Result<Value, 
         return Err(ApiErr::new(409, "invalid_state", "stop active tasks before trashing"));
     }
     crate::drove::pool::stop_run_workers(core, id).await;
+    crate::drove::retention::retire_run_checkouts(core, &run);
+    crate::drove::retention::flush(core, Some(id)).await;
+    crate::drove::retention::cleanup_empty_run_dir(core, id);
     core.ai.evict_session_prefix(&format!("drove:run:{id}"));
     drove.cleanup_run(id);
-    let _ = std::fs::remove_dir_all(drove.paths.state_dir.join("worktrees").join(id));
     let prev = run.status;
     let updated = drove.store.update_run(id, |r| {
         r.status_before_trash = Some(prev);

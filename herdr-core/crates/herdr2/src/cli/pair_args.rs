@@ -349,6 +349,8 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
+    /// Submit a version 1 completion report as JSON on stdin. Only for the assigned local Pair worker.
+    Receipt,
     /// Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and reported checks.
     Dispatch {
         /// Return a summary without worker reply, patch or logs. Inspect pair diff and pair result by ID.
@@ -389,6 +391,9 @@ pub enum PairSub {
         /// Return immediately without waiting for the sub-agent turn to settle.
         #[arg(long)]
         no_wait: bool,
+        /// Allow one automatic ACP Main turn on completion. Never types into a terminal.
+        #[arg(long, requires = "no_wait")]
+        wake_main: bool,
         /// Save unfinished edits and refresh the checkout for an unrelated task. Resolve pending candidates first.
         #[arg(long)]
         new_task: bool,
@@ -415,6 +420,15 @@ pub enum PairSub {
         /// Queue behind the current turn instead of interrupting immediately.
         #[arg(long)]
         no_interrupt: bool,
+        /// Task-record revision kind: append (default), correct or replace.
+        #[arg(long, value_name = "KIND")]
+        rev_kind: Option<String>,
+        /// Revision version this correct/replace rewrites (0 = original goal).
+        #[arg(long, value_name = "N")]
+        target_version: Option<u64>,
+        /// Task identity guard: refuse when the active task differs.
+        #[arg(long, value_name = "ID")]
+        rev_task_id: Option<String>,
         /// Target remote machine (`h2 machine ls`).
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,

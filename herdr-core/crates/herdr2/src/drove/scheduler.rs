@@ -17,6 +17,25 @@ const WATCHDOG_INTERVAL: Duration = Duration::from_secs(2);
 /// Event-driven scheduler loop waking on `Store::changed`, `DroveRuntime::scheduler_wake`, or 2s tick.
 pub async fn run_scheduler_loop(core: Arc<Core>) {
     super::pool::reconcile_startup_workers(&core).await;
+    // Read-only startup inventory after reconciliation: record unclaimed checkout directories
+    // for operators; never delete or modify them. Runs off the async worker threads once.
+    let scan = core.clone();
+    let _ = tokio::task::spawn_blocking(move || super::retention::startup_inventory(&scan)).await;
+    let collector = core.clone();
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            tokio::select! {
+                _ = collector.drove.http_stop.notified() => break,
+                _ = timer.tick()=> {}
+            }
+            if collector.lock().stopping {
+                break;
+            }
+            let c = collector.clone();
+            let _ = tokio::task::spawn_blocking(move || super::retention::sweep(&c, None, false)).await;
+        }
+    });
     let mut tick = tokio::time::interval(WATCHDOG_INTERVAL);
     tick.tick().await;
     loop {
@@ -116,7 +135,8 @@ pub async fn tick_once(core: &Arc<Core>) {
             .iter()
             .filter(|w| {
                 w.state == WorkerState::Busy
-                    && w.read_only_dir.is_none()
+                    && (w.read_only_dir.is_none()
+                        || (run.exploration == Some(true) && w.role.as_deref() == Some("researcher")))
                     && !w.current_attempt_id.as_deref().is_some_and(|aid| core.drove.has_active_ask(aid))
             })
             .count() as u32;
@@ -192,7 +212,11 @@ pub async fn tick_once(core: &Arc<Core>) {
                 .store
                 .list_workers(Some(&run.id))
                 .into_iter()
-                .filter(|w| !w.worktree.as_ref().is_some_and(|dir| reserved.contains(dir)))
+                .filter(|w| {
+                    !w.worktree
+                        .as_ref()
+                        .is_some_and(|dir| reserved.contains(dir) || super::retention::pending_release_path(core, dir))
+                })
                 .collect();
             let ai_pref = if cfg.ai.enabled {
                 if let Some((rname, pool)) =
@@ -227,7 +251,7 @@ pub async fn tick_once(core: &Arc<Core>) {
                     if let Some(wt) = warm.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty())
                         && !super::delivery::retained(core, &run, wt)
                     {
-                        super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
+                        super::retention::retire(core, &run, wt);
                     }
                     decision.warm_worker = None;
                 }
@@ -253,6 +277,11 @@ pub async fn tick_once(core: &Arc<Core>) {
             if let Some(ref warm) = decision.warm_worker
                 && warm.worktree.as_deref() != effective_cwd.1.as_deref()
             {
+                // A failed refresh left an old checkout. Retire that exact worker so it
+                // cannot be picked again for another task while its files are quarantined.
+                if reuse_wt.is_some() && !super::delivery::reserved(&task) {
+                    super::pool::stop_worker(core, &warm.id).await;
+                }
                 decision.warm_worker = None;
             }
 
@@ -439,6 +468,7 @@ fn expand_foreach_from(core: &Arc<Core>, run: &Run, tasks: &[Task]) {
                 fork_from: tpl.fork_from.clone(),
                 fork_mode: tpl.fork_mode.clone(),
                 channels: tpl.channels.clone(),
+                research_refs: tpl.research_refs.clone(),
             }));
         }
         if let Some(msg) = strict_err {
@@ -862,6 +892,7 @@ mod tests {
             max_concurrency: 2,
             budget: None,
             verify: None,
+            verify_policy: None,
             goal: None,
         });
         let mk_input = |key: &str, deps: Vec<String>, status: TaskStatus, rule: Option<TriggerRule>| {
@@ -906,6 +937,7 @@ mod tests {
                 fork_from: None,
                 fork_mode: None,
                 channels: Vec::new(),
+                research_refs: Vec::new(),
             }
         };
         let d1 = store.create_task(mk_input("dep1", vec![], TaskStatus::Succeeded, None));

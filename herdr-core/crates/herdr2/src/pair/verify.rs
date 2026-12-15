@@ -508,7 +508,7 @@ pub(crate) async fn collect_patch_reply(
     post_ctx_usage: &mut Option<crate::acp::proto::AcpContextUsage>,
     pending_permission: &mut Option<crate::permissions::PublicPermission>,
     pending_question: &mut Option<crate::permissions::PublicQuestion>,
-) -> Option<super::patch_file::SubResultReceipt> {
+) -> Option<super::receipt::SubResultReceipt> {
     match ctx.sub_target {
         crate::runtime::TargetKey::Agent(sub_id) => {
             let span = super::acp_turn::take_acp_turn_span_outcomes(&ctx.core, sub_id, turn_floor, ctx.after_turn);
@@ -524,7 +524,7 @@ pub(crate) async fn collect_patch_reply(
             }
             *pending_permission = a.and_then(|a| a.pending_permission.clone());
             *pending_question = a.and_then(|a| a.pending_question.clone());
-            super::patch_file::extract_and_strip_sub_receipt(&reply_slice).1
+            super::receipt::extract_and_strip_sub_receipt(&reply_slice).1
         }
         crate::runtime::TargetKey::Terminal(sub_tid) => {
             let (r2, p2, q2, live2, u2, o2, e2) =
@@ -537,7 +537,7 @@ pub(crate) async fn collect_patch_reply(
             }
             usage.accumulate(&o2.usage);
             turn_entries.extend(e2);
-            super::patch_file::extract_and_strip_sub_receipt(&r2).1
+            super::receipt::extract_and_strip_sub_receipt(&r2).1
         }
     }
 }

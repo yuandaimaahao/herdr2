@@ -271,6 +271,51 @@ pub(crate) fn env_ms(var: &str, default: u64) -> Duration {
     Duration::from_millis(std::env::var(var).ok().and_then(|v| v.parse().ok()).unwrap_or(default))
 }
 
+pub(crate) fn qoder_mode_status(line: &str) -> Option<&str> {
+    line.strip_prefix("Default Shift+Tab to Accept Edits")
+        .or_else(|| line.strip_prefix("Don't Ask Shift+Tab to Default"))
+        .map(str::trim_start)
+}
+
+/// Qoder can animate its own version update while the empty input is ready.
+/// Mask just that spinner, keeping the entire remaining screen as a stability key.
+/// This is a startup signal only. It cannot complete a dispatch or approve a dialog.
+fn qoder_idle_frame(tail: &str) -> Option<String> {
+    if !tail.contains("Qoder CLI") || !tail.contains("? for shortcuts") || tail.contains("Do you trust") {
+        return None;
+    }
+    let mut rows = tail.lines().rev().map(str::trim).filter(|s| !s.is_empty() && !s.chars().all(|c| c == '─'));
+    if !rows.next()?.contains(" context · ctx ")
+        || rows.next()?.strip_prefix('>')?.trim() != "Type your message or @path/to/file"
+    {
+        return None;
+    }
+    let status = rows.next()?;
+    let spinner = qoder_mode_status(status)?;
+    let (glyph, version) = spinner.split_once(" Updating from ")?;
+    if !matches!(glyph.chars().next(), Some('\u{2800}'..='\u{28ff}'))
+        || glyph.chars().count() != 1
+        || !version.contains(" to ")
+    {
+        return None;
+    }
+    Some(tail.replacen(status, &status.replace(spinner, version), 1))
+}
+
+pub(crate) fn qoder_input_stable(tail: &str, previous: &mut Option<(String, Instant)>, delay: Duration) -> bool {
+    let Some(key) = qoder_idle_frame(tail) else {
+        *previous = None;
+        return false;
+    };
+    match previous {
+        Some((prev, when)) if *prev == key => when.elapsed() >= delay,
+        _ => {
+            *previous = Some((key, Instant::now()));
+            false
+        }
+    }
+}
+
 /// How long a person must have stopped typing before an agent's send goes in.
 pub fn quiet() -> Duration {
     env_ms("H2_QUIET_MS", 3000)
@@ -437,7 +482,7 @@ impl Core {
         if let Some(t) = self.lock().pty_reg.terminals.get(&id) {
             t.check_program()?;
         }
-        self.settle(id).await?;
+        self.settle(id, first_task).await?;
         let (status, turn, reported, reset_clear_ms) = self
             .type_in(id, quiet(), true, |st, t| {
                 let word = state_word(t);
@@ -659,7 +704,8 @@ impl Core {
     /// A starting agent can report before it is ready for a paste (Pi swaps its
     /// input box right after its first report and drops a paste in flight):
     /// in its first seconds, wait until its screen has been still a moment.
-    async fn settle(&self, id: u32) -> Result<(), RpcError> {
+    async fn settle(&self, id: u32, first_task: bool) -> Result<(), RpcError> {
+        let mut stable_frame = None;
         let deadline = Instant::now() + SETTLE_MAX;
         loop {
             let ready = {
@@ -668,10 +714,17 @@ impl Core {
                     let since = t.program_started_ms.unwrap_or(t.created_ms);
                     Duration::from_millis(crate::runtime::now_ms().saturating_sub(since))
                 });
+                let delay = env_ms("H2_SETTLE_MS", 800);
                 age.is_none_or(|age| {
                     age >= Duration::from_millis(STARTUP_MS)
-                        || st.last_output.get(&id).map_or(age, Instant::elapsed) >= env_ms("H2_SETTLE_MS", 800)
-                })
+                        || st.last_output.get(&id).map_or(age, Instant::elapsed) >= delay
+                }) || (first_task
+                    && st.pty_reg.terminals.get(&id).is_some_and(|t| crate::pair::is_pair_child_label(&t.labels))
+                    && qoder_input_stable(
+                        &crate::templates::visible_screen_tail(&st, id, 24),
+                        &mut stable_frame,
+                        delay,
+                    ))
             };
             if ready {
                 return Ok(());
@@ -934,6 +987,31 @@ mod tests {
         for other in ["", "clear", "/clear/foo", "please /clear", "/compact", "/model sonnet"] {
             assert!(!is_pty_session_reset_cmd(other), "must not match: {other}");
             assert!(!is_bare_pty_session_reset_cmd(other), "must not match bare: {other}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod qoder_tests {
+    use super::*;
+    #[test]
+    fn updater_spinner_is_ignored_only_for_the_empty_qoder_input() {
+        let frame = "Qoder CLI CN v1.1\n? for shortcuts\n───\n Default Shift+Tab to Accept Edits   ⠹ Updating from 1.1 to 1.2\n───\n >   Type your message or @path/to/file\n───\n Model · 1M context · ctx 0%";
+        let key = qoder_idle_frame(frame).unwrap();
+        let limited = frame.replace("Default Shift+Tab to Accept Edits", "Don't Ask Shift+Tab to Default");
+        let other = qoder_idle_frame(&limited).unwrap();
+        assert_ne!(key, other, "a mode change resets the stability timer");
+        assert_eq!(qoder_idle_frame(&limited.replace('⠹', "⠏")).unwrap(), other);
+        assert_eq!(qoder_idle_frame(&frame.replace('⠹', "⠏")).unwrap(), key);
+        assert_ne!(qoder_idle_frame(&frame.replace("0%", "1%")).unwrap(), key);
+        for busy in [
+            frame.replace("Type your message or @path/to/file", "user draft"),
+            frame.replace("Qoder CLI", "other"),
+            frame.replace("⠹", "working"),
+            format!("{frame}\nConfirm?"),
+            format!("Do you trust the files in this folder?\n{frame}"),
+        ] {
+            assert!(qoder_idle_frame(&busy).is_none());
         }
     }
 }

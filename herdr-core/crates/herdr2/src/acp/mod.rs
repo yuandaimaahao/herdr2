@@ -1278,7 +1278,8 @@ async fn run_actor(
         if let Some(prompt) = pop_next_prompt(&core, id) {
             let expected_turn = current_turn(&core, id);
             let clean_prompt = crate::transcript::strip_h2_envelope(&prompt.text);
-            let wire_text = prepare_acp_prompt(&core, id, expected_turn, &prompt.text, &clean_prompt).await;
+            let wire_text =
+                prepare_acp_prompt(&core, id, expected_turn, &prompt.text, &clean_prompt, prompt.from.as_deref()).await;
             let turn_num = begin_turn(&core, id, &prompt);
             let mut downgraded = false;
             let mut turn_cancelled = false;
@@ -1524,7 +1525,14 @@ fn should_refresh_turn0(tc: &crate::checkpoint::TargetCheckpoints, turn_num: u64
     now_ms.saturating_sub(turn0.ts_ms) >= TURN0_FRESH_MS
 }
 
-async fn prepare_acp_prompt(core: &Arc<Core>, id: u32, turn_num: u64, raw_prompt: &str, clean_prompt: &str) -> String {
+async fn prepare_acp_prompt(
+    core: &Arc<Core>,
+    id: u32,
+    turn_num: u64,
+    raw_prompt: &str,
+    clean_prompt: &str,
+    from: Option<&str>,
+) -> String {
     let (addr, acp_sid, is_pair_sub, refresh_turn0, capture_pre_turn, handoff) = {
         let mut st = core.lock();
         let Some((addr, acp_sid, is_pair_sub)) = st
@@ -1567,7 +1575,11 @@ async fn prepare_acp_prompt(core: &Arc<Core>, id: u32, turn_num: u64, raw_prompt
     let pair_ctx = if is_pair_sub {
         None
     } else {
-        core.pair.take_turn_context(core, &addr, acp_sid.as_deref(), true, Some(clean_prompt)).await
+        if from != Some("pair") {
+            core.pair.cancel_mid_turn_bind_notice(core.as_ref(), &addr);
+        }
+        let real_user_message = !matches!(from, Some("pair" | "drove"));
+        core.pair.take_turn_context(core, &addr, acp_sid.as_deref(), true, Some(clean_prompt), real_user_message).await
     };
     let mut parts: Vec<&str> = Vec::new();
     if let Some(ref h) = handoff

@@ -65,7 +65,7 @@ elif op in ("diff", "live"):
         keep = [f for f in files if f["path"] == request["path"]]
         patch = patch if len(keep) == len(files) else ""
         files = keep
-    if mode == "truncate-diff":
+    if mode == "truncate-diff" or (mode == "truncate-from-diff" and op == "diff" and request.get("from")):
         result.update(patch="", files=[], truncated=True)
     else:
         result.update(patch=patch, files=files, truncated=False)

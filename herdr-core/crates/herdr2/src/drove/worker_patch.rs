@@ -475,7 +475,8 @@ pub fn execute_patch_export_full(
     }
 
     if !provider_batch.is_empty() {
-        let mut by_target: BTreeMap<&str, Vec<&(&LedgerEntry, Vec<String>, Vec<String>, String)>> = BTreeMap::new();
+        type ProviderItem<'a> = &'a (&'a LedgerEntry, Vec<String>, Vec<String>, String);
+        let mut by_target: BTreeMap<&str, Vec<ProviderItem<'_>>> = BTreeMap::new();
         for item in &provider_batch {
             let target_dir = if item.0.meta.is_empty() { work_cwd.as_str() } else { item.0.meta.as_str() };
             by_target.entry(target_dir).or_default().push(item);

@@ -110,6 +110,16 @@ impl Core {
                 ));
             }
             let has_pending_question = a.pending_question.is_some() || st.pending_questions.contains_key(&id);
+            // Pair notices are system context. Check under the enqueue lock: a question
+            // could arrive after Pair's preflight, and ordinary text would answer it.
+            if from == Some("pair")
+                && (has_pending_question
+                    || !st.sessions.contains_key(&id)
+                    || !a.paused_inbox.is_empty()
+                    || st.inboxes.get(&id).is_some_and(|q| !q.is_empty()))
+            {
+                return Err(RpcError::new("busy", "automatic Pair notice deferred", "check pair status"));
+            }
             if has_pending_question && !steer {
                 let clean = crate::transcript::strip_h2_envelope(text);
                 if clean.trim().is_empty() {

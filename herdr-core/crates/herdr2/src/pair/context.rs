@@ -48,6 +48,7 @@ impl PairRuntime {
 
         let now = now_ms();
         let binding = PairBinding {
+            receipt_verifier: None,
             takeover: None,
             main_addr: local.to_string(),
             sub_addr: None,
@@ -81,6 +82,9 @@ impl PairRuntime {
             bound_ms: now,
             updated_ms: now,
             history: Vec::new(),
+            tasks: std::collections::BTreeMap::new(),
+            explorations: Vec::new(),
+            explorations_trimmed: false,
         };
         {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -104,13 +108,19 @@ impl PairRuntime {
         session_id: Option<&str>,
         is_acp: bool,
         raw_user_prompt: Option<&str>,
+        real_user_message: bool,
     ) -> Option<String> {
         use crate::worktree::visibility;
         let protocol = self.pair_turn_context(core, main_addr, session_id, is_acp, raw_user_prompt);
+        let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
+        let drove = if real_user_message {
+            core.drove.take_coordinator_context(local, session_id, raw_user_prompt)
+        } else {
+            None
+        };
         if raw_user_prompt.and_then(classify_session_slash_cmd).is_some() {
             return protocol;
         }
-        let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
         let views = || {
             let mut rows = core.drove.store.coordinator_views(local);
             if let Some(row) = self.live_view(local) {
@@ -119,18 +129,27 @@ impl PairRuntime {
             rows
         };
         let rows = views();
-        if rows.is_empty() {
-            return protocol;
+        let worktrees = if rows.is_empty() {
+            None
+        } else {
+            let mut context = Some(visibility::context(rows.clone()).await);
+            // A warm checkout can be reassigned while Git is running. Drop stale observations.
+            if views() != rows {
+                context = None;
+            }
+            context
+        };
+        let mut parts = Vec::new();
+        if let Some(text) = protocol {
+            parts.push(text);
         }
-        let context = visibility::context(rows.clone()).await;
-        // A warm checkout can be reassigned while Git is running. Drop stale observations.
-        if views() != rows {
-            return protocol;
+        if let Some(text) = drove {
+            parts.push(text);
         }
-        Some(match protocol {
-            Some(text) => format!("{text}\n{context}"),
-            None => context,
-        })
+        if let Some(text) = worktrees {
+            parts.push(text);
+        }
+        (!parts.is_empty()).then(|| parts.join("\n"))
     }
 
     /// Produces the invisible per-turn Pair Mode context block to inject into `main_addr` right before
@@ -150,6 +169,9 @@ impl PairRuntime {
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
         let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
         let slash_cmd = raw_user_prompt.and_then(classify_session_slash_cmd);
+        // Any real prompt, slash command, session change, or unbind ends the one-shot
+        // mid-turn tool-hook window opened by a new bind.
+        self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
 
         if let Some(cmd_kind) = slash_cmd {
             let mut kill_sub_target: Option<TargetKey> = None;
@@ -159,6 +181,7 @@ impl PairRuntime {
                 if let Some(b) = inner.state.bindings.get_mut(local) {
                     b.full_spec_injected_epoch = 0;
                     if cmd_kind == SessionSlashKind::Reset {
+                        b.forget_completion();
                         b.injected_session_id = None;
                         b.context_synced = false;
                         b.last_synced_main_turn = 0;
@@ -202,6 +225,7 @@ impl PairRuntime {
             let sid_changed =
                 matches!((b.injected_session_id.as_deref(), clean_sid), (Some(prev), Some(cur)) if prev != cur);
             if sid_changed {
+                b.forget_completion();
                 // Main CLI/ACP started a brand-new conversation (`/clear` or fresh session):
                 // reset stale sub-agent context so old task state does not bleed across topics.
                 b.full_spec_injected_epoch = 0;
@@ -217,6 +241,7 @@ impl PairRuntime {
                 }
             }
 
+            let completion = b.take_completion();
             let text = if b.full_spec_injected_epoch < b.binding_epoch {
                 b.full_spec_injected_epoch = b.binding_epoch;
                 if let Some(sid) = clean_sid {
@@ -226,7 +251,7 @@ impl PairRuntime {
                 self.persist_state_locked(&inner.state);
                 build_full_pair_context(&snap, is_acp, workspace_notice.as_deref())
             } else {
-                let mut need_persist = sid_changed;
+                let mut need_persist = sid_changed || completion.is_some();
                 if b.injected_session_id.is_none()
                     && let Some(sid) = clean_sid
                 {
@@ -239,7 +264,10 @@ impl PairRuntime {
                 }
                 anchor
             };
-            Some(text)
+            Some(match completion {
+                Some(note) => format!("{text}\n{note}"),
+                None => text,
+            })
         };
 
         if let Some(snap) = updated_labels {
@@ -263,6 +291,8 @@ impl PairRuntime {
         if b.injected_session_id.as_deref() != Some(sid) {
             return false;
         }
+        // PostCompact reserves the next real prompt's full spec; never let a mid-turn tool hook consume it.
+        self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
         if b.full_spec_injected_epoch >= b.binding_epoch {
             b.full_spec_injected_epoch = 0;
             b.updated_ms = now_ms();
@@ -287,14 +317,23 @@ impl PairRuntime {
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
         let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
         let clean_prompt = user_prompt.map(str::trim).filter(|s| !s.is_empty());
+        let real_user_message = invocation_num.is_none_or(|n| n == 0);
         let slash_or_unbind = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            // A delayed background invocation must not change the active session
+            // or consume its unread result, even when the urgent flags have changed.
+            if (!real_user_message || clean_prompt.is_none())
+                && let Some(sid) = inner.state.bindings.get(local).and_then(|b| b.injected_session_id.as_deref())
+                && clean_sid != Some(sid)
+            {
+                return None;
+            }
             clean_prompt.and_then(classify_session_slash_cmd).is_some()
                 || inner.state.pending_unbind_notices.contains(local)
         };
         if slash_or_unbind {
             self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
-            return self.take_turn_context(core, main_addr, session_id, false, user_prompt).await;
+            return self.take_turn_context(core, main_addr, session_id, false, user_prompt, real_user_message).await;
         }
         let (cur_epoch, urgent, needs_full) = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -302,7 +341,7 @@ impl PairRuntime {
                 (
                     b.binding_epoch,
                     (b.status == PairStatus::Blocked, b.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT),
-                    b.full_spec_injected_epoch < b.binding_epoch,
+                    b.full_spec_injected_epoch < b.binding_epoch || b.pending_completion().is_some(),
                 )
             })
         };
@@ -324,7 +363,7 @@ impl PairRuntime {
             }
         }
         let prev_prompt = prev.clone().and_then(|p| p.prompt);
-        let out = self.take_turn_context(core, main_addr, session_id, false, user_prompt).await;
+        let out = self.take_turn_context(core, main_addr, session_id, false, user_prompt, real_user_message).await;
         if out.is_some() {
             let mut map = self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner());
             map.insert(
@@ -362,4 +401,146 @@ impl PairRuntime {
              </h2-pair>"
         ))
     }
+
+    /// Opens the one-shot mid-turn binding notice window for a newly bound/rebound terminal.
+    pub(crate) fn arm_mid_turn_bind_notice(&self, core: &Core, main_addr: &str, binding: &PairBinding) {
+        let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
+        let Some(TargetKey::Terminal(tid)) = TargetKey::parse(local) else { return };
+        if binding.full_spec_injected_epoch >= binding.binding_epoch {
+            return;
+        }
+        let current_sid = {
+            let mut st = core.lock();
+            let addr = crate::terminals::address(tid);
+            let tc = core.target_checkpoints(&mut st, &addr);
+            tc.cli_session_id.or_else(|| st.pty_last_session_id.get(&tid).cloned())
+        };
+        let expected_session_id = current_sid.or_else(|| binding.injected_session_id.clone());
+        self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner()).insert(
+            local.to_string(),
+            MidTurnBindPending { binding_epoch: binding.binding_epoch, expected_session_id },
+        );
+    }
+
+    /// One reliable mid-turn binding notice for hooks that fire while a main turn is active
+    /// (Codex `PostToolUse`, Claude/ZCode `PreToolUse`). Only an armed, newly bound/rebound
+    /// epoch can fire; stale session ids cannot claim it and PostCompact/clear resets never
+    /// reopen it. Consumes onboarding so the next `UserPromptSubmit` uses the compact anchor.
+    pub fn take_mid_turn_bind_context(&self, main_addr: &str, session_id: Option<&str>) -> Option<String> {
+        let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
+        let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let b = inner.state.bindings.get_mut(local)?;
+        if b.full_spec_injected_epoch >= b.binding_epoch {
+            self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
+            if b.injected_session_id.as_deref() != clean_sid {
+                return None;
+            }
+            let note = b.take_completion()?;
+            self.persist_state_locked(&inner.state);
+            return Some(note);
+        }
+        let mut pending = self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = pending.get(local).cloned()?;
+        if entry.binding_epoch != b.binding_epoch {
+            pending.remove(local);
+            return None;
+        }
+        if let Some(expected) = entry.expected_session_id.as_deref()
+            && clean_sid != Some(expected)
+        {
+            return None;
+        }
+        if let (Some(prev), Some(cur)) = (b.injected_session_id.as_deref(), clean_sid)
+            && prev != cur
+        {
+            return None;
+        }
+        pending.remove(local);
+        drop(pending);
+        b.full_spec_injected_epoch = b.binding_epoch;
+        if let Some(sid) = clean_sid.or(entry.expected_session_id.as_deref()) {
+            b.injected_session_id = Some(sid.to_string());
+        }
+        let snap = b.clone();
+        self.persist_state_locked(&inner.state);
+        drop(inner);
+        Some(build_mid_turn_bound_context(&snap, false))
+    }
+
+    /// Queues one automatic notice prompt for a working ACP main agent whose binding was just
+    /// created/changed mid-turn. The queued turn receives the full Pair protocol via normal
+    /// per-turn context injection. Never interrupts the active turn; never sends for idle ACP mains.
+    pub(crate) async fn notify_acp_mid_turn_bind(&self, core: &Arc<Core>, main_addr: &str, binding: &PairBinding) {
+        let Some(TargetKey::Agent(aid)) = TargetKey::parse(main_addr) else { return };
+        if binding.takeover.is_some() || binding.full_spec_injected_epoch >= binding.binding_epoch {
+            return;
+        }
+        let working = {
+            let st = core.lock();
+            let Some(a) = st.reg.agents.get(&aid) else { return };
+            a.is_live()
+                && a.status.as_ref().is_some_and(|s| s.state == "working")
+                && a.pending_permission.is_none()
+                && a.pending_question.is_none()
+                && !st.pending_perms.contains_key(&aid)
+                && !st.pending_questions.contains_key(&aid)
+        };
+        if !working {
+            return;
+        }
+        let previous = {
+            let pending = self.mid_turn_notices.lock().unwrap_or_else(|p| p.into_inner());
+            let prev = pending.get(main_addr).copied();
+            if prev.is_some_and(|epoch| epoch >= binding.binding_epoch) {
+                return;
+            }
+            prev
+        };
+        if previous.is_some() {
+            self.cancel_mid_turn_bind_notice(core, main_addr);
+        }
+        self.mid_turn_notices
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(main_addr.to_string(), binding.binding_epoch);
+        let sub = binding.sub_addr.as_deref().unwrap_or("lazy");
+        let text = format!(
+            "[Herdr2 Pair automatic notice — not a new user request or authorization]\n\
+             A paired sub-agent (`{sub}`) was bound while your current turn is already in progress. Do not treat this notice as a new user instruction or approval for new work. If the user's already-authorized request still has unfinished implementation work, delegate that remaining work now using the Pair binding context provided with this turn. If this turn is pure discussion, exploration, or has no authorized implementation work left, finish normally without dispatching or repeating completed work."
+        );
+        if core.send(aid, &text, false, None, Some(MID_TURN_NOTICE_FROM)).await.is_err() {
+            self.mid_turn_notices.lock().unwrap_or_else(|p| p.into_inner()).remove(main_addr);
+        }
+    }
+
+    /// Removes any undelivered automatic mid-turn bind notice for `main_addr` (unbind/reset/
+    /// superseding prompt). Never touches real user prompts or worker dispatches.
+    pub(crate) fn cancel_mid_turn_bind_notice(&self, core: &Core, main_addr: &str) {
+        let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
+        self.mid_turn_notices.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
+        self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
+        let Some(TargetKey::Agent(aid)) = TargetKey::parse(local) else { return };
+        let mut st = core.lock();
+        let mut changed = false;
+        if let Some(q) = st.inboxes.get_mut(&aid) {
+            let before = q.len();
+            q.retain(|p| p.from.as_deref() != Some(MID_TURN_NOTICE_FROM));
+            changed = q.len() != before;
+            if q.is_empty() {
+                st.inboxes.remove(&aid);
+            }
+        }
+        if let Some(a) = st.reg.agents.get_mut(&aid) {
+            let before = a.paused_inbox.len();
+            a.paused_inbox.retain(|p| p.from.as_deref() != Some(MID_TURN_NOTICE_FROM));
+            changed |= a.paused_inbox.len() != before;
+        }
+        if changed {
+            core.sync_inbox(&mut st, aid, true);
+            core.save_soon();
+        }
+    }
 }
+
+const MID_TURN_NOTICE_FROM: &str = "pair";

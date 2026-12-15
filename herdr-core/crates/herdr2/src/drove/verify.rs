@@ -118,18 +118,18 @@ pub(super) async fn verify_replay(
     candidate: &crate::worktree::Candidate,
     cancel: watch::Receiver<bool>,
 ) -> Result<(), String> {
-    let (cmd, secs) = match task.spec.verify.as_ref() {
-        Some(VerifySpec::Cmd(cmd)) => (cmd, 300),
-        Some(VerifySpec::Obj(o)) => (&o.cmd, o.timeout_sec.unwrap_or(300)),
-        None => return Ok(()),
+    let Some(plan) = task_verify_gate(run, task).map_err(|e| e.message)? else {
+        return Ok(());
     };
+    let cmd = plan.cmd.as_str();
     if cmd.trim().is_empty() {
         return Ok(());
     }
     let id = format!("verify-replay-{}-{}", task.id, candidate.commit);
-    let checked = run_logged(core, run, checkout::Source::Replay(&candidate.commit), cmd, secs, cancel, &id)
-        .await
-        .map_err(|e| e.message)?;
+    let checked =
+        run_logged(core, run, checkout::Source::Replay(&candidate.commit), cmd, plan.timeout_sec, cancel, &id)
+            .await
+            .map_err(|e| e.message)?;
     let verdict = crate::verify_quality::classify_verification(verification_snapshot(&checked.output));
     if crate::verify_quality::blocks_automatic_code_repair(verdict) {
         let note = crate::verify_quality::annotate_for_log(&checked.output.combined_output, verdict);
@@ -365,6 +365,46 @@ pub(super) struct Author<'a> {
     pub cwd: &'a str,
 }
 
+struct TaskVerifyGate {
+    cmd: String,
+    timeout_sec: u64,
+    max_rejections: u32,
+    max_stagnant_rejections: u32,
+}
+
+fn task_verify_gate(run: &Run, task: &Task) -> Result<Option<TaskVerifyGate>, ApiErr> {
+    match super::verify_policy::task_plan(run, task)? {
+        super::verify_policy::TaskPlan::Default => {
+            let Some(vspec) = &task.spec.verify else {
+                return Ok(None);
+            };
+            Ok(Some(match vspec {
+                VerifySpec::Cmd(s) => {
+                    TaskVerifyGate { cmd: s.clone(), timeout_sec: 300, max_rejections: 5, max_stagnant_rejections: 3 }
+                }
+                VerifySpec::Obj(o) => TaskVerifyGate {
+                    cmd: o.cmd.clone(),
+                    timeout_sec: o.timeout_sec.unwrap_or(300),
+                    max_rejections: o.max_rejections.unwrap_or(5),
+                    max_stagnant_rejections: o.max_stagnant_rejections.unwrap_or(3),
+                },
+            }))
+        }
+        super::verify_policy::TaskPlan::WorkerCheckOnly => Ok(None),
+        super::verify_policy::TaskPlan::Local(cmd) => {
+            let (timeout_sec, max_rejections, max_stagnant_rejections) = match task.spec.verify.as_ref() {
+                Some(VerifySpec::Obj(o)) => (
+                    o.timeout_sec.unwrap_or(300),
+                    o.max_rejections.unwrap_or(5),
+                    o.max_stagnant_rejections.unwrap_or(3),
+                ),
+                _ => (300, 5, 3),
+            };
+            Ok(Some(TaskVerifyGate { cmd, timeout_sec, max_rejections, max_stagnant_rejections }))
+        }
+    }
+}
+
 /// Exec and ACP share the actual checkout, log and rejection accounting. Only
 /// an ACP author has a live session in which a failed verification can be fixed.
 pub(super) async fn run_task_verify_gate(
@@ -376,21 +416,16 @@ pub(super) async fn run_task_verify_gate(
     delivery: Option<&Delivery>,
     cancel: watch::Receiver<bool>,
 ) -> Result<Option<String>, ApiErr> {
-    let Some(vspec) = &task.spec.verify else {
+    let Some(plan) = task_verify_gate(run, task)? else {
         return Ok(None);
     };
-    let (cmd_str, timeout_sec, max_rej, max_stag) = match vspec {
-        VerifySpec::Cmd(s) => (s.as_str(), 300u64, 5u32, 3u32),
-        VerifySpec::Obj(o) => (
-            o.cmd.as_str(),
-            o.timeout_sec.unwrap_or(300),
-            o.max_rejections.unwrap_or(5),
-            o.max_stagnant_rejections.unwrap_or(3),
-        ),
-    };
+    let cmd_str = plan.cmd.as_str();
     if cmd_str.trim().is_empty() {
         return Ok(None);
     }
+    let timeout_sec = plan.timeout_sec;
+    let max_rej = plan.max_rejections;
+    let max_stag = plan.max_stagnant_rejections;
 
     core.drove
         .store
@@ -495,6 +530,7 @@ pub(super) async fn run_level_verify_gate(
     tasks: &[Task],
     cancel: watch::Receiver<bool>,
 ) -> Result<(Option<RunProof>, Option<Task>), ApiErr> {
+    super::verify_policy::validate_completion(run, tasks)?;
     let Some(vspec) = &run.verify else {
         return Ok((None, None));
     };
@@ -593,6 +629,7 @@ pub(super) async fn run_level_verify_gate(
             fork_from: None,
             fork_mode: None,
             channels: Vec::new(),
+            research_refs: Vec::new(),
         });
         core.drove.store.finish_verification(run, Some(tasks), Some(&mut repair_task), |r| {
             r.verified_at = None;
@@ -734,5 +771,44 @@ mod worker_check_tests {
         assert_eq!(spec.verify_cmd(), Some("cargo test"));
         spec.verify_mode = Some(VerifyMode::Both);
         assert_eq!(spec.verify_mode(), VerifyMode::Both);
+    }
+
+    #[test]
+    fn policy_local_gate_preserves_task_timeout_and_rejection_limits() {
+        let full = "cargo test --all".to_string();
+        let run: Run = serde_json::from_value(json!({
+            "id": "run_1", "objective": "o", "cwd": "/tmp",
+            "coordinator": {"host": "local", "hostSession": "t1", "generation": 1},
+            "maxConcurrency": 2, "status": "active",
+            "verify": full,
+            "verifyPolicy": {
+                "mode": "defer_to_run",
+                "tasks": ["a", "b"],
+                "localVerify": {"a": "test -f a"},
+                "command": full
+            },
+            "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        let task = |key: &str, kind: Option<&str>, mode: Option<VerifyMode>| -> Task {
+            serde_json::from_value(json!({
+                "id": format!("tsk_{key}"), "runId": "run_1", "key": key, "title": key,
+                "kind": kind,
+                "spec": {
+                    "target": key, "change": "c", "acceptance": "a",
+                    "verify": {"cmd": full, "timeoutSec": 45, "maxRejections": 9, "maxStagnantRejections": 4},
+                    "verifyMode": mode
+                },
+                "status": "ready", "failures": 0,
+                "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z"
+            }))
+            .unwrap()
+        };
+        let local = task_verify_gate(&run, &task("a", Some("exec"), None)).unwrap().unwrap();
+        assert_eq!(local.cmd, "test -f a");
+        assert_eq!(local.timeout_sec, 45);
+        assert_eq!(local.max_rejections, 9);
+        assert_eq!(local.max_stagnant_rejections, 4);
+        assert!(task_verify_gate(&run, &task("b", None, Some(VerifyMode::Both))).unwrap().is_none());
     }
 }

@@ -126,6 +126,21 @@ pub(super) fn format_status(r: &Value) -> String {
     {
         lines.push(format!("Exec checkout: {exec_cwd}"));
     }
+    if let Some(obs) = b.get("subModel").filter(|v| v.is_object()) {
+        let m = obs["model"].as_str().unwrap_or("?").trim();
+        let src = obs["source"].as_str().unwrap_or("?").trim();
+        let line = match b["spec"]["model"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(req) => format!("Model: requested {req}, observed {m} (source: {src})"),
+            None => format!("Model: observed {m} (source: {src})"),
+        };
+        lines.push(line);
+    }
+    if let Some(notice) = b["bindNotice"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(format!(
+            "Binding reminder: {notice} (not yet delivered; dispatches so far: {})",
+            b["totalDispatches"].as_u64().unwrap_or(0)
+        ));
+    }
     if let Some(line) = b["spec"]
         .get("reviewer")
         .and_then(|r| reviewer_line(r, b["reviewerLive"].as_bool(), b["reviewerAddr"].as_str()))
@@ -168,10 +183,18 @@ pub(super) fn format_status(r: &Value) -> String {
             .map(|v| format!(" [review: {v}]"))
             .unwrap_or_default();
         let summary_suffix = if summary_line.is_empty() { String::new() } else { format!(" {summary_line}") };
+        // Live elapsed ticks only while the dispatch is in flight; completed records keep
+        // the frozen finalize-time value.
+        let elapsed_part = (last["status"].as_str() == Some("dispatching"))
+            .then(|| last["elapsedMs"].as_u64().filter(|&e| e > 0))
+            .flatten()
+            .map(|e| format!(" ({}s)", (e as f64 / 1000.0).round() as u64))
+            .unwrap_or_default();
         lines.push(format!(
-            "Last dispatch: {} [{}]{}{}",
+            "Last dispatch: {} [{}]{}{}{}",
             last["id"].as_str().unwrap_or("?"),
             last["status"].as_str().unwrap_or("?"),
+            elapsed_part,
             review_tag,
             summary_suffix,
         ));
@@ -464,6 +487,41 @@ mod tests {
         let out = format_status(&v);
         assert!(out.contains("Last error: spawn failed"), "out: {out}");
         assert!(out.contains("(+306496 cached, 80% hit)"), "out: {out}");
+    }
+
+    #[test]
+    fn format_status_shows_model_provenance_notice_and_live_elapsed() {
+        let v = json!({
+            "mainAddr": "t:main",
+            "bound": true,
+            "binding": {
+                "spec": { "agent": "claude", "model": "claude/opus" },
+                "subAddr": "t9",
+                "status": "dispatching",
+                "activeDispatchId": "dp1",
+                "totalDispatches": 0,
+                "subModel": { "model": "zcode/GLM-5.3[1m]", "source": "cli_status_bar" },
+                "bindNotice": "queued",
+                "history": [{ "id": "dp1", "status": "dispatching", "elapsedMs": 138000,
+                              "summary": "dispatch in progress" }]
+            }
+        });
+        let out = format_status(&v);
+        assert!(
+            out.contains("Model: requested claude/opus, observed zcode/GLM-5.3[1m] (source: cli_status_bar)"),
+            "out: {out}"
+        );
+        assert!(out.contains("Binding reminder: queued (not yet delivered; dispatches so far: 0)"), "out: {out}");
+        assert!(out.contains("Last dispatch: dp1 [dispatching] (138s)"), "out: {out}");
+        // Completed records keep the frozen elapsed value (no live suffix re-formatting).
+        let mut done = v;
+        done["binding"]["status"] = json!("ready");
+        done["binding"]["activeDispatchId"] = Value::Null;
+        done["binding"]["history"][0]["status"] = json!("pending");
+        done["binding"]["bindNotice"] = Value::Null;
+        let done_out = format_status(&done);
+        assert!(done_out.contains("Last dispatch: dp1 [pending] dispatch in progress"), "out: {done_out}");
+        assert!(!done_out.contains("(138s)"), "out: {done_out}");
     }
 
     #[test]

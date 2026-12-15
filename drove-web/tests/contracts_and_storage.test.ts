@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   LAYOUT_KEY,
@@ -266,10 +266,16 @@ describe("workbench.ts URL & history state helpers", () => {
 });
 
 describe("Rust <-> TypeScript Drove wire contract anti-drift guard", () => {
-  test("every serialized enum in herdr-core/crates/herdr2/src/drove/types.rs matches drove-web/src/types.ts 1:1", () => {
+  test("every serialized enum in herdr-core/crates/herdr2/src/drove/types*.rs matches drove-web/src/types.ts 1:1", () => {
     const rustPath = resolve(import.meta.dir, "../../herdr-core/crates/herdr2/src/drove/types.rs");
+    const rustTypesDir = resolve(import.meta.dir, "../../herdr-core/crates/herdr2/src/drove/types");
     const tsPath = resolve(import.meta.dir, "../src/types.ts");
-    const rustSrc = readFileSync(rustPath, "utf-8");
+    const rustSrc = [
+      rustPath,
+      ...readdirSync(rustTypesDir).filter((f) => f.endsWith(".rs")).sort().map((f) => resolve(rustTypesDir, f)),
+    ]
+      .map((path) => readFileSync(path, "utf-8"))
+      .join("\n");
     const tsSrc = readFileSync(tsPath, "utf-8");
 
     const rustEnums = parseRustStringEnums(rustSrc);
@@ -293,7 +299,7 @@ describe("Rust <-> TypeScript Drove wire contract anti-drift guard", () => {
       "WorkerCheckStatus",
     ] as const;
 
-    // Catch any brand-new `#[serde(rename_all = ...)] pub enum` added in Rust `drove/types.rs`
+    // Catch any brand-new `#[serde(rename_all = ...)] pub enum` added in Rust `drove/types*.rs`
     expect([...rustEnums.keys()].sort()).toEqual([...requiredEnums].sort());
 
     for (const enumName of requiredEnums) {

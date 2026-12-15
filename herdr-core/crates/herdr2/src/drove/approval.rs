@@ -34,6 +34,7 @@ pub(super) fn can_apply(run: &Run, expected: &Run) -> bool {
         && run.coordinator.host_session == expected.coordinator.host_session
         && run.goal == expected.goal
         && run.verify == expected.verify
+        && run.verify_policy == expected.verify_policy
         && run.cwd == expected.cwd
         && matches!(policy(run), "low" | "medium")
 }
@@ -172,6 +173,41 @@ pub(super) fn check_overlap(run: &Run, c: &crate::worktree::Candidate, baseline:
     Ok(())
 }
 
+/// Recomputed server-side on submission. Keep the historical ten-field binding for runs
+/// without verifyPolicy; only add the new policy field when a policy is present so prior
+/// review IDs stay valid across the verifyPolicy upgrade.
+fn review_id(run: &Run, task: &Task, attempt_id: &str, candidate: &str, patch_sha: &str, secret: &str) -> String {
+    let binding = if run.verify_policy.is_some() {
+        json!([
+            run.id,
+            run.coordinator.generation,
+            run.goal,
+            run.verify,
+            run.verify_policy,
+            task.id,
+            task.execution_version,
+            attempt_id,
+            candidate,
+            patch_sha,
+            secret
+        ])
+    } else {
+        json!([
+            run.id,
+            run.coordinator.generation,
+            run.goal,
+            run.verify,
+            task.id,
+            task.execution_version,
+            attempt_id,
+            candidate,
+            patch_sha,
+            secret
+        ])
+    };
+    crypto::sha256_hex(binding.to_string().as_bytes())
+}
+
 fn inspect(core: &Core, run: &Run, t: &Task, check: bool) -> Result<Value, ApiErr> {
     let d = t.delivery.as_ref().ok_or_else(|| conflict("Missing delivery"))?;
     let token = d.candidate.as_ref().map(|c| c.commit.as_str()).or(d.provider_hash.as_deref());
@@ -251,20 +287,14 @@ fn inspect(core: &Core, run: &Run, t: &Task, check: bool) -> Result<Value, ApiEr
     row["verifyLogArtifactId"] = json!(attempt.and_then(|a| a.verify_log_artifact_id));
     row["eligible"] = json!(eligible);
     if eligible {
-        // Recomputed server-side on submission. Invalidate on restart, takeover, policy or attempt change.
-        let binding = json!([
-            run.id,
-            run.coordinator.generation,
-            run.goal,
-            run.verify,
-            t.id,
-            t.execution_version,
-            d.attempt_id,
-            c.commit,
-            crypto::sha256_hex(&bytes),
-            core.drove.coordinator_secret
-        ]);
-        row["reviewId"] = json!(crypto::sha256_hex(binding.to_string().as_bytes()));
+        row["reviewId"] = json!(review_id(
+            run,
+            t,
+            &d.attempt_id,
+            &c.commit,
+            &crypto::sha256_hex(&bytes),
+            &core.drove.coordinator_secret
+        ));
     }
     Ok(row)
 }
@@ -386,4 +416,93 @@ pub(super) async fn candidates(
         }
     }
     Ok(json!({"ok": true, "batch":batch,"merged": merged}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample_run(policy: Option<VerifyPolicy>) -> Run {
+        serde_json::from_value(json!({
+            "id": "run_compat",
+            "objective": "compat",
+            "cwd": "/repo",
+            "coordinator": {"host": "local", "hostSession": "t1", "generation": 3},
+            "maxConcurrency": 2,
+            "status": "active",
+            "verify": {"cmd": "cargo test"},
+            "verifyPolicy": policy,
+            "goal": {"batchApproval": "low"},
+            "createdAt": "2026-01-01T00:00:00Z",
+            "updatedAt": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    fn sample_task() -> Task {
+        serde_json::from_value(json!({
+            "id": "tsk_compat",
+            "runId": "run_compat",
+            "key": "fix",
+            "title": "Fix",
+            "spec": {"target": "a.txt", "change": "edit", "acceptance": "ok"},
+            "status": "awaiting_approval",
+            "executionVersion": 4,
+            "createdAt": "2026-01-01T00:00:00Z",
+            "updatedAt": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn review_id_keeps_legacy_binding_without_verify_policy_and_adds_policy_when_present() {
+        let no_policy = sample_run(None);
+        let task = sample_task();
+        let binding = json!([
+            no_policy.id,
+            no_policy.coordinator.generation,
+            no_policy.goal,
+            no_policy.verify,
+            task.id,
+            task.execution_version,
+            "att_1",
+            "cand_1",
+            "patch_sha",
+            "secret"
+        ]);
+        assert_eq!(binding.as_array().map(Vec::len), Some(10));
+        assert_eq!(
+            review_id(&no_policy, &task, "att_1", "cand_1", "patch_sha", "secret"),
+            crypto::sha256_hex(binding.to_string().as_bytes()),
+            "runs without verifyPolicy must keep the historical reviewId binding"
+        );
+        let with_policy = sample_run(Some(VerifyPolicy {
+            mode: Some("defer_to_run".into()),
+            tasks: vec!["fix".into()],
+            local_verify: BTreeMap::new(),
+            command: Some("cargo test".into()),
+        }));
+        let policy_binding = json!([
+            with_policy.id,
+            with_policy.coordinator.generation,
+            with_policy.goal,
+            with_policy.verify,
+            with_policy.verify_policy,
+            task.id,
+            task.execution_version,
+            "att_1",
+            "cand_1",
+            "patch_sha",
+            "secret"
+        ]);
+        assert_eq!(
+            review_id(&with_policy, &task, "att_1", "cand_1", "patch_sha", "secret"),
+            crypto::sha256_hex(policy_binding.to_string().as_bytes())
+        );
+        assert_ne!(
+            review_id(&with_policy, &task, "att_1", "cand_1", "patch_sha", "secret"),
+            review_id(&no_policy, &task, "att_1", "cand_1", "patch_sha", "secret")
+        );
+    }
 }

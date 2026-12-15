@@ -109,6 +109,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("pair ls", "pair.list"),
     ("pair explore", "pair.explore"),
     ("pair dispatch", "pair.dispatch"),
+    ("pair receipt", "pair.receipt"),
     ("pair steer", "pair.steer"),
     ("pair inspect", "pair.inspect"),
     ("pair diff", "pair.diff"),

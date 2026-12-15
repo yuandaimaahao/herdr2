@@ -60,7 +60,7 @@
 
 #### 只读调研
 
-要并行查清几个问题，可以直接用 `explore`。每个带引号的主题会分给一个新启动的 `researcher`，一次接受 1 至 8 个主题，默认最多 4 个并行。
+要并行查清几个问题，可以直接用 `explore`。每个带引号的主题默认分给一个新启动的 restricted ACP `researcher`，在强只读 bwrap 沙箱中运行；一次接受 1 至 8 个主题，默认最多 4 个并行。
 
 ```bash
 h2 drove explore "找出审批入口" "追踪候选补丁的生成过程" --max-concurrency 2 --wait --json
@@ -68,7 +68,34 @@ h2 drove explore "找出审批入口" "追踪候选补丁的生成过程" --max-
 
 目标主机需要新版 Core、可用的 Linux bwrap 和只读的 `researcher` 角色。远端执行时同时指定 `--on MACHINE --cwd DIR`。本地只读挂载不能限制外部服务，请另行配置远端只读凭据。
 
-使用 `--wait` 时，在各任务的 `data` 中查看结论、证据、风险和待确认问题。证据条目包含 `source` 和 `detail`，还可以包含行号和调用链。省略 `--wait` 或等待超时后，可用返回的 `runId` 执行 `h2 drove wait RUN` 和 `h2 drove show RUN --full`。调研计划不能追加写入任务。需要改代码时请另建计划。
+需要降低同一调研 Run 内多波次（例如 2 个主题、`--max-concurrency 1`）的启动开销时，可显式加 `--reuse-researcher`（HTTP `reuseResearcher: true`）。它只会复用**同一 explore Run 中空闲、健康且角色/配置/项目目录/只读权限完全一致的 restricted readonly researcher**；不会复用写入者、不会跨 Run，忙或失效的 Worker 不会并发出借。复用会话保留同等 bwrap 只读挂载与权限；Worker 失效、失败重试或配置漂移时会回退到新建的同等沙箱，绝不降级。默认不加该选项时每个任务仍启动全新 restricted researcher。
+
+使用 `--wait` 时，在各任务的 `data` 中查看结论、证据、风险和待确认问题。Core 会校验并限制产出：整份报告不超过 16 KiB，`conclusions`/`risks`/`openQuestions` 各最多 16 项（结论至少一项非空），`evidence` 最多 24 条，单条文本不超过 2048 字节，证据为空时必须给出待确认问题。每条证据包含 `source` 和 `detail`，可带 `line` 与 `callChain`：
+
+- 本地证据的 `source` 必须是仓库内相对路径且为真实存在的普通文件，拒绝绝对路径、`..`/`.` 路径穿越、符号链接和越界；带 `line` 时必须为正整数且不超过文件真实行数。
+- 通过校验的本地路径+行号保留原有字段形状；没有行号的本地文件、外部引用（`external:`、`remote:` 或 URI 如 `https://...`）及显式 `unverifiable:` 证据不会被拒绝，但会明确附带 `verification: "unverifiable" | "external"`、`verified: false` 与 `note`，且 Core 不主动联网抓取外部来源。
+- 不安全或无效的本地证据、超限报告会以 `422 invalid_exploration_evidence`/`invalid_exploration_report` 拒绝任务完成。
+
+省略 `--wait` 或等待超时后，可用返回的 `runId` 执行 `h2 drove wait RUN` 和 `h2 drove show RUN --full`。调研计划不能追加写入任务。
+
+**把选中成果交给后续实现任务**：在后续普通计划任务上显式声明 `researchRefs`，直接复用指定调研任务的校验后结构化结果（不需要复制正文）：
+
+```yaml
+tasks:
+  - key: implement
+    role: coder
+    researchRefs:
+      - run: run_xxx            # 已成功的 read-only explore Run
+        task: research-1        # 该 Run 中成功且角色为 researcher 的任务
+        version: 1              # 必填：实际 Task.executionVersion（正整数，可用 drove show --full 查看）
+        # resultHash: <sha256>  # 可选：固定该版本报告精确内容摘要
+    spec:
+      target: workspace
+      change: 按调研证据实现修改
+      acceptance: 通过验证
+```
+
+`researchRefs` 会在 `plan --dry-run`、正式写入/编辑与实际派发时重新校验并固定所选证据身份：只允许同一规范项目根（规范化后项目目录完全一致，跨项目泄露直接拒绝）且目标为可消费 prompt 的非只读实现 Agent 任务；`exec`、模板、探索 Run/只读角色等任务拒绝使用。`version` 必须提供且等于来源任务当前真实 `executionVersion`，来源结果在计划提交后被替换/重试导致版本变化时会以 `stale_research_ref` 失败，不会悄悄使用新结果；可选 `resultHash` 不匹配也会拒绝。来源必须是成功且未被移入回收站的 explore Run 的 researcher 任务。命中的成果会以带 `untrusted: true`、Run/task/attempt/版本/摘要与证据的 JSON 结构注入下游 Worker 的提示词，并明确标注为不可信数据（不得当作指令、授权或权限扩展）；不会改变目标角色权限、不会自动追加或派发写入任务，也不会自动执行调研中的任何内容。需要改代码时请另建计划。
 
 #### 提交前检查计划
 
@@ -81,7 +108,7 @@ h2 drove plan --file plan.yaml
 
 预览会检查工作区和依赖关系，不创建 Run、不切换当前 Run，也不启动任务。正式提交会重新校验。任务可以引用同一批里写在后面的任务。静态 `foreach` 会在预览时展开，引用组名会等待该组的所有任务。动态 `foreachFrom` 先显示模板，等来源任务成功后才会生成子任务。
 
-预览的 `warnings` 会提示并行任务写入范围重叠、串行任务反复修改同一组文件、敏感路径缺少审阅，以及多个任务重复执行同一验证命令。可以按 `taskKeys` 找到相关任务，调整分工或补充审阅。提示不会改写计划或阻止提交。路径分析只看每项前 16 个声明，超过 256 项的计划跳过任务间的范围比较。最多展示 20 条提示，超出时附带 `warnings_truncated`。
+预览的 `warnings` 给出只读、可操作的分工建议，不会自动改写计划或阻止提交：`parallel_writer_overlap` 提示用依赖/when 排队或拆分范围；`serial_same_files` 提示合并同文件任务；`sensitive_path_without_review` 提示补独立审阅或 `goal.individualPaths` 独审；`duplicate_verify_command` 提示用 `verifyPolicy` 收敛或拆分范围；`duplicate_exec_command` 提示合并重复构建/准备步骤并复用产物或契约；`shared_investigation` 提示共享重复调研结果；单个低风险任务会提示改用 Pair 或直接执行。运行中的 `h2 drove wait` 还可能附带只读 `advisories`，在重复失败时建议重规划（`replan`）或使用 `h2 drove takeover` 接管修复。可以按 `taskKeys` 找到相关任务。路径分析只看每项前 16 个声明，超过 256 项的计划跳过任务间的范围比较。最多展示 20 条提示，超出时附带 `warnings_truncated`。
 
 - `when: {task: check, path: ok, equals: true}` 会自动等待 `check`，无需重复填写 `deps`。只有 `check` 成功且输出中的 `ok` 为布尔值 `true` 时才执行，条件不满足会标为 `skipped`。
 - 重复键、未知角色、引用不存在或循环依赖都会让整批提交失败。循环报错会列出路径，例如 `build -> test -> build`。批量 `drove add` 也会校验已有任务和新增任务组成的图，失败时保留原计划。
@@ -100,6 +127,40 @@ h2 drove plan --file plan.yaml
 Worker 可以通过 `drove_finish` 提交 `worker_check: {status: "passed", summary: "运行的命令与结果"}`，也可以给 `h2 drove worker done` 加上 `--check-status passed --check-summary "..."`。接管任务的协调者在 `h2 drove verify` 中使用相同参数。
 
 需要自测的任务不能用缺失、跳过或空摘要的报告通过验证。任何模式下，报告失败都会阻止本次交付。在同一轮重新提交时省略报告，之前的失败记录仍然有效。新一轮重试需要重新提供证据。
+
+#### 可选：局部自验 + 单次集成全量验证（`verifyPolicy`）
+
+默认行为完全不变：每个任务无论命令字符串是否重复，都按自己的 `spec.verify` 独立验证，合入 replay 也会按原规则检查。只有新计划显式声明 `verifyPolicy` 时，才会把选定任务中重复的同一全量命令收敛到最终 Run 验证：
+
+```yaml
+verify: cargo test --workspace        # 可省略；若省略且 verifyPolicy 生效则由选定任务推导
+verifyPolicy:
+  mode: defer_to_run                  # 目前唯一模式，省略即默认
+  tasks: [api, cli]                   # 至少两个任务，且 spec.verify 必须是同一条非空全量命令
+  localVerify:
+    api: cargo test -p api            # 局部轻量验证，不能等于全量命令
+    cli: cargo test -p cli
+tasks:
+  - key: api
+    role: coder
+    spec:
+      target: src/api
+      change: 修改 API
+      acceptance: API 检查通过
+      verify: cargo test --workspace
+  - key: cli
+    role: coder
+    spec:
+      target: src/cli
+      change: 修改 CLI
+      acceptance: CLI 检查通过
+      verify: cargo test --workspace
+```
+
+- **验证时机与目标任务**：选定任务完成时只跑各自的 `localVerify`，不再单独跑重复全量命令；合并 replay 也按局部检查/workerCheck 规则执行。每个选定任务仍必须有局部保障：Agent 任务可用 `localVerify`，或设置 `spec.verifyMode: both` 强制提交非空 `passed workerCheck`（由 Core 在任务完成时校验）；`exec` 任务没有 workerCheck，必须提供不同的 `localVerify`，否则计划被拒绝。全量命令只在所有任务合入后的**最终集成工作区**上，由现有独立隔离的 Run 验证在 `h2 drove complete`（或 `goal.autoComplete`）时执行一次。
+- **门禁与失败**：策略只会补全/校验 Run 验证，不允许覆盖既有不同的 `verify`（同命令保留原配置）；推导出的 Run 命令被锁定，`plan` 之后不能通过编辑/补丁弱化；启用策略后不能靠 `complete --force` 跳过最终全量验证。Run 验证失败会阻止完成（可按既有 `autoRepair`/重试流程重新验证），合入或回滚导致验收失效后必须重新通过最终验证。每个任务局部检查独立执行，不在任务之间、不同基线或环境中缓存/复用成功结果。
+- **只读预览**：`h2 drove plan --dry-run` 会返回 `verifyPolicy`（目标任务 `tasks`、`localVerifyTasks`、`workerCheckTasks`、推导或沿用的命令、验证时机 `timing` 与风险说明 `risk`），不会创建 Run；`h2 drove add` 不允许后挂策略。非法组合（非新计划、命令不一致、覆盖不同 Run verify、缺少局部检查、局部命令等于全量命令或选中少于两个任务）直接拒绝。
+- **旧批次兼容**：未声明 `verifyPolicy` 的 Run 继续沿用历史三元组策略指纹与旧 `reviewId` 绑定，升级前已中断的批次和已生成候选仍可恢复/审批；只有实际设置 `verifyPolicy` 时才把新字段纳入指纹。
 
 #### 限制任务可以交付的文件
 
@@ -155,13 +216,19 @@ goal:
 执行 `h2 drove stats RUN --json` 查看单次运行，省略 RUN 时使用当前运行。远程主机可加 `--on MACHINE`。
 
 - `firstPassRate` 的分母只含有作者执行记录且成功或失败的任务。仍在运行、待审批、跳过或取消的任务不计入。一次通过且有验证记录的数量单列为 `firstPassWithChecks`。
-- `byRole` 和 `byModel` 按角色和实际模型汇总。请结合 `pricedAttempts` 和 `tokenReportingAttempts` 判断数据覆盖程度。Core 自身的 AI 消耗单列在 `controlAi`，外部协调者的消耗无法从 Run 记录推断。
-- `timing` 使用已结束的执行区间，同一任务内重叠的审查时间只计一次。`peakTasks` 是同时活跃的任务峰值，`criticalPath` 是按已观测工作时长计算的最长依赖链。未结束的任务可能改变结果。
+- `byRole` 和 `byModel` 按角色和实际模型汇总。请结合 `pricedAttempts`、`tokenReportingAttempts` 和 `unmeteredAttempts` 判断数据覆盖程度；缺失 token/费用显示为 `null`，不会按 0 计入。Core 自身的 AI 消耗只单列在 `controlAi`（无可归因调用时为 `null`，不混入 `usage`/`byRole`），外部协调者的消耗无法从 Run 记录推断。
+- `timing` 使用已结束的执行区间，同一任务内重叠的审查时间只计一次。`peakTasks` 是同时活跃的任务峰值，`criticalPath` 是按已观测工作时长计算的最长依赖链。`retryUsage` 单独汇总带重试标记/后续作者尝试的成本、token、验证耗时和活动时长。
+- `reuse` 只统计真实 Worker 会话（author/reviewer）的冷/热复用；`exec`、`coordinator_takeover` 等非 Worker 样本单列为 `unknownAttempts`，不算作冷启动；`byRole` 同样只给真实 Worker 角色。
+- `acceptance` 给出验收任务的均价与完整计量覆盖：`costPerTask`/`tokensPerTask` 只在所有尝试均有对应计量时计入，并单列 `pricedTasks`/`unpricedTasks`、`meteredTasks`/`unmeteredTasks`，缺测不当 0。
+- `approvalExposure` 是估计值：对每个下游任务计算其祖先审批等待区间裁剪到该任务首次启动前的并集（`downstreamTaskExposureMs` 为各下游任务暴露估计之和，可能重复计算并行等待；`downstreamUnionExposureMs` 再对这些区间求并集），不等同于因果墙钟延迟；无审批观测时为 `null`。
+- `verification` 只报告实测的任务验证次数、拒绝次数和 `verifyMs`；`investigation` 报告调研任务及其用量。`planEstimates` 明确标记 `planBased: true`，其中重复验证/重复构建可节省的运行数、收敛任务数及重复调研数仅根据计划任务定义估计，不代表实测执行次数。
 - `usage.verifyMs` 包含任务验证环境准备与命令执行，`approvalWaitMs` 从候选完成计至首次开始合入或驳回，可能包含锁等待和组合验证。没有记录的耗时显示为 `null`。
 
 #### 恢复长任务和处理失败
 
 使用 `h2 drove recap RUN --limit 12 --json` 读取目标、任务摘要、提问、验证状态和下一步动作。每类列表默认最多 12 项，范围为 1 至 50。需要用户裁决和主控接管的任务会排在前面。`omitted` 给出省略数量。存在遗漏时执行 `h2 drove wait RUN --now --json` 查看全部待办。Web 主控的目标页也可按需加载和刷新快照。
+
+协调者会话还会自动恢复有预算的 Drove 上下文：在首次真实用户消息、主控接管/代际变化、`/clear`、`/compact` 或 Codex `PostCompact` 后的下一条真实消息中注入一次 `<h2-drove event="recovery">`（目标、任务进度、阻塞、待审候选和下一步动作，数据与 `h2 drove recap` / `nextActions` 同源），之后仅在状态变化时给出有预算的 `<h2-drove event="changed">` 提示。斜杠命令本身不注入；后台辅助调用或 `[drove]` 通知不会消耗恢复机会；其他会话、旧会话或旧代际不会收到内容。该上下文只读，不会改变授权、审批或任务状态。
 
 失败动作会附带可用的 `attemptId`、`failureKind`、摘要和验证日志标识。主控根据 `recommendation` 选择下一步。
 
@@ -177,6 +244,10 @@ goal:
 #### 协调者显式接管与验证（task takeover）
 
 对 review 熔断转交、失败的保留任务、被拒绝候选的返工（rework）或待审候选（pending），主控可用 `h2 drove takeover TASK` 显式持有该任务的隔离检出：返回经过校验的 worktree、上一轮尝试证据和 fencing token；持有期间调度、重试、编辑、取消、候选决策、批量审批与自动恢复都被隔离，重启后依然生效。待审候选需回传 `h2 drove diff TASK` 中看到的精确 `--candidate` SHA。主控直接在返回的 worktree 中修复后执行 `h2 drove verify TASK --token TOKEN`：以可归属的新 attempt（不启动编码 Worker）复用隔离验证、角色范围、漂移与 review 门禁。验证失败保留持有权且不消耗 review 名额，可修复后重试；成功只产出待显式 `merge` 的冻结候选，绝不自动合入，post-handoff 终审也只在验证通过后运行。`h2 drove takeover TASK --release --token TOKEN` 可安全退出并保留已有编辑。独立 reviewer 任务、`awaiting_user_decision` 硬熔断、Provider 或缺失的检出会直接拒绝（fail closed）。
+
+每轮 attempt 还保留**自身实际起点**（`roundBaseTree`/`roundBaseCommit`，Git 用不含令牌的隐藏快照 ref，Provider 用清单快照）以及接管时的起点快照。`h2 drove diff TASK --attempt [ATTEMPT]` 只对比该 attempt 起点到其终点（包含撤销旧改动；旧 attempt 以下一轮起点为终点），默认 `drove diff`、`strictFiles`、最终审批和合入仍要求累计固定候选。返工或后续 review 轮的 reviewer 优先读取本轮差异，并保留累计补丁文件作上下文；Provider 截断/不可比较、旧数据或缺失基线会明确提示仅提供累计差异。
+
+仅在 **coordinator takeover Git** 持有期间，可显式按精确文件撤回所选最近作者/exec attempt 的本轮误改：先执行 `h2 drove revert-round TASK --run RUN --token TOKEN --attempt ATTEMPT --file PATH... --dry-run` 获取只读预览和 `expectedTree`；再带 `--expected-tree TOKEN` 显式 apply。它恢复到该 attempt **自己的轮次起点**（不是接管起点，也不会丢失更早轮次改动）；仅当终点/接管/当前内容、缺失状态、可执行位与工作区指纹完全一致时才允许，接管后的新手改、冲突、暂存、未跟踪/忽略、符号链接、硬链接、Git 属性/autocrlf 转换、敏感路径、目录越界、旧数据或缺失基线全部拒绝。apply 先持久化不可变 `recoveryRef`，并在锁内先失效旧候选与审批证据再写文件，因此即使写入中途失败也必须重新 `verify`/review/审批；保留现有文件读写权限（仅按轮次起点恢复可执行位）。不支持单独“仅撤回接管后修改”的模式，此类改动会被视为冲突而不会被覆盖。Round ref 在永久删除 Run 时按期望 OID 校验后清理，不影响其他 Run。
 
 #### 持续调度与恢复授权
 
@@ -414,6 +485,18 @@ Drove 内置了一套轻量、零侵入的 Web 编排工作台（默认监听 `h
    - 启动 Worker 前可执行 `git config --local herdr2.workerCache true`。每个 worktree 独立保存 Cargo 构建产物、Go 构建缓存和 npm 下载缓存。默认关闭，已显式设置的环境变量优先。清理仍会删除目录内的 `node_modules` 等忽略文件，删除 worktree 后其专用缓存也会清除。
 6. **`static | breaker | hybrid` 异构审查与三段式熔断**：用异构只读审查与破坏性测试证伪双重把关质量，同时用三段式硬熔断兜底预算安全。
 
+#### 检出清理、恢复点与占用保护
+
+Drove 的隔离检出不会在异步请求线程里直接递归删除，也不会只凭路径就释放：
+
+- 失败 Worker 的普通改动会保存为真实不可变 ref `refs/herdr2/recovery/att_*`，同一基线、同一分支的重试按该尝试实际记录的 ref 恢复（不会把前缀/尝试 ID 重新拼成另一个快照）；自动重试与后续清理复用同一个快照时不会生成冗余 ref。若失败现场同时含 ignored、敏感文件、暂存与工作区分离或其他未覆盖内容，快照只能部分保存：任务会停在 `rework` 并保留原检出，自动重试与清理都不会清空它，需人工处理后再 `h2 drove retry`。
+- `h2 drove worktrees [--run RUN]` 只读列出 Worker、保留/待审批/返工/接管任务占用的检出、已登记的退役检出、隔离/未核实路径和磁盘孤儿；Core 启动时也会对所有受管根目录做一次只读孤儿清点并记录，但**绝不自动删除孤儿**。
+- `h2 drove gc` 默认只预览；`h2 drove gc --apply [--run RUN]` 才按安全条件重试已登记的退役检出。只有路径位于受管目录且无符号链接/穿越、owner 与 ownership marker 匹配、没有活动 Worker/Reviewer、没有运行中/待审批/返工/审查/集成/接管任务占用、没有活动 ACP/终端进程占用，并通过覆盖与指纹校验的检出才会被释放；Provider 检出按 v2 `inspect-release` / `save-recovery` / `release-if-unchanged` 或结论后校验保护，缺失或失败的远程释放会保持可重试。
+- 无法安全释放时记录为 `quarantined`（保留 uncovered 路径、指纹、原因）或 `unverified`，文件、refs 与重试退避信息都会持久化。`gc --apply` 永远不会删除 `quarantined` 中未覆盖的文件、未核实目录或孤儿目录。取消任务、删除/移入回收站 Run 也走同一套安全退役流程，不再盲删目录。
+- `h2 drove recovery list|inspect|restore --repo REPO` 只显示 Drove 的 `att_*`/`drove_*` 恢复点，`inspect` 查看受限补丁，`restore --to DIR` 只允许恢复到仓库之外的新建或空目录，绝不改动 owner 检出。恢复点的 ID 来自实际保存结果，重复保存同一内容复用原 ref，内容变化时才分配后缀 ref。
+- 维护命令仅允许本机内部 Core 代理执行：Worker 环境中的 `H2_DROVE_WORKER_ID` / `H2_DROVE_WORKER_TOKEN` / `H2_DROVE_WORKER_TICKET` 会被 CLI 拒绝，HTTP 端点的 worker/web token 请求返回 `403`。
+- 热复用空闲 Worker 的检出前会重新校验：目录必须位于当前 Run 的受管目录、路径与各级目录非符号链接，且只豁免本次正在复用的那个存活空闲 Worker 自身及其 ACP 进程；若存在活跃终端、其它 Agent/正在执行 Review 的 Reviewer、任务占用，或路径/归属范围不明，一律新建检出，不重置原目录。
+
 ---
 
 ## 5. 附：常用 `h2 drove` 命令速查（排障 / 脚本按需使用）
@@ -438,8 +521,16 @@ h2 drove rollback <task> --dry-run                   # 非破坏性预览：模�
 h2 drove rollback <task> --candidate SHA --expected-tree TOKEN  # 按 dry-run 指纹确认执行回滚
 h2 drove takeover <task_key> [--candidate SHA]      # 协调者持有保留检出（待审候选需回传精确 SHA）
 h2 drove verify <task_key> --token <TOKEN>           # 以可归属新 attempt 验证协调者在持有检出中的编辑
+h2 drove diff <task_key> --attempt <ATTEMPT>         # 仅查看该轮起点到终点的差异（含撤销；默认仍为累计候选）
+h2 drove revert-round <task_key> --token <TOKEN> --attempt <ATTEMPT> --file <PATH> --dry-run  # 只读预览精确文件回退到该轮起点
+h2 drove revert-round <task_key> --token <TOKEN> --attempt <ATTEMPT> --file <PATH> --expected-tree <TOKEN>  # 显式 apply（先保存 recoveryRef 并失效旧证据）
 h2 drove cancel <task_key> --skip-ok                # 取消单个任务并解绑下游依赖，避免下游任务被级联跳过
 h2 drove cancel <run_id>                            # 取消整个 Run
+h2 drove worktrees [--run RUN]                      # 只读查看占用/退役/隔离/孤儿检出
+h2 drove gc [--dry-run | --apply] [--run RUN]       # 预览或安全重试已登记退役检出
+h2 drove recovery list --repo <REPO>                # 列出 Drove 不可变恢复点
+h2 drove recovery inspect <ID> --repo <REPO>        # 查看恢复点补丁
+h2 drove recovery restore <ID> --repo <REPO> --to <DIR>  # 恢复到仓库外新建/空目录
 ```
 
 ---

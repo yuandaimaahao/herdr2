@@ -333,6 +333,7 @@ mod tests {
             max_concurrency: 1,
             budget: None,
             verify: None,
+            verify_policy: None,
             goal: None,
         });
         let task = store.create_task(super::super::store::CreateTaskInput {
@@ -376,6 +377,7 @@ mod tests {
             fork_from: None,
             fork_mode: None,
             channels: Vec::new(),
+            research_refs: Vec::new(),
         });
 
         let set_stage = |stage: ReviewCircuitStage, rounds: u32| {

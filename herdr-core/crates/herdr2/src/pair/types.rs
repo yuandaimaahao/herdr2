@@ -463,6 +463,10 @@ pub struct PairMeter {
     pub main_turn: Option<u64>,
     pub main_started_ms: Option<u64>,
     pub main_turn_ms: Option<u64>,
+    /// Time spent preparing the checkout before the dispatch clock starts.
+    pub checkout_ms: Option<u64>,
+    /// Time between delivery and a Main decision, including any time away.
+    pub decision_latency_ms: Option<u64>,
     pub worker_wait_ms: Option<u64>,
     pub main_turn_closed: bool,
     pub main_context_before: Option<u64>,
@@ -476,6 +480,12 @@ pub struct PairMeter {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairDispatchRecord {
+    /// Separate worker submission. Acknowledgement does not approve or publish a candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitted_receipt: Option<PairSubmittedReceipt>,
+    /// Deliver the asynchronous result once, only to this binding generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub async_notice_epoch: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meter: Option<PairMeter>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -538,6 +548,12 @@ pub struct PairDispatchRecord {
     /// Worker-reported checks. Missing means the worker supplied no structured report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_check: Option<PairWorkerCheck>,
+    /// Structured completion-receipt state for this dispatch: `received`, `missing`, `stale`
+    /// (named another dispatch), `echo` (the prompt's own template) or `invalid` (malformed or
+    /// conflicting). `not_submitted` means setup stopped before the prompt was sent.
+    /// Legacy records without it derive from `workerCheck` presence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_state: Option<String>,
     /// Independent reviewer audit attached when a reviewer is bound and the dispatch was eligible.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<PairReviewResult>,
@@ -574,11 +590,24 @@ pub struct PairTakeover {
     pub findings: Vec<PairReviewFinding>,
 }
 
+/// Binding-wide exploration accounting. Never retain questions, findings or diagnostics.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairExploreSample {
+    pub mode: PairExploreMode,
+    pub ok: bool,
+    pub elapsed_ms: u64,
+    pub usage: Option<PairTokenUsage>,
+}
+
 /// Persisted 1-to-1 binding between a main agent (`t*` or `a*`) and its paired sub-agent
 /// (headless ACP `a*` by default, or background PTY CLI `t*`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairBinding {
+    /// Digest of the worker-only receipt credential. The raw credential stays in the child environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_verifier: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub takeover: Option<PairTakeover>,
     pub main_addr: String,
@@ -664,6 +693,16 @@ pub struct PairBinding {
     pub updated_ms: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<PairDispatchRecord>,
+    /// Bounded per-task requirement records (§5.2) keyed by `taskId`: original goal, acceptance,
+    /// constraints, steer revisions with delivery/acknowledgement state and observable progress
+    /// marks. Survives rework rounds and daemon restarts with `state.json`; absent on legacy
+    /// bindings. Text is bounded and filtered for common secret patterns.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tasks: BTreeMap<String, super::task_record::PairTaskRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub explorations: Vec<PairExploreSample>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub explorations_trimmed: bool,
 }
 
 /// Persisted state file `<state>/pair/state.json`.
@@ -692,6 +731,18 @@ pub struct PairTaskView {
     pub exec_cwd: Option<String>,
 }
 
+/// Observed sub-agent model identity with its provenance. The requested override stays in
+/// `spec.model`; this is only what the worker itself reliably reports — never guessed from
+/// ordinary output, transcript text or billing fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairModelView {
+    pub model: String,
+    /// `"acp_config"` (protocol-advertised current model) or `"cli_status_bar"` (explicit
+    /// `Model: … | …` CLI status bar). ACP sub-agents never read a PTY screen.
+    pub source: String,
+}
+
 /// Live enriched view returned by `pair.get` / `pair.list` / `pair.bind`.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -704,6 +755,14 @@ pub struct PairBindingView {
     pub sub_live: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_state: Option<String>,
+    /// Observed worker model with provenance (`None` = unknown, never guessed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_model: Option<PairModelView>,
+    /// Undelivered automatic binding reminder: `"armed"` (mid-turn hook window open) or
+    /// `"queued"` (ACP notice prompt waiting). A delivered reminder is `None` — which does
+    /// NOT imply a dispatch happened (check `activeDispatchId` / `totalDispatches`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind_notice: Option<String>,
     /// Latest 1-line real-time activity summary extracted from the live sub-agent's TUI screen or ACP transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_activity: Option<String>,

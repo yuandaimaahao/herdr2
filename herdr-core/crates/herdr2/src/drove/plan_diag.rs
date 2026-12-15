@@ -4,7 +4,7 @@
 
 use super::types::*;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Above this task count the order-sensitive analyses are skipped outright (and the
 /// preview says so); the remaining checks stay linear and cheap.
@@ -121,9 +121,31 @@ fn ancestor_sets(tasks: &[Task]) -> Vec<Vec<bool>> {
     (0..tasks.len()).map(|i| visit(i, &adj, &mut memo, &mut on_stack)).collect()
 }
 
+fn is_investigation_task(task: &Task, cfg: &DroveConfig) -> bool {
+    if task.kind.as_deref() == Some("exec") || task.template == Some(true) {
+        return false;
+    }
+    let role = task.assign.as_ref().and_then(|a| a.role.as_deref());
+    role.is_some_and(|r| r.trim().eq_ignore_ascii_case("researcher"))
+        || super::config::role_spec_for(cfg, role).2 == RoleAccessMode::Readonly
+}
+
 /// Advisory warnings for a validated dry-run task set.
 pub(super) fn dry_run_warnings(tasks: &[Task], cfg: &DroveConfig) -> Vec<Value> {
+    dry_run_warnings_with_policy(tasks, cfg, None)
+}
+
+/// Same diagnostics with knowledge of an explicit verification-convergence policy so
+/// already-converged duplicate verification groups are not recommended again.
+pub(super) fn dry_run_warnings_with_policy(
+    tasks: &[Task],
+    cfg: &DroveConfig,
+    verify_policy: Option<&VerifyPolicy>,
+) -> Vec<Value> {
     let mut warnings: Vec<Value> = Vec::new();
+    let policy_tasks: BTreeSet<&str> =
+        verify_policy.map(|p| p.tasks.iter().map(String::as_str).collect()).unwrap_or_default();
+    let policy_cmd = verify_policy.and_then(|p| p.command.as_deref()).map(str::trim);
 
     // Repeated independent verify commands: same non-empty command on several tasks.
     // The command itself is never echoed.
@@ -135,8 +157,11 @@ pub(super) fn dry_run_warnings(tasks: &[Task], cfg: &DroveConfig) -> Vec<Value> 
             verify_groups.entry(cmd.trim().to_string()).or_default().push(t.key.clone());
         }
     }
-    for keys in verify_groups.into_values() {
+    for (cmd, keys) in verify_groups {
         if keys.len() >= 2 {
+            if policy_cmd == Some(cmd.as_str()) && keys.iter().all(|k| policy_tasks.contains(k.as_str())) {
+                continue;
+            }
             // Bounded keys: cap the list and say how many more exist.
             let shown: Vec<String> = keys.iter().take(16).cloned().collect();
             let extra = keys.len() - shown.len();
@@ -145,10 +170,58 @@ pub(super) fn dry_run_warnings(tasks: &[Task], cfg: &DroveConfig) -> Vec<Value> 
                 "duplicate_verify_command",
                 shown,
                 format!(
-                    "{} tasks run the same independent verify command; share an upstream exec/test task or split the command per scope{extra_note}",
+                    "{} tasks run the same independent verify command; configure verifyPolicy.tasks with localVerify or verifyMode `both` to run the full command once at final Run verification, or share an upstream check / split per scope{extra_note}",
                     keys.len()
                 ),
             ));
+        }
+    }
+
+    // Repeated exec/build commands are duplicated work even when verify commands differ.
+    let mut exec_groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for t in tasks {
+        if t.kind.as_deref() != Some("exec") || t.template == Some(true) {
+            continue;
+        }
+        let Some(cmd) = t.exec.as_ref().and_then(|e| e.cmd.as_deref()).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        exec_groups.entry(cmd.to_string()).or_default().push(t.key.clone());
+    }
+    for keys in exec_groups.into_values() {
+        if keys.len() >= 2 {
+            let shown: Vec<String> = keys.iter().take(16).cloned().collect();
+            let extra = keys.len() - shown.len();
+            let extra_note = if extra > 0 { format!(" (+{extra} more)") } else { String::new() };
+            warnings.push(warning(
+                "duplicate_exec_command",
+                shown,
+                format!(
+                    "{} exec tasks run the same command; converge repeated build/setup into one task and let dependents consume its artifact or shared contract{extra_note}",
+                    keys.len()
+                ),
+            ));
+        }
+    }
+
+    // Shared read-only investigation should reuse one result instead of repeating reads.
+    let investigations: Vec<&Task> = tasks.iter().filter(|t| is_investigation_task(t, cfg)).collect();
+    for i in 0..investigations.len() {
+        for j in (i + 1)..investigations.len() {
+            let a = investigations[i];
+            let b = investigations[j];
+            let files_a = bounded_files(a);
+            let files_b = bounded_files(b);
+            let same_target = !a.spec.target.trim().is_empty()
+                && a.spec.target.trim() != "workspace"
+                && a.spec.target.trim() == b.spec.target.trim();
+            if scopes_overlap(&files_a, &files_b) || same_target {
+                warnings.push(warning(
+                    "shared_investigation",
+                    vec![a.key.clone(), b.key.clone()],
+                    "read-only investigation tasks overlap; share one researcher/explore result, add a dependency, or publish findings through a contract instead of repeating the investigation".into(),
+                ));
+            }
         }
     }
 
@@ -172,7 +245,7 @@ pub(super) fn dry_run_warnings(tasks: &[Task], cfg: &DroveConfig) -> Vec<Value> 
                 "sensitive_path_without_review",
                 vec![t.key.clone()],
                 format!(
-                    "declares {hits} sensitive path(s) by the shared risk criteria but has no task review configured"
+                    "declares {hits} sensitive path(s) by the shared risk criteria but has no task review configured; add an independent task review or list it under goal.individualPaths for individual approval"
                 ),
             ));
         }
@@ -203,19 +276,77 @@ pub(super) fn dry_run_warnings(tasks: &[Task], cfg: &DroveConfig) -> Vec<Value> 
                     warnings.push(warning(
                         "serial_same_files",
                         keys,
-                        "ordered tasks both write the same declared files; consider merging them or splitting the file scopes".into(),
+                        "ordered tasks write the same declared files; merge them into one task or split the file scopes while keeping the dependency to avoid repeated handoffs".into(),
                     ));
                 } else {
                     warnings.push(warning(
                         "parallel_writer_overlap",
                         keys,
-                        "unordered writers declare overlapping files (including directory globs); add a dependency or disjoint scopes to avoid merge conflicts".into(),
+                        "unordered writers declare overlapping files (including directory globs); queue them with an explicit dependency/when edge or give them disjoint scopes to avoid merge conflicts".into(),
                     ));
                 }
             }
         }
     }
 
+    let concrete_tasks: Vec<&Task> = tasks.iter().filter(|t| t.template != Some(true)).collect();
+    if concrete_tasks.len() == 1 && warnings.is_empty() {
+        let t = concrete_tasks[0];
+        let has_review = t.review.is_some();
+        if is_writer(t, cfg) && !has_review {
+            warnings.push(warning(
+                "single_task_use_pair_or_direct",
+                vec![t.key.clone()],
+                "single low-risk task does not benefit from DAG orchestration; consider Pair for one worker/review loop or direct execution unless Drove approval and gates are required".into(),
+            ));
+        }
+    }
+
+    if warnings.len() > MAX_WARNINGS {
+        let total = warnings.len();
+        warnings.truncate(MAX_WARNINGS);
+        warnings.push(warning(
+            "warnings_truncated",
+            Vec::new(),
+            format!("showing the first {MAX_WARNINGS} of {total} diagnostics"),
+        ));
+    }
+    warnings
+}
+
+/// Read-only runtime advisories: plan-shape suggestions plus actionable failure next steps.
+/// Never mutates tasks or plans; callers decide whether to replan, retry or take over.
+pub(super) fn runtime_advisories(tasks: &[Task], cfg: &DroveConfig) -> Vec<Value> {
+    let mut warnings = dry_run_warnings(tasks, cfg);
+    warnings.retain(|w| w["kind"] != "single_task_use_pair_or_direct");
+    for t in tasks {
+        if t.failures >= 2 && matches!(t.status, TaskStatus::Failed | TaskStatus::Blocked) {
+            warnings.push(warning(
+                "repeated_failure_replan",
+                vec![t.key.clone()],
+                format!(
+                    "task failed {} times; inspect evidence and replan its role/split/budget or use `h2 drove takeover {}` for direct repair instead of blindly retrying again",
+                    t.failures, t.key
+                ),
+            ));
+        }
+        let handoff = t
+            .review_circuit
+            .as_ref()
+            .is_some_and(|c| c.handoff_to_coordinator || c.stage == ReviewCircuitStage::HandoffToCoordinator);
+        if handoff
+            || (t.status == TaskStatus::Failed && t.exec_phase == Some(TaskPhase::Rework) && t.delivery.is_some())
+        {
+            warnings.push(warning(
+                "repeated_failure_takeover",
+                vec![t.key.clone()],
+                format!(
+                    "retained checkout is available for {}; use `h2 drove takeover {}`, edit in place, then `h2 drove verify {}` or retry with a targeted hint",
+                    t.key, t.key, t.key
+                ),
+            ));
+        }
+    }
     if warnings.len() > MAX_WARNINGS {
         let total = warnings.len();
         warnings.truncate(MAX_WARNINGS);
@@ -289,6 +420,7 @@ mod tests {
             fork_from: None,
             fork_mode: None,
             channels: Vec::new(),
+            research_refs: Vec::new(),
             takeover: None,
         }
     }
@@ -393,6 +525,65 @@ mod tests {
         let flagged = dry_run_warnings(&[dotfiles], &cfg());
         assert_eq!(kinds(&flagged), vec!["sensitive_path_without_review"], "{flagged:?}");
         assert!(flagged[0]["detail"].as_str().unwrap().contains("2 sensitive"), "{}", flagged[0]);
+    }
+
+    #[test]
+    fn actionable_suggestions_cover_exec_investigation_single_and_policy_resolution() {
+        let mut exec_a = task("ea", &["out/a"], &[]);
+        exec_a.kind = Some("exec".into());
+        exec_a.exec = Some(ExecSpec { cmd: Some("cargo build --all".into()), ..Default::default() });
+        let mut exec_b = task("eb", &["out/b"], &[]);
+        exec_b.kind = Some("exec".into());
+        exec_b.exec = Some(ExecSpec { cmd: Some("  cargo build --all ".into()), ..Default::default() });
+        let mut r1 = task("r1", &["src/core/**"], &[]);
+        r1.assign = Some(Assign { role: Some("researcher".into()), ..Default::default() });
+        let mut r2 = task("r2", &["src/core/lib.rs"], &[]);
+        r2.assign = Some(Assign { role: Some("researcher".into()), ..Default::default() });
+        let warnings = dry_run_warnings(&[exec_a, exec_b, r1, r2], &cfg());
+        assert_eq!(kinds(&warnings), vec!["duplicate_exec_command", "shared_investigation"], "{warnings:?}");
+        assert_eq!(warnings[0]["taskKeys"], json!(["ea", "eb"]));
+        assert!(!warnings[0].to_string().contains("cargo"), "exec command text must not be echoed");
+        assert_eq!(warnings[1]["taskKeys"], json!(["r1", "r2"]));
+
+        let single = task("only", &[], &[]);
+        let warnings = dry_run_warnings(&[single], &cfg());
+        assert_eq!(kinds(&warnings), vec!["single_task_use_pair_or_direct"], "{warnings:?}");
+        assert!(warnings[0]["detail"].as_str().unwrap().contains("Pair"));
+
+        let mut va = task("va", &["a"], &[]);
+        va.spec.verify = Some(VerifySpec::Cmd("cargo test --all".into()));
+        let mut vb = task("vb", &["b"], &[]);
+        vb.spec.verify = Some(VerifySpec::Cmd("cargo test --all".into()));
+        let mut policy = VerifyPolicy {
+            mode: Some("defer_to_run".into()),
+            tasks: vec!["va".into(), "vb".into()],
+            local_verify: BTreeMap::new(),
+            command: Some("cargo test --all".into()),
+        };
+        let warnings = dry_run_warnings_with_policy(&[va.clone(), vb.clone()], &cfg(), Some(&policy));
+        assert!(warnings.is_empty(), "converged duplicate verify must not be suggested again: {warnings:?}");
+        policy.command = Some("cargo test --other".into());
+        let warnings = dry_run_warnings_with_policy(&[va, vb], &cfg(), Some(&policy));
+        assert_eq!(kinds(&warnings), vec!["duplicate_verify_command"], "{warnings:?}");
+    }
+
+    #[test]
+    fn runtime_advisories_cover_repeated_failure_replan_and_takeover() {
+        let mut failed = task("flaky", &[], &[]);
+        failed.status = TaskStatus::Failed;
+        failed.failures = 2;
+        failed.exec_phase = Some(TaskPhase::Rework);
+        failed.delivery = Some(
+            serde_json::from_value(json!({
+                "worktree":"/tmp/wt","base":"a","branch":"b","workerId":"w","attemptId":"att_1"
+            }))
+            .unwrap(),
+        );
+        let warnings = runtime_advisories(&[failed], &cfg());
+        assert_eq!(kinds(&warnings), vec!["repeated_failure_replan", "repeated_failure_takeover"], "{warnings:?}");
+        assert!(warnings[0]["detail"].as_str().unwrap().contains("takeover"));
+        assert!(warnings[1]["detail"].as_str().unwrap().contains("h2 drove takeover"));
+        assert!(!warnings.iter().any(|w| w["kind"] == "single_task_use_pair_or_direct"), "{warnings:?}");
     }
 
     #[test]

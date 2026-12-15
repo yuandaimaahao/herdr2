@@ -176,7 +176,7 @@ pub(crate) fn startup_dialog_timeout() -> std::time::Duration {
     std::time::Duration::from_millis(ms)
 }
 
-fn visible_screen_tail(st: &crate::runtime::State, id: u32, max_lines: usize) -> String {
+pub(crate) fn visible_screen_tail(st: &crate::runtime::State, id: u32, max_lines: usize) -> String {
     let Some(screen) = st.screens.get(&id) else {
         return String::new();
     };

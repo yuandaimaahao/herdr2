@@ -11,6 +11,24 @@ pub enum Section {
     Review,
     Files,
     Evidence,
+    Task,
+}
+
+/// Delivered-but-unacknowledged revisions that are still effective requirements. Computed from
+/// the stored `revisions` array (never a persisted field): only DELIVERED rewrites supersede a
+/// target, so a failed replacement never hides the requirement it meant to replace.
+fn unconfirmed_revisions_json(tr: &Value) -> Vec<u64> {
+    let Some(rs) = tr["revisions"].as_array() else { return Vec::new() };
+    let superseded: Vec<u64> = rs
+        .iter()
+        .filter(|r| r["delivered"].as_bool().unwrap_or(false))
+        .filter_map(|r| r["supersedes"].as_u64())
+        .collect();
+    rs.iter()
+        .filter(|r| r["delivered"].as_bool().unwrap_or(false) && !r["acknowledged"].as_bool().unwrap_or(false))
+        .filter_map(|r| r["version"].as_u64())
+        .filter(|v| !superseded.contains(v))
+        .collect()
 }
 
 fn select(source: &Value, keys: &[&str]) -> Value {
@@ -104,6 +122,7 @@ pub(crate) fn summary(r: &Value) -> Value {
     } else {
         Value::Null
     };
+    out["acceptance"] = acceptance(r);
     let review = &r["review"];
     out["review"] = if review.is_object() {
         let mut verdict = select(review, &["verdict", "round", "maxRounds", "handoffToMain"]);
@@ -112,6 +131,179 @@ pub(crate) fn summary(r: &Value) -> Value {
     } else {
         Value::Null
     };
+    out
+}
+
+/// Per-dispatch acceptance evidence view: lifecycle phase, identity, receipt provenance, worker
+/// self-report vs independent evidence (Core-run `verify`), review state, invalidation, the
+/// owner's decision and real next actions. Derived ONLY from recorded fields — a self-reported
+/// check is never presented as command evidence, nothing is inferred from summary strings, and
+/// a receipt is only requested while the owner still has a live decision to make (never for an
+/// in-flight dispatch or one that already landed or was discarded).
+pub(crate) fn acceptance(r: &Value) -> Value {
+    let status = r["status"].as_str().unwrap_or("").to_string();
+    let taken_over = r["takenOver"].as_bool().unwrap_or(false);
+    // `done` without a candidate is already concluded (nothing landed, nothing to decide) and
+    // must not ask the worker for a late receipt.
+    let concluded = matches!(status.as_str(), "merged" | "rejected" | "rolled_back")
+        || (status == "done" && !r["candidate"].is_object());
+    // Awaiting an owner decision on a finished dispatch (running/blocked/error states excluded).
+    let awaiting_main =
+        !concluded && !taken_over && matches!(status.as_str(), "pending" | "changes_requested" | "verify_failed");
+    let phase = if taken_over {
+        "taken_over"
+    } else if status == "dispatching" {
+        "running"
+    } else if concluded {
+        "concluded"
+    } else if awaiting_main {
+        "awaiting_main"
+    } else {
+        "interrupted"
+    };
+    let receipt_state = r["receiptState"].as_str().map(str::to_string).or_else(|| {
+        // Legacy records predate receiptState: a recorded workerCheck means a receipt arrived.
+        r["workerCheck"].is_object().then(|| "received".to_string())
+    });
+    let receipt_received = receipt_state.as_deref() == Some("received");
+    let mut out = json!({
+        "dispatchId": r.get("dispatchId").unwrap_or(&r["id"]).clone(),
+        "taskId": r["taskId"].clone(),
+        "status": status,
+        "phase": phase,
+        "receipt": json!({
+            "state": receipt_state.as_deref().unwrap_or("missing"),
+            "source": if receipt_received { "worker_self_report" } else { "none" },
+        }),
+    });
+    let conflict = receipt_state.as_deref() == Some("conflict");
+    if r["submittedReceipt"]["ack"].is_object()
+        && (receipt_received || conflict || receipt_state.as_deref() == Some("recorded"))
+    {
+        out["receipt"]["ack"] =
+            select(&r["submittedReceipt"]["ack"], &["dispatchId", "taskRev", "receivedMs", "digest"]);
+    }
+    let wc = r["workerCheck"].as_object();
+    let verify = r["verify"].as_object();
+    out["checks"] = json!({
+        // Worker's own structured report — self-report only, never command evidence.
+        "selfReport": wc.map(|c| json!({
+            "status": c.get("status").cloned().unwrap_or(Value::Null),
+            "summary": c.get("summary").cloned().unwrap_or(Value::Null),
+            "kind": "self_report",
+        })).unwrap_or(Value::Null),
+        // Command evidence Core itself executed in the disposable checkout.
+        "independentVerify": verify.map(|v| json!({
+            "ok": v.get("ok").cloned().unwrap_or(json!(false)),
+            "reason": v.get("reason").cloned().unwrap_or(Value::Null),
+            "cmd": v.get("cmd").cloned().unwrap_or(Value::Null),
+            "exitCode": v.get("exitCode").cloned().unwrap_or(Value::Null),
+            "autoRetried": v.get("autoRetried").cloned().unwrap_or(json!(false)),
+            "kind": "core_executed",
+        })).unwrap_or(Value::Null),
+        "invalidatedByScopeCleanup": count(&r["revertedUnhintedFiles"]) > 0,
+    });
+    let review = r["review"].as_object();
+    let reviewer_failed = review.map(|rv| rv.get("verdict").and_then(Value::as_str) == Some("error")).unwrap_or(false);
+    out["review"] = json!(if let Some(rv) = review {
+        let verdict = rv.get("verdict").and_then(Value::as_str).unwrap_or("");
+        json!({
+            "state": if verdict == "error" { "failed" } else { verdict },
+            "round": rv.get("round").cloned().unwrap_or(Value::Null),
+            "maxRounds": rv.get("maxRounds").cloned().unwrap_or(Value::Null),
+            "handoffToMain": rv.get("handoffToMain").cloned().unwrap_or(json!(false)),
+            "processFailure": reviewer_failed,
+        })
+    } else if r["reviewSkippedReason"].is_string() {
+        json!({"state": "skipped", "reason": r["reviewSkippedReason"].clone(), "processFailure": false})
+    } else {
+        json!({"state": "not_requested", "processFailure": false})
+    });
+    out["candidate"] = json!({
+        "present": r["candidate"].is_object(),
+        "invalidated": matches!(status.as_str(), "workspace_changed" | "rolled_back"),
+    });
+    // The owner's recorded decision, when one has been made.
+    out["ownerDecision"] = json!(if taken_over {
+        json!("taken_over")
+    } else if r["byMain"].as_bool().unwrap_or(false) {
+        json!("verified_by_main")
+    } else if status == "merged" {
+        json!(if r["landed"].is_object() { "landed" } else { "merged" })
+    } else if status == "rejected" {
+        json!("rejected")
+    } else if status == "rolled_back" {
+        json!("rolled_back")
+    } else {
+        Value::Null
+    });
+    let mut blockers = Vec::<&str>::new();
+    if status == "blocked" {
+        blockers.push("worker_awaiting_input");
+    }
+    if conflict {
+        blockers.push("conflicting_receipts");
+    }
+    if status == "workspace_changed" {
+        blockers.push("stale_candidate");
+    }
+    if receipt_state.as_deref() == Some("not_submitted") {
+        blockers.push("prompt_not_submitted");
+    }
+    if awaiting_main && !receipt_received && !conflict {
+        blockers.push("receipt_not_received");
+    }
+    if reviewer_failed && !concluded {
+        blockers.push("reviewer_process_failure");
+    }
+    out["blockers"] = json!(blockers);
+    let mut next: Vec<String> = Vec::new();
+    if taken_over {
+        next.push("edit in the takeover execCwd, then `h2 pair finish --id ID --task-id TASK` (or `h2 pair merged --id ID --commit SHA` after manual integration)".into());
+    } else {
+        match status.as_str() {
+            "dispatching" => next.push("in flight: poll `h2 pair status --compact`".into()),
+            "blocked" => {
+                next.push("inspect `h2 read SUB` and pending options. Use `h2 approve SUB` only for an offered, authorized choice or `h2 deny SUB` to cancel.".into());
+            }
+            "pending" => next.push(
+                "inspect `h2 pair diff --id ID`, then `h2 pair merge --id ID --candidate SHA` or `h2 pair reject`".into(),
+            ),
+            "changes_requested" | "verify_failed" => next.push(
+                "re-dispatch rework (`h2 pair dispatch`), fix directly (`h2 pair takeover --id ID`) or `h2 pair reject`".into(),
+            ),
+            "workspace_changed" => {
+                next.push("stale candidate: settle the workspace, then re-dispatch (`h2 pair dispatch`)".into());
+            }
+            "error" if receipt_state.as_deref() == Some("not_submitted") => {
+                next.push("prompt was not sent. Check setup and authorization before any new dispatch.".into());
+            }
+            "error" | "timeout" if receipt_received => {
+                next.push("a report arrived before interruption. Inspect retained work and the failure before deciding whether to retry".into());
+            }
+            "error" | "timeout" => {
+                next.push("inspect `h2 pair result --id ID --section summary` (lastError), then retry the dispatch".into());
+            }
+            "done" if !r["candidate"].is_object() && r["byMain"] != true => next.push(
+                "no candidate. Check the worker summary against the goal before treating the task as fulfilled.".into(),
+            ),
+            "merged" | "rejected" | "rolled_back" | "done" => next.push("no action: concluded".into()),
+            _ => {}
+        }
+    }
+    if awaiting_main && conflict {
+        next.push("reconcile worker reports and inspect all claimed paths before proceeding".into());
+    } else if awaiting_main && !receipt_received {
+        next.push(
+            "receipt missing: verify via `h2 pair diff --id ID`, or ask the worker to resend only the <pair-result> line with this dispatchId".into(),
+        );
+    }
+    if reviewer_failed && !concluded && !taken_over {
+        next.push(
+            "reviewer process failed (not an implementation failure): verify directly or start a fresh dispatch that includes review".into(),
+        );
+    }
+    out["nextActions"] = json!(next);
     out
 }
 
@@ -126,6 +318,8 @@ pub(crate) fn status(r: &Value) -> Value {
                 "subAddr",
                 "subLive",
                 "subState",
+                "subModel",
+                "bindNotice",
                 "reviewerAddr",
                 "reviewerState",
                 "activeTask",
@@ -136,6 +330,25 @@ pub(crate) fn status(r: &Value) -> Value {
                 "pendingQuestion",
             ],
         );
+        if let Some(req) = b["spec"]["model"].as_str().filter(|s| !s.trim().is_empty()) {
+            binding["requestedModel"] = json!(req);
+        }
+        // Bounded task-record view (§5.2): identity, effective revision version, unconfirmed
+        // revisions and the observable progress tail — never full instruction text.
+        if let Some(tasks) = b["tasks"].as_object() {
+            let active = b["activeTask"]["taskId"]
+                .as_str()
+                .and_then(|id| tasks.get(id))
+                .or_else(|| tasks.values().max_by_key(|tr| tr["updatedMs"].as_u64().unwrap_or(0)));
+            if let Some(tr) = active {
+                binding["taskRecord"] = json!({
+                    "taskId": tr["taskId"],
+                    "version": tr["version"],
+                    "unconfirmedRevisions": unconfirmed_revisions_json(tr),
+                    "progress": tr["progress"].as_array().map(|p| p.iter().rev().take(6).rev().cloned().collect::<Vec<_>>()).unwrap_or_default(),
+                });
+            }
+        }
         if !b["lastError"].is_null() {
             binding["lastError"] = short(&b["lastError"]);
         }
@@ -177,6 +390,48 @@ pub(crate) fn result(r: &Value, id: &str, section: Section) -> Result<Value, Str
                 out[key] = record.get(key).cloned().unwrap_or_else(|| json!([]));
             }
         }
+        Section::Task => {
+            // The persistent task record lives on the binding, keyed by the record's taskId.
+            // Legacy bindings without one still return identity + a readable explanation.
+            let task_id = record["taskId"].as_str().unwrap_or_default().to_string();
+            let tr = r["binding"]["tasks"].get(&task_id);
+            let attempts = r["binding"]["history"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|a| a["taskId"] == task_id || a["id"] == id)
+                .map(|a| {
+                    json!({"dispatchId":a["id"],"status":a["status"],"byMain":a["byMain"]==true,
+                    "workerCheck":a["workerCheck"]["status"],"verifyOk":a["verify"]["ok"],
+                    "review":a["review"]["verdict"],"findings":count(&a["review"]["findings"]),
+                    "filesChanged":count(&a["files"]),"candidate":a["candidate"]["commit"]})
+                })
+                .collect::<Vec<_>>();
+            out["attempts"] = json!(attempts);
+            if r["binding"]["takeover"]["taskId"] == task_id {
+                out["takeover"] = select(&r["binding"]["takeover"], &["taskId", "dispatchId", "recoveryRef"]);
+                out["execCwd"] = r["binding"]["activeTask"]["execCwd"].clone();
+            }
+            out["task"] = match tr {
+                Some(tr) => json!({
+                    "taskId": task_id,
+                    "version": tr["version"],
+                    "title": tr["title"],
+                    "originalGoal": tr["originalGoal"],
+                    "effectiveGoal": tr.get("effectiveGoal").cloned().unwrap_or_else(|| tr["originalGoal"].clone()),
+                    "goalVersion": tr.get("goalVersion").cloned().unwrap_or(json!(0)),
+                    "acceptance": tr["acceptance"],
+                    "constraints": tr["constraints"],
+                    "scopeFiles": tr["scopeFiles"],
+                    "revisions": tr["revisions"],
+                    "unconfirmedRevisions": unconfirmed_revisions_json(tr),
+                    "progress": tr["progress"],
+                }),
+                None => {
+                    json!({"taskId": task_id, "version": 0, "note": "no persistent task record (legacy dispatch or record evicted)"})
+                }
+            };
+        }
     }
     Ok(out)
 }
@@ -184,6 +439,77 @@ pub(crate) fn result(r: &Value, id: &str, section: Section) -> Result<Value, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acceptance_view_classifies_phase_evidence_and_actions() {
+        // Running: no receipt demand, no merge actions.
+        let running = acceptance(&json!({"id":"dp_9", "status":"dispatching"}));
+        assert_eq!(running["phase"], "running");
+        assert_eq!(running["receipt"]["state"], "missing");
+        assert!(running["blockers"].as_array().unwrap().is_empty());
+        assert!(
+            running["nextActions"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("status --compact"))
+        );
+
+        // Awaiting main without receipt: gated receipt guidance + real merge commands.
+        let pending = acceptance(&json!({"id":"dp_9", "taskId":"dp_1", "status":"pending", "receiptState":"stale"}));
+        assert_eq!(pending["phase"], "awaiting_main");
+        assert_eq!(pending["receipt"]["state"], "stale");
+        assert!(pending["blockers"].as_array().unwrap().contains(&json!("receipt_not_received")));
+        let next = pending["nextActions"].as_array().unwrap().clone();
+        assert!(next.iter().any(|a| a.as_str().unwrap().contains("pair diff --id ID")));
+        assert!(next.iter().any(|a| a.as_str().unwrap().contains("pair merge --id ID --candidate SHA")));
+        assert!(!next.iter().any(|a| a.as_str().unwrap().contains("re-run review")));
+
+        // Same state but receipt received: no receipt blocker, no resend nudge.
+        let ok = acceptance(&json!({"id":"dp_9", "taskId":"dp_1", "status":"pending", "receiptState":"received",
+            "workerCheck":{"status":"passed","summary":"ok"},
+            "verify":{"cmd":"cargo test","ok":true,"reason":"passed"},
+            "review":{"verdict":"approved","round":1,"maxRounds":2,"handoffToMain":false}}));
+        assert_eq!(ok["receipt"]["source"], "worker_self_report");
+        assert_eq!(ok["checks"]["selfReport"]["kind"], "self_report");
+        assert_eq!(ok["checks"]["independentVerify"]["kind"], "core_executed");
+        assert_eq!(ok["checks"]["independentVerify"]["ok"], json!(true));
+        assert_eq!(ok["review"]["state"], "approved");
+        assert_eq!(ok["ownerDecision"], json!(null));
+        assert!(!ok["blockers"].as_array().unwrap().contains(&json!("receipt_not_received")));
+
+        // Concluded: landed decision recorded, no receipt nudge even though none arrived.
+        let merged = acceptance(&json!({"id":"dp_9", "status":"merged", "landed":{"commit":"abc"}}));
+        assert_eq!(merged["phase"], "concluded");
+        assert_eq!(merged["ownerDecision"], "landed");
+        assert!(!merged["blockers"].as_array().unwrap().contains(&json!("receipt_not_received")));
+
+        // Taken over: phase and decision reflect ownership, finish-style next action only.
+        let over = acceptance(&json!({"id":"dp_9", "status":"pending", "takenOver":true}));
+        assert_eq!(over["phase"], "taken_over");
+        assert_eq!(over["ownerDecision"], "taken_over");
+        let over_next = over["nextActions"].as_array().unwrap().clone();
+        assert!(over_next.iter().any(|a| a.as_str().unwrap().contains("pair finish")));
+        assert!(!over_next.iter().any(|a| a.as_str().unwrap().contains("<pair-result>")));
+
+        // Reviewer process failure is a distinct blocker and never counts as implementation failure.
+        let failed = acceptance(&json!({"id":"dp_9", "taskId":"dp_1", "status":"pending", "receiptState":"received",
+            "review":{"verdict":"error","round":1,"maxRounds":2,"handoffToMain":false}}));
+        assert_eq!(failed["review"]["processFailure"], json!(true));
+        assert!(failed["blockers"].as_array().unwrap().contains(&json!("reviewer_process_failure")));
+
+        // Legacy record without receiptState derives "received" from workerCheck presence.
+        let legacy =
+            acceptance(&json!({"id":"dp_1", "status":"pending", "workerCheck":{"status":"passed","summary":"x"}}));
+        assert_eq!(legacy["receipt"]["state"], "received");
+        assert_eq!(legacy["phase"], "awaiting_main");
+        // `done` without a candidate is concluded: no receipt nudge, no merge actions.
+        let done = acceptance(&json!({"id":"dp_1", "status":"done", "workerCheck":{"status":"passed","summary":"x"}}));
+        let skipped = acceptance(&json!({"id":"dp_2", "status":"done", "receiptState":"received",
+            "workerCheck":{"status":"skipped","summary":"edit was denied"}}));
+        assert!(skipped["ownerDecision"].is_null());
+        assert_eq!(skipped["checks"]["selfReport"]["status"], "skipped");
+        assert!(skipped["nextActions"][0].as_str().unwrap().contains("Check the worker summary"));
+        assert_eq!(done["phase"], "concluded");
+        assert!(!done["blockers"].as_array().unwrap().contains(&json!("receipt_not_received")));
+        assert!(!done["nextActions"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("<pair-result>")));
+    }
 
     #[test]
     fn large_delivery_keeps_decisions_and_omits_payloads() {
@@ -239,6 +565,27 @@ mod tests {
         assert_eq!(failure["verify"]["changedFilesCount"], 1);
         assert_eq!(failure["review"]["handoffToMain"], true);
         assert_eq!(failure["review"]["findingsCount"], 1);
+    }
+
+    #[test]
+    fn status_passes_through_live_model_notice_and_elapsed() {
+        let r = json!({"bound":true,"binding":{
+            "status":"dispatching", "activeDispatchId":"dp1", "totalDispatches":0,
+            "subModel":{"model":"zcode/GLM-5.3[1m]","source":"cli_status_bar"},
+            "bindNotice":"queued",
+            "history":[{"id":"dp1","status":"dispatching","createdMs":1,
+                        "elapsedMs":138000,"taskTitle":"t","task":"t","summary":"dispatch in progress"}]
+        }});
+        let b = &status(&r)["binding"];
+        assert_eq!(b["subModel"]["model"], "zcode/GLM-5.3[1m]");
+        assert_eq!(b["subModel"]["source"], "cli_status_bar");
+        assert_eq!(b["bindNotice"], "queued");
+        assert_eq!(b["latest"]["elapsedMs"], 138000);
+        assert_eq!(b["latest"]["status"], "dispatching");
+        // Old bindings without the optional fields stay compact and valid.
+        let legacy = status(&json!({"bound":true,"binding":{"status":"ready","history":[]}}));
+        assert!(legacy["binding"].get("subModel").is_none());
+        assert!(legacy["binding"].get("bindNotice").is_none());
     }
 
     #[test]

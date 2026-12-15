@@ -534,7 +534,12 @@ pub(crate) async fn run_reviewer_turn(
                 prompt.to_string()
             };
             rctx.cli_boundary = super::cli_telemetry::capture_cli_turn_boundary(core, id, &rev.agent).await;
-            core.pty_send(id, &flat, false, None).await.map(|s| s.turn)
+            if needs_initial_gate {
+                core.send_first_task(id, &flat).await
+            } else {
+                core.pty_send(id, &flat, false, None).await
+            }
+            .map(|s| s.turn)
         }
     };
     let after_turn = match send_res {
@@ -942,7 +947,7 @@ pub(crate) async fn run_dispatch_review(
         if parsed.verdict == "error"
             && turn.live
             && !turn.raw_reply.trim().is_empty()
-            && let Some(salvaged) = super::patch_file::salvage_review_reply_ai(&ctx.core.ai, &turn.raw_reply).await
+            && let Some(salvaged) = super::receipt::salvage_review_reply_ai(&ctx.core.ai, &turn.raw_reply).await
         {
             parsed = salvaged;
         }

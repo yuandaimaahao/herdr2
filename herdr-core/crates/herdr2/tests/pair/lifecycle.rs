@@ -90,12 +90,30 @@ fn landed_preview_reports_conflicts_without_refreshing_index() {
     let before = std::fs::read(&index).unwrap();
     let data = std::fs::read(&file).unwrap();
     std::fs::write(&file, &data).unwrap();
+    // Force a different mtime second, even on fast runs. Git can refresh
+    // the real index on a clean diff despite GIT_OPTIONAL_LOCKS=0.
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(60))
+        .unwrap();
     assert_eq!(preview()["conflicts"].as_array().map(Vec::len).unwrap_or_default(), 0);
     assert_eq!(std::fs::read(&index).unwrap(), before);
     let git = |args: &[&str]| {
         let out = Command::new("git").current_dir(&repo).args(args).output().unwrap();
         assert!(out.status.success());
     };
+    // An unrelated untracked file is harmless, but staging it must block the revert.
+    let unrelated = repo.join("unrelated.txt");
+    std::fs::write(&unrelated, "owner change").unwrap();
+    assert_eq!(preview()["conflicts"].as_array().map(Vec::len).unwrap_or_default(), 0);
+    git(&["add", "unrelated.txt"]);
+    let staged = std::fs::read(&index).unwrap();
+    assert!(preview()["conflicts"].to_string().contains("unrelated.txt"));
+    assert_eq!(std::fs::read(&index).unwrap(), staged);
+    git(&["restore", "--staged", "unrelated.txt"]);
+    assert_eq!(std::fs::read_to_string(unrelated).unwrap(), "owner change");
     let lock = repo.join(".git/index.lock");
     std::fs::write(&lock, "owner lock").unwrap();
     assert!(preview()["conflicts"].to_string().contains("index.lock"));

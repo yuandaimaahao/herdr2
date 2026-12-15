@@ -1983,6 +1983,7 @@ mod tests {
             fork_from: None,
             fork_mode: None,
             channels: Vec::new(),
+            research_refs: Vec::new(),
             takeover: None,
         };
         let pool = vec![
@@ -2146,6 +2147,7 @@ mod tests {
             fork_from: None,
             fork_mode: None,
             channels: Vec::new(),
+            research_refs: Vec::new(),
             takeover: None,
         };
         let msg = Message {

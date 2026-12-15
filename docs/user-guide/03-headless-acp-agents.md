@@ -177,7 +177,7 @@ h2 answer a2 --cancel
 
 **Codex CLI 的 Pair 提示**。首次绑定时，Core 会在下一条用户消息中附上完整的协作规则。手动或自动压缩后，Core 会在同一会话的下一条有效用户消息中补发一次完整规则，之后恢复短提醒。标题生成等内部请求不消耗这次机会。压缩会保留副手和在途任务。使用 `/clear` 后，当 Core 收到新的会话 ID 时，会回收旧副手并补发一次完整规则。待验收的候选和隔离工作区仍保留，下一次普通调查可以在原目录启动新副手。
 
-若发送新消息后面板仍在等待钩子，请在 Codex 的 `/hooks` 中核对 `UserPromptSubmit`（`checkpoint hook --source codex --phase pre`）和 `PostCompact`（`checkpoint hook --source codex --phase postcompact`）的路径与参数。确认命令可信后再启用。Herdr2 通过启动参数注入钩子，保留显式指定的同名钩子，不会自动授予信任或改写 Codex 配置。
+若发送新消息后面板仍在等待钩子，请在 Codex 的 `/hooks` 中核对 `UserPromptSubmit`（`checkpoint hook --source codex --phase pre`）、`PostCompact`（`checkpoint hook --source codex --phase postcompact`）和 `PostToolUse`（`checkpoint hook --source codex --phase posttool`）的路径与参数。确认命令可信后再启用。Herdr2 通过启动参数注入钩子，保留显式指定的同名钩子，不会自动授予信任或改写 Codex 配置。
 
 面板显示“已向 CLI 返回 Pair 提示”说明 Core 已响应钩子，实际派单以任务记录为准。也可以点击“复制实施请求”，核对内容后粘贴到主会话发送。复制操作不会修改 Codex 设置或提交消息。
 
@@ -192,13 +192,23 @@ h2 answer a2 --cancel
 
 Pair 和 Drove 共用仓库的 Git 配置。默认的 `auto` 在有本地改动时使用快照，工作区干净时使用 HEAD。`git config herdr2.workspaceBase head` 只使用提交版本，`git config herdr2.workspaceBase snapshot` 始终使用快照，`git config --unset herdr2.workspaceBase` 取消仓库覆盖。快照取文件在磁盘上的内容，工作区版本会覆盖同一文件的暂存版本。Git 忽略的未跟踪文件、本地新增或改动的符号链接、常见密钥文件名、部分缓存和超过 16 MiB 的本地文件改动不会带入。文件名过滤无法识别源码里的秘密，敏感仓库可选 `head`。
 
+#### 普通 Git 项目切换任务时会保留什么
+
+同一绑定开始新任务或在空闲时执行普通调查，Pair 会在副手目录内切换源码基线。切换不会运行 `git clean`。与目标文件不冲突的 Git 忽略文件会留在原处，例如已忽略的 `node_modules`、`dist`、`*.tsbuildinfo`、`zig-pkg` 和本地配置。正常切换无需先把它们移出目录。是否需要重装依赖或重建产物由项目工具判断。
+
+上一轮可保存的源码修改会先留存恢复点，包括普通未跟踪源码。返工继续使用原基线和已有修改。若新版本要跟踪的路径上已有同名忽略文件，Git 会拒绝覆盖。先核对报错中的副手目录和冲突路径，保护需要的内容后再重试。放弃候选、清理工作区和显式回滚仍会单独检查可能丢失的文件。
+
+如果新基线删除、重排或反转 `.gitignore` 规则，旧产物可能出现在下一任务的候选中。Pair 会检查受影响目录里是否有忽略项，有就暂停切换。这个判断偏保守，报错列出的文件可能仍受其他规则保护。只在原文件末尾追加普通忽略规则时可以继续切换。
+
 #### Pair 在本机和远端 AOSP 上如何交付代码
 
 Pair 和 Drove 使用同一套[工作区协议](../workspace-provider-v1.md)。如果工程提供 `.herdr2/workspace-provider`，先审查入口，再把主目录的绝对物理路径加入 Core 配置目录的 `workspace-providers.json` 数组。普通 Git 无需配置。旧版 Harness 可继续使用兼容入口。
 
 普通 Git 任务从固定的候选提交生成差异，无需传递本地补丁。在可信的主 Harness 目录运行 `./bin/harness candidate --help` 确认支持新版协议。完成本机 AOSP 或 Buildlink 绑定后，在这个目录启动主会话。Pair 自动为 feature 的各个子仓准备隔离目录。副手只编辑分配到的工作区，返工沿用这个目录。远端 Git 对象保存在源码机。
 
-CLI 副手等待启动确认时，派单返回 `blocked` 和 `pendingPermission`。核对弹窗并获得授权后，运行 `h2 approve <副手地址>`，Core 会继续原派单。用 `h2 deny <副手地址>` 拒绝。通过 `h2 pair status` 跟踪原 `dispatchId`，无需重复派单。
+CLI 副手等待启动确认时，派单返回 `blocked` 和 `pendingPermission`。先用 `h2 read <副手地址>` 核对目录和选项。只有提供允许选项且已获授权时，才运行 `h2 approve <副手地址>` 继续原派单。用 `h2 deny <副手地址>` 拒绝。遇到无法识别的选项时，取消本轮并在终端处理弹窗后再试。通过 `h2 pair status` 跟踪原 `dispatchId`。任务记录中的 `dispatched` 表示已创建派单，`submitted` 表示已向副手提交提示。两者都不代表已收到完成回执。若启动或授权在发送前中止，回执状态为 `not_submitted`，这次错误不会增加副手连续失败次数。
+
+桌面端任务卡分别列出耗时、回执、副手自验、独立验证和审查。副手自验通过时仍要核对独立验证是否执行。当前副手与派单匹配时，卡片会区分绑定请求的模型与 CLI 状态栏或 ACP 配置中观测到的模型。这些信息不能证明后端实际模型或计费。
 
 ```bash
 h2 pair dispatch "修复侧栏状态恢复，并补充测试"
@@ -234,6 +244,8 @@ h2 pair diff --id "$ID" --external-repo remote/api
 Pair 对话框顶部将副手进程和任务分开展示。副手空闲时，任务仍可能待合入。查看 `h2 --json pair status` 的 `binding.activeTask`，按 `phase`、`round` 和 `nextActions` 选择操作。执行中可用 `h2 pair steer --id "$ID" "补充指令"`，等待回复时先核对机器和目标 Agent。返工时，若有“本轮差异”，可用 `h2 pair diff --id "$ID" --attempt` 查看本轮开始至固定候选的变化。合入前还应核对累计差异和外部材料。
 
 接管后，在「智能体」中展开主会话，仍可查看副手和审查员的对话。请在卡片所示机器的隔离目录中修改，按需验证后点击「完成并合入」。界面显示“已应用到工作区，尚未提交”时仍需自行提交。对话框里的 `/pair rollback` 会先预览，确认前请核对目标和影响文件。若操作过期，先刷新并重新核对。旧版 Core 缺少任务信息时仅提供兼容入口。
+
+`pair status --compact` 中，`binding.latest.elapsedMs` 在派单执行期间随查询更新，结束后固定。完整状态中的 `binding.spec.model` 是请求值。若有 `binding.subModel`，可查看副手协议配置或 CLI 状态栏显示的模型及来源。该值不能确认后端路由或计费。看到 `binding.bindNotice` 为 `armed` 或 `queued` 时，提醒仍待投递。判断是否已派单请查看实际派单记录。
 
 首次派发的 `dispatchId` 也是这项任务的 `taskId`。返工会产生新的 `dispatchId`，沿用同一 `taskId`。例如首轮修改 A 和 B，执行 `reject` 后只需修改 B，下一轮可传 `--strict-files --files B`。即使副手又改了 A，Core 也会把 A 恢复到本轮开始时的内容。`pair diff` 仍显示 A 和 B 的累计变化。严格模式必须列出相对路径或通配符。若绑定在 `pkg/`，可写 `src/foo.txt` 或 `pkg/src/foo.txt`。若本轮改动全部越界并被撤回，且没有其他执行或验证错误，结果为 `workspace_changed`。检查 `revertedUnhintedFiles` 并修正范围后再派发。
 
@@ -289,6 +301,34 @@ h2 pair explore '请求经过哪些函数到达限流判断？请列出入口和
 
 报告包含模式、基线提交、摘要、调用链、相对当前目录的文件路径与行号、依据和未决问题。普通模式还返回隔离工作区路径 `worktree`。Core 会检查引用的文件和行号，结论仍需你核实。
 
+#### 异步结果提醒
+
+使用 `h2 pair dispatch --no-wait` 后保存派单 ID。支持的主会话会在下一个安全钩子或下一轮对话收到最近一次派单的 `async-result` 提醒。提醒包含派单 ID 和状态，不包含副手的原始输出。它不代表用户授权或验收通过。
+
+默认不自动开启新对话。允许额外一次 ACP 主会话调用时，可以同时加 `--wake-main`。主会话正在工作时，提醒排在当前轮之后。遇到权限确认、提问、已有排队消息或会话未连接时，不强行唤醒。终端主会话不接受该选项。重启后不会为补发通知重新派单。错过提醒时，用 `h2 pair result --id ID --section task` 补读阶段记录，用 `--section summary` 核对结果和验收证据。
+
+#### 确认副手已提交报告
+
+派单包含版本 1 的身份字段且允许执行本地命令时，副手可将完整 JSON 通过标准输入交给 `"$H2_BIN" pair receipt`。保留派单身份，补充 `changed`、`repos`、`targets` 和含状态、摘要的 `workerCheck`，总计不超过 16 KiB。追加要求后填写最新送达的 `taskRev`。无需查看、复制或保存环境密钥。确认丢失时只重传同一份报告，收到确认后用自然语言总结。没有该能力或命令权限时仍使用独立一行的 `<pair-result>`。
+
+Main 在 `h2 pair result --id ID --section summary` 的 `acceptance.receipt.ack` 中核对回执。运行中的 `recorded` 表示报告已保存，仍要等待候选固定和收尾。两份报告冲突时需核对实际改动和检查结果。中断后先查看保留的工作，再决定是否重派。自检、独立验证和主验收分别记录。
+
+#### 纠正要求和恢复任务
+
+`h2 pair dispatch --no-wait` 返回派单 ID 和任务 ID。先将两者分别保存为 `ID` 和 `TASK_ID`。返工会更换派单 ID。下例假设任务仍在执行且尚未追加过要求。
+
+```bash
+h2 pair steer --id "$ID" --rev-task-id "$TASK_ID" '补充两个边界用例'
+h2 pair steer --id "$ID" --rev-task-id "$TASK_ID" --rev-kind replace --target-version 1 '改为覆盖三个边界用例'
+h2 pair result --id "$ID" --section task
+```
+
+默认追加要求。`correct` 或 `replace` 要指定被改写的版本，0 表示原目标。核对返回的 `taskVersion` 后再发下一条。目标已被替换或任务身份不符都会报错。MCP 使用 `revision.kind`、`revision.target_version` 和 `revision.task_id`。旧 Core 未声明这些字段时请用普通补充消息明确说明变更。
+
+`status --compact` 的 `binding.taskRecord` 显示版本、未确认修订和最近阶段。收到 Pair 变化事件后可重读，按任务 ID 与阶段序号 `sequence` 去重。连续同类阶段可能合并，逐条交付情况以 `revisions` 为准。送达只表示消息已发给副手。回执中的 `taskRev` 表示副手确认到哪个版本，需求是否实现仍由主会话验收。
+
+压缩、返工或接管后，先读任务记录中的有效目标、约束、验收条件和历次检查，再按派单 ID 查看审查结论和累计差异。每个绑定最多保留 4 个任务记录，每个记录最多 32 条修订、24 条进度。旧版本或超出保留窗口时请核对原始需求。记录会截断文本并过滤部分常见敏感值，切勿在指令中粘贴密钥。
+
 #### 记住已读范围和查看消耗
 
 ```bash
@@ -300,7 +340,9 @@ h2 pair stats --task-id "$TASK_ID"
 
 `inspect` 面向最新未合入的本地候选。首次返回 `full`。已读标记只绑定该任务、派单、基线、候选提交、树和外部证据摘要。返工后用新 ID 查询，`incremental` 对比上次读过的树，包含撤销的改动。同一候选再查为 `unchanged`。跨任务、基线或外部证据变化、旧树不可用时回到全量。发现工作树漂移或证据不完整时停止确认。若 `truncated` 为真，按路径查 `pair diff`，外部仓库用 `--external-repo` 单独检查。合入前仍核对累计差异、副手自验和审查结论，按最新 ID 和 SHA 显式合入。
 
-`stats` 省略任务 ID 时显示当前绑定保留的全部任务。按派单 ID 去重，同一任务多次尝试完成只算一次接管。角色分别统计输入、输出、缓存读取、观测上下文最大值、正向增量与已上报美元费用。每项的 `missing` 和 `missingRate` 给出缺测数和比例，无法区分缺测的旧版零值按缺测处理。费用是已知小计。主 ACP 在发起派单的整轮结束后入账，同一轮跨任务用量列入 `sharedMainAcrossBinding`。终端仅统计派单期间已定位日志的新增用量和可读上下文。Core AI 只计当前派单内有响应的网络请求。独立调查用量随调查返回。完整用户耗时、工具补读、压缩次数和模型账单须额外记录。
+`navigation` 优先列出有风险提示和审查发现的路径，最多 100 项。引用行号可能来自上轮。若 `completeLocalPatch` 为真，读完该累计补丁就无需再取一次同一候选的本地 diff。外部补丁、截断和二进制内容仍需单独核对。已读标记没有批准权限。
+
+`stats` 省略任务 ID 时显示当前绑定保留的全部任务。按派单 ID 去重，同一任务多次尝试完成只算一次接管。角色分别统计输入、输出、缓存读取、观测上下文最大值、正向增量与已上报美元费用。每项的 `missing` 和 `missingRate` 给出缺测数和比例，无法区分缺测的旧版零值按缺测处理。费用是已知小计。主 ACP 在发起派单的整轮结束后入账，同一轮跨任务用量列入 `sharedMainAcrossBinding`。终端仅统计派单期间已定位日志的新增用量和可读上下文。Core AI 只计当前派单内有响应的网络请求。`metrics.exploreAcrossBinding` 单列整个绑定最近 32 次调查，查询单任务时也不把调查费归到该任务。每轮的 `checkoutMs` 单列准备工作区的时间，`decisionLatencyMs` 包括主会话离开的时间。任务级 `collaboration` 区分自报、独立验证、退回和主验收。只有有明确主审决定且保留首轮记录的任务进入首轮验收率。费用覆盖不完整时，每个验收任务的费用显示为空。完整用户耗时、工具补读、压缩次数和模型账单须额外记录。
 
 MCP 的四个 action 同名。`plan` 用 `risk`、`files_hint`，`explore` 用 `task` 和可选 `mode`（`worker` 默认，`restricted`），`inspect` 用 `dispatch_id`、`candidate`、`evidence_digest`，`stats` 可传 `task_id`。
 

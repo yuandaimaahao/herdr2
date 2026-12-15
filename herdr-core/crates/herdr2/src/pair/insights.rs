@@ -13,18 +13,39 @@ pub enum Risk {
     Unknown,
 }
 
+pub(super) fn path_risk(path: &str) -> Option<&'static str> {
+    let name = path.to_lowercase();
+    [
+        "auth",
+        "permission",
+        "secret",
+        "security",
+        "crypto",
+        "migration",
+        "schema",
+        "concurr",
+        "sandbox",
+        "payment",
+        "credential",
+        "token",
+        "rollback",
+        "retention",
+        "persist",
+        "cleanup",
+        "delete",
+        "revert",
+    ]
+    .into_iter()
+    .find(|word| name.contains(word))
+}
+
 pub(crate) fn plan(response: &Value, risk: Risk, files: &[String], new_task: bool) -> Value {
     let b = &response["binding"];
     let a = &b["activeTask"];
 
     let last = b["history"].as_array().and_then(|h| h.last()).unwrap_or(&Value::Null);
     let phase = a["phase"].as_str().or_else(|| last["status"].as_str()).unwrap_or("");
-    let sensitive = files.iter().any(|path| {
-        let p = path.to_lowercase();
-        ["auth", "permission", "secret", "security", "crypto", "migration", "schema", "concurr", "sandbox", "payment"]
-            .iter()
-            .any(|word| p.contains(word))
-    });
+    let sensitive = files.iter().any(|p| path_risk(p).is_some());
     let repair = !new_task && super::isolation::repairable_status(phase);
     let reviewer = b["spec"]["reviewer"]["enabled"] == true;
     let high = risk == Risk::High || sensitive || repair;
@@ -59,6 +80,7 @@ pub(crate) fn plan(response: &Value, risk: Risk, files: &[String], new_task: boo
     };
     json!({"action":action,"reason":reason,"dispatchId":a["dispatchId"],"phase":a["phase"],
         "reviewerEnabled":reviewer,"reviewMode":(action=="implement_review").then_some("force"),
+        "riskSignals": files.iter().filter_map(|p| path_risk(p)).collect::<BTreeSet<_>>(),
         "needsReviewer":action=="implement_review"&&!reviewer,
         "requiresSandboxedAcpAndBwrap":false,"advisory":true})
 }
@@ -157,6 +179,8 @@ fn summarize(id: &str, records: &[&Value], shared: &BTreeSet<(u64, Option<u64>)>
         }
         elapsed += r["elapsedMs"].as_u64().unwrap_or(0);
         rounds.push(json!({"dispatchId":r["id"],"delivery":m["delivery"],"status":r["status"],
+            "checkoutMs":m["checkoutMs"],"decisionLatencyMs":m["decisionLatencyMs"],
+            "receiptState":r["receiptState"],"reviewerProcessFailure":review["verdict"]=="error",
             "elapsedMs":r["elapsedMs"],"byMain":by_main,"verifyMs":v["durationMs"],"verified":v["ok"], "workerCheck":r["workerCheck"]["status"],
             "reviewMs":review["durationMs"],"verdict":review["verdict"],"handoff":review["handoffToMain"]==true,
             "autoRetried":v["autoRetried"]==true,"coreAiMs":m["coreAiMs"],"mainTurn":m["mainTurn"],"mainTurnMs":m["mainTurnMs"],"workerWaitMs":m["workerWaitMs"]}));
@@ -198,6 +222,77 @@ fn summarize(id: &str, records: &[&Value], shared: &BTreeSet<(u64, Option<u64>)>
         "sharedMainTurns":shared_turns,"missingMeters":missing_meters})
 }
 
+/// Decision and self-report denominators are intentionally independent. An
+/// automatic no-change completion is not an explicit Main acceptance.
+fn collaboration(records: &[&Value], task: &Value) -> Value {
+    let first = records[0];
+    let final_status = records.last().and_then(|r| r["status"].as_str());
+    let accepted = match final_status {
+        Some("merged") => Some(true),
+        Some("rejected") => Some(false),
+        _ => None,
+    };
+    let rounds: Vec<_> = records.iter().filter(|r| r["byMain"] != true && r["status"] != "dispatching").collect();
+    let revisions = task["revisions"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let observed =
+        task["version"].as_u64() == Some(revisions.len() as u64) && first["id"].as_str() == Some(task_id(first));
+    let delivered = revisions.iter().filter(|r| r["delivered"] == true).count();
+    let corrective = revisions
+        .iter()
+        .filter(|r| r["delivered"] == true && matches!(r["kind"].as_str(), Some("replace" | "correct")))
+        .count();
+    let first_accepted = accepted.and_then(|a| {
+        (first["id"].as_str() == Some(task_id(first))).then_some(a && records.len() == 1 && first["byMain"] != true)
+    });
+    json!({
+        "ownerAccepted":accepted, "firstRoundAccepted":first_accepted,
+        "firstRoundWithoutSteer":first_accepted.and_then(|v| observed.then_some(v && delivered==0)),
+        "deliveredSteers":observed.then_some(delivered),"correctiveSteers":observed.then_some(corrective),
+        "retainedRevisions":revisions.len(),
+        "workerAttempts":rounds.len(),
+        "reportedPassed":rounds.iter().filter(|r|r["workerCheck"]["status"]=="passed").count(),
+        "missingReports":rounds.iter().filter(|r|r["workerCheck"].is_null()).count(),
+        "independentVerifications":rounds.iter().filter(|r|r["verify"].is_object()).count(),
+        "reviewerErrors":rounds.iter().filter(|r|r["review"]["verdict"]=="error").count(),
+        "reviewReturns":rounds.iter().filter(|r|r["review"]["verdict"]=="changes_requested").count(),
+        "ownerReturns":rounds.iter().filter(|r|r["status"]=="rejected").count(),
+        "reworkDispatchMs": (first["id"].as_str()==Some(task_id(first))).then(||rounds.iter().skip(1)
+            .map(|r|r["elapsedMs"].as_u64()).sum::<Option<u64>>()).flatten()
+    })
+}
+
+fn binding_metrics(binding: &Value, tasks: &[Value], selected: bool, trimmed: bool) -> Value {
+    let explorations = binding["explorations"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let usage: Vec<_> = explorations.iter().map(|sample| &sample["usage"]).collect();
+    let measured = tasks.iter().filter(|t| t["costIncomplete"] == false && t["reportedCostUsd"].is_number()).count();
+    let accepted = tasks.iter().filter(|t| t["collaboration"]["ownerAccepted"] == true).count();
+    let decisions = tasks.iter().filter(|t| t["collaboration"]["firstRoundAccepted"].is_boolean()).count();
+    let first = tasks.iter().filter(|t| t["collaboration"]["firstRoundAccepted"] == true).count();
+    let complete = !selected
+        && !trimmed
+        && accepted > 0
+        && measured == tasks.len()
+        && binding["explorationsTrimmed"] != true
+        && explorations.iter().all(|s| s["usage"]["costUsd"].is_number())
+        && tasks
+            .iter()
+            .all(|t| t["attempts"].as_array().is_some_and(|a| a.iter().all(|r| r["status"] != "dispatching")));
+    let unit_cost = complete.then(|| {
+        (tasks.iter().filter_map(|t| t["reportedCostUsd"].as_f64()).sum::<f64>()
+            + explorations.iter().filter_map(|s| s["usage"]["costUsd"].as_f64()).sum::<f64>())
+            / accepted as f64
+    });
+    json!({"acceptedTasks":accepted,"firstRoundDecisions":decisions,"firstRoundAccepted":first,
+        "firstRoundAcceptanceRate":(decisions>0).then(||first as f64/decisions as f64),
+        "tasksWithCompleteDispatchCost":measured,"taskCostCoverage":(!tasks.is_empty()).then(||measured as f64/tasks.len() as f64),
+        "retainedCostPerAcceptedTaskUsd":unit_cost,
+        "exploreAcrossBinding":{"attempts":explorations.len(),"trimmed":binding["explorationsTrimmed"]==true,
+            "worker":explorations.iter().filter(|s|s["mode"]=="worker").count(),
+            "failed":explorations.iter().filter(|s|s["ok"]==false).count(),
+            "elapsedMs":explorations.iter().map(|s|s["elapsedMs"].as_u64()).sum::<Option<u64>>(),
+            "usage":role(&usage)}})
+}
+
 pub(crate) fn stats(resp: &Value, selected: Option<&str>) -> Result<Value, String> {
     let b = &resp["binding"];
     if b.is_null() {
@@ -234,17 +329,47 @@ pub(crate) fn stats(resp: &Value, selected: Option<&str>) -> Result<Value, Strin
     let result = tasks
         .iter()
         .filter(|(id, _)| selected.is_none_or(|s| s == **id))
-        .map(|(id, records)| summarize(id, records, &shared))
+        .map(|(id, records)| {
+            let mut item = summarize(id, records, &shared);
+            item["collaboration"] = collaboration(records, &b["tasks"][*id]);
+            item
+        })
         .collect::<Vec<_>>();
-    Ok(json!({"mainAddr":resp["mainAddr"],"tasks":result,
+    let trimmed = b["totalDispatches"].as_u64().unwrap_or(0) > completed;
+    let metrics = binding_metrics(b, &result, selected.is_some(), trimmed);
+    Ok(json!({"mainAddr":resp["mainAddr"],"tasks":result,"metrics":metrics,
         "historyTrimmed":b["totalDispatches"].as_u64().unwrap_or(0)>completed,
         "sharedMainAcrossBinding":role(&shared_usage.into_values().collect::<Vec<_>>()),
-        "coverage":"Retained dispatches only. Main covers dispatching ACP turns or terminal dispatch windows. Counts are reported subtotals. Null and missing counts include ambiguous zeroes."}))
+        "coverage":"Retained dispatches. Explore samples cover the binding and are not attributed to individual tasks. Decision latency includes idle time. Main covers dispatching ACP turns or terminal dispatch windows. Counts are reported subtotals. Null and missing counts include ambiguous zeroes."}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stats_separate_worker_reports_from_owner_acceptance_and_unknowns() {
+        let r = json!({"binding":{"history":[
+            {"id":"a","taskId":"a","status":"merged","workerCheck":{"status":"passed"}},
+            {"id":"a","taskId":"a","status":"merged","workerCheck":{"status":"passed"}},
+            {"id":"b","taskId":"b","status":"rejected","workerCheck":{"status":"passed"}},
+            {"id":"c","taskId":"b","status":"merged","review":{"verdict":"approved"}},
+            {"id":"d","taskId":"d","status":"done"}
+        ],"tasks":{"a":{"version":0}}, "explorations":[{"mode":"worker","ok":false,"elapsedMs":300}] }});
+        let result = stats(&r, None).unwrap();
+        let metrics = &result["metrics"];
+        assert_eq!(metrics["acceptedTasks"], 2);
+        assert_eq!(metrics["firstRoundAcceptanceRate"], 0.5);
+        assert_eq!(metrics["retainedCostPerAcceptedTaskUsd"], Value::Null);
+        assert_eq!(metrics["exploreAcrossBinding"]["failed"], 1);
+        assert_eq!(metrics["exploreAcrossBinding"]["usage"]["costUsd"], Value::Null);
+        let first = &result["tasks"][0]["collaboration"];
+        assert_eq!(first["reportedPassed"], 1);
+        assert_eq!(first["independentVerifications"], 0);
+        assert_eq!(first["firstRoundWithoutSteer"], true);
+        assert_eq!(result["tasks"][1]["collaboration"]["deliveredSteers"], Value::Null);
+        assert_eq!(result["tasks"][1]["collaboration"]["missingReports"], 1);
+    }
 
     #[test]
     fn decisions_prioritize_blockers_and_handoff() {

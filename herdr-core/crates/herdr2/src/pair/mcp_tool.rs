@@ -101,6 +101,7 @@ pub(crate) fn route_with_role(
         ("check_cmd", "checkCmd"),
         ("verify_cmd", "verifyCmd"),
         ("sync_context", "syncContext"),
+        ("wake_main", "wakeMain"),
         ("strict_files", "strictFiles"),
         ("task_id", "taskId"),
         ("evidence_digest", "evidenceDigest"),
@@ -231,9 +232,11 @@ pub(crate) fn pair_tool_definition() -> Value {
         "dry_run": { "type": "boolean", "description": "Preview rollback mode/affectedFiles/conflicts/warnings without side effects" },
         "kill_sub": { "type": "boolean" }
     });
+    props["revision"] = json!({"type":"object","description":"Steer task-record revision. kind append (default), correct or replace; targetVersion names the revision version rewritten (0 = original goal); mismatch refuses so a stale client never overwrites a newer requirement.","properties":{"kind":{"type":"string","enum":["append","correct","replace"]},"target_version":{"type":"integer","minimum":0},"task_id":{"type":"string"}}});
+    props["wake_main"] = json!({ "type": "boolean", "description": "Allow one automatic ACP Main turn on completion. Requires wait=false." });
     props["risk"] = json!({"type":"string","enum":["low","normal","high","unknown"],"description":"plan only. Supply risk and optional files_hint to get a recommendation without dispatching."});
     props["compact"] = json!({"type":"boolean","description":"Prefer true for status and coding dispatches. Omits history, worker reply, diff and logs. Inspect diff before merge."});
-    props["section"] = json!({"type":"string","enum":["summary","verify","review","files","evidence"],"description":"result only, requires dispatch_id"});
+    props["section"] = json!({"type":"string","enum":["summary","verify","review","files","evidence","task"],"description":"result only, requires dispatch_id. task returns the persistent requirement record with revisions and progress"});
     props["evidence_digest"] = json!({"type":"string","description":"inspect with candidate for external patches"});
     props["external_repo"] = json!({"type":"string","description":"diff only the named external repository"});
     props["reviewer_access"] = json!({"type":"string","enum":["prompt","restricted"],"description":"restricted requires ACP and Linux bwrap, rejects non-read permission requests"});
@@ -264,6 +267,17 @@ pub(crate) fn is_pair_child_env() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wake_main_is_explicit_in_async_dispatch() {
+        let args = json!({"action":"dispatch","task":"fixture","wait":false,"wake_main":true});
+        invoke(Some("a7"), args, &|method, params| {
+            assert_eq!(method, "pair.dispatch");
+            assert_eq!(params, json!({"caller":"a7","task":"fixture","wait":false,"wakeMain":true}));
+            Ok(json!({}))
+        })
+        .unwrap();
+    }
 
     #[test]
     fn compact_and_result_use_existing_methods_without_forwarding_display_options() {

@@ -73,6 +73,9 @@ pub fn serve() -> io::Result<()> {
         crate::restart::discard(&core.paths);
         let kept = core.clone();
         tokio::spawn(async move {
+            // Reconciliation can leave old process scopes draining. Running the one
+            // startup pass too early loses parking limits and falls into crash backoff.
+            kept.sweeps_drained().await;
             kept.clone().recover_kept(true).await;
             let mut ticks = 0u32;
             loop {

@@ -523,7 +523,11 @@ async fn run_worker_turn(
             };
             let pre_screen = cli_screen_text(core, sub_tid);
             let boundary = super::cli_telemetry::capture_cli_turn_boundary(core, sub_tid, &binding.spec.agent).await;
-            let sent = core.pty_send(sub_tid, &flat, false, None).await?;
+            let sent = if freshly_spawned || term == 0 {
+                core.send_first_task(sub_tid, &flat).await?
+            } else {
+                core.pty_send(sub_tid, &flat, false, None).await?
+            };
             let after_turn = sent.turn;
             let mut ctx = investigation_ctx(
                 core,
@@ -597,6 +601,22 @@ impl PairRuntime {
         }
     }
 
+    fn record_exploration(&self, core: &Core, main: &str, bound_ms: u64, sample: PairExploreSample) {
+        self.update_binding_state(core, main, move |b| {
+            if b.bound_ms != bound_ms {
+                return;
+            }
+            if sample.mode == PairExploreMode::Worker {
+                b.last_active_ms = now_ms();
+            }
+            b.explorations.push(sample);
+            if b.explorations.len() > 32 {
+                b.explorations.remove(0);
+                b.explorations_trimmed = true;
+            }
+        });
+    }
+
     async fn explore_restricted(&self, core: &Arc<Core>, p: PairExploreParams) -> Result<PairExploreResult, RpcError> {
         let (binding, guard) = self.owner_binding(core, p.main.as_deref(), p.caller.as_deref())?;
         if binding.spec.kind != PairSubKind::Acp
@@ -611,7 +631,11 @@ impl PairRuntime {
         // Finish cleanup even if a foreground RPC disconnects.
         tokio::spawn(async move {
             let _guard = guard;
-            run_restricted(core, binding, p.task).await
+            let (main, epoch) = (binding.main_addr.clone(), binding.bound_ms);
+            let start = Instant::now();
+            let result = run_restricted(core.clone(), binding, p.task).await;
+            core.pair.record_exploration(&core, &main, epoch, sample(PairExploreMode::Restricted, start, &result));
+            result
         })
         .await
         .map_err(|e| RpcError::internal(e.to_string()))?
@@ -784,17 +808,24 @@ async fn run_restricted(
     })
 }
 
+fn sample(mode: PairExploreMode, start: Instant, result: &Result<PairExploreResult, RpcError>) -> PairExploreSample {
+    let value = result.as_ref().ok();
+    PairExploreSample {
+        mode,
+        ok: value.is_some(),
+        elapsed_ms: value.map_or_else(|| start.elapsed().as_millis() as u64, |r| r.elapsed_ms),
+        usage: value.and_then(|r| r.usage.clone()),
+    }
+}
+
 async fn run_worker(core: Arc<Core>, binding: PairBinding, question: String) -> Result<PairExploreResult, RpcError> {
     let main_addr = binding.main_addr.clone();
     let bound_ms = binding.bound_ms;
+    let start = Instant::now();
     let result = run_worker_inner(&core, binding, question).await;
     // Refresh activity even on failure so the idle reaper cannot hibernate a worker just used
     // for an investigation while the binding still retains its context.
-    core.pair.update_binding_state(&core, &main_addr, move |b| {
-        if b.bound_ms == bound_ms {
-            b.last_active_ms = now_ms();
-        }
-    });
+    core.pair.record_exploration(&core, &main_addr, bound_ms, sample(PairExploreMode::Worker, start, &result));
     result
 }
 

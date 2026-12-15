@@ -459,6 +459,7 @@ pub(super) fn build_direct_cli_argv(
             let mut flags = Vec::new();
             let mut custom_prompt_hook = false;
             let mut custom_post_compact_hook = false;
+            let mut custom_post_tool_use_hook = false;
             let mut i = 1usize;
             while i < orig_argv.len() {
                 let arg = &orig_argv[i];
@@ -486,6 +487,12 @@ pub(super) fn build_direct_cli_argv(
                             continue;
                         }
                         custom_post_compact_hook = true;
+                    } else if value.starts_with("hooks.PostToolUse=") {
+                        if value.contains("checkpoint hook --source codex --phase posttool") {
+                            i += step;
+                            continue;
+                        }
+                        custom_post_tool_use_hook = true;
                     }
                 }
                 flags.push(arg.clone());
@@ -509,6 +516,10 @@ pub(super) fn build_direct_cli_argv(
                 out.push(hook_override);
             }
             if !custom_post_compact_hook && let Some(hook_override) = codex_post_compact_hook_override(h2_exe) {
+                out.push("-c".into());
+                out.push(hook_override);
+            }
+            if !custom_post_tool_use_hook && let Some(hook_override) = codex_post_tool_use_hook_override(h2_exe) {
                 out.push("-c".into());
                 out.push(hook_override);
             }

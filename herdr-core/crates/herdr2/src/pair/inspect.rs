@@ -1,4 +1,5 @@
 //! A reading bookmark never carries a reviewer verdict or changes eligibility.
+use super::insights;
 use super::*;
 use crate::worktree;
 
@@ -35,6 +36,69 @@ fn scope(now: &PairReadReceipt, old: Option<&PairReadReceipt>) -> (&'static str,
     }
 }
 
+fn navigation(b: &PairBinding, r: &PairDispatchRecord, read: &PairInspectResult) -> Vec<PairReviewPath> {
+    use std::collections::BTreeMap;
+    let files: BTreeMap<_, _> = r.files.iter().map(|f| (f.path.as_str(), f)).collect();
+    let mut cited = BTreeMap::<&str, Vec<u32>>::new();
+    for record in b.history.iter().rev().filter(|x| x.task_id.as_deref().unwrap_or(&x.id) == read.identity.task_id) {
+        for finding in record.review.iter().flat_map(|review| &review.findings) {
+            if let Some(file) = finding.file.as_deref() {
+                let lines = cited.entry(file).or_default();
+                if let Some(line) = finding.line
+                    && lines.len() < 8
+                    && !lines.contains(&line)
+                {
+                    lines.push(line);
+                }
+            }
+        }
+    }
+    let mut paths = Vec::new();
+    for path in &read.files {
+        let name = path.to_ascii_lowercase();
+        let mut signals = Vec::new();
+        let stats = files.get(path.as_str());
+        if let Some(reason) = insights::path_risk(&name) {
+            signals.push(reason.to_owned());
+        }
+        if stats.is_some_and(|f| matches!(f.status.as_deref(), Some("deleted" | "D"))) {
+            signals.push("deletion".into());
+        }
+        if cited.contains_key(path.as_str()) {
+            signals.push("review_finding".into());
+        }
+        let category = if stats.is_some_and(|f| f.binary) {
+            "binary"
+        } else if name.ends_with(".md") || name.starts_with("docs/") {
+            "docs"
+        } else if name.starts_with("tests/")
+            || name.contains("/tests/")
+            || name.contains("_test")
+            || name.contains(".test.")
+        {
+            "test"
+        } else if name.ends_with(".lock")
+            || name.ends_with(".toml")
+            || name.ends_with(".json")
+            || name.ends_with(".yaml")
+        {
+            "configuration"
+        } else {
+            "source"
+        };
+        paths.push(PairReviewPath {
+            path: path.clone(),
+            category: category.into(),
+            signals,
+            finding_lines: cited.get(path.as_str()).cloned().unwrap_or_default(),
+            changed_since_read: read.scope == "incremental",
+        });
+    }
+    paths.sort_by_key(|p| p.signals.is_empty());
+    paths.truncate(100);
+    paths
+}
+
 impl PairRuntime {
     pub async fn inspect(&self, core: &Arc<Core>, p: PairInspectParams) -> Result<PairInspectResult, RpcError> {
         let (b, _guard) = self.owner_binding(core, p.main.as_deref(), p.caller.as_deref())?;
@@ -61,6 +125,9 @@ impl PairRuntime {
         let (mode, reason) = scope(&now, old);
         let mut result = PairInspectResult {
             identity: now.clone(),
+            navigation: Vec::new(),
+            navigation_truncated: false,
+            complete_local_patch: false,
             recorded: r.inspection.as_ref() == Some(&now),
             scope: mode.into(),
             reason: reason.into(),
@@ -117,6 +184,17 @@ impl PairRuntime {
         })
         .await
         .map_err(|e| RpcError::internal(e.to_string()))??;
+        if !ack && result.scope != "unchanged" {
+            result.complete_local_patch = result.scope == "full"
+                && !result.truncated
+                && result.files.len() == r.files.len()
+                && !r.files.iter().any(|f| f.binary)
+                && !result.patch.is_empty()
+                && result.files.iter().collect::<std::collections::BTreeSet<_>>()
+                    == r.files.iter().map(|f| &f.path).collect();
+            result.navigation = navigation(&b, r, &result);
+            result.navigation_truncated = result.navigation.len() < result.files.len();
+        }
         if ack && !result.recorded {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let rec = inner

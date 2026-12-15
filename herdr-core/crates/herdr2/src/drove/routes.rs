@@ -618,15 +618,12 @@ pub(super) async fn worker_done_http(
                 .await;
         }
         let mut retired_external = false;
-        if let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            if super::integrate::is_external(&run.cwd) {
-                super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
-                super::pool::retire_ephemeral_worktree_worker(core, &worker.id, true).await;
-                retired_external = true;
-            } else if !super::delivery::retained(core, &run, wt) {
-                let wt_str = wt.to_string();
-                let _ = tokio::task::spawn_blocking(move || super::integrate::reset_worktree_clean(&wt_str)).await;
-            }
+        if let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && super::integrate::is_external(&run.cwd)
+        {
+            super::pool::retire_ephemeral_worktree_worker(core, &worker.id, true).await;
+            super::retention::retire(core, &run, wt);
+            retired_external = true;
         }
         if !retired_external {
             mark_worker_idle(core, &worker.id);
@@ -752,8 +749,14 @@ pub(super) async fn worker_done_http(
         ));
     }
 
-    let data = body.get("data").filter(|v| !v.is_null()).cloned();
-    validate_task_output(&task, data.as_ref())?;
+    let raw_data = body.get("data").filter(|v| !v.is_null()).cloned();
+    validate_task_output(&task, raw_data.as_ref())?;
+    let data = if run.exploration == Some(true) {
+        let report = super::explore::validate_report(raw_data.as_ref(), std::path::Path::new(&worker.cwd))?;
+        Some(serde_json::to_value(report).map_err(|e| ApiErr::new(500, "internal", e.to_string()))?)
+    } else {
+        raw_data
+    };
 
     let files_modified = if !patch_paths.is_empty() {
         Some(patch_paths)
@@ -795,6 +798,7 @@ pub(super) async fn worker_done_http(
         super::review::Author::Worker(&worker),
         &refreshed_att,
         work_cwd,
+        delivery.as_ref(),
         cancel_rx.clone(),
     )
     .await?;
@@ -924,10 +928,10 @@ pub(super) async fn worker_done_http(
     );
     super::ai::spawn_run_narrator(core.clone(), run.id.clone());
     if !keep_wt && worker.worktree.is_some() {
-        if let Some(wt) = worker.worktree.as_deref() {
-            super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
-        }
         super::pool::retire_ephemeral_worktree_worker(core, &worker.id, true).await;
+        if let Some(wt) = worker.worktree.as_deref() {
+            super::retention::retire(core, &run, wt);
+        }
     } else {
         mark_worker_idle(core, &worker.id);
     }
@@ -1063,9 +1067,11 @@ pub(super) async fn cancel_run_http(core: &Arc<Core>, run_id: &str) -> Result<Va
         if let Some(d) = &t.delivery
             && (d.candidate.is_some() || d.provider_hash.is_some())
         {
-            super::delivery::release(&run, d);
+            super::delivery::release(core, &run, d);
         }
     }
+    super::retention::retire_run_checkouts(core, &run);
+    super::retention::flush(core, Some(&run.id)).await;
     core.drove.cleanup_run(&run.id);
     let updated = core.drove.store.update_run(&run.id, |r| {
         r.status = RunStatus::Done;
@@ -1638,6 +1644,9 @@ pub(super) async fn edit_task_http(
         if let Some(os) = obj.get("outputSchema") {
             t.output_schema = if os.is_null() { None } else { Some(os.clone()) };
         }
+        if let Some(refs) = obj.get("researchRefs").filter(|v| !v.is_null()).or_else(|| obj.get("exploreRefs")) {
+            t.research_refs = super::explore::parse_research_refs(refs)?;
+        }
         if let Some(role) = obj.get("role").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
             let mut a = t.assign.clone().unwrap_or_default();
             a.role = Some(role.to_string());
@@ -1661,6 +1670,7 @@ pub(super) async fn edit_task_http(
     if let Some(run) = core.drove.store.get_run(&task.run_id) {
         super::explore::require_editable(&run)?;
         run.check_reviewer(&proposed)?;
+        super::explore::validate_research_refs(core, &run, &proposed)?;
     }
     let updated = core.drove.store.edit_plan_task(&task, proposed)?;
     if deps_changed {
@@ -1738,10 +1748,10 @@ pub(super) async fn cancel_task_snapshot(
             {
                 if super::delivery::reserved(&task) && d.worker_id != "exec" {
                     stop_worker(core, &d.worker_id).await;
-                    super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(&d.worktree));
+                    super::retention::retire(core, &run, &d.worktree);
                 }
                 if task.status != TaskStatus::Running {
-                    super::delivery::release(&run, d);
+                    super::delivery::release(core, &run, d);
                 }
             }
             for worker_id in &cancel_res.workers_to_stop {
@@ -1770,6 +1780,7 @@ pub(super) async fn cancel_task_snapshot(
         }
     }
     let updated = core.drove.store.get_task(&task.id).unwrap_or_else(|| cancel_res.task.clone().unwrap_or(task));
+    super::retention::flush(core, Some(&updated.run_id)).await;
     core.drove.wake_scheduler();
     Ok(json!(updated))
 }
@@ -1959,6 +1970,8 @@ mod tests {
             stagnant_rejections: None,
             last_verify_hash: None,
             last_tree_sha: None,
+            round_base_tree: None,
+            round_base_commit: None,
             verify_log_artifact_id: None,
             verify_ms: None,
             approval_wait_ms: None,

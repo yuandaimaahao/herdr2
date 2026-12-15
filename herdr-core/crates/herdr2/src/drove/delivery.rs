@@ -235,12 +235,12 @@ pub(super) async fn announce(core: &Arc<Core>, run: &Run, task: &Task, d: &Deliv
         Some(&task.id),Some(&d.attempt_id),Some(&d.worker_id),None).await;
 }
 
-pub(super) fn release(run: &Run, d: &Delivery) {
+pub(super) fn release(core: &Core, run: &Run, d: &Delivery) {
     if let Some(c) = &d.candidate {
         let _ = worktree::drop_candidate_ref(Path::new(&run.cwd), c);
     }
     if d.worker_id == "exec" && Path::new(&d.worktree).exists() {
-        integrate::cleanup_worktree_dir(&run.cwd, Path::new(&d.worktree));
+        super::retention::retire(core, run, &d.worktree);
     }
 }
 
@@ -607,12 +607,13 @@ async fn decide(
     if landed.provider_hash.is_some() {
         super::pool::retire_ephemeral_worktree_worker(core, &landed.worker_id, false).await;
     }
-    release(&run, &landed);
+    release(core, &run, &landed);
     if landed.worker_id != "exec"
         && store.get_worker(&landed.worker_id).is_none_or(|w| w.worktree.as_deref() != Some(landed.worktree.as_str()))
     {
-        integrate::cleanup_worktree_dir(&run.cwd, Path::new(&landed.worktree));
+        super::retention::retire(core, &run, &landed.worktree);
     }
+    super::retention::flush(core, Some(&run.id)).await;
     core.drove.wake_scheduler();
     Ok(json!({"ok":true,"task":t,"delivery":landed}))
 }

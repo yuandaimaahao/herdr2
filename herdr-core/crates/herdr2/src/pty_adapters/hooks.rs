@@ -277,6 +277,16 @@ pub async fn handle_checkpoint_hook(
                 return json!({});
             }
             if phase == Some("guard") {
+                if let Some(bound) = core.pair.take_mid_turn_bind_context(&addr, sid.as_deref()) {
+                    return json!({
+                        "injectSteps": [{
+                            "hookSpecificOutput": {
+                                "hookEventName": "PreToolUse",
+                                "additionalContext": bound
+                            }
+                        }]
+                    });
+                }
                 let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("");
                 if matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
                     && let Some(reminder) = core.pair.pre_tool_edit_reminder(&addr)
@@ -405,8 +415,10 @@ pub async fn handle_checkpoint_hook(
                     let _ = capture_target_checkpoint(core, TargetKey::Terminal(id), Some(0), None, None, true, false)
                         .await;
                 }
-                let pair_ctx =
-                    core.pair.take_turn_context(core, &addr, active_sid.as_deref(), false, prompt.as_deref()).await;
+                let pair_ctx = core
+                    .pair
+                    .take_turn_context(core, &addr, active_sid.as_deref(), false, prompt.as_deref(), prompt.is_some())
+                    .await;
                 let combined_ctx = match (handoff, pair_ctx) {
                     (Some(h), Some(p)) => Some(format!("{h}\n\n{p}")),
                     (Some(h), None) => Some(h),
@@ -486,6 +498,37 @@ pub async fn handle_checkpoint_hook(
         "codex" | "dsh" => {
             let hook_event =
                 payload.get("hook_event_name").or_else(|| payload.get("hookEventName")).and_then(Value::as_str);
+            let helper_prompt =
+                payload.get("prompt").and_then(Value::as_str).is_some_and(is_codex_internal_helper_prompt)
+                    || payload
+                        .get("input-messages")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| arr.iter().filter_map(Value::as_str).any(is_codex_internal_helper_prompt));
+            if phase == Some("posttool") {
+                if source != "codex"
+                    || hook_event.is_some_and(|e| !e.eq_ignore_ascii_case("PostToolUse"))
+                    || helper_prompt
+                {
+                    return json!({});
+                }
+                let sid = payload
+                    .get("session_id")
+                    .or_else(|| payload.get("session-id"))
+                    .or_else(|| payload.get("thread-id"))
+                    .or_else(|| payload.get("conversation-id"))
+                    .and_then(Value::as_str);
+                if let Some(bound) = core.pair.take_mid_turn_bind_context(&addr, sid) {
+                    return json!({
+                        "injectSteps": [{
+                            "hookSpecificOutput": {
+                                "hookEventName": "PostToolUse",
+                                "additionalContext": bound
+                            }
+                        }]
+                    });
+                }
+                return json!({});
+            }
             let is_post_compact = source == "codex"
                 && (event == Some("PostCompact")
                     || phase == Some("postcompact")
@@ -494,11 +537,6 @@ pub async fn handle_checkpoint_hook(
                 if hook_event.is_some_and(|e| e != "PostCompact") {
                     return json!({});
                 }
-                let helper_prompt =
-                    payload.get("prompt").and_then(Value::as_str).is_some_and(is_codex_internal_helper_prompt)
-                        || payload.get("input-messages").and_then(Value::as_array).is_some_and(|arr| {
-                            arr.iter().filter_map(Value::as_str).any(is_codex_internal_helper_prompt)
-                        });
                 if helper_prompt {
                     return json!({});
                 }
@@ -508,9 +546,20 @@ pub async fn handle_checkpoint_hook(
                     .or_else(|| payload.get("thread-id"))
                     .and_then(Value::as_str);
                 core.pair.note_codex_post_compact(&addr, sid);
+                core.drove.note_coordinator_post_compact(&addr, sid);
                 return json!({});
             }
             if phase == Some("guard") {
+                if let Some(bound) = core.pair.take_mid_turn_bind_context(&addr, None) {
+                    return json!({
+                        "injectSteps": [{
+                            "hookSpecificOutput": {
+                                "hookEventName": "PreToolUse",
+                                "additionalContext": bound
+                            }
+                        }]
+                    });
+                }
                 let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("");
                 if matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
                     && let Some(reminder) = core.pair.pre_tool_edit_reminder(&addr)
@@ -542,7 +591,10 @@ pub async fn handle_checkpoint_hook(
                 {
                     return json!({});
                 }
-                if let Some(pair_ctx) = core.pair.take_turn_context(core, &addr, sid, false, prompt.as_deref()).await {
+                let real_user_message = source == "dsh" || prompt.is_some();
+                if let Some(pair_ctx) =
+                    core.pair.take_turn_context(core, &addr, sid, false, prompt.as_deref(), real_user_message).await
+                {
                     return json!({
                         "injectSteps": [{
                             "hookSpecificOutput": {

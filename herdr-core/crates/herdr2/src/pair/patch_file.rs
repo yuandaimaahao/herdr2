@@ -8,28 +8,16 @@
 
 pub(crate) use super::diff_parse::parse_unified_diff_stats;
 use super::evidence::{self, Batch};
-use super::types::{PairReviewFinding, PairReviewResult};
 use crate::checkpoint::CheckpointFileStat;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 const PATCH_DIR_NAME: &str = "herdr2-pair-diffs";
 pub(crate) const MAX_SAVED_PATCH_BYTES: usize = 2 * 1024 * 1024;
 const GIT_EMPTY_TREE_SHA: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-
-/// Structured completion receipt optionally emitted by a paired sub-agent at the end of its turn:
-/// `<pair-result>{"changed":true,"repos":["buildlink:/work/..."],"targets":["a/b.rs"]}</pair-result>`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SubResultReceipt {
-    pub changed: bool,
-    pub repos: Vec<String>,
-    pub targets: Vec<String>,
-    pub worker_check: Option<super::types::PairWorkerCheck>,
-}
 
 pub(crate) fn dispatch_patch_dir() -> PathBuf {
     std::env::temp_dir().join(PATCH_DIR_NAME)
@@ -877,198 +865,6 @@ pub(crate) fn build_missing_patch_nudge_prompt(dispatch_id: &str, patch_path: &P
         id = dispatch_id,
         patch = patch_path.display(),
     )
-}
-
-/// Union of two `<pair-result>` receipts (initial turn + an appended answer/fix turn).
-pub(crate) fn merge_sub_receipts(base: Option<SubResultReceipt>, extra: SubResultReceipt) -> SubResultReceipt {
-    let mut merged = base.unwrap_or_default();
-    merged.changed |= extra.changed;
-    if extra.worker_check.is_some() || extra.changed {
-        merged.worker_check = extra.worker_check;
-    }
-    for rp in extra.repos {
-        if !merged.repos.contains(&rp) {
-            merged.repos.push(rp);
-        }
-    }
-    for tg in extra.targets {
-        if !merged.targets.contains(&tg) {
-            merged.targets.push(tg);
-        }
-    }
-    merged
-}
-
-/// Extracts the trailing standalone `<pair-result>{...}</pair-result>` line (if present) and
-/// strips it from the human-facing reply text. Ignores inline/quoted mentions in prose or echoed
-/// prompt instructions.
-pub(crate) fn extract_and_strip_sub_receipt(raw_reply: &str) -> (String, Option<SubResultReceipt>) {
-    const OPEN: &str = "<pair-result>";
-    const CLOSE: &str = "</pair-result>";
-    let mut search_end = raw_reply.len();
-    while let Some(start) = raw_reply[..search_end].rfind(OPEN) {
-        let line_start = raw_reply[..start].rfind('\n').map_or(0, |i| i + 1);
-        let standalone_line = raw_reply[line_start..start].chars().all(|c| c == ' ' || c == '\t');
-        let after_open = start + OPEN.len();
-        if standalone_line && let Some(rel_end) = raw_reply[after_open..].find(CLOSE) {
-            let end = after_open + rel_end;
-            let payload = raw_reply[after_open..end].trim();
-            if let Some(receipt) = parse_receipt_json(payload) {
-                let mut cleaned = String::with_capacity(raw_reply.len());
-                cleaned.push_str(&raw_reply[..line_start]);
-                let after_close = end + CLOSE.len();
-                let tail = raw_reply[after_close..].strip_prefix('\r').unwrap_or(&raw_reply[after_close..]);
-                let tail = tail.strip_prefix('\n').unwrap_or(tail);
-                cleaned.push_str(tail);
-                return (cleaned.trim().to_string(), Some(receipt));
-            }
-        }
-        search_end = start;
-    }
-    (raw_reply.trim().to_string(), None)
-}
-
-fn parse_receipt_json(raw: &str) -> Option<SubResultReceipt> {
-    let obj = crate::ai::client::extract_json_object(raw)?;
-    let repos = collect_string_list(&obj, &["repos", "remote", "remotes"]);
-    let targets = collect_string_list(&obj, &["targets", "files", "changedFiles", "changed_files"]);
-    let changed =
-        obj.get("changed").or_else(|| obj.get("modified")).and_then(Value::as_bool).unwrap_or(!targets.is_empty());
-    let worker_check = obj
-        .get("workerCheck")
-        .and_then(|v| serde_json::from_value::<super::types::PairWorkerCheck>(v.clone()).ok())
-        .map(|mut check| {
-            check.summary = super::prompts::truncate_utf8(check.summary.trim(), 2048).0;
-            check
-        });
-    Some(SubResultReceipt { changed, repos, targets, worker_check })
-}
-
-fn collect_string_list(obj: &Value, keys: &[&str]) -> Vec<String> {
-    let mut out = Vec::new();
-    for k in keys {
-        match obj.get(*k) {
-            Some(Value::Array(arr)) => {
-                for item in arr.iter().filter_map(Value::as_str) {
-                    let t = item.trim();
-                    if !t.is_empty() && !out.iter().any(|e| e == t) && out.len() < 32 {
-                        out.push(t.to_string());
-                    }
-                }
-            }
-            Some(Value::String(s)) => {
-                let t = s.trim();
-                if !t.is_empty() && !out.iter().any(|e| e == t) && out.len() < 32 {
-                    out.push(t.to_string());
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-/// Core AI Nano-tier fallback used ONLY when local git diff is empty, no `.patch` file was saved,
-/// and the sub-agent omitted `<pair-result>`. Determines from `task + sub_reply` alone whether
-/// code/files were actually modified (agent- and MCP-agnostic).
-pub(crate) async fn detect_unreported_mutation_ai(
-    ai: &crate::ai::AiRuntime,
-    task: &str,
-    sub_reply: &str,
-) -> Option<(SubResultReceipt, f64)> {
-    if !ai.is_configured() || ai.is_circuit_open() || sub_reply.trim().is_empty() {
-        return None;
-    }
-    let lang = ai.preferred_prompt_lang();
-    let user_prompt = crate::ai::prompts::format_op_user_message(
-        "pair_mutation_detect",
-        lang,
-        &json!({
-            "task": task.trim().chars().take(1200).collect::<String>(),
-            "reply": sub_reply.trim().chars().take(2400).collect::<String>(),
-        }),
-    );
-    let req = crate::ai::AiCompleteRequest {
-        op: "pair_mutation_detect".into(),
-        tier: crate::ai::AiTaskTier::Nano,
-        mode: crate::ai::AiConversationMode::StatelessSharedPrefix,
-        user_prompt,
-        max_tokens: 220,
-        timeout: Duration::from_secs(3),
-        ..Default::default()
-    };
-    let resp = ai.complete(req).await.ok()?;
-    let parsed = crate::ai::client::extract_json_object(&resp.content)?;
-    let confidence = parsed.get("confidence").and_then(Value::as_f64).unwrap_or(0.0);
-    let receipt = parse_receipt_json(&parsed.to_string())?;
-    Some((receipt, confidence))
-}
-
-/// Core AI Nano-tier fallback used ONLY when deterministic `parse_review_reply` failed (`verdict == "error"`)
-/// on a non-empty reviewer reply, preventing genuine bug findings in free-form prose from being swallowed.
-pub(crate) async fn salvage_review_reply_ai(ai: &crate::ai::AiRuntime, raw_reply: &str) -> Option<PairReviewResult> {
-    if !ai.is_configured() || ai.is_circuit_open() || raw_reply.trim().is_empty() {
-        return None;
-    }
-    let lang = ai.preferred_prompt_lang();
-    let clipped = super::reviewer_parse::clip_head_and_tail_utf8(raw_reply, 4000);
-    let user_prompt =
-        crate::ai::prompts::format_op_user_message("pair_review_parse", lang, &json!({ "reply": clipped }));
-    let req = crate::ai::AiCompleteRequest {
-        op: "pair_review_parse".into(),
-        tier: crate::ai::AiTaskTier::Nano,
-        mode: crate::ai::AiConversationMode::StatelessSharedPrefix,
-        user_prompt,
-        max_tokens: 400,
-        timeout: Duration::from_secs(4),
-        ..Default::default()
-    };
-    let resp = ai.complete(req).await.ok()?;
-    let obj = crate::ai::client::extract_json_object(&resp.content)?;
-    let verdict = match obj.get("verdict").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("approved" | "approve") => "approved".to_string(),
-        Some("changes_requested" | "request_changes" | "rejected" | "reject") => "changes_requested".to_string(),
-        _ => return None,
-    };
-    let summary = obj.get("summary").and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
-    let mut findings = Vec::new();
-    if let Some(arr) = obj.get("findings").and_then(Value::as_array) {
-        for f in arr.iter().take(16) {
-            let Some(msg) = f.get("message").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            let sev = f
-                .get("severity")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| matches!(s.as_str(), "blocker" | "major" | "minor"))
-                .unwrap_or_else(|| "major".into());
-            findings.push(PairReviewFinding {
-                severity: sev,
-                file: f
-                    .get("file")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string),
-                line: f.get("line").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()),
-                message: msg.to_string(),
-            });
-        }
-    }
-    let (rr, _) = super::prompts::truncate_utf8(raw_reply.trim(), 8 * 1024);
-    Some(PairReviewResult {
-        reviewer_addr: String::new(),
-        verdict,
-        round: 0,
-        max_rounds: 0,
-        handoff_to_main: false,
-        summary,
-        findings,
-        raw_reply: rr,
-        usage: None,
-        duration_ms: 0,
-    })
 }
 
 #[cfg(test)]

@@ -1,6 +1,12 @@
 //! One persisted history slot per dispatch, shared by synchronous and background delivery.
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    NotSubmitted,
+    SubmittedOrUnknown,
+}
+
 impl PairBinding {
     // The history limit applies to disposable records. Keep the receipt and its
     // dispatch together while a snapshot is still eligible for guarded undo.
@@ -27,15 +33,27 @@ impl PairBinding {
         evicted
     }
 
-    pub(super) fn finish_incomplete(&mut self, id: &str, status: PairStatus, message: &str) -> bool {
+    fn finish_incomplete(&mut self, id: &str, status: PairStatus, message: &str, delivery: Delivery) -> bool {
         if self.active_dispatch_id.as_deref() != Some(id) {
             return false;
         }
         let now = now_ms();
         if let Some(r) = self.history.last_mut().filter(|r| r.id == id && r.status == "dispatching") {
             r.status = status.as_str().into();
+            if delivery == Delivery::NotSubmitted {
+                r.receipt_state = Some("not_submitted".into());
+            } else if let Some(posted) = &r.submitted_receipt
+                && self.tasks.get(&posted.report.task_id).is_some_and(|t| t.version == posted.report.task_rev)
+                && posted.report.binding_epoch == self.binding_epoch
+            {
+                // Delivery was confirmed, but candidate pinning did not finish.
+                r.receipt_state = Some("received".into());
+            }
             if let Some(m) = &mut r.meter {
                 m.finish(&r.status, None);
+            }
+            if let Some(task) = r.task_id.as_ref().and_then(|id| self.tasks.get_mut(id)) {
+                task.push_progress(&format!("settled:{}", r.status), None, now);
             }
             r.summary = message.into();
             r.elapsed_ms = now.saturating_sub(r.created_ms);
@@ -46,7 +64,7 @@ impl PairBinding {
         self.last_active_ms = now;
         self.updated_ms = now;
         self.last_error = (status == PairStatus::Error).then(|| message.into());
-        if status == PairStatus::Error {
+        if status == PairStatus::Error && delivery != Delivery::NotSubmitted {
             self.consecutive_failures = self.consecutive_failures.saturating_add(1);
         }
         true
@@ -76,7 +94,7 @@ pub(super) fn recover_interrupted(b: &mut PairBinding, message: &str) -> bool {
         });
     }
     b.active_dispatch_id = Some(id.clone());
-    b.finish_incomplete(&id, PairStatus::Error, message)
+    b.finish_incomplete(&id, PairStatus::Error, message, Delivery::SubmittedOrUnknown)
 }
 
 /// The lock stays held until success or error has been published. Cancellation and
@@ -95,9 +113,12 @@ impl Attempt {
         binding: &PairBinding,
         lock: tokio::sync::OwnedMutexGuard<()>,
         mut record: PairDispatchRecord,
+        task: Option<(task_record::PairTaskRecord, u64)>,
     ) -> Result<Self, RpcError> {
         let main = binding.main_addr.clone();
-        record.meter = Some(meter::start(core, &main));
+        let mut meter = meter::start(core, &main);
+        meter.checkout_ms = task.as_ref().map(|(_, ms)| *ms);
+        record.meter = Some(meter);
         let id = record.id.clone();
         let mut inner = core.pair.inner.lock().unwrap_or_else(|p| p.into_inner());
         let b = inner
@@ -112,6 +133,11 @@ impl Attempt {
         b.last_error = None;
         b.updated_ms = now_ms();
         b.last_active_ms = b.updated_ms;
+        if let Some((task, _)) = task {
+            let tid = task.task_id.clone();
+            b.tasks.insert(tid.clone(), task);
+            task_record::prune_tasks(&mut b.tasks, &tid);
+        }
         b.history.push(record);
         let evicted = b.trim_history();
         let snapshot = b.clone();
@@ -162,9 +188,19 @@ impl Attempt {
         Ok(if fresh { Vec::new() } else { notices })
     }
 
+    /// Only for a failure known to precede sending the prompt. A transport
+    /// error, dropped future or restart can leave actual delivery unknown.
+    pub(super) fn fail_before_submission(&mut self, message: &str) {
+        self.finish_with_delivery(PairStatus::Error, message, Delivery::NotSubmitted);
+    }
+
     pub(super) fn finish(&mut self, status: PairStatus, message: &str) {
+        self.finish_with_delivery(status, message, Delivery::SubmittedOrUnknown);
+    }
+
+    fn finish_with_delivery(&mut self, status: PairStatus, message: &str, delivery: Delivery) {
         self.core.pair.update_binding_state(&self.core, &self.main, |b| {
-            b.finish_incomplete(&self.id, status, message);
+            b.finish_incomplete(&self.id, status, message, delivery);
         });
         self.core.pair.stage_clear(&self.main);
         self.settled = true;
@@ -178,12 +214,17 @@ impl Attempt {
         mut self,
         ctx: DispatchFinalizeCtx,
         start: scope::Start,
+        wake_main: bool,
     ) -> Result<PairDispatchResult, RpcError> {
         let result = finalize::finalize_dispatch(ctx, start).await;
         if let Err(err) = &result {
             self.finish(PairStatus::Error, &err.message);
         }
         self.settled = true;
+        if wake_main {
+            // Still holding the attempt lock. Never restart a dispatch to deliver a notice.
+            self.core.pair.wake_for_completion(&self.core, &self.main, &self.id).await;
+        }
         result
     }
 }
@@ -232,6 +273,22 @@ mod tests {
     }
 
     #[test]
+    fn startup_refusal_keeps_existing_worker_failures_and_records_no_delivery() {
+        let mut b: PairBinding = serde_json::from_value(json!({
+            "mainAddr":"a1","cwd":"/repo","spec":{"agent":"mock"},"boundMs":1,"updatedMs":2,
+            "activeDispatchId":"current","consecutiveFailures":1
+        }))
+        .unwrap();
+        b.history.push(PairDispatchRecord { id: "current".into(), status: "dispatching".into(), ..Default::default() });
+        assert!(b.finish_incomplete("current", PairStatus::Error, "denied", Delivery::NotSubmitted));
+        assert!(!b.finish_incomplete("current", PairStatus::Error, "late", Delivery::SubmittedOrUnknown));
+        assert_eq!(b.consecutive_failures, 1);
+        assert_eq!(b.total_dispatches, 1);
+        assert_eq!(b.history[0].receipt_state.as_deref(), Some("not_submitted"));
+        assert_eq!(b.history[0].status, "error");
+    }
+
+    #[test]
     fn recover_old_sync_and_reset_records_once() {
         for (active, history) in [(Some("dp_1"), false), (None, true), (Some("dp_1"), true)] {
             let mut b: PairBinding = serde_json::from_value(json!({
@@ -254,7 +311,7 @@ mod tests {
             assert_eq!(b.history[0].worktree, b.active_worktree);
             assert_eq!(b.total_dispatches, 1);
             b.active_dispatch_id = Some("dp_2".into());
-            assert!(!b.finish_incomplete("dp_1", PairStatus::Error, "late"));
+            assert!(!b.finish_incomplete("dp_1", PairStatus::Error, "late", Delivery::SubmittedOrUnknown));
             assert_eq!(b.active_dispatch_id.as_deref(), Some("dp_2"));
         }
     }

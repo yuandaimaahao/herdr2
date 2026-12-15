@@ -245,6 +245,13 @@ pub(crate) async fn wait_while_sub_working(ctx: &mut DispatchFinalizeCtx) -> Wai
     }
     let (mut prev_mark, initial_pid) = sample_sub_activity(&ctx.core, ctx.sub_target, current_after_turn);
     let mut prev_desc = sample_descendant_activity(initial_pid);
+    // Tracks when the descendant set or its CPU last changed. An unhooked CLI that keeps
+    // persistent children alive (language/MCP servers, e.g. Qoder) would otherwise never pass
+    // the `!pid_has_active_children` gate and the wait would hang until the 900s dead-stall
+    // watchdog — even though the CLI itself finished, printed its final message and went quiet.
+    // Children that keep consuming CPU or spawning keep refreshing this timestamp, so a real
+    // build is never cut short.
+    let mut last_desc_change = Instant::now();
     let mut initial_pty_seq = prev_mark.pty_printed;
     let mut last_progress_at = Instant::now();
 
@@ -369,12 +376,19 @@ pub(crate) async fn wait_while_sub_working(ctx: &mut DispatchFinalizeCtx) -> Wai
 
         let (cur_mark, sub_pid) = sample_sub_activity(&ctx.core, ctx.sub_target, current_after_turn);
 
-        // Unhooked CLI PTY sub-agents never emit OSC 7501: settle after output + 2.2s quiet + no children.
+        // Unhooked CLI PTY sub-agents never emit OSC 7501: settle after output + 2.2s quiet and
+        // no children. Persistent children alone NEVER settle the wait on a timer — sleep,
+        // network IO, lock waits and sampling failures can all look CPU-static while a build is
+        // genuinely active. The single evidence-based exception: the screen carries THIS turn's
+        // trustworthy completion receipt (strict current-dispatch id, not the prompt template)
+        // AND output has been quiet AND the children have been provably idle for 10s.
         if let TargetKey::Terminal(tid) = ctx.sub_target
             && unreported_pty
             && cur_mark.pty_printed > initial_pty_seq
             && cur_mark.pty_output_elapsed_ms.is_some_and(|ms| ms >= 2200)
-            && !pid_has_active_children(sub_pid)
+            && (!pid_has_active_children(sub_pid)
+                || (last_desc_change.elapsed() >= Duration::from_secs(10)
+                    && (ctx.core.pair.worker_receipt(ctx).is_some() || completion_evidence_on_screen(ctx, tid).await)))
             && !is_hooked_cli(ctx, tid)
         {
             if ai_working_continuations < 6 && ctx.core.ai.status_arbitration_enabled() {
@@ -460,6 +474,9 @@ pub(crate) async fn wait_while_sub_working(ctx: &mut DispatchFinalizeCtx) -> Wai
             (None, Some(_)) => true,
             _ => false,
         };
+        if desc_advanced {
+            last_desc_change = Instant::now();
+        }
         prev_desc = cur_desc;
         if explicit_stall.is_none() && desc_advanced {
             last_progress_at = Instant::now();
@@ -488,6 +505,26 @@ pub(crate) async fn wait_while_sub_working(ctx: &mut DispatchFinalizeCtx) -> Wai
             }
         }
     }
+}
+
+/// Strict this-turn completion evidence from a live CLI screen: the chrome-stripped screen's
+/// NEWEST `<pair-result>` carries exactly the current dispatch id and is not the prompt's own
+/// template example. Anything else (no receipt, legacy id-less, foreign id, template echo,
+/// invalid newest) is NOT evidence — there is never a fallback to an older screen receipt.
+async fn completion_evidence_on_screen(ctx: &DispatchFinalizeCtx, tid: u32) -> bool {
+    let screen = {
+        let st = ctx.core.lock();
+        st.screens
+            .get(&tid)
+            .map(|s| crate::stitch::text(&s.screen_rows()))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_default()
+    };
+    if screen.is_empty() {
+        return false;
+    }
+    let cleaned = crate::ai::strip_tui_chrome_fallback(&screen, usize::MAX);
+    super::receipt::recover_screen_receipt_line(&cleaned, &ctx.dispatch_id).is_some()
 }
 
 /// Live hooked CLI (claude/codex/agy/dsh, no custom argv); never quiet-settle before hooks fire.
@@ -821,7 +858,11 @@ pub(crate) async fn extract_cli_sub_post_turn(
         clean
     } else if !sub_live {
         // Extract deterministic tail diagnostics so exit errors are never hidden behind an empty reply.
-        let tail = crate::ai::strip_tui_chrome_fallback(&raw_screen, 10);
+        // Screen-derived text is NEVER trusted for receipts (it cannot be scoped to this turn):
+        // every receipt occurrence is stripped; only the strict id-validated scan below may
+        // restore one verbatim.
+        let tail =
+            super::receipt::strip_all_standalone_receipts(&crate::ai::strip_tui_chrome_fallback(&raw_screen, 10));
         let exit_tag = match (exit_code, exit_signal) {
             (Some(c), _) => format!("exit_code={c}"),
             (None, Some(sig)) => format!("signal={sig}"),
@@ -842,13 +883,50 @@ pub(crate) async fn extract_cli_sub_post_turn(
         if let Some(cost) = distilled.cost_usd {
             outcome.usage.cost_usd = Some(cost);
         }
-        distilled.reply
+        // AI-distilled text is a paraphrase, not evidence: EVERY receipt occurrence it echoes is
+        // stripped and never trusted as a completion report. Deterministic receipts come from
+        // the turn's real final message or the strict id-validated screen scan below.
+        super::receipt::strip_all_standalone_receipts(&distilled.reply)
     } else {
-        crate::ai::strip_tui_chrome_fallback(&raw_screen, 32)
+        // Same rule for the raw screen tail: body text only, receipts stripped unconditionally.
+        super::receipt::strip_all_standalone_receipts(&crate::ai::strip_tui_chrome_fallback(&raw_screen, 32))
     };
 
     if !sub_live && final_reply.trim().is_empty() {
         final_reply = format!("CLI sub-agent {} exited unexpectedly (exit_code={:?})", ctx.sub_addr, exit_code);
+    }
+
+    // Receipt recovery for transcript-less CLIs (Qoder class): the human-facing reply window may
+    // have lost the verbatim `<pair-result>` JSON — it can sit above the 32-line tail window, or
+    // AI distillation paraphrased the turn. The receipt is deterministic data: rescan the FULL
+    // chrome-stripped screen and restore the verbatim line, but ONLY under strict provenance
+    // (exact current dispatch id, not the prompt's echoed template, no fallback past an invalid
+    // newest receipt) — a screen cannot be scoped to one turn, so id-less legacy receipts from
+    // the screen are never trusted. A short bounded re-check covers final-message render delay
+    // right after the idle transition.
+    if !final_reply.contains("<pair-result>") && sub_live && !is_timeout {
+        let scan = |screen: &str| {
+            let cleaned = crate::ai::strip_tui_chrome_fallback(screen, usize::MAX);
+            super::receipt::recover_screen_receipt_line(&cleaned, &ctx.dispatch_id)
+        };
+        let mut recovered = (!raw_screen.is_empty()).then(|| scan(&raw_screen)).flatten();
+        if recovered.is_none() {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            let fresh = {
+                let st = ctx.core.lock();
+                st.screens
+                    .get(&sub_tid)
+                    .map(|s| crate::stitch::text(&s.screen_rows()))
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_default()
+            };
+            if !fresh.is_empty() {
+                recovered = scan(&fresh);
+            }
+        }
+        if let Some(line) = recovered {
+            final_reply = format!("{final_reply}\n{line}");
+        }
     }
 
     (final_reply, pending_perm, pending_q, sub_live, post_ctx_usage, outcome, turn_entries)

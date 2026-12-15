@@ -104,6 +104,11 @@ fn worker_explore_reuses_bound_worker_context_and_owner_baseline() {
     ] {
         assert_eq!(before[k], after[k], "exploration changed binding field {k}");
     }
+    let stats = s.json(&["pair", "stats", "--main", &main]);
+    assert_eq!(stats["metrics"]["exploreAcrossBinding"]["attempts"], 1, "{stats}");
+    assert_eq!(stats["metrics"]["exploreAcrossBinding"]["worker"], 1);
+    assert_eq!(stats["tasks"], serde_json::json!([]));
+    assert!(!stats.to_string().contains(question));
     assert_eq!(after["activeWorktreeBase"], result["baseCommit"]);
     assert_eq!(get(&s, &sub)["pid"].as_u64(), Some(pid), "worker process must be reused");
     assert_eq!(std::fs::read_to_string(repo.join("hello.txt")).unwrap(), "baseline-v2\n");
@@ -515,6 +520,8 @@ fn inspect_tracks_reversions_and_never_approves() {
     let sha = first["candidate"]["commit"].as_str().unwrap();
     let view = inspect(id);
     assert_eq!(view["scope"], "full");
+    assert_eq!(view["completeLocalPatch"], true);
+    assert_eq!(view["navigation"][0]["path"], "hello.txt");
     assert_eq!(view["recorded"], false);
     assert!(!s.h2(&["pair", "inspect", "--main", &main, "--id", id, "--candidate", "bad"]).status.success());
     let read = s.json(&["pair", "inspect", "--main", &main, "--id", id, "--candidate", sha]);
@@ -529,6 +536,13 @@ fn inspect_tracks_reversions_and_never_approves() {
     assert!(review["patch"].as_str().unwrap().contains("-first"));
     assert_eq!(review["recorded"], false);
     assert_eq!(review["cumulativeFiles"], 1);
+    assert_eq!(review["completeLocalPatch"], false);
+    assert_eq!(review["navigation"][0]["changedSinceRead"], true);
+    let stats = s.json(&["pair", "stats", "--main", &main]);
+    assert!(stats["tasks"][0]["attempts"][0]["checkoutMs"].is_number());
+    assert!(stats["tasks"][0]["attempts"][0]["decisionLatencyMs"].is_number());
+    assert_eq!(stats["tasks"][0]["collaboration"]["ownerReturns"], 1);
+    assert_eq!(stats["metrics"]["firstRoundAcceptanceRate"], Value::Null);
     assert!(!s.h2(&["pair", "inspect", "--main", &main, "--id", next, "--candidate", sha]).status.success());
     assert_eq!(std::fs::read_to_string(repo.join("hello.txt")).unwrap(), "initial\n");
 }

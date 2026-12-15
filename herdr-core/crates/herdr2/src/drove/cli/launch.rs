@@ -75,6 +75,9 @@ pub struct ExploreArgs {
     cwd: Option<String>,
     #[arg(long,default_value_t=4,value_parser=clap::value_parser!(u32).range(1..=8))]
     max_concurrency: u32,
+    /// Opt in to reusing an idle healthy read-only researcher within this explore Run (default starts fresh restricted ACP sessions).
+    #[arg(long)]
+    reuse_researcher: bool,
     /// Wait for results or a coordinator decision.
     #[arg(long)]
     wait: bool,
@@ -95,7 +98,7 @@ pub(super) fn explore(paths: &Paths, args: ExploreArgs) -> Result<(Value, String
         }
         None => std::env::current_dir().map_err(|e| RpcError::internal(e.to_string()))?.display().to_string(),
     };
-    let body = json!({"hostSession":default_host_session(None),"cwd":cwd,"topics":args.topics,"maxConcurrency":args.max_concurrency});
+    let body = json!({"hostSession":default_host_session(None),"cwd":cwd,"topics":args.topics,"maxConcurrency":args.max_concurrency,"reuseResearcher":args.reuse_researcher});
     let created = proxy_call(paths, machine, "POST", "/api/explore", "", Some(body))?;
     let id = created["run"]["id"].as_str().ok_or_else(|| RpcError::internal("Missing exploration Run ID"))?;
     if machine.is_none() {
@@ -124,6 +127,7 @@ pub(super) fn explore(paths: &Paths, args: ExploreArgs) -> Result<(Value, String
         "timedOut": snapshot["timedOut"].as_bool().unwrap_or(false),
         "needsAttention": snapshot["needsAttention"].as_bool().unwrap_or(false),
         "pending": snapshot["messages"].as_array().map_or(0,Vec::len),
+        "reuseResearcher": created["run"]["reuseResearcher"].as_bool().unwrap_or(false),
         "tasks": results
     });
     let text = serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string());

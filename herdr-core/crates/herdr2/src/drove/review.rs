@@ -413,8 +413,44 @@ pub(super) enum Author<'a> {
     Exec(&'a str),
 }
 
+struct SelectedReviewPatches {
+    cumulative: String,
+    round: String,
+    truncated: bool,
+    fallback_reason: Option<String>,
+    rework_attempt: bool,
+}
+
+/// Default to the programmer-exported per-round patch (preserving its truncation flag).
+/// Only a reliable preserved snapshot may replace the round delta.
+fn select_review_patches(
+    patch_text: String,
+    round_patch: String,
+    round_patch_truncated: bool,
+    patches: Option<super::rounds::ReviewPatches>,
+) -> SelectedReviewPatches {
+    let Some(patches) = patches else {
+        return SelectedReviewPatches {
+            cumulative: patch_text,
+            round: round_patch,
+            truncated: round_patch_truncated,
+            fallback_reason: None,
+            rework_attempt: false,
+        };
+    };
+    let reliable = patches.fallback_reason.is_none();
+    SelectedReviewPatches {
+        cumulative: patches.cumulative,
+        round: if reliable { patches.round } else { round_patch },
+        truncated: if reliable { false } else { round_patch_truncated },
+        fallback_reason: patches.fallback_reason,
+        rework_attempt: patches.rework_attempt,
+    }
+}
+
 /// Runs an adversarial review pass when `task.review` is set.
 /// Returns `Ok(())` on approval or when review is not enabled; returns `Err(422)` on rejection.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_adversarial_review_gate(
     core: &Arc<Core>,
     run: &Run,
@@ -422,6 +458,7 @@ pub(super) async fn run_adversarial_review_gate(
     author: Author<'_>,
     attempt: &Attempt,
     work_cwd: &str,
+    delivery: Option<&Delivery>,
     cancel: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), ApiErr> {
     let Some(spec) = &task.review else {
@@ -489,12 +526,20 @@ pub(super) async fn run_adversarial_review_gate(
             .record_attempt_external_patch(&attempt.id, Some(round_patch.clone()))
             .unwrap_or_else(|| round_patch.clone())
     };
+    let snapshot_patches = delivery.and_then(|d| super::rounds::review_patches(run, d, attempt));
+    let selected = select_review_patches(patch_text, round_patch, patch_truncated, snapshot_patches);
+    let cumulative_patch = selected.cumulative;
+    let review_round_patch = selected.round;
+    patch_truncated = selected.truncated;
+    let round_diff_fallback = selected.fallback_reason;
+    let rework_attempt = selected.rework_attempt;
+    let prefer_delta = round > 1 || rework_attempt;
     let artifact_id = format!("review-{}-r{round}", attempt.id);
     let full_patch_path =
-        core.drove.store.write_artifact(&run.id, &format!("{artifact_id}.patch"), patch_text.as_bytes()).ok();
+        core.drove.store.write_artifact(&run.id, &format!("{artifact_id}.patch"), cumulative_patch.as_bytes()).ok();
 
     let prev_round = attempt.review_round.clone().or_else(|| {
-        is_post_handoff
+        (is_post_handoff || rework_attempt)
             .then(|| {
                 core.drove
                     .store
@@ -506,10 +551,11 @@ pub(super) async fn run_adversarial_review_gate(
             })
             .flatten()
     });
-    let (delta_artifact_id, delta_text_opt, delta_patch_path) = if round > 1 {
+    let (delta_artifact_id, delta_text_opt, delta_patch_path) = if prefer_delta {
         let delta_id = format!("review-{}-delta-r{round}", attempt.id);
-        let dp = core.drove.store.write_artifact(&run.id, &format!("{delta_id}.patch"), round_patch.as_bytes()).ok();
-        (Some(delta_id), Some(round_patch), dp)
+        let dp =
+            core.drove.store.write_artifact(&run.id, &format!("{delta_id}.patch"), review_round_patch.as_bytes()).ok();
+        (Some(delta_id), Some(review_round_patch.as_str()), dp)
     } else {
         (None, None, None)
     };
@@ -519,6 +565,7 @@ pub(super) async fn run_adversarial_review_gate(
         if *cancel.borrow() {
             return Err(ApiErr::new(409, "task_cancelled", "task was cancelled before review could start"));
         }
+        let breaker_patch = if prefer_delta { review_round_patch.as_str() } else { cumulative_patch.as_str() };
         let breaker_ran = run_adversarial_breaker_pass(
             core,
             run,
@@ -527,7 +574,7 @@ pub(super) async fn run_adversarial_review_gate(
             attempt,
             spec,
             work_cwd,
-            &patch_text,
+            breaker_patch,
             tree_sha.clone(),
             &artifact_id,
             delta_artifact_id.clone(),
@@ -668,6 +715,8 @@ pub(super) async fn run_adversarial_review_gate(
                 stagnant_rejections: None,
                 last_verify_hash: None,
                 last_tree_sha: None,
+                round_base_tree: None,
+                round_base_commit: None,
                 verify_log_artifact_id: None,
                 verify_ms: None,
                 approval_wait_ms: None,
@@ -764,6 +813,8 @@ pub(super) async fn run_adversarial_review_gate(
                 stagnant_rejections: None,
                 last_verify_hash: None,
                 last_tree_sha: None,
+                round_base_tree: None,
+                round_base_commit: None,
                 verify_log_artifact_id: None,
                 verify_ms: None,
                 approval_wait_ms: None,
@@ -855,13 +906,15 @@ pub(super) async fn run_adversarial_review_gate(
                 max_rounds,
                 is_post_handoff,
                 warm_session: reused_worker,
-                full_patch_text: &patch_text,
-                delta_patch_text: delta_text_opt.as_deref(),
+                full_patch_text: &cumulative_patch,
+                delta_patch_text: delta_text_opt,
                 full_patch_path: full_patch_path.as_deref(),
                 delta_patch_path: delta_patch_path.as_deref(),
                 prev_round: prev_round.as_ref(),
                 unreported_local_files: &unreported_local_files,
                 patch_truncated,
+                round_diff_fallback: round_diff_fallback.as_deref(),
+                rework_attempt,
             });
 
         if let Some(output) = stdout {
@@ -1507,6 +1560,8 @@ async fn run_adversarial_breaker_pass(
             stagnant_rejections: None,
             last_verify_hash: None,
             last_tree_sha: None,
+            round_base_tree: None,
+            round_base_commit: None,
             verify_log_artifact_id: None,
             verify_ms: None,
             approval_wait_ms: None,

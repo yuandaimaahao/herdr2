@@ -875,6 +875,7 @@ pub(crate) async fn spawn_pair_cli_pty(
             term.argv = argv;
             term.title = title;
             term.restart_env = extra_env;
+            term.restart_env.remove("H2_PAIR_RECEIPT_KEY");
             term.holder = Some(instance);
             term.saved_cli = initial_saved_cli;
         }

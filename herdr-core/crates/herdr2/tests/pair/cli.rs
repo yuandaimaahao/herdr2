@@ -834,3 +834,198 @@ done
     assert_eq!(d2["usage"]["inputTokens"], 1000, "{d2}");
     assert_eq!(d2["usage"]["outputTokens"], 100, "{d2}");
 }
+
+// ---------------------------------------------------------------------------
+// Completion-receipt convergence for unhooked CLIs (Qoder class, §3.3)
+// ---------------------------------------------------------------------------
+
+/// Mock unhooked CLI: no OSC 7501 (the wait must quiet-settle), optionally keeps a persistent
+/// idle child (`sleep 300`) so the original no-children gate alone can never close the turn,
+/// and answers each dispatch by writing one file and printing a natural-language summary plus a
+/// receipt variant. Receipts embed the CURRENT dispatch id parsed from the prompt line.
+fn write_qoder_mock(s: &Session, name: &str, mode: &str, persistent_child: bool) -> std::path::PathBuf {
+    let bin_dir = s.root.join("qoder-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let mock = bin_dir.join(name);
+    let child_line = if persistent_child { "sleep 300 &\n" } else { "" };
+    let receipt_line = match mode {
+        "channel" => {
+            r#"      printf '{"version":1,"complete":true,"dispatchId":"%s","taskId":"%s","bindingEpoch":1,"taskRev":0,"changed":true,"workerCheck":{"status":"passed","summary":"channel ok"}}\n' "$id" "$id" | "$H2_BIN" --json pair receipt
+      printf 'Result transmitted by CLI.\r\n'
+"#
+        }
+        "receipt" => {
+            "      printf '<pair-result>{\"dispatchId\":\"%s\",\"changed\":true,\"targets\":[],\"workerCheck\":{\"status\":\"passed\",\"summary\":\"sh ok\"}}</pair-result>\\r\\n' \"$id\"\n"
+        }
+        "template" => {
+            "      printf '<pair-result>{\"dispatchId\":\"%s\",\"changed\":true,\"repos\":[],\"targets\":[],\"workerCheck\":{\"status\":\"skipped\",\"summary\":\"commands and outcomes\"}}</pair-result>\\r\\n' \"$id\"\n"
+        }
+        "stale" => {
+            "      printf '<pair-result>{\"dispatchId\":\"dp_stale_old\",\"changed\":true,\"targets\":[],\"workerCheck\":{\"status\":\"passed\",\"summary\":\"old round\"}}</pair-result>\\r\\n'\n"
+        }
+        _ => "",
+    };
+    let script = format!(
+        r#"#!/bin/sh
+stty -echo 2>/dev/null || true
+{child}printf 'mock cli ready\r\n'
+while IFS= read -r raw_line; do
+  line=$(printf '%s' "$raw_line" | tr -d '\r')
+  case "$line" in
+    *"[Pair Dispatch"*)
+      id=$(printf '%s' "$line" | sed -n 's/.*\[Pair Dispatch \([^]]*\)\].*/\1/p')
+      printf 'All requested edits are complete. Files updated and reviewed.\r\n'
+      printf 'qoder\n' > qoder.txt
+{receipt_line}      ;;
+  esac
+done
+"#,
+        child = child_line,
+        receipt_line = receipt_line,
+    );
+    std::fs::write(&mock, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&mock, PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    mock
+}
+
+fn bind_qoder(s: &Session, mock: &std::path::Path, repo: &str) -> String {
+    let main_t = spawn_mock_claude_terminal(s, repo);
+    let m = main_t.clone();
+    s.json(&[
+        "pair",
+        "bind",
+        "--main",
+        &m,
+        "--kind",
+        "cli",
+        "--agent",
+        "claude",
+        "--arg",
+        &mock.display().to_string(),
+        "--sandbox",
+        "false",
+        "--auto-sync-context",
+        "false",
+    ]);
+    m
+}
+
+#[test]
+#[cfg(unix)]
+fn qoder_settles_with_persistent_child_only_on_valid_current_receipt() {
+    let s = Session::new();
+    let repo_dir = s.root.join("repo-qoder-ok");
+    init_git_repo(&repo_dir);
+    let mock = write_qoder_mock(&s, "qoder-ok.sh", "receipt", true);
+    let main_t = bind_qoder(&s, &mock, repo_dir.to_str().unwrap());
+    let started = std::time::Instant::now();
+    let d = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "do the thing"]);
+    let elapsed = started.elapsed().as_secs();
+    assert_eq!(d["status"], "pending", "{d}");
+    assert_eq!(d["workerCheck"]["status"], "passed", "{d}");
+    assert_eq!(d["workerCheck"]["summary"], "sh ok", "{d}");
+    assert!(
+        !d["summary"].as_str().unwrap_or("").contains("completion receipt missing"),
+        "valid current-id receipt must be collected: {d}"
+    );
+    // Settles via evidence (quiet 2.2s + idle children 10s + strict receipt), far below the
+    // 900s dead-stall watchdog and the persistent `sleep` child alone never closes the turn.
+    assert!(elapsed < 120, "settled in {elapsed}s");
+    let wt = std::path::Path::new(d["worktree"].as_str().unwrap());
+    assert_eq!(std::fs::read_to_string(wt.join("qoder.txt")).unwrap(), "qoder\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn cli_receipt_channel_settles_with_persistent_idle_child() {
+    let s = Session::new();
+    let repo = s.root.join("cli-channel");
+    init_git_repo(&repo);
+    let mock = write_qoder_mock(&s, "qoder-channel.sh", "channel", true);
+    let main = bind_qoder(&s, &mock, repo.to_str().unwrap());
+    let d = s.json(&["pair", "dispatch", "--main", &main, "--sync-context", "false", "--timeout", "22", "edit"]);
+    assert_eq!(d["status"], "pending", "{d}");
+    assert_eq!(d["workerCheck"]["summary"], "channel ok", "{d}");
+    assert_eq!(d["receiptState"], "received", "{d}");
+}
+
+#[test]
+#[cfg(unix)]
+fn qoder_persistent_child_without_receipt_never_falsely_settles() {
+    let s = Session::new();
+    let repo_dir = s.root.join("repo-qoder-miss");
+    init_git_repo(&repo_dir);
+    let mock = write_qoder_mock(&s, "qoder-miss.sh", "none", true);
+    let main_t = bind_qoder(&s, &mock, repo_dir.to_str().unwrap());
+    let d =
+        s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "--timeout", "12", "do the thing"]);
+    assert_eq!(d["status"], "timeout", "idle CPU-static children must not complete a dispatch: {d}");
+    assert!(d["workerCheck"].is_null(), "{d}");
+}
+
+#[test]
+#[cfg(unix)]
+fn qoder_template_echo_and_stale_receipt_are_diagnosed_not_trusted() {
+    for (name, mode) in [("qoder-echo.sh", "template"), ("qoder-stale.sh", "stale")] {
+        let s = Session::new();
+        let repo_dir = s.root.join("repo-qoder-neg");
+        init_git_repo(&repo_dir);
+        let mock = write_qoder_mock(&s, name, mode, false);
+        let main_t = bind_qoder(&s, &mock, repo_dir.to_str().unwrap());
+        let d = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "do the thing"]);
+        assert_eq!(d["status"], "pending", "{mode}: {d}");
+        assert!(d["workerCheck"].is_null(), "{mode}: echoed/stale receipt must not count: {d}");
+        assert!(
+            d["summary"].as_str().unwrap_or("").contains("completion receipt missing"),
+            "{mode}: missing-receipt diagnostic expected: {d}"
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn qoder_update_animation_after_explicit_trust_resumes_the_same_dispatch() {
+    let mut s = Session::new();
+    s.env.push(("H2_READY_MS".into(), "6500".into()));
+    let repo = s.root.join("repo-qoder-startup");
+    init_git_repo(&repo);
+    let mock = write_qoder_mock(&s, "qoder-startup.sh", "receipt", false);
+    let gate = r#"printf 'Do you trust the files in this folder?\r\n  ❯ 1. Trust folder\r\n    2. Don\047t trust and exit\r\n'
+IFS= read -r answer || exit 1
+test -z "$answer" || exit 2
+python3 -c '
+import select, sys, time
+deadline = time.monotonic() + 12
+while time.monotonic() < deadline:
+    for icon in "⠹⠏":
+        print("\033[2J\033[HQoder CLI CN\n? for shortcuts\nDefault Shift+Tab to Accept Edits   " + icon +
+              " Updating from 1.1 to 1.2\n───\n >   Type your message or @path/to/file\n───\n Model · 1M context · ctx 0%", flush=True)
+        if select.select([sys.stdin], [], [], 0.09)[0]:
+            sys.exit(0)
+sys.exit(3)
+' || exit 3
+"#;
+    let text = std::fs::read_to_string(&mock).unwrap().replace("printf 'mock cli ready\\r\\n'", gate);
+    std::fs::write(&mock, text).unwrap();
+    let main = bind_qoder(&s, &mock, repo.to_str().unwrap());
+    let d = s.json(&["pair", "dispatch", "--main", &main, "--sync-context", "false", "start after approval"]);
+    assert_eq!(d["status"], "blocked", "{d}");
+    let sub = d["subAddr"].as_str().unwrap();
+    assert!(String::from_utf8_lossy(&s.h2(&["read", sub]).stdout).contains("Trust folder"));
+    assert_eq!(s.json(&["approve", sub])["option_id"], "enter");
+    wait_until_for(
+        "Qoder receives one dispatch despite the update animation",
+        std::time::Duration::from_secs(18),
+        || {
+            let st = s.json(&["pair", "status", "--main", &main, "--compact"]);
+            let latest = &st["binding"]["latest"];
+            assert_eq!(latest["dispatchId"], d["dispatchId"]);
+            assert_ne!(latest["status"], "error", "{st}");
+            latest["status"] == "pending" && latest["workerCheck"]["summary"] == "sh ok"
+        },
+    );
+}

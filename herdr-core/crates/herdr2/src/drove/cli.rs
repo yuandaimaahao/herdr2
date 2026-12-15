@@ -45,6 +45,12 @@ pub struct CandidateArgs {
 
 #[derive(Subcommand)]
 pub enum DroveAction {
+    /// List worker, reserved, retired and unclaimed worktrees.
+    Worktrees(worktrees::Scope),
+    /// Inspect or safely retry pending worktree releases.
+    Gc(worktrees::Gc),
+    /// Manage Git recovery snapshots without changing the owner checkout.
+    Recovery(worktrees::Recovery),
     /// Review a page of pinned patches, risk reasons and batch eligibility.
     Candidates {
         /// Run ID, optionally prefixed with machine/.
@@ -107,6 +113,9 @@ pub enum DroveAction {
         /// Read current worktree contents relative to the attempt base.
         #[arg(long)]
         live: bool,
+        /// Show only the selected attempt's round diff versus its actual round start (default: current delivery attempt).
+        #[arg(long, value_name = "ATTEMPT", num_args = 0..=1, default_missing_value = "", conflicts_with_all = ["live", "all"])]
+        attempt: Option<String>,
         /// Summarize live files and path overlaps across isolated tasks in this run.
         #[arg(long)]
         all: bool,
@@ -254,7 +263,7 @@ pub enum DroveAction {
         /// Validate the complete graph and preview dependencies without starting a run.
         #[arg(long, visible_alias = "validate-only")]
         dry_run: bool,
-        /// Plan YAML or JSON file (`{ objective?, maxConcurrency?, verify?, tasks: [...] }` or task list).
+        /// Plan YAML or JSON file (`{ objective?, maxConcurrency?, verify?, verifyPolicy?, tasks: [...] }` or task list).
         #[arg(long, value_name = "FILE")]
         file: Option<PathBuf>,
         /// Read plan YAML/JSON from stdin.
@@ -396,6 +405,8 @@ pub enum DroveAction {
     Takeover(takeover::TakeoverArgs),
     /// Verify coordinator edits on a held task as a new attributable attempt.
     Verify(takeover::VerifyArgs),
+    /// Explicitly restore exact files to the selected attempt's own round start (preview, then apply).
+    RevertRound(revert_round::RevertRoundArgs),
     /// Retry a task with optional hint or new role/agent/model.
     Retry {
         task: String,
@@ -1069,6 +1080,9 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             )?;
             Ok((res, format!("Acknowledged {notice}")))
         }
+        DroveAction::Worktrees(args) => worktrees::report(paths, args, false),
+        DroveAction::Gc(args) => worktrees::gc(paths, args),
+        DroveAction::Recovery(args) => worktrees::recovery(paths, args),
         DroveAction::Stats(args) => stats::report(paths, args),
         DroveAction::Recap { run, limit, since_ms, budget_bytes, on } => {
             let (machine, run) = coord::target(&run, on.as_deref())?;
@@ -1360,6 +1374,11 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             if let Some(g) = parsed.get("goal") {
                 run_body["goal"] = g.clone();
             }
+            for key in ["verifyPolicy", "verifyConvergence"] {
+                if let Some(v) = parsed.get(key) {
+                    run_body[key] = v.clone();
+                }
+            }
             if let Some(b) = parsed.get("budget") {
                 run_body["budget"] = b.clone();
             }
@@ -1547,7 +1566,7 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             )?;
             Ok((res, format!("sent message to {tid}")))
         }
-        DroveAction::Diff { task, run, live, all, on } => {
+        DroveAction::Diff { task, run, live, all, attempt, on } => {
             if std::env::var_os("H2_DROVE_WORKER_ID").is_some() {
                 return Err(RpcError::invalid_params("Only the coordinator can inspect task deliveries"));
             }
@@ -1578,8 +1597,20 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             }
             let task = task.ok_or_else(|| RpcError::invalid_params("provide TASK or --all"))?;
             let tid = resolve_task_id(paths, on, run, &task, ResolveMode::Read)?;
-            let query = if live { "live=1" } else { "" };
-            let res = proxy_call(paths, on, "GET", &format!("/api/tasks/{tid}/diff"), query, None)?;
+            let query = if let Some(a) = attempt.as_deref() {
+                let trimmed = a.trim();
+                if !trimmed.is_empty()
+                    && !trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                {
+                    return Err(RpcError::invalid_params("--attempt must be an attempt ID (letters, digits, _ - .)"));
+                }
+                if trimmed.is_empty() { "attempt=".to_string() } else { format!("attempt={trimmed}") }
+            } else if live {
+                "live=1".to_string()
+            } else {
+                String::new()
+            };
+            let res = proxy_call(paths, on, "GET", &format!("/api/tasks/{tid}/diff"), &query, None)?;
             if live && res["live"] != true {
                 return Err(RpcError::new(
                     "unavailable",
@@ -1589,9 +1620,21 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             }
             let d = &res["delivery"];
             let label = if live {
-                "LIVE (unverified)"
+                "LIVE (unverified)".to_string()
+            } else if res["mode"] == "round" {
+                format!(
+                    "ROUND attempt={} start={}",
+                    res["attemptId"].as_str().unwrap_or(""),
+                    res["roundBaseTree"].as_str().or_else(|| res["roundBaseCommit"].as_str()).unwrap_or("")
+                )
+            } else if res["mode"] == "cumulative" {
+                format!(
+                    "CUMULATIVE ONLY attempt={} ({})",
+                    res["attemptId"].as_str().unwrap_or(""),
+                    res["reason"].as_str().unwrap_or("round diff unavailable")
+                )
             } else {
-                d["candidate"]["commit"].as_str().or_else(|| d["providerHash"].as_str()).unwrap_or("")
+                d["candidate"]["commit"].as_str().or_else(|| d["providerHash"].as_str()).unwrap_or("").to_string()
             };
             let mut human = format!(
                 "{tid}  {label}  {}\n{}",
@@ -1644,6 +1687,7 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             takeover::run_takeover(paths, &a.task, a.release, a.token, a.candidate, a.run, a.on)
         }
         DroveAction::Verify(a) => takeover::run_verify(paths, &a),
+        DroveAction::RevertRound(a) => revert_round::run_revert_round(paths, &a),
         DroveAction::Retry {
             task,
             from_attempt,
@@ -2035,9 +2079,11 @@ fn compact_show_snapshot(mut snap: Value) -> Value {
 mod coord;
 mod inspect;
 mod launch;
+mod revert_round;
 mod rollback;
 mod stats;
 mod takeover;
+mod worktrees;
 use coord::format_inbox_human;
 use coord::{format_wait_human, wait_loop};
 

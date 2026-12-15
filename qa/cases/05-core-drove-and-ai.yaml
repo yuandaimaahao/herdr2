@@ -25,6 +25,7 @@ cases:
       - "Inspect candidates across pages. Exercise off, low and medium batchApproval policies. Submit stale, duplicated, overlapping and valid selections. Fail replay of the second candidate. Pause during replay, then simulate a separate restart with an integrating candidate."
       - "Enable goal.autoComplete with and without a Run verify command. Recover approvals with wait --now, answer a question, approve a repair and change the graph during verification."
       - "Wait via `h2 drove wait` and finalize with `h2 drove complete` using the verification command in the plan."
+      - "Drive real coordinator hook prompts for an owned terminal: first real prompt gets one bounded `<h2-drove event=\"recovery\">` with objective, progress, blockers and nextActions; unchanged, background `[drove]` and non-owner prompts stay silent; a real graph change gets one bounded `<h2-drove event=\"changed\">`; `/compact`, Codex PostCompact and `/clear` re-inject once; stale sessions and generations never receive or consume state."
     oracles:
       - "Only closed owners can be replaced. Stale reminders fail. Replans preserve gates. A resumed batch skips landed items. Compact recaps respect the byte limit and report the actual attempt count."
       - "Recap retains the highest priority blocker and counts omitted items. Stale retries leave the task unchanged. Repeated failures suggest replanning."
@@ -34,6 +35,7 @@ cases:
       - "False conditions skip execution. Wait accounts for template expansion. Invalid exec output fails before verification."
       - "`drove.subscribe` streams ordered task/worker/attempt transitions and item events."
       - "`h2 drove complete` executes Run-level verify gate and marks Run completed."
+      - "Coordinator recovery is budgeted, read-only, session/generation isolated, one-shot per trigger, emits no repeat when unchanged, ignores auxiliary hooks/notifications, and never alters task, authorization or message state."
     ai_probe_hints:
       - "Verify `h2 drove runs --trash` stays empty until a run is trashed."
 
@@ -512,14 +514,14 @@ cases:
     preconditions:
       - "Isolated `herdr2` daemon, temp Git repo."
     steps:
-      - "Dry-run a plan with: two unordered writers overlapping via a directory glob, an ordered pair on the same files (forward-declared deps), an exec task declaring sensitive paths without review, and two tasks sharing one verify command."
-      - "Dry-run a clean disjoint plan; then submit the warned plan for real."
-      - "Dry-run a 300-task plan and a plan generating more than 20 warnings."
+      - "Dry-run a plan with: two unordered writers overlapping via a directory glob, an ordered pair on the same files (forward-declared deps), an exec task declaring sensitive paths without review, two tasks sharing one verify command, two exec tasks sharing one build command, overlapping read-only researcher tasks, and a single low-risk task plan."
+      - "Dry-run a clean disjoint plan and a plan already converged by verifyPolicy; then submit a warned plan for real."
+      - "Dry-run a 300-task plan and a plan generating more than 20 warnings; exercise wait advisories on a repeatedly failed/retained task."
     oracles:
-      - "Preview JSON gains a `warnings` array with kind/taskKeys/detail; kinds are parallel_writer_overlap, serial_same_files, sensitive_path_without_review and duplicate_verify_command."
-      - "Forward-referenced dependency chains order pairs correctly (serial, not parallel); readonly roles never count as writers."
-      - "Details never echo verify commands or declared paths; duplicate warning key lists cap at 16; totals cap at 20 warnings plus a truncation marker, and large plans surface order_analysis_skipped."
-      - "Warnings are advisory only: no run is created by the preview and the same plan still submits successfully; existing dry-run behavior and defaults unchanged."
+      - "Preview JSON gains a bounded `warnings` array with kind/taskKeys/detail and actionable guidance; kinds include parallel_writer_overlap, serial_same_files, sensitive_path_without_review, duplicate_verify_command, duplicate_exec_command, shared_investigation, single_task_use_pair_or_direct, and runtime advisories repeated_failure_replan/repeated_failure_takeover."
+      - "Forward-referenced dependency chains order pairs correctly (serial, not parallel); readonly roles never count as writers; converged verifyPolicy groups do not re-trigger duplicate_verify_command."
+      - "Details never echo verify or exec commands or declared paths; duplicate warning key lists cap at 16; totals cap at 20 warnings plus a truncation marker, and large plans surface order_analysis_skipped."
+      - "Warnings/advisories are read-only advisory only: no run is created by the preview, plans are never auto-mutated and the same plan still submits successfully; existing dry-run defaults unchanged."
     ai_probe_hints:
       - "In herdr-core run CARGO_TARGET_DIR=<cache> cargo test --locked -p herdr2 --lib drove::plan_diag and --test drove plan_preview."
 
@@ -592,29 +594,130 @@ cases:
       - "Isolated Core and a temporary Git repository."
     steps:
       - "Run stats before and after approving an edit with a check. Fail and retry a dependent task."
+      - "Use the synthetic snapshot regression with real coder/reviewer attempts, exec and coordinator_takeover attempts, overlapping approvals for parallel dependents, duplicate verify/exec plan commands, duplicate researcher tasks, mixed priced/unmetered attempts and attributable control AI."
     oracles:
-      - "Pending approvals and skipped tasks stay out of the first-pass denominator. Missing usage stays unknown. Nested review time does not increase peak task concurrency."
+      - "Pending approvals and skipped tasks stay out of the first-pass denominator. Missing usage stays unknown (null with coverage counts), never 0 and never double-counted; nested review time does not increase peak task concurrency."
+      - "Reuse warm/cold counts only real worker attempts; exec/coordinator_takeover/other samples are separately counted under unknownAttempts and excluded from worker byRole reuse."
+      - "RetryUsage isolates retry cost/tokens/activeMs; acceptance costPerTask/tokensPerTask average only fully measured accepted tasks and expose unpriced/unmetered counts; controlAi is separate, attributable-or-null and not added to attempt usage/byRole."
+      - "approvalExposure reports per-task downstream estimated exposure sum and the union of overlapping intervals, explicitly not causal wall-clock latency; verification is measured only; planEstimates is marked planBased and covers duplicate verify/build/investigation estimates."
     ai_probe_hints:
-      - "Run cargo test --locked -p herdr2 --lib drove::cli::stats and cargo test --locked -p herdr2 --test drove_reviewer stats_separates."
+      - "Run cargo test --locked -p herdr2 --lib drove::cli::stats and drove::plan_diag, and cargo test --locked -p herdr2 --test drove_reviewer stats_separates and --test drove verify_policy."
 
   - id: TC-CORE-071
     feature: F10
-    title: Drove 多主题只读调研和结构化证据
+    title: Drove 多主题只读调研、安全复用、证据校验与结构化成果交接
     tier: L1-core-isolated
     mode: scripted
     priority: P1
     platforms: [linux]
     covers:
       rpc: []
-      cli: ["h2 drove explore"]
+      cli: ["h2 drove explore", "h2 drove plan", "h2 drove show"]
       app_commands: []
       mods: []
       frames: []
     preconditions:
-      - "Isolated Linux Core with working bwrap, temporary Git repository and fake ACP researchers."
+      - "Isolated Linux Core with working bwrap, temporary Git repositories and fake ACP researchers/coders."
     steps:
       - "Explore two topics with --wait. Attempt writes and submit evidence for each topic. Try to add a coder. Repeat with a writable researcher."
+      - "Run two topics with --max-concurrency 1 both with and without --reuse-researcher; inspect workers, attempts, routeReason and readOnlyDir. Start a second explore Run with reuse enabled. Inject an unsafe evidence path, fail an attempt and submit an oversized/bad-line report."
+      - "Complete a valid exploration with verified local, external URL and unverifiable evidence. Dry-run and submit a downstream plan with researchRefs (required actual executionVersion, optional resultHash) and inspect the coder prompt; retry the source exploration task after plan submission before the downstream task dispatches."
     oracles:
-      - "Fresh readers return structured results. Local writes and plan expansion are blocked. A writable researcher is rejected before Run creation."
+      - "Default explore starts fresh restricted ACP researchers in strong read-only sandbox; opt-in reuse reuses only the same-Run idle healthy role/config/project/permission-matching readonly researcher, never writers or cross-Run; failure retries on a fresh equivalent restricted sandbox."
+      - "Reports are bounded; local evidence must be a real existing relative regular file with valid positive line, rejecting absolute/traversal/symlink/out-of-range; external/unverifiable evidence is accepted with explicit verification/verified/note markers and no network fetch."
+      - "researchRefs only accepts same canonical project root, succeeded non-trashed explore researcher source, positive real pinned executionVersion/optional result digest, and non-exec/non-template/non-explore/non-readonly agent target; dry-run, edit/submit and dispatch revalidate, stale/replaced source fails closed, and selected findings are injected as untrusted structured JSON without permission change, auto-added tasks or auto execution. Local writes and plan expansion remain blocked; writable researcher is rejected before Run creation."
     ai_probe_hints:
-      - "Run cargo test --locked -p herdr2 --test drove_reviewer explore in herdr-core."
+      - "Run cargo test --locked -p herdr2 --test drove_reviewer restricted and --lib drove::explore in herdr-core."
+
+  - id: TC-CORE-072
+    feature: F11
+    title: Drove 检出保留、安全回收、恢复点与占用治理 (drove worktrees/gc/recovery retention governance)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: []
+      cli: ["h2 drove worktrees", "h2 drove gc", "h2 drove recovery list", "h2 drove recovery inspect", "h2 drove recovery restore", "h2 drove retry", "h2 drove cancel"]
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated `herdr2` daemon with fake ACP roles and temporary Git / workspace-provider fixtures."
+    steps:
+      - "Fail a Git writer with normal edits, then allow auto-retry: assert the recovery ref saved by the failed attempt is the exact immutable ref restored on the same baseline, no duplicate ref is created, and `drove recovery list/inspect/restore --to` works while Pair refs stay hidden."
+      - "Fail a worker with normal plus ignored/sensitive/staged-split edits: assert the task stops in rework, the retained checkout keeps every file, GC preview/apply cannot delete it, manual retry keeps the same checkout, and cancel quarantines it with uncovered/fingerprint/reason without deleting files or duplicating refs."
+      - "Create an unclaimed directory under the managed worktree root and restart; assert startup/read-only inventory reports it as an orphan, gc --apply never deletes it, a spoofed retired path outside the managed root is ineligible and untouched, and worker env/HTTP tokens cannot call maintenance endpoints."
+      - "Use a v2 workspace provider: release a merged checkout after adding an uncovered file -> quarantined with file preserved and inspect-release calls; remove the file and `gc --apply` -> release-if-unchanged removes it."
+      - "Hold release via active task/reviewer/terminal occupancy (or inspect reserved rows), then release occupancy and retry GC; assert waiting/retry persists reason/backoff and only safe checkouts are released."
+      - "Warm-reuse a checkout while an active terminal or foreign live agent occupies it, or after replacing the warm path with a symlink: assert only the owning idle worker is exempt, the occupied checkout is not reset and stays preserved, and a fresh managed checkout is allocated."
+    oracles:
+      - "Retirement runs off async threads (`spawn_blocking`), validates canonical managed paths/markers/owner, blocks on workers/reviewers/tasks/agents/terminals, and persists uncovered/fingerprint/attempts/retryAtMs."
+      - "Discovery and startup orphan inventory are read-only and never auto-delete; `gc --dry-run` mutates nothing; `gc --apply` releases only proven-safe checkouts and never deletes quarantined uncovered files or orphans."
+      - "Recovery refs are immutable and create-only with suffixing when an ID already points to different content; checkpoint mapping records the actual ref; restore writes only to a new/empty external directory."
+      - "Provider v2 uses inspect-release/save-recovery/release-if-unchanged; provider missing directories never trigger local recursive deletion; worker/web tokens are rejected with 403."
+      - "Hot reuse requires a canonical non-symlink checkout inside the correct Run, exactly one live idle owner (exempting only its own ACP agent), no foreign terminal/agent/reviewer/task occupancy, and falls back to allocating a new checkout on unknown scope."
+    ai_probe_hints:
+      - "In herdr-core run CARGO_TARGET_DIR=<cache> cargo test --locked -p herdr2 --test drove retention."
+
+  - id: TC-CORE-073
+    feature: F10
+    title: Drove 验证收敛策略 verifyPolicy (local self-check + single final Run verify)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: []
+      cli: ["h2 drove plan", "h2 drove complete", "h2 drove add", "h2 drove show"]
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated Core with fake ACP coder/exec fixtures and temporary Git repository."
+    steps:
+      - "Dry-run and submit a new plan declaring verifyPolicy selecting two tasks with the same non-empty full verify command: one agent task with verifyMode both requiring passed workerCheck, one task with a distinct localVerify; assert preview targets/localVerifyTasks/workerCheckTasks/command/timing/risk and no Run from preview."
+      - "Run both tasks to approval, merge them, then complete the Run; assert the full command executed zero times during task/merge replay and exactly once on the final integrated workspace."
+      - "Create a failing final condition, complete -> run_verify_failed blocks completion (active, verifiedAt null, finalization verify_failed), force is rejected, fix and complete -> full command reruns and succeeds."
+      - "Test default mode with two tasks sharing a full verify command and no policy: both tasks still run verification independently."
+      - "Reject invalid policies: missing localVerify for exec, localVerify equal to full command, mismatched commands, overriding a different existing Run verify, fewer than two tasks, unknown-only changes, and attaching verifyPolicy via add; same-command existing Run verify is preserved as runVerifySource existing."
+      - "Exercise merge replay after base advance (workerCheck-only task skips duplicate full verification, localVerify task runs its lightweight check), autoComplete, and coordinator takeover/verify on a held selected task; assert local checks run during takeover, full command stays deferred until final completion, and original task timeout/maxRejections limits are preserved."
+    oracles:
+      - "Opt-in policy converges only selected duplicate exact full commands to the final Run verify and reuses isolated verification, failure/reverify, autoComplete, rollback/merge invalidation and completion/existing force guards; task local limits (maxRejections/stagnant/timeout) and Run verify configs are never overwritten by hot defaults."
+      - "Every selected task has local lightweight verification or required passed workerCheck; exec requires distinct localVerify; no cross-task/baseline/environment success cache; default per-task verification remains unchanged."
+      - "Only new plans can declare policy; dry-run previews targets/timing/risk; invalid or weakened policies fail closed and cannot complete unverified runs."
+    ai_probe_hints:
+      - "In herdr-core run CARGO_TARGET_DIR=<cache> cargo test --locked -p herdr2 --test drove verify_policy and --lib drove::verify_policy."
+
+  - id: TC-CORE-074
+    feature: F11
+    title: Drove 增量返工轮次、安全精确文件撤回与旧批次兼容 (round diff/review baseline, revert-round guards, legacy batch resume)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: []
+      cli: ["h2 drove diff --attempt", "h2 drove revert-round", "h2 drove takeover", "h2 drove verify", "h2 drove approve --resume"]
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated `herdr2` daemon with fake ACP coder/reviewer roles, temporary Git repo and a workspace-provider fixture; one task runs two real exec/agent rework rounds."
+    steps:
+      - "Run a real two-round task (reject round1 candidate so round2 modifies one file and restores another). Assert default `h2 drove diff TASK` and `strictFiles`/merge stay cumulative from the initial baseline, while `h2 drove diff TASK --attempt ATT2` shows only round2 start→end including the reversion; an older attempt diff uses its own round start→next round start."
+      - "Take over pending round2 without edits and verify the takeover snapshot commit/ref/messages and recovery refs never contain the fencing token; preview `revert-round --attempt ATT2 --file ... --dry-run` restores to round2's attempt start (round1 final), not the takeover/initial baseline, leaves repo/task/recovery refs unchanged, and rejects older/wrong attempts and stale expectedTree."
+      - "Post-takeover edit a selected target then preview/apply -> target_changed conflict (never overwrite); preview token from before an unrelated edit -> stale_workspace; wrong token/attempt -> stale_attempt; non-held task -> invalid_state."
+      - "Apply revert: assert restored round-start content, earlier-round edits preserved, unselected coordinator edits preserved, immutable recoveryRef holds pre-revert content (no token), old candidate ref dropped, result/reviewState cleared, executionVersion bumped, and merge/approve of the old candidate rejected; verify creates a fresh candidate and approval is required."
+      - "Reject unsafe targets: ../ and absolute/backslash/trailing-slash escapes, untracked/new, ignored, `.env` sensitive, unchanged file, symlinks (target and parent), hard links, staged index changes, Git attribute/autocrlf conversion, and executable-bit drift; preserve an existing 0600 file's read/write permissions after apply."
+      - "Make a later target's parent directory read-only after preview so writing fails midway: assert lock-held invalidation already cleared the old candidate/result and dropped its ref, error returns recoveryRef with pre-revert content, and a fresh verify candidate is required (old candidate stale)."
+      - "Remove round baseline fields from persisted state (legacy data): `drove diff --attempt` returns mode cumulative with explicit reason and `revert-round` rejects round_baseline_unavailable; legacy no-policy batch policy hash/reviewId binding plus `start_batch --resume` succeeds, while verifyPolicy runs include the new field."
+      - "Assert provider manifest round diff works when non-truncated and falls back to explicit cumulative when provider round diff is truncated; delete one Run and confirm only its round refs are CAS-cleaned while another Run's refs survive."
+    oracles:
+      - "Initial baseline, each attempt's actual round start and final cumulative candidate remain distinct; default diff/strictFiles/approval/merge require the cumulative pinned candidate; reviewer rework prompt uses this-round diff as primary and cumulative patch as context."
+      - "Revert applies only to the latest author/exec attempt of a held local Git takeover, restores that attempt's own round start, validates content/missing/executable-bit/fingerprint and preserves existing read/write permissions; unsupported/unsafe/old-data cases fail closed."
+      - "Recovery snapshot is persisted before writes and old candidate/evidence is invalidated under the lock before file replacement; mid-write failure cannot reuse old approval and returns the recovery ref."
+      - "Hidden round refs use non-sensitive identifiers, do not leak takeover tokens into Git objects/logs/responses, and are cleaned only for the deleted Run after expected-OID verification."
+      - "Runs without verifyPolicy keep the historical three-tuple batch policy hash and historical reviewId array; policy-present runs include the new field, allowing interrupted legacy batches to resume."
+    ai_probe_hints:
+      - "In herdr-core run CARGO_TARGET_DIR=<cache> cargo test --locked -p herdr2 --test drove rounds:: and --lib drove::store::journal::tests drove::approval::tests."

@@ -399,10 +399,26 @@ async fn dispatch_http_inner(
     let local_only = internal_admin || query.get("local").is_some_and(|v| v == "1");
     let segs: Vec<&str> = segments.iter().map(String::as_str).collect();
 
+    // Local Core proxy only. Do not expose private paths or reclamation over web/worker tokens.
+    if matches!(segs.as_slice(), ["api", "worktrees"] | ["api", "worktrees", "gc"]) {
+        if !internal_admin || header(&req.headers, "x-drove-worker-token", "x-co-worker-token").is_some() {
+            return Err(ApiErr::new(403, "forbidden", "Checkout maintenance requires the Core proxy"));
+        }
+        let apply = match (method.as_str(), segs.len()) {
+            ("GET", 2) => false,
+            ("POST", 3) => true,
+            _ => return Err(ApiErr::new(405, "invalid_method", "Invalid worktrees request")),
+        };
+        return super::retention::report(core, query.get("run").cloned(), apply).await;
+    }
+
     // Live data can contain unsubmitted files. Fence before forwarding to another daemon.
     let live = query.get("live").is_some_and(|v| matches!(v.as_str(), "1" | "true"));
     let candidates = matches!(segs.as_slice(), ["api", "runs", _, "candidates" | "ack" | "takeover"])
-        || matches!(segs.as_slice(), ["api", "tasks", _, "takeover" | "verify" | "inspect-since" | "inspect-ack"]);
+        || matches!(
+            segs.as_slice(),
+            ["api", "tasks", _, "takeover" | "verify" | "revert-round" | "inspect-since" | "inspect-ack"]
+        );
     if candidates || (method == "GET" && segs.last() == Some(&"diff") && (live || segs.get(1) == Some(&"runs"))) {
         if header(&req.headers, "x-drove-worker-token", "x-co-worker-token").is_some() {
             return Err(ApiErr::new(403, "forbidden", "Worker token cannot inspect or approve coordinator deliveries"));
@@ -539,6 +555,19 @@ async fn dispatch_http_inner(
         }
         ("POST", ["api", "plans"]) => super::plan::submit(core, &req.headers, &body, internal_admin).await,
         ("POST", ["api", "runs"]) => {
+            if body.get("verifyPolicy").is_some()
+                || body.get("verifyConvergence").is_some()
+                || body
+                    .get("goal")
+                    .and_then(Value::as_object)
+                    .is_some_and(|g| g.contains_key("verifyPolicy") || g.contains_key("verifyConvergence"))
+            {
+                return Err(ApiErr::new(
+                    400,
+                    "invalid_verify_policy",
+                    "verifyPolicy can only be declared in a new Run plan with tasks",
+                ));
+            }
             let run = super::plan::prepare_run(core, &req.headers, &body, internal_admin).await?;
             core.drove.store.publish_plan(&run, &mut [], super::plan::Submission::New)?;
             let run = json!(run);
@@ -585,10 +614,14 @@ async fn dispatch_http_inner(
             if confirm != *id {
                 return Err(ApiErr::new(400, "confirmation_required", "missing confirmation header"));
             }
+            let round_commits = super::rounds::run_round_commits(core, id);
             super::pool::stop_run_workers(core, id).await;
+            super::retention::retire_run_checkouts(core, &run);
+            super::retention::flush(core, Some(id)).await;
+            super::retention::cleanup_empty_run_dir(core, id);
             core.drove.cleanup_run(id);
-            let _ = std::fs::remove_dir_all(core.drove.paths.state_dir.join("worktrees").join(id));
             core.drove.store.delete_run(id);
+            super::rounds::cleanup_run_round_refs(core, std::path::Path::new(&run.cwd), &round_commits);
             Ok(json!({ "ok": true }))
         }
         ("GET", ["api", "runs", id, "inbox"]) => {
@@ -771,6 +804,9 @@ async fn dispatch_http_inner(
             super::live::inspect(core, run, None, session).await
         }
         ("GET", ["api", "tasks", id, "diff"]) if live => {
+            if query.contains_key("attempt") {
+                return Err(ApiErr::new(400, "invalid_params", "attempt round diff cannot be combined with live=1"));
+            }
             let run = core
                 .drove
                 .store
@@ -788,6 +824,9 @@ async fn dispatch_http_inner(
                 && run.coordinator.host_session != session
             {
                 return Err(ApiErr::new(403, "fenced", "Only the run coordinator can manage this delivery"));
+            }
+            if method == "GET" && *action == "diff" && query.contains_key("attempt") {
+                return super::rounds::attempt_diff_http(core, id, &query);
             }
             if method == "POST" && *action == "rollback" {
                 // Rollback (preview, guarded discard, revert) rides a fresh tokio stack:
@@ -828,6 +867,20 @@ async fn dispatch_http_inner(
             })
             .await
             .map_err(|e| ApiErr::new(500, "internal", format!("takeover task panicked: {e}")))?
+        }
+        ("POST", ["api", "tasks", id, "revert-round"]) => {
+            if header(&req.headers, "x-drove-worker-token", "x-co-worker-token").is_some() {
+                return Err(ApiErr::new(403, "forbidden", "Worker tokens cannot revert coordinator round files"));
+            }
+            let session = header(&req.headers, "x-drove-coordinator", "x-co-coordinator").map(String::from);
+            let core2 = core.clone();
+            let id2 = id.to_string();
+            let body2 = body.clone();
+            tokio::spawn(async move {
+                super::round_revert::revert_round_http(&core2, &id2, session.as_deref(), &body2).await
+            })
+            .await
+            .map_err(|e| ApiErr::new(500, "internal", format!("round revert panicked: {e}")))?
         }
         ("PATCH", ["api", "tasks", id]) => {
             edit_task_http(core, id, header(&req.headers, "x-drove-coordinator", "x-co-coordinator"), &body).await

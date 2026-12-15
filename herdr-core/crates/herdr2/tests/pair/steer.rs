@@ -385,3 +385,135 @@ fn pair_blocked_turn_with_queued_steer_exits_cleanly_without_spinning() {
     let rec = history_record(&s, &main_a, &dp_id);
     assert_eq!(rec["status"], "blocked", "{rec}");
 }
+
+/// §5.2 persistent task record: plain and structured steers append versioned revisions
+/// (validated against task identity and target version), progress marks stay ordered and
+/// deduplicated, the receipt-revision state is retrievable from `result --section task`, and
+/// the compact status exposes a bounded taskRecord view without instruction text.
+#[test]
+fn pair_task_record_revisions_progress_and_result_section() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo_dir = s.root.join("repo-task-record");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+
+    let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
+    wait_until("main ACP ready", || get(&s, &main_a)["turn"].as_u64().is_some_and(|t| t >= 1));
+    s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
+
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_a,
+        "--no-wait",
+        "--sync-context",
+        "false",
+        "--acceptance",
+        "hello.txt has all lines",
+        "--constraints",
+        "touch only hello.txt",
+        "--verify",
+        "grep -q s1 hello.txt && grep -q s2 hello.txt",
+        "SLEEP:9000",
+    ]);
+    let dp_id = d["dispatchId"].as_str().unwrap().to_owned();
+    let task_id = d["taskId"].as_str().unwrap().to_owned();
+    let sub_a = d["subAddr"].as_str().unwrap().to_owned();
+    wait_until("worker mid-turn", || get(&s, &sub_a)["status"]["state"] == "working");
+
+    // Plain steer (legacy shape): append revision v1.
+    let s1 = s.json(&["pair", "steer", "--main", &main_a, "--id", &dp_id, "SLEEP:1500\nSH:echo s1 >> hello.txt"]);
+    assert_eq!(s1["delivered"], true, "{s1}");
+    assert_eq!(s1["taskVersion"], 1, "plain steers append a revision: {s1}");
+
+    // Structured replace of v1: the steered message names its kind and target.
+    let s2 = s.json(&[
+        "pair",
+        "steer",
+        "--main",
+        &main_a,
+        "--id",
+        &dp_id,
+        "--rev-kind",
+        "replace",
+        "--target-version",
+        "1",
+        "--no-interrupt",
+        "SLEEP:1500\nSH:echo s2 >> hello.txt",
+    ]);
+    assert_eq!(s2["taskVersion"], 2, "{s2}");
+
+    // Wrong task identity and stale/unknown targets are refused without recording anything.
+    let (code_wrong_task, _) = s.err(&[
+        "--json",
+        "pair",
+        "steer",
+        "--main",
+        &main_a,
+        "--id",
+        &dp_id,
+        "--rev-kind",
+        "append",
+        "--rev-task-id",
+        "dp_other",
+        "SH:echo no >> hello.txt",
+    ]);
+    assert_ne!(code_wrong_task, 0, "wrong task identity must refuse");
+    let (code_stale, _) = s.err(&[
+        "--json",
+        "pair",
+        "steer",
+        "--main",
+        &main_a,
+        "--id",
+        &dp_id,
+        "--rev-kind",
+        "correct",
+        "--target-version",
+        "9",
+        "SH:echo no >> hello.txt",
+    ]);
+    assert_ne!(code_stale, 0, "unknown target version must refuse");
+
+    wait_until("steered dispatch settles", || {
+        s.json(&["pair", "status", "--main", &main_a])["binding"]["status"] == "ready"
+    });
+
+    // Compact status: bounded taskRecord view, no instruction text.
+    let compact = s.json(&["pair", "status", "--main", &main_a, "--compact"]);
+    let tr = &compact["binding"]["taskRecord"];
+    assert_eq!(tr["taskId"], task_id.as_str(), "{tr}");
+    assert_eq!(tr["version"], 2, "{tr}");
+    let phases: Vec<String> = tr["progress"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["phase"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(phases, ["dispatched", "submitted", "steered", "settled:pending"]);
+    // Consecutive identical phases collapse (two steers -> one mark).
+    assert_eq!(phases.iter().filter(|p| *p == "steered").count(), 1, "{phases:?}");
+    assert!(!compact.to_string().contains("touch only hello.txt"), "compact must not carry instruction text");
+
+    // Full record via result --section task: revisions with delivery state, computed
+    // unconfirmedRevisions (v1 is superseded by the delivered v2 replace).
+    let task = s.json(&["pair", "result", "--main", &main_a, "--id", &dp_id, "--section", "task"])["task"].clone();
+    assert_eq!(task["taskId"], task_id.as_str(), "{task}");
+    assert_eq!(task["version"], 2, "{task}");
+    assert_eq!(task["goalVersion"], 0, "no goal replace in this flow: {task}");
+    assert_eq!(task["unconfirmedRevisions"], serde_json::json!([2]), "{task}");
+    let revs = task["revisions"].as_array().unwrap();
+    assert_eq!(revs.len(), 2, "{task}");
+    assert_eq!(revs[0]["kind"], "append");
+    assert_eq!(revs[1]["kind"], "replace");
+    assert_eq!(revs[1]["supersedes"], 1, "{task}");
+    assert_eq!(task["acceptance"], "hello.txt has all lines", "{task}");
+    assert_eq!(task["constraints"], "touch only hello.txt", "{task}");
+
+    let rec = history_record(&s, &main_a, &dp_id);
+    let wt = std::path::Path::new(rec["worktree"].as_str().unwrap()).join("hello.txt");
+    let content = std::fs::read_to_string(&wt).unwrap_or_default();
+    assert!(content.contains("s1") && content.contains("s2"), "worker implemented both steers: {content:?}");
+}

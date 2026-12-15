@@ -4,7 +4,7 @@
 //! - Parses per-turn API token counts (`inputTokens`, `cachedReadTokens`, `outputTokens`,
 //!   `primaryModelId` `@500k` context capacity) from `~/.grok/agent-host/sessions/<sid>/usage.json`.
 
-use super::types::{PairBinding, PairBindingView, PairTokenUsage};
+use super::types::{PairBinding, PairBindingView, PairModelView, PairTokenUsage};
 use super::{is_acp_sub_healthy, is_pty_sub_healthy, parse_sub_target};
 use crate::acp::proto::AcpContextUsage;
 use crate::runtime::{Core, State, TargetKey};
@@ -14,8 +14,110 @@ use std::fs;
 use std::path::Path;
 
 const MAX_ACTIVITY_CHARS: usize = 84;
+const MAX_OBSERVED_MODEL_CHARS: usize = 64;
+
+/// Ticks the active dispatch's `elapsedMs` from its `createdMs` so a long-running dispatch
+/// never reports `0` in `pair.get`/`status`. Only the in-flight `"dispatching"` record of the
+/// active dispatch is touched in this ephemeral view; completed records keep their frozen
+/// finalize-time value and persisted state is never rewritten.
+pub(super) fn apply_live_elapsed(b: &mut PairBinding, now: u64) {
+    if b.active_dispatch_id.as_deref().is_none() {
+        return;
+    }
+    if let Some(last) = b.history.last_mut()
+        && last.status == "dispatching"
+        && b.active_dispatch_id.as_deref() == Some(last.id.as_str())
+    {
+        last.elapsed_ms = now.saturating_sub(last.created_ms).max(last.elapsed_ms);
+    }
+}
+
+/// Observed model from the worker's own protocol advertisement (`session/config_options`,
+/// including the legacy `model` option). This is configuration state the agent reports —
+/// no PTY screen is ever read for an ACP sub-agent.
+fn acp_config_model(a: &crate::agents::Agent) -> Option<PairModelView> {
+    a.config_options
+        .iter()
+        .find(|o| o.id == "model" || o.category.as_deref() == Some("model") || o.source == "legacy_model")
+        .and_then(|o| o.current_value.as_str())
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && m.chars().count() <= MAX_OBSERVED_MODEL_CHARS)
+        .map(|m| PairModelView { model: m.to_string(), source: "acp_config".into() })
+}
+
+/// Replaces the non-breaking spaces real CLI status bars use (U+00A0, including around
+/// the `|` separator) with plain spaces so prefix/segment checks see ASCII whitespace.
+fn nbsp_normalize(line: &str) -> String {
+    if line.contains('\u{00a0}') { line.replace('\u{00a0}', " ") } else { line.to_string() }
+}
+
+/// Qoder paints a model, effort, context capacity and a bar with a percentage.
+/// A percentage alone does not give us an exact token count. Never copy the path.
+fn qoder_footer_model(line: &str) -> Option<&str> {
+    let (model, rest) = line.split_once(" Model · ")?;
+    let (effort, rest) = rest.split_once(" · ")?;
+    let (capacity, occupancy) = rest.split_once(" context · ctx ")?;
+    let (bar, pct) = occupancy.split_once(' ')?;
+    let pct = pct.split_whitespace().next()?.strip_suffix('%')?.parse::<u8>().ok()?;
+    let size = capacity.strip_suffix(['M', 'K', 'k'])?.parse::<u32>().ok()?;
+    if size == 0
+        || pct > 100
+        || model.is_empty()
+        || model.chars().count() > MAX_OBSERVED_MODEL_CHARS
+        || !model.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:/".contains(c))
+        || effort.is_empty()
+        || !effort.chars().all(|c| c.is_ascii_alphabetic())
+        || bar.chars().count() < 3
+        || !bar.chars().all(|c| ('░'..='▓').contains(&c) || c == '█')
+    {
+        return None;
+    }
+    Some(model)
+}
+
+/// Observed model from the bottom-most explicit CLI TUI status bar ONLY. A qualifying bar
+/// (NBSP-normalized) starts with `Model:`, stays within one status line (<=160 chars) and is
+/// a combination of at least two known status segments (`Model`/`Context`/`Thinking`/`Skill`/
+/// `Out`/`cwd`/`Effort`/`Mode`), e.g. `Model: zcode/GLM-5.3[1m] | Thinking: high | Skill:
+/// none | Out: 52.2 t/s`. Ordinary output that merely contains `Model: A | B` never matches.
+pub(crate) fn parse_tui_status_bar_model(raw_screen: &str) -> Option<String> {
+    // Use only the bottom row and require a nearby input shortcut. A pasted
+    // model example in the conversation is not authoritative.
+    let mut footer = raw_screen.lines().rev().map(str::trim).filter(|line| !line.is_empty());
+    if let Some(last) = footer.next()
+        && let Some(model) = qoder_footer_model(&nbsp_normalize(last))
+        && footer.take(8).any(|line| crate::pty_input::qoder_mode_status(line).is_some() || line == "? for shortcuts")
+    {
+        return Some(model.to_string());
+    }
+    const BAR_SEGMENTS: &[&str] = &["model", "context", "thinking", "skill", "out", "cwd", "effort", "mode"];
+    for raw_line in raw_screen.lines().rev() {
+        let norm = nbsp_normalize(raw_line);
+        let t = norm.trim();
+        if !t.starts_with("Model:") || t.len() > 160 {
+            continue;
+        }
+        let segments: Vec<&str> = t.split(" | ").collect();
+        let recognized = segments
+            .iter()
+            .filter(|s| {
+                s.split_once(':')
+                    .is_some_and(|(key, _)| BAR_SEGMENTS.contains(&key.trim().to_ascii_lowercase().as_str()))
+            })
+            .count();
+        if segments.first().is_some_and(|s| s.starts_with("Model:")) && recognized >= 2 {
+            let m = segments[0]["Model:".len()..].trim();
+            if !m.is_empty() && m.chars().count() <= MAX_OBSERVED_MODEL_CHARS {
+                return Some(m.to_string());
+            }
+        }
+    }
+    None
+}
 
 pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingView {
+    let mut binding = binding;
+    apply_live_elapsed(&mut binding, crate::runtime::now_ms());
     let st = core.lock();
     let main_live = match TargetKey::parse(&binding.main_addr) {
         Some(TargetKey::Agent(id)) => st.reg.agents.get(&id).is_some_and(|a| a.is_live()),
@@ -23,7 +125,7 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
         None => false,
     };
     let custom_argv = !binding.spec.argv.is_empty();
-    let (sub_live, sub_state, pending_permission, pending_question, sub_activity, sub_ctx) =
+    let (sub_live, sub_state, pending_permission, pending_question, sub_activity, sub_ctx, sub_model) =
         match binding.sub_addr.as_deref().and_then(parse_sub_target) {
             Some(TargetKey::Agent(id)) => {
                 let a = st.reg.agents.get(&id);
@@ -36,11 +138,12 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
                     a.and_then(|a| a.pending_question.clone()),
                     act,
                     ctx,
+                    a.and_then(acp_config_model),
                 )
             }
             Some(TargetKey::Terminal(id)) => {
                 let t = st.pty_reg.terminals.get(&id);
-                let (act, ctx) = inspect_live_pty_screen(&st, id);
+                let (act, ctx, model) = inspect_live_pty_screen(&st, id);
                 (
                     t.is_some_and(|t| is_pty_sub_healthy(t, custom_argv)),
                     t.and_then(|t| t.status.as_ref().map(|s| s.state.clone())),
@@ -48,9 +151,10 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
                     t.and_then(|t| t.pending_question.clone()),
                     act,
                     ctx,
+                    model.map(|m| PairModelView { model: m, source: "cli_status_bar".into() }),
                 )
             }
-            None => (false, None, None, None, None, None),
+            None => (false, None, None, None, None, None, None),
         };
     let reviewer_custom_argv = binding.spec.reviewer.as_ref().is_some_and(|r| !r.argv.is_empty());
     let (reviewer_live, reviewer_state, reviewer_activity, rev_ctx) = match binding
@@ -66,7 +170,7 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
         }
         Some(TargetKey::Terminal(id)) => {
             let t = st.pty_reg.terminals.get(&id);
-            let (act, ctx) = inspect_live_pty_screen(&st, id);
+            let (act, ctx, _) = inspect_live_pty_screen(&st, id);
             (
                 t.is_some_and(|t| is_pty_sub_healthy(t, reviewer_custom_argv)),
                 t.and_then(|t| t.status.as_ref().map(|s| s.state.clone())),
@@ -84,6 +188,38 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
         rev_ctx.as_ref().map(|c| c.used).filter(|&u| u > 0).unwrap_or(binding.reviewer_total_usage.context_used);
     let reviewer_context_size =
         rev_ctx.as_ref().map(|c| c.size).filter(|&s| s > 0).unwrap_or(binding.reviewer_total_usage.context_size);
+    drop(st);
+    // Undelivered binding reminder (armed hook window or queued ACP notice prompt). Probed
+    // only while the onboarding protocol has not been delivered; a delivered reminder is None
+    // and never implies a dispatch (see `activeDispatchId` / `totalDispatches`). The queued
+    // epoch must match the current binding (a stale superseded epoch reports nothing), and
+    // both maps are probed only after `drop(st)` — never while holding `core.lock()` — matching
+    // `cancel_mid_turn_bind_notice`'s ordering (no simultaneous hold, deadlock-free).
+    let bind_notice = (binding.full_spec_injected_epoch < binding.binding_epoch)
+        .then(|| {
+            let armed = core
+                .pair
+                .mid_turn_bind_pending
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&binding.main_addr)
+                .is_some_and(|e| e.binding_epoch == binding.binding_epoch);
+            if armed {
+                Some("armed".into())
+            } else if core
+                .pair
+                .mid_turn_notices
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&binding.main_addr)
+                .is_some_and(|epoch| *epoch == binding.binding_epoch)
+            {
+                Some("queued".into())
+            } else {
+                None
+            }
+        })
+        .flatten();
 
     let mut view = PairBindingView {
         active_task: None,
@@ -91,6 +227,8 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
         main_live,
         sub_live,
         sub_state,
+        sub_model,
+        bind_notice,
         sub_activity,
         sub_context_used,
         sub_context_size,
@@ -102,7 +240,6 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
         pending_permission,
         pending_question,
     };
-    drop(st);
     view.active_task = task_view(core, &view);
     view
 }
@@ -201,15 +338,18 @@ pub(super) fn context_full(st: &State, target: TargetKey) -> bool {
     usage.is_some_and(|u| crate::drove::router::context_at_limit(u.used, u.size))
 }
 
-pub(super) fn inspect_live_pty_screen(st: &State, tid: u32) -> (Option<String>, Option<AcpContextUsage>) {
+pub(super) fn inspect_live_pty_screen(
+    st: &State,
+    tid: u32,
+) -> (Option<String>, Option<AcpContextUsage>, Option<String>) {
     let Some(scr) = st.screens.get(&tid) else {
-        return (None, None);
+        return (None, None, None);
     };
     let raw = crate::stitch::text(&scr.screen_rows());
     if raw.trim().is_empty() {
-        return (None, None);
+        return (None, None, None);
     }
-    (extract_pty_screen_activity(&raw), parse_tui_screen_context_usage(&raw))
+    (extract_pty_screen_activity(&raw), parse_tui_screen_context_usage(&raw), parse_tui_status_bar_model(&raw))
 }
 
 fn extract_acp_live_activity(tr: &Transcript) -> Option<String> {
@@ -262,7 +402,7 @@ pub(crate) fn extract_pty_screen_activity(raw_screen: &str) -> Option<String> {
             }
             continue;
         }
-        for marker in ["◈ ", "⏺ ", "• ", "◆ "] {
+        for marker in ["◈ ", "⏺ ", "• ", "◆ ", "▪ "] {
             if let Some(after) = trimmed.strip_prefix(marker) {
                 let clean = split_wide_spacer(after.trim());
                 if !clean.is_empty() && milestone_action.is_none() {
@@ -314,11 +454,39 @@ fn is_tui_chrome_line(t: &str) -> bool {
         || t.contains("│ [Dashboard]")
         || t.contains("[Pair Dispatch ")
         || t.contains("<herdr2-handoff")
+        || t.contains("<pair-result>")
+        || (t.starts_with('{') && t.contains("\"dispatchId\"") && t.contains("\"workerCheck\""))
+        || crate::pty_input::qoder_mode_status(t).is_some()
+        || t.strip_prefix('>').is_some_and(|s| s.trim() == "Type your message or @path/to/file")
     {
         return true;
     }
     // Codex footer status bar (`GPT-6.2-Sol high fast · weekly ... · Context 11% used ...`).
     if t.contains(" · weekly ") && t.contains("Context ") {
+        return true;
+    }
+    // Agent TUI shortcut / permission mode footers (Claude/ZCode bottom bars such as
+    // `⏵⏵ bypass permissions on (shift+tab to cycle)   ? for shortcuts`) and ZCode-style
+    // segmented status bars (`Model: … | Thinking: … | Skill: … | Out: …`, NBSP-separated)
+    // are chrome, never activity.
+    let norm = nbsp_normalize(t);
+    let lower = norm.to_ascii_lowercase();
+    if qoder_footer_model(&norm).is_some()
+        || norm.starts_with("⏵⏵")
+        || norm.starts_with("▷▷")
+        || lower.starts_with("model: ") && norm.contains(" | ")
+        || lower.starts_with("context: ") && (norm.contains(" | cwd:") || lower.contains("%)"))
+        || lower.starts_with("thinking: ") && norm.contains(" | ")
+        || lower.contains("? for shortcuts")
+        || lower.contains("esc to interrupt")
+        || lower.contains("esc to cancel")
+        || lower.contains("ctrl+c to cancel")
+        || lower.contains("bypass permissions on")
+        || lower.contains("auto-accept edits on")
+        || lower.contains("accept edits on")
+        || lower.contains("plan mode on")
+        || (lower.contains("shift+tab") && (lower.contains("cycle") || lower.contains("mode")))
+    {
         return true;
     }
     false
@@ -572,6 +740,79 @@ pub(crate) fn parse_agent_host_usage_file_since(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn filters_cli_footer_noise_and_parses_status_bar_model() {
+        // Verbatim ZCode bottom status bar: every space (including around `|`) is U+00A0.
+        let bar = "Model:\u{00a0}zcode/GLM-5.3[1m]\u{00a0}|\u{00a0}Thinking:\u{00a0}high\u{00a0}|\u{00a0}Skill:\u{00a0}none\u{00a0}|\u{00a0}Out:\u{00a0}52.2\u{00a0}t/s";
+        let screen = format!(
+            "\
+   ⠹ Thinking… 12s                       13m34s ⇣100k [stop]
+  Use Model: gpt-5 to fix the parser
+  ⏵⏵ bypass permissions on (shift+tab to cycle)   ? for shortcuts
+{bar}
+"
+        );
+        let act = extract_pty_screen_activity(&screen).expect("activity parsed");
+        assert!(act.contains("Thinking… 12s"), "{act}");
+        for noise in ["bypass permissions", "esc to interrupt", "Model:", "GLM-5.3", "shift+tab"] {
+            assert!(!act.contains(noise), "activity leaked footer noise {noise:?}: {act}");
+        }
+        assert_eq!(parse_tui_status_bar_model(&screen).as_deref(), Some("zcode/GLM-5.3[1m]"));
+
+        // Ordinary content never qualifies: a bare `Model: A | B` line lacks a second known
+        // status segment, and mid-screen mentions lose to the bottom-most real bar.
+        assert!(parse_tui_status_bar_model("Model: gpt-5 | notes from the discussion").is_none());
+        assert!(parse_tui_status_bar_model("Model: gpt-5").is_none());
+        let bar2 = "Model:\u{00a0}zcode/GLM-5.3[1m]\u{00a0}|\u{00a0}Context:\u{00a0}45%\u{00a0}(23k/200k)";
+        let screen2 = format!("Model: gpt-5 | Thinking: high\n{bar2}\n");
+        assert_eq!(parse_tui_status_bar_model(&screen2).as_deref(), Some("zcode/GLM-5.3[1m]"));
+        // ASCII-space bars from other CLI layouts still parse.
+        assert_eq!(
+            parse_tui_status_bar_model("Model: claude-opus | Context: 45% (23k/200k) | cwd: /w").as_deref(),
+            Some("claude-opus")
+        );
+    }
+
+    #[test]
+    fn qoder_model_is_a_footer_observation_not_an_activity_or_token_count() {
+        let bar = "DeepSeek-Flash Model · Max · 1M context · ctx ░░░░░░░░░░ 1% · /private/repo";
+        let screen = format!(
+            "▪ 221\n  {{\"dispatchId\":\"dp_1\",\"workerCheck\":{{}}}}\n ? for shortcuts\n───\n Default Shift+Tab to Accept Edits   ⠹ Updating from 1 to 2\n───\n >   Type your message or @path/to/file\n───\n {bar}\n"
+        );
+        assert_eq!(extract_pty_screen_activity(&screen).as_deref(), Some("221"));
+        assert_eq!(parse_tui_status_bar_model(&screen).as_deref(), Some("DeepSeek-Flash"));
+        assert!(parse_tui_screen_context_usage(&screen).is_none());
+        assert!(parse_tui_status_bar_model(bar).is_none());
+        assert!(parse_tui_status_bar_model(&format!("{screen}another line")).is_none());
+        assert!(parse_tui_status_bar_model(&screen.replace("1%", "101%")).is_none());
+        assert!(parse_tui_status_bar_model(&screen.replace("░░░", "abc")).is_none());
+    }
+
+    #[test]
+    fn live_elapsed_ticks_only_for_the_active_dispatch() {
+        let record = |id: &str, status: &str, created: u64| {
+            json!({"id": id, "status": status, "taskTitle": "t", "task": "t",
+                   "summary": "s", "createdMs": created, "elapsedMs": 0})
+        };
+        let mut b: PairBinding = serde_json::from_value(json!({
+            "mainAddr": "t1", "cwd": "/w", "spec": {"agent": "codex"},
+            "boundMs": 1, "updatedMs": 1, "activeDispatchId": "dp1",
+            "history": [record("dp1", "dispatching", 1_000)]
+        }))
+        .unwrap();
+        apply_live_elapsed(&mut b, 139_000);
+        assert_eq!(b.history[0].elapsed_ms, 138_000, "in-flight dispatch elapsed must tick");
+        apply_live_elapsed(&mut b, 140_000);
+        assert_eq!(b.history[0].elapsed_ms, 139_000, "monotonic from createdMs");
+        b.history[0].status = "pending".into();
+        apply_live_elapsed(&mut b, 1_000_000);
+        assert_eq!(b.history[0].elapsed_ms, 139_000, "completed records stay frozen");
+        b.active_dispatch_id = None;
+        b.history.push(serde_json::from_value(record("dp2", "dispatching", 2_000)).unwrap());
+        apply_live_elapsed(&mut b, 500_000);
+        assert_eq!(b.history[1].elapsed_ms, 0, "record outside the active dispatch is untouched");
+    }
 
     #[test]
     fn extracts_cursor_and_codex_tui_activity_and_context_window() {

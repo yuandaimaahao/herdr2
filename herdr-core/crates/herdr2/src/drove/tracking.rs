@@ -102,6 +102,7 @@ impl RunTracking {
 pub(crate) struct DroveTracking {
     pub worker_tokens: HashMap<String, String>,
     pub reserved_tasks: HashSet<String>,
+    pub releasing: HashSet<String>,
     pub task_hints: HashMap<String, String>,
     pub attempts: HashMap<String, AttemptTracking>,
     pub workers: HashMap<String, WorkerTracking>,
@@ -708,6 +709,7 @@ mod tests {
             max_concurrency: 2,
             budget: None,
             verify: None,
+            verify_policy: None,
             goal: None,
         });
         let task = rt.store.create_task(CreateTaskInput {
@@ -751,6 +753,7 @@ mod tests {
             fork_from: None,
             fork_mode: None,
             channels: vec![],
+            research_refs: vec![],
         });
         let worker = rt.store.insert_worker(Worker {
             id: "wrk_clean_1".into(),
@@ -809,6 +812,8 @@ mod tests {
                 stagnant_rejections: None,
                 last_verify_hash: None,
                 last_tree_sha: None,
+                round_base_tree: None,
+                round_base_commit: None,
                 verify_log_artifact_id: None,
                 verify_ms: None,
                 approval_wait_ms: None,

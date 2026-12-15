@@ -358,7 +358,6 @@ impl Store {
             }
             f(task);
             task.execution_version = Some(task.execution_version.unwrap_or(0) + 1);
-            task.exec_phase = None;
             task.updated_at = now_iso();
             let cloned = task.clone();
             g.dirty = true;

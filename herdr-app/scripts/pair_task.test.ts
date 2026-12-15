@@ -59,6 +59,33 @@ for (const lang of ["en", "zh-CN"]) {
     expect(tree()).toBeUndefined();
   });
 
+  test(lang + " keeps receipt, worker checks, independent verification and model provenance separate", async () => {
+    const { binding, rec, task, tree } = await fixture(lang);
+    Object.assign(binding, { spec: { model: "requested-model" }, subModel: { model: "observed-model", source: "cli_status_bar" } });
+    Object.assign(rec, { subAddr: "a2", elapsedMs: 1893, receiptState: "received",
+      workerCheck: { status: "passed" }, verify: { ok: false, reason: "assertion failed" } });
+    const both = textOf(tree());
+    for (const label of ["1.9 s", "requested-model", "observed-model", "assertion failed", ...(zh
+      ? ["已收回执", "副手自验 · 通过", "独立验证 · 未通过", "CLI 状态栏"]
+      : ["Receipt received", "Worker check · Passed", "Core check · Failed", "CLI status bar"])]) expect(both).toContain(label);
+    delete rec.verify;
+    expect(textOf(tree())).toContain(zh ? "无独立验证记录" : "No independent check");
+    binding.subModel.source = "acp_config";
+    expect(textOf(tree())).toContain(zh ? "ACP 配置" : "ACP config");
+    binding.subAddr = "a9";
+    expect(textOf(tree())).not.toContain("observed-model");
+    delete rec.workerCheck;
+    rec.receiptState = "not_submitted";
+    task.phase = rec.status = "error";
+    expect(textOf(tree())).toContain(zh ? "任务未发送" : "Prompt not sent");
+    expect(textOf(tree())).not.toContain(zh ? "副手未报告验证结果" : "No worker report");
+    rec.receiptState = "stale";
+    expect(textOf(tree())).toContain(zh ? "回执不属本次派单" : "Stale receipt");
+    delete rec.receiptState;
+    task.phase = rec.status = "dispatching";
+    expect(textOf(tree())).not.toContain(zh ? "副手未报告验证结果" : "No worker report");
+  });
+
   test(lang + " separates idle, waiting, pending and integration outcomes", async () => {
     const { ui, binding, tree, rec, task, click, d } = await fixture(lang);
     expect(ui.worker(binding).label).toBe(zh ? "副手空闲" : "Worker idle");

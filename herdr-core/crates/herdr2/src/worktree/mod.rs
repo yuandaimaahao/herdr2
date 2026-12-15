@@ -12,10 +12,12 @@ use serde::{Deserialize, Serialize};
 pub(crate) mod provider;
 pub(crate) mod visibility;
 pub(crate) use visibility::live_diff;
+pub(crate) mod retention;
 pub(crate) mod reuse;
 pub mod snapshot;
 pub(crate) use reuse::{
-    RecoveryOutcome, UncoveredPath, refresh_owned_worktree, refresh_owned_worktree_safe, save_verified,
+    RecoveryOutcome, UncoveredPath, refresh_owned_worktree, refresh_owned_worktree_keep_ignored,
+    refresh_owned_worktree_safe, save_verified, save_verified_keep_ignored,
 };
 
 pub use snapshot::{
@@ -609,14 +611,26 @@ fn refuse_in_progress(repo_root: &Path) -> Result<(), String> {
 }
 
 /// Repo-relative dirty paths (staged, unstaged and untracked) of a repository.
-fn dirty_paths(repo_root: &Path) -> Result<Vec<String>, String> {
+#[derive(Default)]
+struct DirtyPaths {
+    tracked: Vec<String>,
+    untracked: Vec<String>,
+}
+
+impl DirtyPaths {
+    fn iter(&self) -> impl Iterator<Item = &String> {
+        self.tracked.iter().chain(&self.untracked)
+    }
+}
+
+fn dirty_paths(repo_root: &Path) -> Result<DirtyPaths, String> {
     let bytes = crate::checkpoint::run_git_bytes(
         repo_root,
         &["status", "--porcelain=v1", "-z", "-uall"],
         &[("GIT_OPTIONAL_LOCKS", "0")],
         None,
     )?;
-    let mut out = Vec::new();
+    let mut out = DirtyPaths::default();
     let mut fields = bytes.split(|b| *b == 0).filter(|s| !s.is_empty());
     while let Some(entry) = fields.next() {
         // Exact `XY <path>` prefix (single separator space); the path is kept verbatim — no
@@ -627,7 +641,11 @@ fn dirty_paths(repo_root: &Path) -> Result<Vec<String>, String> {
         }
         let path = entry[3..].to_string();
         if !path.is_empty() {
-            out.push(path);
+            if entry.starts_with("?? ") {
+                out.untracked.push(path);
+            } else {
+                out.tracked.push(path);
+            }
         }
         // Renames/copies carry the original path as the next NUL field.
         let xy = entry.as_bytes()[0];
@@ -636,7 +654,7 @@ fn dirty_paths(repo_root: &Path) -> Result<Vec<String>, String> {
         {
             let orig = String::from_utf8_lossy(orig).to_string();
             if !orig.is_empty() {
-                out.push(orig);
+                out.tracked.push(orig);
             }
         }
     }
@@ -889,7 +907,12 @@ pub fn record_manual_merge(
 
 mod revert;
 pub use revert::revert_landed;
-pub(crate) use revert::{inspect_discard, inspect_worktree_state, preview_revert};
+pub(crate) use revert::{
+    ROUND_FILE_MAX_BYTES, WorktreeState, commit_tree, drop_round_ref, git_attributes_convert, ignored_untracked_path,
+    index_digest, inspect_discard, inspect_discard_exclude_ignored, inspect_worktree_state, pin_recovery_ref,
+    pin_round_start, preview_revert, read_blob, read_round_target, read_round_target_state, round_snapshot_valid,
+    staged_index_paths, tree_diff, tree_regular_blob, unmerged_index_paths, write_round_target,
+};
 
 // ---------------------------------------------------------------------------
 // Discard

@@ -2,7 +2,10 @@ use super::*;
 use std::path::Path;
 
 fn setup(subdir: &str) -> (Session, String) {
-    let s = Session::new();
+    setup_session(Session::new(), subdir)
+}
+
+fn setup_session(s: Session, subdir: &str) -> (Session, String) {
     configure_fake_preset(&s);
     let repo = s.root.join("repo");
     init_git_repo(&repo);
@@ -720,4 +723,67 @@ fn provider_v2_safe_release_quarantines_extra_files_and_retries_partial_release(
     assert!(!wt.exists(), "idempotent second retry should complete release-if-unchanged");
     let calls = std::fs::read_to_string(owner.join("calls")).unwrap();
     assert!(calls.contains("inspect-release") && calls.contains("release-if-unchanged"), "{calls}");
+}
+
+#[test]
+fn new_task_switch_preserves_ignored_artifacts_and_recovers_worker_edits() {
+    let mut s = Session::new();
+    let trace = s.root.canonicalize().unwrap().join("git-trace.jsonl");
+    s.env.push(("GIT_TRACE2_EVENT".into(), trace.to_string_lossy().into_owned()));
+    let (s, main) = setup_session(s, "");
+    // File survival alone would miss a regression to dry-run clean, which can still
+    // walk every ignored directory. Require a real checkout in each trace window.
+    let check_switch = |args: &[&str]| {
+        std::fs::write(&trace, "").unwrap();
+        let result = dispatch(&s, &main, args);
+        let mut checkout = false;
+        for line in std::fs::read_to_string(&trace).unwrap().lines() {
+            let event: Value = serde_json::from_str(line).unwrap();
+            if event["event"] == "cmd_name" {
+                assert_ne!(event["name"], "clean", "task switches must never invoke git clean");
+                checkout |= event["name"] == "checkout";
+            }
+        }
+        assert!(checkout, "missing git checkout trace for {result}");
+        result
+    };
+    let repo = s.root.join("repo");
+    // Untracked owner .gitignore folds into the auto baseline, so /cache/ is ignored in the
+    // worker checkout and must survive the task switch without any git clean.
+    std::fs::write(repo.join(".gitignore"), b"/cache/\n").unwrap();
+    let a = dispatch(
+        &s,
+        &main,
+        &[
+            "--verify",
+            "false",
+            &reported("SH:echo partial >> hello.txt; mkdir -p cache; echo artifact > cache/a.bin", "failed"),
+        ],
+    );
+    assert_eq!(a["status"], "verify_failed", "{a}");
+    let b = check_switch(&["--new-task", "SH:echo next > b.txt"]);
+    assert_eq!(b["status"], "pending", "{b}");
+    assert_ne!(a["taskId"], b["taskId"], "a: {a} b: {b}");
+    let wt = Path::new(b["worktree"].as_str().unwrap());
+    assert_eq!(std::fs::read_to_string(wt.join("cache/a.bin")).unwrap(), "artifact\n", "ignored artifact survives");
+    assert_eq!(
+        std::fs::read_to_string(wt.join("hello.txt")).unwrap(),
+        "initial\n",
+        "previous task's tracked edit is cleared from the next task's baseline"
+    );
+    assert_eq!(std::fs::read_to_string(wt.join("b.txt")).unwrap(), "next\n");
+    let recovered = Command::new("git")
+        .current_dir(&repo)
+        .args(["show", &format!("refs/herdr2/recovery/{}:hello.txt", a["dispatchId"].as_str().unwrap())])
+        .output()
+        .unwrap();
+    assert_eq!(recovered.stdout, b"initial\npartial\n", "cleared worker edit stays recoverable");
+    assert_eq!(std::fs::read_to_string(repo.join("hello.txt")).unwrap(), "initial\n", "owner untouched");
+    s.json(&["pair", "merge", "--main", &main]);
+    let c = check_switch(&["SH:echo third > c.txt"]);
+    assert_eq!(c["status"], "pending", "{c}");
+    assert_ne!(b["taskId"], c["taskId"]);
+    assert_eq!(b["worktree"], c["worktree"]);
+    assert_eq!(std::fs::read_to_string(wt.join("cache/a.bin")).unwrap(), "artifact\n");
+    assert_eq!(std::fs::read_to_string(wt.join("b.txt")).unwrap(), "next\n");
 }

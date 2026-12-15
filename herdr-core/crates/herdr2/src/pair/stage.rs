@@ -248,12 +248,17 @@ impl PairRuntime {
     /// Binding + stage predicate: requires a live dispatch in `Dispatching` (no takeover) whose
     /// active worker stage is still inside a steerable worker turn. Caller holds `inner`.
     pub(super) fn stage_allows_steer(&self, b: &PairBinding, dispatch_id: Option<&str>) -> bool {
+        self.worker_stage_matches(b, dispatch_id, false)
+    }
+
+    pub(super) fn worker_stage_matches(&self, b: &PairBinding, dispatch_id: Option<&str>, require_quiet: bool) -> bool {
         if b.status != PairStatus::Dispatching || b.takeover.is_some() {
             return false;
         }
         let stages = lock_stages(self);
         let Some(stage) = stages.get(&b.main_addr) else { return false };
         if !stage.steerable
+            || (require_quiet && stage.steer.in_flight != 0)
             || stage.bound_ms != b.bound_ms
             || b.active_dispatch_id.as_deref() != Some(stage.dispatch_id.as_str())
             || b.sub_addr.as_deref().and_then(parse_sub_target) != Some(stage.target)
@@ -287,6 +292,7 @@ mod tests {
 
     fn binding(main: &str, bound_ms: u64, active_id: Option<&str>, sub: Option<&str>) -> PairBinding {
         PairBinding {
+            receipt_verifier: None,
             main_addr: main.into(),
             bound_ms,
             sub_addr: sub.map(str::to_string),

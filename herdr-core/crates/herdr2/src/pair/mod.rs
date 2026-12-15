@@ -8,6 +8,7 @@
 //! dispatches with an N-round circuit breaker before fixes hand off to the main agent.
 
 mod acp_turn;
+mod async_notice;
 mod attempt;
 mod cli_startup;
 use cli_startup::*;
@@ -35,14 +36,18 @@ pub(crate) mod mcp_tool;
 pub(crate) mod meter;
 pub(crate) mod patch_file;
 pub(crate) mod prompts;
+pub(crate) mod receipt;
+mod receipt_channel;
 pub(crate) mod reviewer;
 pub(crate) mod reviewer_access;
 pub(crate) mod reviewer_parse;
 pub(crate) mod rollback;
 mod scope;
 mod stage;
+mod steer;
 pub mod store;
 mod takeover;
+pub(crate) mod task_record;
 pub(crate) mod telemetry;
 pub mod types;
 pub(crate) mod verify;
@@ -126,6 +131,12 @@ struct PreInvDedup {
     urgent_flags: (bool, bool),
 }
 
+#[derive(Clone, Debug)]
+struct MidTurnBindPending {
+    binding_epoch: u64,
+    expected_session_id: Option<String>,
+}
+
 /// Core-owned Pair Mode runtime.
 pub struct PairRuntime {
     config_path: PathBuf,
@@ -139,6 +150,10 @@ pub struct PairRuntime {
     sub_usage_turns: Mutex<HashMap<(u32, u64), SubTurnOutcome>>,
     stages: Mutex<HashMap<String, ActiveStage>>,
     pre_inv_dedup: Mutex<HashMap<String, PreInvDedup>>,
+    /// New-binding epochs eligible for one mid-turn tool-hook binding notice, keyed by main.
+    mid_turn_bind_pending: Mutex<HashMap<String, MidTurnBindPending>>,
+    /// Binding epoch for which an automatic ACP mid-turn bind notice was queued, keyed by main.
+    mid_turn_notices: Mutex<HashMap<String, u64>>,
     event_seq: AtomicU64,
 }
 
@@ -166,6 +181,8 @@ impl PairRuntime {
             sub_usage_turns: Mutex::new(HashMap::new()),
             stages: Mutex::new(HashMap::new()),
             pre_inv_dedup: Mutex::new(HashMap::new()),
+            mid_turn_bind_pending: Mutex::new(HashMap::new()),
+            mid_turn_notices: Mutex::new(HashMap::new()),
             event_seq: AtomicU64::new(0),
         }))
     }
@@ -444,72 +461,6 @@ impl PairRuntime {
         };
         self.notify_change(core);
         Ok(cfg)
-    }
-
-    pub async fn steer(&self, core: &Arc<Core>, p: PairSteerParams) -> Result<PairSteerResult, RpcError> {
-        self.assert_not_sub_caller(core, p.caller.as_deref())?;
-        if p.text.trim().is_empty() {
-            return Err(RpcError::invalid_params("steer text cannot be empty"));
-        }
-        let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
-        let (sub_addr, admission) = {
-            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            let b = inner.state.bindings.get(&main_addr).ok_or_else(|| {
-                RpcError::new("not_found", format!("{main_addr} has no paired sub-agent"), "run `h2 pair bind` first")
-            })?;
-            if b.takeover.is_some() {
-                return Err(RpcError::invalid_params("worker dispatch changed, refresh before steering"));
-            }
-            if b.status != PairStatus::Dispatching {
-                return Err(RpcError::invalid_params(
-                    "worker turn is not steerable right now (delivery in progress, worker idle, or dispatch changed); refresh before steering",
-                ));
-            }
-            let addr = b.sub_addr.clone().ok_or_else(|| {
-                RpcError::new(
-                    "not_found",
-                    format!("paired sub-agent for {main_addr} is not running yet"),
-                    "dispatch a task first with `h2 pair dispatch`",
-                )
-            })?;
-            let admission = stage::SteerAdmission {
-                bound_ms: b.bound_ms,
-                dispatch_id: b.active_dispatch_id.clone().unwrap_or_default(),
-                target: parse_sub_target(&addr),
-            };
-            (addr, admission)
-        };
-        // Steer is accepted ONLY inside an active worker-turn wait of the live dispatch —
-        // with or without `dispatch_id` — and admission reserves the in-flight slot atomically,
-        // so it can never slip past a concurrent close (pin/review stay steer-free).
-        let steer_guard = self.try_begin_steer(&main_addr, p.dispatch_id.as_deref(), &admission)?;
-        let sub_target = parse_sub_target(&sub_addr)
-            .ok_or_else(|| RpcError::internal(format!("invalid sub-agent address {sub_addr}")))?;
-        let (status, delivered_turn, interrupt_ms, bump_same_turn) = match sub_target {
-            TargetKey::Agent(sub_id) => {
-                let sent = core.send(sub_id, &p.text, p.interrupt, None, Some(&main_addr)).await?;
-                let delivered_turn = if p.interrupt {
-                    sent.after_turn.saturating_add(sent.inbox_len.saturating_sub(1) as u64)
-                } else {
-                    sent.after_turn
-                };
-                (sent.status.unwrap_or_else(|| "working".into()), delivered_turn, None, p.interrupt)
-            }
-            TargetKey::Terminal(sub_id) => {
-                let mut int_ms = None;
-                if p.interrupt {
-                    let _ = core.pty_interrupt(sub_id, Duration::from_millis(1200)).await;
-                    int_ms = Some(now_ms());
-                }
-                let sent = core.pty_send(sub_id, &p.text, true, None).await?;
-                (sent.status.unwrap_or_else(|| "working".into()), sent.turn, int_ms, false)
-            }
-        };
-        steer_guard.complete(delivered_turn, interrupt_ms, bump_same_turn);
-        self.update_binding_state(core, &main_addr, |b| {
-            b.last_active_ms = now_ms();
-        });
-        Ok(PairSteerResult { main_addr, sub_addr, delivered: true, status })
     }
 
     fn update_binding_state<F: FnOnce(&mut PairBinding)>(&self, core: &Core, main_addr: &str, f: F) {

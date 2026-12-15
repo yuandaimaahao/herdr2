@@ -55,3 +55,89 @@ class PairEvalTests(unittest.TestCase):
             ev.dump(root / "measurements.json", measures + measures[:1])
             with self.assertRaisesRegex(ValueError, "duplicate"):
                 ev.report(root)
+
+    def test_report_rejects_tampered_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "trial")
+            settings = dict(model="fake", effort="fixed", budgetSeconds=300, cache="cold")
+            self.assertEqual(ev.prepare(root, settings), 120)
+            files = {name: json.loads((root / name).read_text())
+                     for name in ("schedule.json", "measurements.json", "blind.json")}
+            for row in files["measurements.json"]:
+                row.update(firstPass=True, mainUsd=1, peakContext=10)
+            for row in files["blind.json"]:
+                row.update({k: k in ev.CHECKS[:3] for k in ev.CHECKS})
+            ev.dump(root / "measurements.json", files["measurements.json"])
+            ev.dump(root / "blind.json", files["blind.json"])
+            self.assertIn("arms", ev.report(root))
+
+            def rejects(mutate, pattern):
+                edited = json.loads(json.dumps(files))
+                mutate(edited)
+                for name, rows in edited.items():
+                    ev.dump(root / name, rows)
+                with self.assertRaisesRegex(ValueError, pattern):
+                    ev.report(root)
+
+            foreign = next(brief for key, brief, _, _, _ in ev.cases() if key == "fix-prefix")
+
+            def swap_briefs(edited):
+                for t in edited["schedule.json"]["trials"]:
+                    if t["case"] == "fix-suffix":
+                        t["brief"] = foreign
+                for row in edited["blind.json"]:
+                    if row["case"] == "fix-suffix":
+                        row["brief"] = foreign
+
+            rejects(swap_briefs, "brief mismatch")
+
+            def edit_schedule_brief(edited):
+                for t in edited["schedule.json"]["trials"]:
+                    if t["case"] == "fix-suffix":
+                        t["brief"] = foreign
+
+            rejects(edit_schedule_brief, "brief mismatch")
+
+            def shift_repeats(edited):
+                for t in edited["schedule.json"]["trials"]:
+                    t["repeat"] += 1
+
+            rejects(shift_repeats, "invalid repeats")
+
+            def gap_repeats(edited):
+                for t in edited["schedule.json"]["trials"]:
+                    if t["repeat"]:
+                        t["repeat"] = 2
+
+            rejects(gap_repeats, "invalid repeats")
+
+            def float_repeat(edited):
+                edited["schedule.json"]["trials"][0]["repeat"] = 1.0
+
+            rejects(float_repeat, "invalid repeat 1.0")
+
+            def unknown_arm(edited):
+                edited["schedule.json"]["trials"][0]["arm"] = "trio"
+
+            rejects(unknown_arm, "unknown arm 'trio'")
+
+            def unknown_case(edited):
+                t = edited["schedule.json"]["trials"][0]
+                t["case"] = "fix-nope"
+                for row in edited["blind.json"]:
+                    if row["id"] == t["id"]:
+                        row["case"] = "fix-nope"
+
+            rejects(unknown_case, "unknown case 'fix-nope'")
+
+            root3 = Path(tmp, "three")
+            self.assertEqual(ev.prepare(root3, settings, repeats=3), 180)
+            measures3 = json.loads((root3 / "measurements.json").read_text())
+            for row in measures3:
+                row.update(firstPass=True)
+            blind3 = json.loads((root3 / "blind.json").read_text())
+            for row in blind3:
+                row.update({k: k in ev.CHECKS[:3] for k in ev.CHECKS})
+            ev.dump(root3 / "measurements.json", measures3)
+            ev.dump(root3 / "blind.json", blind3)
+            self.assertEqual(len(ev.report(root3)["arms"]), len(ev.ARMS))

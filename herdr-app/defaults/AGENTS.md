@@ -107,11 +107,22 @@ The Spaces sidebar hides a space used solely by a Pair worker, its optional
 reviewer or explorer, or a Drove worker. Expand the main session in Agents to
 see the worker. `spaces()` and `herdr2 ls` still include the space.
 
+The Pair task card displays elapsed time, receipt state, worker-reported checks
+and independent Core checks separately. Model labels show the current request
+and a matching live worker's CLI status bar or ACP configuration. Neither
+confirms the backend model or cost.
 Before a CLI main dispatches its first task, the Pair dialog shows whether
 Core returned the Pair instructions. If a new Codex message leaves the hook
-waiting, review the Herdr2 UserPromptSubmit and PostCompact commands
-in `/hooks`. Use **Copy implementation request** to prepare a message for the
-main session. Review it and send it when ready to implement.
+waiting, review the Herdr2 UserPromptSubmit, PostCompact, and PostToolUse
+commands in `/hooks`. Binding or rebinding during an in-flight turn delivers
+one automatic mid-turn notice (Codex PostToolUse additionalContext, Claude/ZCode
+PreToolUse, Antigravity PreInvocation, or one queued prompt for a working ACP
+main) without typing into the terminal; it states that it is not a new user
+request or authorization and only covers already-authorized unfinished work.
+PostCompact, `/clear`, and session changes keep the full protocol for the next
+real prompt, stale session IDs cannot claim the notice, and unbind cancels it.
+Use **Copy implementation request** to prepare a message for the main session.
+Review it and send it when ready to implement.
 
 - A **space** is a place to work, on one machine: this one, or another
   from `h2 machine ls` (`spaces()[i].machine`). Herdr2 leaves out machines

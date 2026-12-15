@@ -5,6 +5,8 @@ pub(super) mod journal;
 mod plan;
 mod read_receipt;
 use read_receipt::TaskReadReceipt;
+mod checkouts;
+pub(in crate::drove) use checkouts::OrphanCheckout;
 mod rollback;
 #[cfg(test)]
 mod tests;
@@ -43,6 +45,8 @@ pub enum StoreEvent {
 struct PersistedState {
     #[serde(default)]
     journals: BTreeMap<String, journal::Journal>,
+    #[serde(default)]
+    checkouts: checkouts::Ledger,
     next_msg_seq: u64,
     next_event_id: u64,
     next_item_id: u64,
@@ -152,6 +156,7 @@ pub struct CreateRunInput {
     pub max_concurrency: u32,
     pub budget: Option<Budget>,
     pub verify: Option<VerifySpec>,
+    pub verify_policy: Option<VerifyPolicy>,
     pub goal: Option<GoalPolicy>,
 }
 
@@ -188,6 +193,7 @@ pub struct CreateTaskInput {
     pub fork_from: Option<String>,
     pub fork_mode: Option<String>,
     pub channels: Vec<String>,
+    pub research_refs: Vec<ResearchRef>,
 }
 
 pub struct PostMessageInput {

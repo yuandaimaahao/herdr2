@@ -831,6 +831,7 @@ mod tests {
             fork_from: None,
             fork_mode: None,
             channels: Vec::new(),
+            research_refs: Vec::new(),
             takeover: None,
         }
     }
@@ -905,6 +906,7 @@ mod tests {
 
         let run = Run {
             exploration: None,
+            reuse_researcher: None,
             id: "run_1".into(),
             objective: "Refactor API".into(),
             cwd: "/repo".into(),
@@ -923,6 +925,7 @@ mod tests {
             status: RunStatus::Active,
             pause_reason: None,
             verify: None,
+            verify_policy: None,
             goal: None,
             finalization: None,
             verified_at: None,

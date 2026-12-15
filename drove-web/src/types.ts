@@ -27,6 +27,16 @@ export interface VerifySpec {
   /** Rejections with BOTH the same errorHash and an unchanged candidate tree. Default 3. */
   maxStagnantRejections?: number;
 }
+/** Opt-in plan policy: selected tasks' identical full verify runs once at final Run completion. */
+export interface VerifyPolicy {
+  mode?: "defer_to_run" | string;
+  /** Selected task keys with the same non-empty full verification command. */
+  tasks: string[];
+  /** Optional lightweight local check per selected task (required for exec tasks). */
+  localVerify?: Record<string, string>;
+  /** Derived deferred full command (set by Core). */
+  command?: string;
+}
 /** Terminal goal gate policy for a Run (`Run.verify` self-healing loop). */
 export interface GoalPolicy {
   reviewerAccess?: "prompt" | "restricted";
@@ -187,6 +197,25 @@ export interface AttemptReview {
   verdict?: ReviewVerdict["verdict"];
   summary?: string;
   findings?: ReviewVerdict["findings"];
+}
+/** Explicit round-vs-start diff response (`GET /api/tasks/:id/diff?attempt=...`); default diff stays cumulative. */
+export interface TaskDiffResponse {
+  taskId: string;
+  taskKey?: string;
+  status: TaskStatus;
+  delivery: Task["delivery"];
+  attemptId?: string;
+  /** Present when an explicit `attempt` query was requested. */
+  mode?: "round" | "cumulative";
+  roundDiff?: boolean;
+  roundAvailable?: boolean;
+  reason?: string;
+  roundBaseCommit?: string;
+  roundBaseTree?: string;
+  roundEndTree?: string;
+  base?: string;
+  candidate?: string | null;
+  patch?: string;
 }
 /** One page of a stored review patch (`GET /api/tasks/:id/review-diff`). */
 export interface ReviewDiffSlice {
@@ -386,6 +415,8 @@ export interface Assign {
 }
 export interface Run {
   exploration?: boolean;
+  /** Explicit opt-in to reuse an idle healthy readonly researcher within this explore Run. */
+  reuseResearcher?: boolean;
   id: string;
   objective: string;
   cwd: string;
@@ -406,6 +437,8 @@ export interface Run {
   pauseReason?: "user" | "budget";
   /** Terminal goal gate applied once every task has settled. */
   verify?: string | VerifySpec;
+  /** Opt-in verification convergence policy declared when the Run was created. */
+  verifyPolicy?: VerifyPolicy;
   goal?: GoalPolicy;
   finalization?: RunFinalization;
   /** Set when `Run.verify` last passed on the current tree. */
@@ -441,6 +474,45 @@ export interface TaskResult {
   blockers?: string[];
   /** sha256 of declared output files at completion time; cache hits re-verify against these. */
   outputFileHashes?: Record<string, string>;
+}
+/** Explicit reference to one succeeded exploration result, pinned by actual executionVersion. */
+export interface ResearchRef {
+  run: string;
+  task: string;
+  /** Required positive source Task.executionVersion; stale values fail closed at dry-run and dispatch. */
+  version: number;
+  /** Optional sha256 of the normalized report to pin exact evidence content. */
+  resultSha256?: string;
+}
+export interface ExploreEvidence {
+  source: string;
+  detail: string;
+  line?: number;
+  callChain?: string[];
+  /** Set for non-verified evidence: external (never fetched) or unverifiable. */
+  verification?: "external" | "unverifiable" | string;
+  verified?: boolean;
+  note?: string;
+}
+export interface ExploreReport {
+  conclusions: string[];
+  evidence: ExploreEvidence[];
+  risks: string[];
+  openQuestions: string[];
+}
+/** Explicitly marked untrusted research handoff injected into a downstream task prompt. */
+export interface ExploreHandoff {
+  untrusted: true;
+  notice: string;
+  runId: string;
+  taskId: string;
+  taskKey: string;
+  executionVersion: number;
+  attemptId?: string;
+  resultSha256: string;
+  topic: string;
+  summary: string;
+  report: ExploreReport;
 }
 export interface Task {
   id: string; runId: string; key: string; title: string; phase?: string;
@@ -487,6 +559,8 @@ export interface Task {
   forkFrom?: string;
   forkMode?: string;
   channels?: string[];
+  /** Selected exploration results injected as untrusted structured data (same canonical project root only). */
+  researchRefs?: ResearchRef[];
   /** Active coordinator takeover hold on the retained delivery checkout. */
   takeover?: TaskTakeover;
 }
@@ -502,6 +576,10 @@ export interface TaskTakeover {
   deliveryBefore?: { worktree: string; base: string; branch: string } | null;
   expectedCandidate?: string | null;
   attemptId?: string | null;
+  /** Takeover-claim start tree commit (Git) or manifest id (provider); never contains the fencing token. */
+  roundBaseCommit?: string | null;
+  /** Takeover-claim start tree SHA. */
+  roundBaseTree?: string | null;
 }
 /** True when the corresponding figure was estimated rather than reported by the adapter. */
 export interface UsageEstimate { tokens?: boolean; cost?: boolean }
@@ -526,6 +604,10 @@ export interface Attempt {
   stagnantRejections?: number;
   lastVerifyHash?: string;
   lastTreeSha?: string;
+  /** Actual worktree tree SHA at this attempt's round start (Git). */
+  roundBaseTree?: string;
+  /** Snapshot commit SHA (Git) or manifest id (provider) of this attempt's round start. */
+  roundBaseCommit?: string;
   verifyLogArtifactId?: string;
   verifyMs?: number;
   approvalWaitMs?: number;
@@ -689,12 +771,14 @@ export interface PlanTask {
   exec?: ExecSpec; foreachFrom?: ForeachFrom;
   template?: boolean; expandedFrom?: string;
   review?: ReviewSpec; cache?: CacheSpec;
+  researchRefs?: ResearchRef[];
   foreach?: string[];
 }
 export interface PlanDoc {
   objective?: string; defaults?: Assign & { isolation?: Isolation };
   phases?: string[]; tasks: Record<string, Omit<PlanTask, "key">>;
   verify?: string | VerifySpec;
+  verifyPolicy?: VerifyPolicy;
   goal?: GoalPolicy;
 }
 export interface Candidate {

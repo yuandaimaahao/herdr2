@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn reviewer_timeout_kills_orphan_increments_failures_and_head_mutation_fails_closed() {
+fn reviewer_timeout_kills_orphan_preserves_worker_budget_and_head_mutation_fails_closed() {
     let s = Session::new();
     let long_preamble = "Audit note line.\n".repeat(1200); // > 18 KiB
     let plan = write_review_plan(
@@ -13,7 +13,7 @@ fn reviewer_timeout_kills_orphan_increments_failures_and_head_mutation_fails_clo
                     "{long_preamble}\nQuoted tool output: {{\"status\":\"ok\"}}\n```json\n{{\"verdict\":\"changes_requested\",\"summary\":\"tail bug found\",\"findings\":[{{\"severity\":\"blocker\",\"file\":\"hello.txt\",\"line\":1,\"message\":\"missing check\"}}]}}\n```"
                 )
             }),
-            // Round 2 (R05): Reviewer stalls and times out -> verdict=error, orphan terminated, failures++.
+            // Round 2 (R05): Reviewer stalls and times out -> verdict=error, orphan terminated, worker budget unchanged.
             json!({ "steps": ["SLEEP:6000"], "verdict": "approved", "summary": "too late" }),
             // Round 3 (R06): Reviewer moves HEAD via git commit -> reverted & workspace_changed (never approved).
             json!({
@@ -47,7 +47,7 @@ fn reviewer_timeout_kills_orphan_increments_failures_and_head_mutation_fails_clo
     assert_eq!(d1["review"]["verdict"], "changes_requested", "{d1}");
     assert!(d1["review"]["summary"].as_str().unwrap_or("").contains("tail bug found"), "{d1}");
 
-    // 2. Reviewer timeout: returns verdict=error, kills reviewer process, increments consecutiveFailures.
+    // 2. Reviewer timeout: returns verdict=error, kills reviewer process, blocks approval without charging the worker.
     let d2 = s.json(&[
         "pair",
         "dispatch",
@@ -67,10 +67,11 @@ fn reviewer_timeout_kills_orphan_increments_failures_and_head_mutation_fails_clo
     let timed_out_rev = d2["review"]["reviewerAddr"].as_str().unwrap().to_owned();
     let st2 = s.json(&["pair", "status", "--main", &main_t]);
     assert!(st2["binding"]["reviewerAddr"].is_null(), "errored reviewer must be detached: {st2}");
-    assert!(
-        st2["binding"]["consecutiveFailures"].as_u64().unwrap_or(0) >= 1,
-        "reviewer error must increment consecutiveFailures: {st2}"
-    );
+    assert_eq!(st2["binding"]["consecutiveFailures"], 0, "reviewer failure consumed worker budget: {st2}");
+    let compact = s.json(&["pair", "status", "--main", &main_t, "--compact"]);
+    let evidence = &compact["binding"]["latest"]["acceptance"];
+    assert_eq!(evidence["review"]["processFailure"], true, "{compact}");
+    assert!(evidence["blockers"].as_array().unwrap().contains(&json!("reviewer_process_failure")), "{compact}");
     wait_until("timed-out reviewer terminated", || {
         let info = get(&s, &timed_out_rev);
         info.is_null() || info["state"] == "finished" || info["exitCode"].is_number()

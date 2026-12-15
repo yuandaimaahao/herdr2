@@ -134,6 +134,12 @@ pub struct TaskTakeover {
     /// Open coordinator verification attempt (settled as interrupted after a daemon restart).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt_id: Option<String>,
+    /// Actual worktree tree at takeover claim; start point for takeover-round diff/revert.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_base_tree: Option<String>,
+    /// Snapshot commit for the takeover claim start point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_base_commit: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -164,54 +170,11 @@ pub enum RoleAccessMode {
     Writable,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-pub enum VerifySpec {
-    Cmd(String),
-    Obj(VerifySpecObj),
-}
+mod verify;
+pub use verify::*;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct VerifySpecObj {
-    pub cmd: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout_sec: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_rejections: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_stagnant_rejections: Option<u32>,
-}
-
-/// Task verification evidence source. Absent means `independent` (the historical
-/// Core-owned `spec.verify` command). `worker` trusts only an explicit worker
-/// self-report; `both` requires that report AND the command.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum VerifyMode {
-    #[default]
-    Independent,
-    Worker,
-    Both,
-}
-
-/// Worker self-reported check verdict. Core never generates this itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum WorkerCheckStatus {
-    Passed,
-    Failed,
-    Skipped,
-}
-
-/// One worker self-report, bound to the attempt that submitted it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkerCheckReport {
-    pub status: WorkerCheckStatus,
-    #[serde(default)]
-    pub summary: String,
-}
+mod explore;
+pub use explore::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -272,7 +235,7 @@ pub struct RunFinalization {
     pub log_artifact_id: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -630,6 +593,9 @@ pub struct Run {
     /// Only Core can set this immutable marker at exploration admission.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exploration: Option<bool>,
+    /// Explicit opt-in to reuse an idle healthy read-only researcher within this explore Run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reuse_researcher: Option<bool>,
     pub id: String,
     pub objective: String,
     pub cwd: String,
@@ -642,6 +608,9 @@ pub struct Run {
     pub pause_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<VerifySpec>,
+    /// Opt-in plan-level verification convergence policy (new plans only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_policy: Option<VerifyPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<GoalPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -802,6 +771,9 @@ pub struct Task {
     /// Subscribed shared contract channels (`main` is always visible).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<String>,
+    /// Selected exploration results passed to this task as untrusted structured data.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub research_refs: Vec<ResearchRef>,
     /// Active coordinator takeover hold on the retained delivery checkout. Boxed to keep
     /// the hot `Task` copy small inside scheduler and HTTP futures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -898,6 +870,12 @@ pub struct Attempt {
     pub last_verify_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_tree_sha: Option<String>,
+    /// Tree SHA of the actual worktree state at the start of this attempt's round (Git).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_base_tree: Option<String>,
+    /// Snapshot commit SHA (Git) or manifest id (provider) of the round's actual start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_base_commit: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_log_artifact_id: Option<String>,
     /// Total measured task gate time across checks on this attempt.

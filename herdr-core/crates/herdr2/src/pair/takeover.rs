@@ -150,7 +150,8 @@ impl PairRuntime {
         })
         .await
         .map_err(|e| RpcError::internal(e.to_string()))??;
-        let takeover = PairTakeover { task_id, dispatch_id: rec.id.clone(), verify_cmd, findings, recovery_ref };
+        let takeover =
+            PairTakeover { task_id: task_id.clone(), dispatch_id: rec.id.clone(), verify_cmd, findings, recovery_ref };
         // Dispatch and steer check takeover. Keep the idle sessions bound so their
         // conversations remain visible and the next task can reuse them.
         self.publish_owner(core, &b, &rec.id, |current| {
@@ -158,6 +159,11 @@ impl PairRuntime {
             current.takeover = Some(takeover.clone());
             current.status = PairStatus::Ready;
             current.binding_epoch = current.binding_epoch.saturating_add(1);
+            // Observable progress mark: after takeover the effective requirements and next
+            // actions are retrievable from `result --section task` / `status --compact`.
+            if let Some(tr) = current.tasks.get_mut(&task_id) {
+                tr.push_progress("takeover", Some(rec.id.clone()), crate::pair::now_ms());
+            }
         })?;
         Ok(PairTakeoverResult {
             main_addr: b.main_addr,
@@ -207,7 +213,7 @@ impl PairRuntime {
             review_skipped_reason: Some("Main takeover".into()),
             ..Default::default()
         };
-        let mut attempt = attempt::Attempt::begin(core, &b, guard, record.clone())?;
+        let mut attempt = attempt::Attempt::begin(core, &b, guard, record.clone(), None)?;
         let core = core.clone();
         tokio::spawn(async move {
             let result = meter::scope(&core, &b.main_addr, core.pair.finish_main(&core, &b, iso, record)).await;

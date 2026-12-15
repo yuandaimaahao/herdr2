@@ -1,6 +1,8 @@
 //! PTY CLI adapter detection, launch hook/plugin setup, session reattachment, and rollback.
 
 mod argv;
+#[cfg(test)]
+mod codex_hooks_tests;
 mod hooks;
 #[cfg(test)]
 mod hooks_tests;

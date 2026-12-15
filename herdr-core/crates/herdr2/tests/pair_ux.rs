@@ -117,6 +117,17 @@ fn pre_invocation_hook_deduplicates_intra_turn_steps_and_refreshes_on_new_turn()
     let h5 = hook(serde_json::json!({ "conversationId": "cid-1", "lastUserInput": "second user turn" }));
     assert!(h5.get("injectSteps").is_none(), "turn-2 repeat must be deduplicated: {h5}");
 
+    let d = s.json(&["pair", "dispatch", "--main", &main_t, "--no-wait", "--sync-context", "false", "SH:echo reply"]);
+    wait_until("async result", || {
+        s.json(&["pair", "status", "--main", &main_t, "--compact"])["binding"]["latest"]["status"] == "done"
+    });
+    let stale = hook(serde_json::json!({"conversationId":"old", "invocationNum":4}));
+    assert!(stale.get("injectSteps").is_none(), "{stale}");
+    let step = || hook(serde_json::json!({"conversationId":"cid-1", "invocationNum":5}));
+    let text = sys_msg(&step());
+    assert!(text.contains("async-result") && text.contains(d["dispatchId"].as_str().unwrap()), "{text}");
+    assert!(step().get("injectSteps").is_none());
+
     // Unbind: the next PreInvocation immediately injects the one-shot unbound notice.
     s.json(&["pair", "unbind", "--main", &main_t]);
     let h6 = hook(serde_json::json!({ "conversationId": "cid-1", "lastUserInput": "third user turn" }));

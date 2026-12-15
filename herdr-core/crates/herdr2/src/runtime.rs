@@ -1365,34 +1365,8 @@ impl Core {
         self.self_ref.get().and_then(std::sync::Weak::upgrade)
     }
 
-    pub(crate) fn sweep_in_background(&self, scopes: Vec<String>) {
-        if scopes.is_empty() {
-            return;
-        }
-        self.sweeps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let sweeps = self.sweeps.clone();
-        let sweep_done = self.sweep_done.clone();
-        std::thread::spawn(move || {
-            crate::sweep::sweep(&scopes);
-            if sweeps.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
-                sweep_done.notify_waiters();
-            }
-        });
-    }
-
     async fn wait_for_sweeps(&self) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
-        loop {
-            let notified = self.sweep_done.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.sweeps.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-                return;
-            }
-            if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                return;
-            }
-        }
+        let _ = tokio::time::timeout(Duration::from_secs(6), self.sweeps_drained()).await;
     }
 
     /// Planned restart: stop active ACP adapters cleanly and hand over PTY holders so kept entries recover.

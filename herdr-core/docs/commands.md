@@ -1139,6 +1139,9 @@ Manage multi-agent Drove orchestration (`drove status`, `drove web`, `drove sett
 Usage: h2 drove [OPTIONS] [COMMAND]
 
 Commands:
+  worktrees        List worker, reserved, retired and unclaimed worktrees
+  gc               Inspect or safely retry pending worktree releases
+  recovery         Manage Git recovery snapshots without changing the owner checkout
   candidates       Review a page of pinned patches, risk reasons and batch eligibility
   approve          Merge 1–8 explicitly reviewed candidates from a JSON array of taskId, candidate and reviewId
   ack-notice       Acknowledge the current decision reminder without approving or answering anything
@@ -1173,6 +1176,7 @@ Commands:
   inspect          Inspect structured diagnostics and recent items for a task or attempt
   takeover         Hold a retained task checkout for direct coordinator edits (or release the hold)
   verify           Verify coordinator edits on a held task as a new attributable attempt
+  revert-round     Explicitly restore exact files to the selected attempt's own round start (preview, then apply)
   retry            Retry a task with optional hint or new role/agent/model
   route            Override role/agent/model/effort assignment on a pending/ready task (or switch a running worker's model in place with `--in-place`)
   edit             Edit an unstarted (`pending`/`ready`/`skipped`/`failed`) task's spec, dependencies, isolation, or timeouts in place
@@ -1347,12 +1351,13 @@ Arguments:
   [TASK]  Task key or ID
 
 Options:
-      --json       JSON output even in a terminal
-      --live       Read current worktree contents relative to the attempt base
-      --all        Summarize live files and path overlaps across isolated tasks in this run
-      --run <RUN>  Run ID for a task key or --all
-      --on <ON>    Target remote machine
-  -h, --help       Print help
+      --json                 JSON output even in a terminal
+      --live                 Read current worktree contents relative to the attempt base
+      --attempt [<ATTEMPT>]  Show only the selected attempt's round diff versus its actual round start (default: current delivery attempt)
+      --all                  Summarize live files and path overlaps across isolated tasks in this run
+      --run <RUN>            Run ID for a task key or --all
+      --on <ON>              Target remote machine
+  -h, --help                 Print help
 ```
 
 ## h2 drove edit
@@ -1399,13 +1404,38 @@ Arguments:
   <TOPIC>...  One quoted question per independent researcher
 
 Options:
-      --cwd <CWD>                          Repository on the target machine
-      --json                               JSON output even in a terminal
-      --max-concurrency <MAX_CONCURRENCY>  [default: 4]
-      --wait                               Wait for results or a coordinator decision
-      --timeout <TIMEOUT>                  Maximum wait in seconds
-      --on <ON>                            Target remote machine
-  -h, --help                               Print help
+      --cwd <CWD>
+          Repository on the target machine
+      --json
+          JSON output even in a terminal
+      --max-concurrency <MAX_CONCURRENCY>
+          [default: 4]
+      --reuse-researcher
+          Opt in to reusing an idle healthy read-only researcher within this explore Run (default starts fresh restricted ACP sessions)
+      --wait
+          Wait for results or a coordinator decision
+      --timeout <TIMEOUT>
+          Maximum wait in seconds
+      --on <ON>
+          Target remote machine
+  -h, --help
+          Print help
+```
+
+## h2 drove gc
+
+```text
+Inspect or safely retry pending worktree releases
+
+Usage: h2 drove gc [OPTIONS]
+
+Options:
+      --json       JSON output even in a terminal
+      --run <RUN>  Limit inventory to one Run
+      --on <ON>    Target remote machine (`h2 machine ls`)
+      --dry-run    Preview retained worktrees without taking snapshots or releasing files (default)
+      --apply      Retry release of known retired checkouts after all safety checks
+  -h, --help       Print help
 ```
 
 ## h2 drove inbox
@@ -1544,7 +1574,7 @@ Options:
       --json
           JSON output even in a terminal
       --file <FILE>
-          Plan YAML or JSON file (`{ objective?, maxConcurrency?, verify?, tasks: [...] }` or task list)
+          Plan YAML or JSON file (`{ objective?, maxConcurrency?, verify?, verifyPolicy?, tasks: [...] }` or task list)
       --stdin
           Read plan YAML/JSON from stdin
       --objective <OBJECTIVE>
@@ -1616,6 +1646,75 @@ Options:
       --budget-bytes <BUDGET_BYTES>  Maximum compact JSON bytes (4096–131072) [default: 32768]
       --on <ON>                      Target remote machine
   -h, --help                         Print help
+```
+
+## h2 drove recovery
+
+```text
+Manage Git recovery snapshots without changing the owner checkout
+
+Usage: h2 drove recovery [OPTIONS] <COMMAND>
+
+Commands:
+  list     List immutable Drove recovery snapshots
+  inspect  Display the saved patch
+  restore  Materialize the saved tree outside the owner repository
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --json         JSON output even in a terminal
+      --repo <REPO>  Git owner checkout. Defaults to the local current directory
+      --on <ON>      Target remote machine (`h2 machine ls`)
+  -h, --help         Print help
+```
+
+## h2 drove recovery inspect
+
+```text
+Display the saved patch
+
+Usage: h2 drove recovery inspect [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  Drove recovery ID or full ref name (`refs/herdr2/recovery/<id>`)
+
+Options:
+      --json         JSON output even in a terminal
+      --repo <REPO>  Git owner checkout. Defaults to the local current directory
+      --on <ON>      Target remote machine (`h2 machine ls`)
+  -h, --help         Print help
+```
+
+## h2 drove recovery list
+
+```text
+List immutable Drove recovery snapshots
+
+Usage: h2 drove recovery list [OPTIONS]
+
+Options:
+      --json         JSON output even in a terminal
+      --repo <REPO>  Git owner checkout. Defaults to the local current directory
+      --on <ON>      Target remote machine (`h2 machine ls`)
+  -h, --help         Print help
+```
+
+## h2 drove recovery restore
+
+```text
+Materialize the saved tree outside the owner repository
+
+Usage: h2 drove recovery restore [OPTIONS] --to <DIR> <TARGET>
+
+Arguments:
+  <TARGET>  Drove recovery ID or full ref name (`refs/herdr2/recovery/<id>`)
+
+Options:
+      --json         JSON output even in a terminal
+      --repo <REPO>  Git owner checkout. Defaults to the local current directory
+      --to <DIR>     Destination directory (absolute path; must be new or empty and outside the owner repository)
+      --on <ON>      Target remote machine (`h2 machine ls`)
+  -h, --help         Print help
 ```
 
 ## h2 drove reject
@@ -1715,6 +1814,28 @@ Options:
           
   -h, --help
           Print help
+```
+
+## h2 drove revert-round
+
+```text
+Explicitly restore exact files to the selected attempt's own round start (preview, then apply)
+
+Usage: h2 drove revert-round [OPTIONS] --token <TOKEN> --attempt <ATTEMPT> <TASK>
+
+Arguments:
+  <TASK>  Task key or ID
+
+Options:
+      --json                   JSON output even in a terminal
+      --token <TOKEN>          Fencing token from the takeover result
+      --attempt <ATTEMPT>      Current author/exec attempt ID of the round to revert
+      --file <PATH>            Exact repository-relative file to restore to the round start (repeatable)
+      --dry-run                Read-only preview; prints the expectedTree token required by apply
+      --expected-tree <TOKEN>  Confirmation token from --dry-run; required for apply
+      --run <RUN>              Run ID for a task key
+      --on <MACHINE>           Target remote machine (`h2 machine ls`)
+  -h, --help                   Print help
 ```
 
 ## h2 drove roles
@@ -2207,6 +2328,20 @@ Options:
       --path <JSON_PATH>   Optional JSON dot-path selector (e.g. `items.0.path`) when reading structured task/contract data
       --attempt <ATTEMPT>  Optional explicit attempt ID (defaults to worker's live active attempt)
   -h, --help               Print help
+```
+
+## h2 drove worktrees
+
+```text
+List worker, reserved, retired and unclaimed worktrees
+
+Usage: h2 drove worktrees [OPTIONS]
+
+Options:
+      --json       JSON output even in a terminal
+      --run <RUN>  Limit inventory to one Run
+      --on <ON>    Target remote machine (`h2 machine ls`)
+  -h, --help       Print help
 ```
 
 ## h2 events
@@ -3128,6 +3263,7 @@ Commands:
   recovery    Inspect, restore, or explicitly delete immutable Pair recovery snapshot refs (`refs/herdr2/recovery/*`)
   refs        Read-only cross-session aware inventory of hidden `refs/herdr2/*` refs in a repository
   explore     Investigate code read-only: default reuses the bound worker and its isolated checkout; restricted starts a fresh read-only ACP process (Linux bwrap and sandbox required)
+  receipt     Submit a version 1 completion report as JSON on stdin. Only for the assigned local Pair worker
   dispatch    Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and reported checks
   steer       Send mid-turn steering guidance to the paired sub-agent
   inspect     Show changes since the last recorded read. Does not approve or merge
@@ -3509,6 +3645,9 @@ Options:
       --no-wait
           Return immediately without waiting for the sub-agent turn to settle
 
+      --wake-main
+          Allow one automatic ACP Main turn on completion. Never types into a terminal
+
       --new-task
           Save unfinished edits and refresh the checkout for an unrelated task. Resolve pending candidates first
 
@@ -3728,6 +3867,18 @@ Options:
   -h, --help           Print help
 ```
 
+## h2 pair receipt
+
+```text
+Submit a version 1 completion report as JSON on stdin. Only for the assigned local Pair worker
+
+Usage: h2 pair receipt [OPTIONS]
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
 ## h2 pair recovery
 
 ```text
@@ -3867,7 +4018,7 @@ Usage: h2 pair result [OPTIONS] --id <DISPATCH_ID>
 Options:
       --id <DISPATCH_ID>   Exact dispatch ID in this binding
       --json               JSON output even in a terminal
-      --section <SECTION>  Select the summary, verification log, review, file list or external evidence [default: summary] [possible values: summary, verify, review, files, evidence]
+      --section <SECTION>  Select the summary, verification log, review, file list or external evidence [default: summary] [possible values: summary, verify, review, files, evidence, task]
       --main <MAIN>        Main agent or terminal. Defaults to current session
       --on <MACHINE>       Target remote machine
   -h, --help               Print help
@@ -3936,6 +4087,9 @@ Options:
       --json                       JSON output even in a terminal
       --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
       --no-interrupt               Queue behind the current turn instead of interrupting immediately
+      --rev-kind <KIND>            Task-record revision kind: append (default), correct or replace
+      --target-version <N>         Revision version this correct/replace rewrites (0 = original goal)
+      --rev-task-id <ID>           Task identity guard: refuse when the active task differs
       --on <MACHINE>               Target remote machine (`h2 machine ls`)
   -h, --help                       Print help
 ```

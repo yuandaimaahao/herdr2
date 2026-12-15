@@ -214,8 +214,8 @@ pub async fn refresh_installed_status(core: &Core, snap: &mut ProbeSnapshot) -> 
                     changed = true;
                 }
                 for (k, v) in local.model_efforts {
-                    if !existing.model_efforts.contains_key(&k) {
-                        existing.model_efforts.insert(k, v);
+                    if let std::collections::btree_map::Entry::Vacant(entry) = existing.model_efforts.entry(k) {
+                        entry.insert(v);
                         changed = true;
                     }
                 }
@@ -1085,6 +1085,7 @@ fn collect_pi_agent_dir_models(agent_dir: &Path, models: &mut Vec<String>, defau
     }
 }
 
+#[cfg(test)]
 pub(crate) fn discover_local_models(
     agent_id: &str,
     installed: bool,

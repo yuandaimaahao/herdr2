@@ -1,18 +1,26 @@
 #![cfg(unix)]
 
 mod common;
+#[path = "drove/context.rs"]
+mod context;
 #[path = "common/delivery.rs"]
 mod delivery;
 #[path = "drove/incremental_inspect.rs"]
 mod incremental_inspect;
 #[path = "drove/plan.rs"]
 mod plan;
+#[path = "drove/retention.rs"]
+mod retention;
 #[path = "drove/rollback_preview.rs"]
 mod rollback_preview;
+#[path = "drove/rounds.rs"]
+mod rounds;
 #[path = "drove/snapshot.rs"]
 mod snapshot;
 #[path = "drove/takeover.rs"]
 mod takeover;
+#[path = "drove/verify_policy.rs"]
+mod verify_policy;
 #[path = "common/provider.rs"]
 mod workspace;
 #[path = "drove/zero_tests.rs"]

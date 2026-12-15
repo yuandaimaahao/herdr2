@@ -144,6 +144,10 @@ pub(super) async fn pair_dispatch(core: Ctx<'_>, p: PairDispatchParams) -> Resul
     core.pair.dispatch(core.core, p).await
 }
 
+pub(super) async fn pair_receipt(core: Ctx<'_>, p: PairReceiptParams) -> Result<PairReceiptAck, RpcError> {
+    core.pair.record_receipt(core.core, p)
+}
+
 pub(super) async fn pair_steer_active(core: Ctx<'_>, p: PairSteerParams) -> Result<PairSteerResult, RpcError> {
     if p.dispatch_id.as_ref().is_none_or(|id| id.trim().is_empty()) {
         return Err(RpcError::invalid_params("dispatch ID required"));

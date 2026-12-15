@@ -68,6 +68,28 @@ pub(super) async fn prepare_run(
     let agent = body["agent"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from).or(detected_agent);
     let model = body["model"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from).or(detected_model);
     let host_pid = body["hostPid"].as_u64().and_then(|v| u32::try_from(v).ok()).or(detected_pid);
+    let mut goal_json = body.get("goal").cloned();
+    let mut verify_policy: Option<VerifyPolicy> = None;
+    for key in ["verifyPolicy", "verifyConvergence"] {
+        if let Some(v) = body.get(key).filter(|v| !v.is_null()) {
+            verify_policy = Some(super::verify_policy::parse_value(v)?);
+        }
+    }
+    if verify_policy.is_none()
+        && let Some(obj) = goal_json.as_mut().and_then(Value::as_object_mut)
+    {
+        for key in ["verifyPolicy", "verifyConvergence"] {
+            if let Some(v) = obj.remove(key).filter(|v| !v.is_null()) {
+                verify_policy = Some(super::verify_policy::parse_value(&v)?);
+            }
+        }
+    }
+    let goal: Option<GoalPolicy> = match goal_json.filter(|v| !v.is_null()) {
+        Some(v) => Some(
+            serde_json::from_value(v).map_err(|e| ApiErr::new(400, "invalid_field", format!("invalid goal: {e}")))?,
+        ),
+        None => None,
+    };
     let run = Store::prepare_run(super::store::CreateRunInput {
         objective: objective.into(),
         cwd: cwd.into(),
@@ -80,9 +102,10 @@ pub(super) async fn prepare_run(
         max_concurrency: max_conc as u32,
         budget: field(body, "budget")?,
         verify: field(body, "verify")?,
-        goal: field(body, "goal")?,
+        verify_policy,
+        goal,
     });
-    super::coordinator::validate_policy(run.goal.as_ref(), run.verify.as_ref())?;
+    super::coordinator::validate_policy(run.goal.as_ref(), run.verify.as_ref(), run.verify_policy.is_some())?;
     Ok(run)
 }
 
@@ -94,7 +117,8 @@ pub(super) async fn submit(
 ) -> Result<Value, ApiErr> {
     let run = prepare_run(core, headers, body, internal_admin).await?;
     let preview = field::<bool>(body, "dryRun")?.unwrap_or(false);
-    batch(core, &run, None, body, true, preview).await
+    let mut run = run;
+    batch(core, &mut run, None, body, true, preview).await
 }
 
 pub(super) async fn add_tasks_http(
@@ -103,18 +127,29 @@ pub(super) async fn add_tasks_http(
     coord_header: Option<&str>,
     body: &Value,
 ) -> Result<Value, ApiErr> {
-    let run = core.drove.store.get_run(run_id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
+    let mut run = core.drove.store.get_run(run_id).ok_or_else(|| ApiErr::new(404, "not_found", "Run not found"))?;
     super::explore::require_editable(&run)?;
     if run.trashed_at.is_some() {
         return Err(ApiErr::new(409, "invalid_state", "Run is in trash"));
     }
+    let policy_in_goal = body
+        .get("goal")
+        .and_then(Value::as_object)
+        .is_some_and(|g| g.contains_key("verifyPolicy") || g.contains_key("verifyConvergence"));
+    if body.get("verifyPolicy").is_some() || body.get("verifyConvergence").is_some() || policy_in_goal {
+        return Err(ApiErr::new(
+            400,
+            "invalid_verify_policy",
+            "verifyPolicy can only be declared when creating a new Run plan",
+        ));
+    }
 
-    batch(core, &run, coord_header, body, false, false).await
+    batch(core, &mut run, coord_header, body, false, false).await
 }
 
 pub(super) async fn batch(
     core: &Arc<Core>,
-    run: &Run,
+    run: &mut Run,
     coord_header: Option<&str>,
     body: &Value,
     create: bool,
@@ -180,6 +215,9 @@ pub(super) async fn batch(
         super::explore::validate_task(run, task, &cfg)?;
         validate_task_contract(task, &cfg)?;
         run.check_reviewer(task)?;
+        if run.exploration != Some(true) {
+            super::explore::validate_research_refs(core, run, task)?;
+        }
     }
     let skip_preflight = !create && body["skipWorktreePreflight"].as_bool() == Some(true);
     if !skip_preflight && tasks_need_worktree_preflight(&cfg, &[], &raw_list, Some(run.max_concurrency)) {
@@ -201,6 +239,11 @@ pub(super) async fn batch(
         }
     }
 
+    let policy_preview = if create && run.verify_policy.is_some() {
+        super::verify_policy::resolve_and_bind(run, &created)?
+    } else {
+        Value::Null
+    };
     let mode = if preview {
         Submission::Preview
     } else if create {
@@ -220,7 +263,11 @@ pub(super) async fn batch(
             .collect();
         let mut preview = json!({"dryRun":true,"tasks":tasks,"worktreeWarning":worktree_warning});
         // Advisory diagnostics: deterministic, read-only and additive to the preview.
-        preview["warnings"] = json!(super::plan_diag::dry_run_warnings(&created, &cfg));
+        preview["warnings"] =
+            json!(super::plan_diag::dry_run_warnings_with_policy(&created, &cfg, run.verify_policy.as_ref()));
+        if !policy_preview.is_null() {
+            preview["verifyPolicy"] = policy_preview;
+        }
         return Ok(preview);
     }
     if create {
@@ -235,6 +282,9 @@ pub(super) async fn batch(
     let mut out = json!({"tasks":created});
     if create {
         out["run"] = json!(run);
+        if !policy_preview.is_null() {
+            out["verifyPolicy"] = policy_preview;
+        }
     }
     if let Some(w) = worktree_warning {
         out["worktreeWarning"] = json!(w);
@@ -332,6 +382,14 @@ fn prepare_task(run_id: &str, raw: &Value) -> Result<Task, ApiErr> {
                 .collect()
         })
         .unwrap_or_default();
+    let research_refs = match raw
+        .get("researchRefs")
+        .filter(|v| !v.is_null())
+        .or_else(|| raw.get("exploreRefs").filter(|v| !v.is_null()))
+    {
+        Some(v) => super::explore::parse_research_refs(v)?,
+        None => Vec::new(),
+    };
 
     let initial_status = if is_template || !deps.is_empty() { TaskStatus::Pending } else { TaskStatus::Ready };
 
@@ -368,6 +426,7 @@ fn prepare_task(run_id: &str, raw: &Value) -> Result<Task, ApiErr> {
         fork_from,
         fork_mode,
         channels,
+        research_refs,
     });
     Ok(task)
 }

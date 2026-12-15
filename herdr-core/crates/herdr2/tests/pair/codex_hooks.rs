@@ -183,3 +183,155 @@ fn pair_codex_post_compact_reinjects_full_context_once_and_preserves_worker() {
     assert_eq!(resumed["totalDispatches"], before_pc["totalDispatches"]);
     assert_eq!(resumed["activeTask"]["phase"], "pending");
 }
+
+#[test]
+fn pair_codex_post_tool_use_mid_turn_bind_and_postcompact_regression() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo = s.root.join("repo-posttool");
+    init_git_repo(&repo);
+    let bin_dir = s.root.join("mock-codex-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let codex_bin = bin_dir.join("codex");
+    std::fs::write(&codex_bin, "#!/bin/sh\nsleep 60\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&codex_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let term = rpc_ok(
+        &s,
+        "terminal.run",
+        serde_json::json!({ "cwd": repo.to_str().unwrap(), "argv": [codex_bin.display().to_string()] }),
+    );
+    let main_t = term["address"]
+        .as_str()
+        .or_else(|| term["terminal"]["address"].as_str())
+        .unwrap_or_else(|| panic!("no address in {term}"))
+        .to_owned();
+    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--lazy", "--sandbox", "false"]);
+
+    let run_hook = |args: &[&str], payload: Value| -> Value {
+        let mut cmd = s.cmd();
+        cmd.env("H2_TERMINAL_ID", &main_t)
+            .args(["checkpoint", "hook", "--source", "codex"])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        child.stdin.as_mut().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "hook failed: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let pre = |sid: &str, prompt: &str| {
+        run_hook(
+            &["--phase", "pre"],
+            serde_json::json!({"hook_event_name":"UserPromptSubmit","session_id":sid,"prompt":prompt}),
+        )
+    };
+    let post_tool = |sid: &str| {
+        run_hook(
+            &["--phase", "posttool"],
+            serde_json::json!({"hook_event_name":"PostToolUse","session_id":sid,"tool_name":"shell"}),
+        )
+    };
+
+    // Initial real prompt gets full onboarding.
+    let first = pre("sid-1", "first turn");
+    assert!(
+        first["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("").contains("<h2-pair event=\"bound\""),
+        "{first}"
+    );
+
+    // PostCompact -> PostToolUse -> UserPromptSubmit: tool hook must not consume the full protocol.
+    let post_compact = run_hook(
+        &["--phase", "postcompact"],
+        serde_json::json!({"hook_event_name":"PostCompact","session_id":"sid-1","trigger":"manual"}),
+    );
+    assert_eq!(post_compact, serde_json::json!({}));
+    assert_eq!(s.json(&["pair", "status", "--main", &main_t])["binding"]["fullSpecInjectedEpoch"], 0);
+    assert_eq!(post_tool("sid-1"), serde_json::json!({}), "PostToolUse after PostCompact must stay silent");
+    assert_eq!(
+        s.json(&["pair", "status", "--main", &main_t])["binding"]["fullSpecInjectedEpoch"],
+        0,
+        "PostToolUse must not consume the full protocol reserved after PostCompact"
+    );
+    let after_pc = pre("sid-1", "continue after compact");
+    assert!(
+        after_pc["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("").contains("<h2-pair event=\"bound\""),
+        "{after_pc}"
+    );
+
+    // Rebind while the turn is active: stale sid cannot claim, active sid gets one mid-turn notice.
+    s.json(&[
+        "pair",
+        "bind",
+        "--main",
+        &main_t,
+        "--agent",
+        "fake",
+        "--model",
+        "next-model",
+        "--lazy",
+        "--sandbox",
+        "false",
+    ]);
+    let before = s.json(&["pair", "status", "--main", &main_t])["binding"].clone();
+    assert_eq!(before["fullSpecInjectedEpoch"], 1, "{before}");
+    assert_eq!(before["bindingEpoch"], 2, "{before}");
+    assert_eq!(post_tool("sid-old"), serde_json::json!({}), "stale session must not claim mid-turn notice");
+    assert_eq!(
+        s.json(&["pair", "status", "--main", &main_t])["binding"]["fullSpecInjectedEpoch"],
+        1,
+        "stale session must not consume mid-turn eligibility"
+    );
+    let mid = post_tool("sid-1");
+    assert_eq!(mid["hookSpecificOutput"]["hookEventName"], "PostToolUse", "{mid}");
+    let mid_ctx = mid["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("");
+    assert!(mid_ctx.contains("<h2-pair event=\"bound-midturn\""), "{mid}");
+    assert!(mid_ctx.contains("NOT a new user message or authorization"), "{mid}");
+    assert_eq!(post_tool("sid-1"), serde_json::json!({}), "mid-turn bind notice must not repeat");
+    let next = pre("sid-1", "continue");
+    let next_ctx = next["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("");
+    assert!(next_ctx.contains("<h2-pair sub="), "{next}");
+    assert!(!next_ctx.contains("event=\"bound\""), "{next}");
+
+    // A terminal must never be woken by typing. Only a matching tool hook may claim a result.
+    assert!(!s.h2(&["pair", "dispatch", "--main", &main_t, "--no-wait", "--wake-main", "invalid"]).status.success());
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--no-wait",
+        "--sync-context",
+        "false",
+        "SH:echo untrusted-worker-detail",
+    ]);
+    let id = d["dispatchId"].as_str().unwrap();
+    wait_until("async result ready", || {
+        s.json(&["pair", "status", "--main", &main_t, "--compact"])["binding"]["latest"]["status"] == "done"
+    });
+    assert_eq!(post_tool("sid-old"), serde_json::json!({}));
+    let hook = post_tool("sid-1");
+    let note = hook["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default();
+    assert!(note.contains("async-result") && note.contains(id) && !note.contains("untrusted-worker-detail"), "{hook}");
+    assert_eq!(post_tool("sid-1"), serde_json::json!({}));
+
+    // /clear resets the epoch; PostToolUse must not consume it and the next real prompt is full again.
+    assert_eq!(pre("sid-1", "/clear"), serde_json::json!({}));
+    assert_eq!(post_tool("sid-1"), serde_json::json!({}), "PostToolUse after /clear must stay silent");
+    let after_clear = pre("sid-1", "fresh after clear");
+    assert!(
+        after_clear["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap_or("")
+            .contains("<h2-pair event=\"bound\""),
+        "{after_clear}"
+    );
+}

@@ -34,6 +34,35 @@ pub fn members(tokens: &[String]) -> Vec<i32> {
     crate::platform::sweep_members(tokens)
 }
 
+impl crate::runtime::Core {
+    pub(crate) fn sweep_in_background(&self, scopes: Vec<String>) {
+        if scopes.is_empty() {
+            return;
+        }
+        self.sweeps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let sweeps = self.sweeps.clone();
+        let sweep_done = self.sweep_done.clone();
+        std::thread::spawn(move || {
+            sweep(&scopes);
+            if sweeps.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                sweep_done.notify_waiters();
+            }
+        });
+    }
+
+    pub(crate) async fn sweeps_drained(&self) {
+        loop {
+            let notified = self.sweep_done.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.sweeps.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -313,6 +313,10 @@ pub struct InlineReviewPromptInput<'a> {
     pub prev_round: Option<&'a AttemptReview>,
     pub unreported_local_files: &'a [String],
     pub patch_truncated: bool,
+    /// Explicit note when a rework round has no preserved round baseline and shows cumulative diff.
+    pub round_diff_fallback: Option<&'a str>,
+    /// The attempt itself is a rework round (starts from an earlier round's result).
+    pub rework_attempt: bool,
 }
 
 /// Builds the prompt-governed read-only Drove Reviewer prompt, feeding `full_patch_text` on Round 1
@@ -344,45 +348,91 @@ pub fn build_inline_review_prompt(inp: &InlineReviewPromptInput<'_>) -> String {
         String::new()
     };
 
-    let (active_patch, active_path, mode_title) = if inp.round > 1 {
+    let delta_mode = inp.round > 1 || inp.rework_attempt;
+    let (active_patch, active_path, mode_title) = if delta_mode {
         let delta = inp.delta_patch_text.unwrap_or(inp.full_patch_text);
         (
             delta,
             inp.delta_patch_path.or(inp.full_patch_path),
-            format!("Delta Diff (Round {}/{})", inp.round, inp.max_rounds),
+            if inp.round_diff_fallback.is_some() {
+                "Author-Exported Round Diff (NOT snapshot-verified)".to_string()
+            } else if inp.round > 1 {
+                format!("Delta Diff (Round {}/{})", inp.round, inp.max_rounds)
+            } else {
+                "Rework Attempt Diff (current round only)".to_string()
+            },
         )
     } else {
         (inp.full_patch_text, inp.full_patch_path, "Full Diff (Round 1)".to_string())
     };
 
     let mut patch_files_block = String::new();
-    if inp.round > 1 {
-        patch_files_block.push_str(&format!(
-            "\nREWORK REVIEW (Round {}/{}): Verify whether the prior blocking findings below were genuinely resolved and audit the new delta for regressions; do NOT re-raise resolved findings or add new minor nitpicks on untouched code.\n",
-            inp.round, inp.max_rounds
-        ));
-        if let Some(prev) = inp.prev_round {
-            if let Some(fs) = prev.findings.as_ref().filter(|v| !v.is_empty()) {
-                patch_files_block.push_str(&format!("Prior Round {} findings:\n", prev.round));
-                for f in fs.iter().take(12) {
-                    patch_files_block.push_str(&format!(
-                        "- [{}] {}: {}\n",
-                        f.severity.as_deref().unwrap_or("issue"),
-                        f.file.as_deref().unwrap_or("*"),
-                        f.message
-                    ));
+    if delta_mode {
+        if inp.round > 1 {
+            patch_files_block.push_str(&format!(
+                "\nREWORK REVIEW (Round {}/{}): Verify whether the prior blocking findings below were genuinely resolved and audit the new delta for regressions; do NOT re-raise resolved findings or add new minor nitpicks on untouched code.\n",
+                inp.round, inp.max_rounds
+            ));
+            if let Some(prev) = inp.prev_round {
+                if let Some(fs) = prev.findings.as_ref().filter(|v| !v.is_empty()) {
+                    patch_files_block.push_str(&format!("Prior Round {} findings:\n", prev.round));
+                    for f in fs.iter().take(12) {
+                        patch_files_block.push_str(&format!(
+                            "- [{}] {}: {}\n",
+                            f.severity.as_deref().unwrap_or("issue"),
+                            f.file.as_deref().unwrap_or("*"),
+                            f.message
+                        ));
+                    }
+                } else if let Some(sum) = prev.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+                    patch_files_block.push_str(&format!("Prior Round {} summary: {sum}\n", prev.round));
                 }
-            } else if let Some(sum) = prev.summary.as_deref().filter(|s| !s.trim().is_empty()) {
-                patch_files_block.push_str(&format!("Prior Round {} summary: {sum}\n", prev.round));
+            }
+        } else {
+            patch_files_block.push_str(
+                "\nREWORK ATTEMPT REVIEW: This attempt starts from the previous round's result. The patch below is ONLY this attempt's diff from its actual round start (reversions included); use the cumulative candidate patch file for full context. Verify prior blocking findings are resolved and audit this round for regressions; do NOT re-raise resolved findings or add new minor nitpicks on untouched code.\n",
+            );
+            if let Some(prev) = inp.prev_round {
+                if let Some(fs) = prev.findings.as_ref().filter(|v| !v.is_empty()) {
+                    patch_files_block.push_str(&format!("Prior Round {} findings:\n", prev.round));
+                    for f in fs.iter().take(12) {
+                        patch_files_block.push_str(&format!(
+                            "- [{}] {}: {}\n",
+                            f.severity.as_deref().unwrap_or("issue"),
+                            f.file.as_deref().unwrap_or("*"),
+                            f.message
+                        ));
+                    }
+                } else if let Some(sum) = prev.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+                    patch_files_block.push_str(&format!("Prior Round {} summary: {sum}\n", prev.round));
+                }
             }
         }
+        if let Some(reason) = inp.round_diff_fallback {
+            patch_files_block.push_str(&format!(
+                "ROUND DIFF FALLBACK (UNVERIFIED): {reason}. This round's patch below comes from the author export and could not be verified against a preserved round snapshot; the cumulative candidate patch is attached only as a separate file, not substituted as this round's patch.\n"
+            ));
+        }
         if let Some(dp) = inp.delta_patch_path {
-            patch_files_block
-                .push_str(&format!("Authoritative delta patch file (THIS rework round ONLY): `{}`\n", dp.display()));
+            let label = if inp.round_diff_fallback.is_some() {
+                "Author-exported round patch file (unverified against round snapshots)"
+            } else if inp.round > 1 {
+                "Authoritative delta patch file (THIS rework round ONLY)"
+            } else {
+                "Authoritative round patch file (THIS rework attempt ONLY)"
+            };
+            patch_files_block.push_str(&format!("{label}: `{}`\n", dp.display()));
         }
         if let Some(fp) = inp.full_patch_path {
-            patch_files_block
-                .push_str(&format!("Cumulative candidate patch file (since Round 1): `{}`\n", fp.display()));
+            if inp.round_diff_fallback.is_some() {
+                patch_files_block.push_str(&format!(
+                    "Cumulative candidate patch file (separate context only, NOT this round's patch): `{}`\n",
+                    fp.display()
+                ));
+            } else {
+                patch_files_block
+                    .push_str(&format!("Cumulative candidate patch file (since Round 1): `{}`\n", fp.display()));
+            }
         }
     } else if let Some(fp) = inp.full_patch_path {
         patch_files_block
@@ -887,6 +937,8 @@ mod tests {
             prev_round: Some(&prev),
             unreported_local_files: &[],
             patch_truncated: false,
+            round_diff_fallback: None,
+            rework_attempt: false,
         });
         assert!(prompt.contains("ONLY_ROUND2_DELTA_MARKER"), "{prompt}");
         assert!(
@@ -955,6 +1007,8 @@ mod tests {
             prev_round: Some(&prev),
             unreported_local_files: &[],
             patch_truncated: false,
+            round_diff_fallback: None,
+            rework_attempt: false,
         };
 
         let fresh = build_inline_review_prompt(&input(false));
@@ -1011,6 +1065,8 @@ mod tests {
             prev_round: None,
             unreported_local_files: &[],
             patch_truncated: false,
+            round_diff_fallback: None,
+            rework_attempt: false,
         });
         assert!(prompt.contains("IMPORTANT REMOTE WORKTREE PATH RULE"), "{prompt}");
         assert!(prompt.contains("root: \"/work/aosp.worktrees/drove-wt-99\""), "{prompt}");

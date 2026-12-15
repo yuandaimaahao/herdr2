@@ -56,7 +56,8 @@ pub(crate) fn detect_completed_edit_tools_since(items: &[Item], after_item_id: u
         "replace_in_file",
         "apply_patch",
     ];
-    let mut latest: BTreeMap<String, (u64, Option<String>, Option<String>, Option<String>)> = BTreeMap::new();
+    type ToolLatest = (u64, Option<String>, Option<String>, Option<String>);
+    let mut latest: BTreeMap<String, ToolLatest> = BTreeMap::new();
     for it in items {
         if it.id <= after_item_id || it.kind != "tool" {
             continue;

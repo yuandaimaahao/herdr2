@@ -275,151 +275,6 @@ fn codex_notify_override_normalizes_windows_paths_for_git_bash_and_powershell() 
 }
 
 #[test]
-fn codex_post_compact_hook_override_injects_once_and_preserves_existing_hooks() {
-    assert_eq!(
-        codex_user_prompt_hook_override("/usr/bin/h2").unwrap(),
-        "hooks.UserPromptSubmit=[{hooks=[{type='command',command='/usr/bin/h2 checkpoint hook --source codex --phase pre'}]}]"
-    );
-    assert_eq!(
-        codex_post_compact_hook_override("/usr/bin/h2").unwrap(),
-        "hooks.PostCompact=[{hooks=[{type='command',command='/usr/bin/h2 checkpoint hook --source codex --phase postcompact'}]}]"
-    );
-    let win = codex_post_compact_hook_override(r"D:\Users\alice\AppData\Local\Programs\h2\h2.exe").unwrap();
-    assert!(
-        win.contains(
-            "D:/Users/alice/AppData/Local/Programs/h2/h2.exe checkpoint hook --source codex --phase postcompact"
-        ),
-        "{win}"
-    );
-    assert!(!win.contains('\\'), "Windows override must not emit backslashes: {win}");
-    let quoted = codex_post_compact_hook_override(r"\\?\C:\Program Files\Herdr2\h2.exe").unwrap();
-    assert!(quoted.contains(r#""C:/Program Files/Herdr2/h2.exe" checkpoint hook"#), "{quoted}");
-    let apos = codex_post_compact_hook_override(r"C:\Users\O'Brien\h2.exe").unwrap();
-    assert!(apos.contains(r#"hooks.PostCompact=[{hooks=[{type="command",command="#), "{apos}");
-    assert!(!apos.contains('\\'), "{apos}");
-
-    let hook_args = |argv: &[String], key: &str| {
-        let mut out = Vec::new();
-        for arg in argv {
-            if let Some(rest) = arg.strip_prefix("-c")
-                && rest.starts_with(key)
-            {
-                out.push(rest.to_string());
-            }
-        }
-        for w in argv.windows(2) {
-            if w[0] == "-c" && w[1].starts_with(key) {
-                out.push(w[1].clone());
-            }
-        }
-        out
-    };
-
-    let root = crate::test_tmp().join(format!("h2-codex-hooks-{}", crate::platform::random_hex()));
-    let paths = crate::paths::Paths {
-        socket: root.join("core.sock"),
-        holder_socket: root.join("holder.sock"),
-        state: root.join("state"),
-        config: root.join("config.toml"),
-    };
-    paths.create_dirs().unwrap();
-    let core = Arc::new(Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap());
-    let mut env = BTreeMap::new();
-    let mut argv = vec!["codex".to_string(), "--no-daemon".into()];
-    let launched = prepare_pty_launch(&core, 1, &mut argv, &mut env);
-    assert_eq!(launched.kind, PtyCliKind::Codex);
-    let post = hook_args(&argv, "hooks.PostCompact=");
-    assert_eq!(post.len(), 1, "{argv:?}");
-    assert!(post[0].contains("--source codex --phase postcompact"), "{post:?}");
-    assert_eq!(hook_args(&argv, "hooks.UserPromptSubmit=").len(), 1, "{argv:?}");
-    assert_eq!(hook_args(&argv, "notify=").len(), 1, "{argv:?}");
-    prepare_pty_launch(&core, 1, &mut argv, &mut env);
-    assert_eq!(hook_args(&argv, "hooks.PostCompact=").len(), 1, "duplicate hook on relaunch: {argv:?}");
-    assert_eq!(hook_args(&argv, "hooks.UserPromptSubmit=").len(), 1, "duplicate prompt hook: {argv:?}");
-
-    let custom_post = "hooks.PostCompact=[{hooks=[{type='command',command='custom-post'}]}]";
-    let custom_prompt = "hooks.UserPromptSubmit=[{hooks=[{type='command',command='custom-pre'}]}]";
-    let mut custom = vec![
-        "codex".to_string(),
-        "-c".into(),
-        custom_post.into(),
-        "-c".into(),
-        custom_prompt.into(),
-        "-c".into(),
-        "hooks.PreToolUse=[{hooks=[{type='command',command='keep'}]}]".into(),
-    ];
-    prepare_pty_launch(&core, 1, &mut custom, &mut env);
-    assert_eq!(hook_args(&custom, "hooks.PostCompact="), vec![custom_post.to_string()]);
-    assert_eq!(hook_args(&custom, "hooks.UserPromptSubmit="), vec![custom_prompt.to_string()]);
-    assert_eq!(hook_args(&custom, "hooks.PreToolUse=").len(), 1);
-    assert!(!custom.iter().any(|a| a.contains("checkpoint hook --source codex --phase postcompact")), "{custom:?}");
-
-    let rebuilt = build_rollback_argv(PtyCliKind::Codex, &argv, &root, "/usr/bin/h2", 0, None);
-    let rebuilt_post = hook_args(&rebuilt, "hooks.PostCompact=");
-    assert_eq!(rebuilt_post.len(), 1, "recovery must inject one PostCompact hook: {rebuilt:?}");
-    assert!(
-        rebuilt_post[0].contains("/usr/bin/h2 checkpoint hook --source codex --phase postcompact"),
-        "{rebuilt_post:?}"
-    );
-    assert_eq!(hook_args(&rebuilt, "hooks.UserPromptSubmit=").len(), 1, "{rebuilt:?}");
-    assert_eq!(hook_args(&rebuilt, "notify=").len(), 1, "{rebuilt:?}");
-
-    let custom_recovery = vec![
-        "codex".to_string(),
-        "-c".into(),
-        custom_post.into(),
-        "-c".into(),
-        custom_prompt.into(),
-        "-c".into(),
-        "hooks.PreToolUse=[{hooks=[{type='command',command='keep'}]}]".into(),
-    ];
-    let rebuilt_custom = build_rollback_argv(PtyCliKind::Codex, &custom_recovery, &root, "/usr/bin/h2", 0, None);
-    assert_eq!(hook_args(&rebuilt_custom, "hooks.PostCompact="), vec![custom_post.to_string()], "{rebuilt_custom:?}");
-    assert_eq!(
-        hook_args(&rebuilt_custom, "hooks.UserPromptSubmit="),
-        vec![custom_prompt.to_string()],
-        "{rebuilt_custom:?}"
-    );
-    assert_eq!(hook_args(&rebuilt_custom, "hooks.PreToolUse=").len(), 1);
-    assert!(
-        !rebuilt_custom.iter().any(|a| a.contains("--source codex --phase")),
-        "custom hook overrides must not be replaced by Herdr2 hooks: {rebuilt_custom:?}"
-    );
-
-    // Mixed argv: only Herdr2's old command is replaced; a custom PostCompact override stays.
-    let mixed = vec![
-        "codex".to_string(),
-        "-c".into(),
-        "hooks.UserPromptSubmit=[{hooks=[{type='command',command='/old/h2 checkpoint hook --source codex --phase pre'}]}]"
-            .into(),
-        "-c".into(),
-        custom_post.into(),
-    ];
-    let rebuilt_mixed = build_rollback_argv(PtyCliKind::Codex, &mixed, &root, "/usr/bin/h2", 0, None);
-    let prompt_hooks = hook_args(&rebuilt_mixed, "hooks.UserPromptSubmit=");
-    assert_eq!(prompt_hooks.len(), 1, "{rebuilt_mixed:?}");
-    assert!(
-        prompt_hooks[0].contains("/usr/bin/h2 checkpoint hook --source codex --phase pre"),
-        "old Herdr2 hook must be replaced: {prompt_hooks:?}"
-    );
-    assert_eq!(
-        hook_args(&rebuilt_mixed, "hooks.PostCompact="),
-        vec![custom_post.to_string()],
-        "custom PostCompact override must survive recovery: {rebuilt_mixed:?}"
-    );
-    // Attached `-c<hook>` form follows the same custom-preserve rule.
-    let attached = vec!["codex".to_string(), format!("-c{custom_post}")];
-    let rebuilt_attached = build_rollback_argv(PtyCliKind::Codex, &attached, &root, "/usr/bin/h2", 0, None);
-    assert_eq!(
-        hook_args(&rebuilt_attached, "hooks.PostCompact="),
-        vec![custom_post.to_string()],
-        "{rebuilt_attached:?}"
-    );
-    drop(core);
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
 fn agy_hooks_number_contiguously_after_late_git_init_and_split_followup_when_not_fully_idle() {
     let root = crate::test_tmp().join(format!("h2-agy-split-{}-{}", std::process::id(), crate::platform::random_hex()));
     let repo = root.join("aps");
@@ -788,10 +643,20 @@ fn claude_guard_and_agy_invocation_zero_reinforce_mid_conversation_pair_delegati
     ))
     .expect("lazy bind succeeds");
 
-    // 1. Claude PreToolUse `--phase guard` reminds on Edit/Write when history is empty, ignores Read.
+    // 1. Claude PreToolUse `--phase guard` delivers one mid-turn binding notice on the first tool
+    //    call (proving the turn is active without inferring CLI state), then the usual edit reminder.
     let read_out =
         rt.block_on(handle_checkpoint_hook(&core, id, "claude", Some("guard"), None, &json!({ "tool_name": "Read" })));
-    assert_eq!(read_out, json!({}));
+    let mid_ctx = read_out["injectSteps"][0]["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("mid-turn bound notice expected on the first tool call");
+    assert_eq!(read_out["injectSteps"][0]["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+    assert!(mid_ctx.contains("<h2-pair event=\"bound-midturn\""), "{mid_ctx}");
+    assert!(mid_ctx.contains("NOT a new user message or authorization"), "{mid_ctx}");
+
+    let read_again =
+        rt.block_on(handle_checkpoint_hook(&core, id, "claude", Some("guard"), None, &json!({ "tool_name": "Read" })));
+    assert_eq!(read_again, json!({}), "mid-turn bind notice must not repeat: {read_again}");
 
     let edit_out =
         rt.block_on(handle_checkpoint_hook(&core, id, "claude", Some("guard"), None, &json!({ "tool_name": "Edit" })));
@@ -814,8 +679,8 @@ fn claude_guard_and_agy_invocation_zero_reinforce_mid_conversation_pair_delegati
     assert!(
         inv0_a["injectSteps"][0]["systemMessage"]["systemMessage"]
             .as_str()
-            .is_some_and(|s| s.contains("<h2-pair event=\"bound\"")),
-        "{inv0_a}"
+            .is_some_and(|s| s.contains("<h2-pair") && s.contains("dispatch the agreed plan before local edits")),
+        "onboarding was already delivered mid-turn; next real turn uses the compact anchor: {inv0_a}"
     );
 
     let inv1_same = rt.block_on(handle_checkpoint_hook(

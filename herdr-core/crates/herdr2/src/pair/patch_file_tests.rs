@@ -1,29 +1,6 @@
 use super::*;
 
 #[test]
-fn extracts_and_strips_multi_repo_pair_result_receipt() {
-    let raw = "Updated 2 remote repos.\n\n<pair-result>{\"changed\":true,\"repos\":[\"buildlink:/work/aosp/frameworks/base\",\"buildlink:/work/aosp/vendor/TranGame\"],\"targets\":[\"frameworks/base/Foo.java\",\"vendor/TranGame/Bar.cpp\"]}</pair-result>\n";
-    let (clean, rec) = extract_and_strip_sub_receipt(raw);
-    assert_eq!(clean, "Updated 2 remote repos.");
-    let rec = rec.expect("receipt parsed");
-    assert!(rec.changed);
-    assert_eq!(rec.repos.len(), 2);
-    assert_eq!(rec.targets, vec!["frameworks/base/Foo.java", "vendor/TranGame/Bar.cpp"]);
-
-    let unchanged =
-        "Checked everything; no edits required.\n<pair-result>{\"changed\":false,\"targets\":[]}</pair-result>";
-    let (clean2, rec2) = extract_and_strip_sub_receipt(unchanged);
-    assert_eq!(clean2, "Checked everything; no edits required.");
-    assert!(!rec2.unwrap().changed);
-
-    // Quoted or echoed instruction lines after a real standalone receipt must not shadow it.
-    let with_echo = "<pair-result>{\"changed\":true,\"repos\":[\"r1\"],\"targets\":[\"r1/a.c\"]}</pair-result>\necho: instruction `<pair-result>{\"changed\":true|false}</pair-result>`\n";
-    let (clean3, rec3) = extract_and_strip_sub_receipt(with_echo);
-    assert!(clean3.starts_with("echo: instruction"));
-    assert_eq!(rec3.unwrap().repos, vec!["r1"]);
-}
-
-#[test]
 fn patch_record_and_scoped_export_exclude_prior_dirty_and_concurrent_edits() {
     let tmp = std::env::temp_dir().join(format!("h2-patch-cli-test-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);

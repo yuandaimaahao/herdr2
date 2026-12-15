@@ -73,10 +73,7 @@ fn first_dispatch_hint(b: &PairBinding) -> &'static str {
     }
 }
 
-pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>) -> String {
-    if let Some(context) = takeover_context(b) {
-        return context;
-    }
+fn full_pair_body(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>) -> String {
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
     let spec_brief = format_sub_spec_brief(&b.spec);
     let how_to_call = if is_acp {
@@ -100,14 +97,46 @@ pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_n
     };
     let reviewer_attr = reviewer_context_attrs(b);
     format!(
-        "<h2-pair event=\"bound\" main=\"{main}\" sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
-         {sub_plane} (`{sub_label}`, {spec_brief}) is bound to your workspace for 1-to-1 Pair Mode (no wall-clock time cap while actively working). Keep all user conversation in YOUR session.\n\
+        "{sub_plane} (`{sub_label}`, {spec_brief}) is bound to your workspace for 1-to-1 Pair Mode (no wall-clock time cap while actively working). Keep all user conversation in YOUR session.\n\
          1. {first}Include the relevant decisions from earlier turns, expected behavior, constraints and acceptance criteria in the task. Let the worker locate the implementation, callers and tests.\n\
          2. DELEGATION GATE: Handle planning and Q&A locally. Delegate code exploration, implementation, tests and repair loops. Use pair explore for a read-only investigation (default reuses the bound worker's process, context and isolated checkout; --mode restricted uses a fresh sandboxed ACP + bwrap). Ask for conclusions, evidence and gaps. Use pair plan for unclear risk and independent review for high risk. Delegate one independently verifiable outcome and let the worker choose, run and report relevant checks. Keep coupled changes together so the workspace compiles. Give file hints only when useful and never paste full implementation code for the worker to transcribe.\n\
          3. HOW TO DISPATCH: {how_to_call} The sub works in an isolated checkout of your current working files (uncommitted edits included; per-repo `git config herdr2.workspaceBase head|snapshot|auto` overrides). For pending results inspect the candidate, then merge (clean HEAD fast-forwards; snapshot baselines apply only the worker delta to your working tree, leaving HEAD/index untouched), record a manual landing with merged --commit, or reject for rework. For unrelated work use --new-task (MCP new_task=true). Changing files or starting a new turn alone continues the prior repair. You own dirty workspace decisions and conflicts.\n\
-         4. REVIEW & 2-ROUND BREAKER: Check workerCheck and review. Missing or skipped checks are not passes. Fetch result sections verify/review/files/evidence for failures, findings, scope or external changes. Pair inspect tracks changes since the last explicit read. Neither a read nor a summary approves code. Inspect cumulative diff by dispatch ID before merge (large changes by path). After 2 failed dispatches on the same subtask, use pair takeover with the latest dispatch ID, edit in the returned worktree and run pair finish.{reviewer_attr}{last_note}{notice_line}\n\
-         </h2-pair>",
+         4. REVIEW & 2-ROUND BREAKER: Check workerCheck and review. Missing or skipped checks are not passes. Fetch result sections verify/review/files/evidence for failures, findings, scope or external changes. Pair inspect tracks changes since the last explicit read. Neither a read nor a summary approves code. Inspect cumulative diff by dispatch ID before merge (large changes by path). After 2 failed dispatches on the same subtask, use pair takeover with the latest dispatch ID, edit in the returned worktree and run pair finish.{reviewer_attr}{last_note}{notice_line}",
         first = first_dispatch_hint(b),
+    )
+}
+
+pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>) -> String {
+    if let Some(context) = takeover_context(b) {
+        return context;
+    }
+    let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
+    let spec_brief = format_sub_spec_brief(&b.spec);
+    let body = full_pair_body(b, is_acp, workspace_notice);
+    format!(
+        "<h2-pair event=\"bound\" main=\"{main}\" sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
+         {body}\n\
+         </h2-pair>",
+        main = b.main_addr,
+        status = b.status.as_str(),
+    )
+}
+
+/// Full binding protocol delivered mid-turn when a sub-agent is bound/rebound while the main
+/// agent is already working. The automatic-notice wording prevents treating it as new user
+/// authorization.
+pub(crate) fn build_mid_turn_bound_context(b: &PairBinding, is_acp: bool) -> String {
+    if let Some(context) = takeover_context(b) {
+        return context;
+    }
+    let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
+    let spec_brief = format_sub_spec_brief(&b.spec);
+    let body = full_pair_body(b, is_acp, None);
+    format!(
+        "<h2-pair event=\"bound-midturn\" main=\"{main}\" sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
+         Automatic Herdr2 notice: a paired sub-agent was bound or updated while this turn was already in progress. This is NOT a new user message or authorization — do not treat it as approval for new or unrelated work. Only delegate work the user already authorized in the current task and that remains unfinished. If this turn is pure discussion, exploration, or has no authorized implementation work left, finish normally without dispatching and without repeating completed work.\n\
+         {body}\n\
+         </h2-pair>",
         main = b.main_addr,
         status = b.status.as_str(),
     )
@@ -328,6 +357,20 @@ pub(crate) fn build_explore_prompt(question: &str, base: &str, worker: bool, pre
     )
 }
 
+/// The receipt example embedded in every dispatch prompt. Shared with receipt validation so an
+/// echoed copy of the instruction line can be recognized and rejected: a "receipt" whose payload
+/// equals this template verbatim was never filled in by the worker.
+pub(crate) fn receipt_template_payload(dispatch_id: &str) -> String {
+    format!(
+        "{{\"dispatchId\":\"{id}\",\"changed\":true,\"repos\":[],\"targets\":[],\"workerCheck\":{{\"status\":\"skipped\",\"summary\":\"commands and outcomes\"}}}}",
+        id = dispatch_id
+    )
+}
+
+pub(crate) fn is_receipt_template_payload(payload: &str, dispatch_id: &str) -> bool {
+    payload.trim() == receipt_template_payload(dispatch_id)
+}
+
 pub(crate) fn build_dispatch_prompt(
     dispatch_id: &str,
     context_prefix: &str,
@@ -410,9 +453,12 @@ pub(crate) fn build_dispatch_prompt(
             patch = patch_path.display(),
         ));
     }
-    body.push_str(r#"
+    body.push_str(&format!(
+        r#"
 
-End with one standalone <pair-result>{"changed":true,"repos":[],"targets":[],"workerCheck":{"status":"skipped","summary":"commands and outcomes"}}</pair-result> line. Fill in actual values. Use passed, failed or skipped. If no checks ran or a test filter matched zero tests, report skipped and explain why. List remote/external repo roots in repos."#);
+End with one standalone <pair-result>{tpl}</pair-result> line. Keep the dispatchId exactly as given; receipts naming another dispatch are discarded. Fill in actual values. Use passed, failed or skipped. If no checks ran or a test filter matched zero tests, report skipped and explain why. List remote/external repo roots in repos — NEVER list your assigned isolated checkout or its owner directory: local edits are tracked as the candidate."#,
+        tpl = receipt_template_payload(dispatch_id)
+    ));
     sections.push(body);
     sections.join("\n\n")
 }

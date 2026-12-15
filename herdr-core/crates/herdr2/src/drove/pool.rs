@@ -1,6 +1,6 @@
 //! Native `herdr2` headless ACP worker pool lifecycle (`a*` sessions, warm reuse, transcripts, kill sync).
 
-use super::protocol::{PriorAttemptHandover, build_task_prompt_with_drove};
+use super::protocol::{PriorAttemptHandover, build_task_prompt_with_drove_and_research};
 use super::router::RouteDecision;
 use super::store::NewDaemonEvent;
 use super::types::*;
@@ -283,7 +283,7 @@ async fn handle_signal(core: &Arc<Core>, pending: &mut HashMap<String, PendingTe
                 && let Some(run) = core.drove.store.get_run(&worker.run_id)
                 && !super::delivery::retained(core, &run, wt)
             {
-                super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
+                super::retention::retire(core, &run, wt);
             }
             core.drove.cleanup_worker(&worker_id);
             if let Some(att) = open_att
@@ -534,31 +534,28 @@ async fn finish_unsettled_attempt(
             let run_opt = core.drove.store.get_run(&attempt.run_id);
             let is_external = run_opt.as_ref().is_some_and(|r| super::integrate::is_external(&r.cwd));
             if is_external {
-                if let Some(ref r) = run_opt {
-                    super::integrate::cleanup_worktree_dir(&r.cwd, std::path::Path::new(wt));
-                }
                 retire_ephemeral_worktree_worker(core, &worker.id, false).await;
+                if let Some(ref r) = run_opt {
+                    super::retention::retire(core, r, wt);
+                }
                 retired_ephemeral_external = true;
-            } else if !run_opt.as_ref().is_some_and(|run| super::delivery::retained(core, run, wt)) {
-                let wt_str = wt.to_string();
-                let _ = tokio::task::spawn_blocking(move || super::integrate::reset_worktree_clean(&wt_str)).await;
             }
         }
         if !retired_ephemeral_external {
             mark_worker_idle(core, &worker.id);
         }
     } else {
-        if let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty())
-            && let Some(run) = core.drove.store.get_run(&attempt.run_id)
-            && !super::delivery::retained(core, &run, wt)
-        {
-            super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
-        }
         let _ = core.drove.store.update_worker(&worker.id, |w| {
             w.current_attempt_id = None;
             w.worktree = None;
             w.last_active_at = now_iso();
         });
+        if let Some(wt) = worker.worktree.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && let Some(run) = core.drove.store.get_run(&attempt.run_id)
+            && !super::delivery::retained(core, &run, wt)
+        {
+            super::retention::retire(core, &run, wt);
+        }
     }
     core.drove.wake_scheduler();
 }
@@ -578,9 +575,10 @@ pub async fn dispatch_agent_task(
 ) -> Result<(), String> {
     let dep_tasks = resolved_dep_tasks(&core.drove.store.list_tasks(&run.id), task);
     let attempt_id = super::crypto::rand_id("att");
+    let research_handoffs = super::explore::resolve_research_handoffs(core, run, task).map_err(|e| e.message)?;
 
-    // Restricted sessions never warm-reuse, resume or fork: every attempt
-    // gets a fresh enforced session so no prompt-era context can leak in.
+    // Restricted sessions never warm-reuse, resume or fork unless an exploration Run
+    // explicitly opted into same-Run read-only researcher reuse under matching config.
     let mut decision = decision;
     let explore = run.exploration == Some(true);
     if explore
@@ -591,11 +589,31 @@ pub async fn dispatch_agent_task(
     let restricted_session =
         explore || (run.restricted_review() && decision.role.trim().eq_ignore_ascii_case("reviewer"));
     if restricted_session {
-        decision.warm_worker = None;
+        if explore && run.reuse_researcher == Some(true) {
+            let workers = core.drove.store.list_workers(Some(&run.id));
+            let cfg_fp = super::explore::route_config_fingerprint(&decision);
+            let picked =
+                super::explore::select_reusable_researcher(run, task, &decision, &effective_cwd, &workers, |w| {
+                    explore_worker_live_id(core, run, w, &cfg_fp).is_some()
+                })
+                .cloned();
+            if picked.is_some() {
+                decision.reason = "explore_reuse role=researcher".into();
+            }
+            decision.warm_worker = picked;
+        } else {
+            decision.warm_worker = None;
+        }
     }
 
     let live_warm = if let Some(warm) = decision.warm_worker.clone() {
-        if let Some(aid) = live_untrashed_agent_id(core, warm.h2_agent.as_deref()) {
+        let live_aid = if explore && run.reuse_researcher == Some(true) {
+            let cfg_fp = super::explore::route_config_fingerprint(&decision);
+            explore_worker_live_id(core, run, &warm, &cfg_fp)
+        } else {
+            live_untrashed_agent_id(core, warm.h2_agent.as_deref())
+        };
+        if let Some(aid) = live_aid {
             Some((warm, aid))
         } else {
             let _ = core.drove.store.update_worker(&warm.id, |w| {
@@ -673,8 +691,11 @@ pub async fn dispatch_agent_task(
         warm.effort = Some(decision.effort);
         warm.fast = (decision.fast || decision.agent == "codex").then_some(decision.fast);
         warm.totals.attempts += 1;
-        let effective_fork =
-            forked_from_agent.clone().filter(|src| warm.h2_agent.as_deref() != Some(src.as_str()) && src != &warm.id);
+        let effective_fork = if explore {
+            None
+        } else {
+            forked_from_agent.clone().filter(|src| warm.h2_agent.as_deref() != Some(src.as_str()) && src != &warm.id)
+        };
         if let Some(src_agent) = &effective_fork {
             warm.forked_from = Some(src_agent.clone());
         }
@@ -687,6 +708,13 @@ pub async fn dispatch_agent_task(
         core.drove.record_attempt_baseline(&attempt_id, baseline);
         let preserved_source = next_assign_source(task);
         let delivery = super::delivery::start(run, task, worktree.as_deref(), &attempt)?;
+        let round_base = match delivery.as_ref() {
+            Some(d) => {
+                super::rounds::capture_round_base(run, d).map_err(|e| format!("Round baseline snapshot failed: {e}"))?
+            }
+            None => None,
+        };
+        super::rounds::store_attempt_round_base(core, &attempt_id, round_base.as_ref());
         let started = core.drove.store.mark_task_running_if_ready(task, |t| {
             t.delivery = delivery;
             t.assign = Some(Assign {
@@ -716,7 +744,7 @@ pub async fn dispatch_agent_task(
         }
 
         let contracts = load_task_contracts(core, &run.id, task);
-        let prompt = build_task_prompt_with_drove(
+        let prompt = build_task_prompt_with_drove_and_research(
             run,
             task,
             &attempt,
@@ -727,6 +755,7 @@ pub async fn dispatch_agent_task(
             hint.as_deref(),
             prior_handover.as_ref(),
             Some(&core.drove),
+            &research_handoffs,
         );
         let prompt = super::recovery::with_workspace(prompt, &workspace_notice);
         if let Err(e) = core.send(aid, &prompt, false, None, Some("drove")).await {
@@ -778,6 +807,9 @@ pub async fn dispatch_agent_task(
     if restricted_session {
         labels.insert("drove.restricted".into(), "1".into());
     }
+    if explore {
+        labels.insert("drove.explore.config".into(), super::explore::route_config_fingerprint(&decision));
+    }
     labels.insert("drove.task".into(), task.key.clone());
     labels.insert("drove.display".into(), display.clone());
 
@@ -798,8 +830,11 @@ pub async fn dispatch_agent_task(
     } else {
         None
     };
-    let effective_forked_from =
-        fork_ctx.as_ref().map(|f| f.source_address.clone()).or_else(|| forked_from_agent.clone());
+    let effective_forked_from = if explore {
+        None
+    } else {
+        fork_ctx.as_ref().map(|f| f.source_address.clone()).or_else(|| forked_from_agent.clone())
+    };
 
     let now = now_iso();
     let mut fp = Fingerprint::default();
@@ -827,7 +862,7 @@ pub async fn dispatch_agent_task(
         role: Some(decision.role.clone()),
         forked_from: effective_forked_from.clone(),
         protocol_gen: Some(1),
-        read_only_dir: None,
+        read_only_dir: explore.then_some(effective_cwd.clone()),
     };
     core.drove.store.insert_worker(worker);
 
@@ -837,6 +872,13 @@ pub async fn dispatch_agent_task(
     core.drove.record_attempt_baseline(&attempt_id, baseline);
     let preserved_source = next_assign_source(task);
     let delivery = super::delivery::start(run, task, worktree.as_deref(), &attempt)?;
+    let round_base = match delivery.as_ref() {
+        Some(d) => {
+            super::rounds::capture_round_base(run, d).map_err(|e| format!("Round baseline snapshot failed: {e}"))?
+        }
+        None => None,
+    };
+    super::rounds::store_attempt_round_base(core, &attempt_id, round_base.as_ref());
     let started = core.drove.store.mark_task_running_if_ready(task, |t| {
         t.delivery = delivery;
         t.assign = Some(Assign {
@@ -962,7 +1004,7 @@ pub async fn dispatch_agent_task(
     }
 
     let contracts = load_task_contracts(core, &run.id, task);
-    let prompt = build_task_prompt_with_drove(
+    let prompt = build_task_prompt_with_drove_and_research(
         run,
         task,
         &attempt,
@@ -973,6 +1015,7 @@ pub async fn dispatch_agent_task(
         hint.as_deref(),
         prior_handover.as_ref(),
         Some(&core.drove),
+        &research_handoffs,
     );
     let prompt = super::recovery::with_workspace(prompt, &workspace_notice);
     if let Err(e) = core.send(spawned.agent_id, &prompt, false, None, Some("drove")).await {
@@ -1064,6 +1107,27 @@ pub async fn retire_ephemeral_worktree_worker(core: &Arc<Core>, worker_id: &str,
     }
 }
 
+/// A failed exploration attempt must retry on a fresh equivalent restricted sandbox, never
+/// reusing a possibly poisoned or config-drifted researcher session.
+pub(super) async fn retire_failed_explore_worker(core: &Arc<Core>, task_id: &str, attempt_id: &str) {
+    if attempt_id.is_empty() {
+        return;
+    }
+    let Some(att) = core.drove.store.get_attempt(attempt_id) else {
+        return;
+    };
+    let Some(run) = core.drove.store.get_run(&att.run_id) else {
+        return;
+    };
+    if run.exploration != Some(true) || att.task_id != task_id || att.kind.as_deref() == Some("review") {
+        return;
+    }
+    if matches!(att.worker_id.as_str(), "exec" | "coordinator") {
+        return;
+    }
+    retire_ephemeral_worktree_worker(core, &att.worker_id, true).await;
+}
+
 /// Stops a worker immediately: updates Store state, kills its `herdr2` ACP agent, and settles active attempt if open.
 pub async fn stop_worker(core: &Arc<Core>, worker_id: &str) -> Option<Worker> {
     stop_worker_inner(core, worker_id, false).await
@@ -1100,7 +1164,7 @@ async fn stop_worker_inner(core: &Arc<Core>, worker_id: &str, defer_cleanup: boo
         && let Some(run) = core.drove.store.get_run(&worker.run_id)
         && !super::delivery::retained(core, &run, wt)
     {
-        super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(wt));
+        super::retention::retire(core, &run, wt);
     }
 
     core.drove.cleanup_worker(worker_id);
@@ -1170,7 +1234,7 @@ pub async fn reconcile_startup_workers(core: &Arc<Core>) {
                 && let Some(ref r) = run
                 && !super::delivery::retained(core, r, wt)
             {
-                super::integrate::cleanup_worktree_dir(&r.cwd, std::path::Path::new(wt));
+                super::retention::retire(core, r, wt);
             }
             if !matches!(w.state, WorkerState::Closed | WorkerState::Dead)
                 || w.worktree.is_some()
@@ -1288,6 +1352,20 @@ pub(crate) fn pid_is_alive(pid: u32) -> bool {
             exited.dwLowDateTime == 0 && exited.dwHighDateTime == 0
         }
     }
+}
+
+fn explore_worker_live_id(core: &Core, run: &Run, worker: &Worker, config_fp: &str) -> Option<u32> {
+    let aid = worker.h2_agent.as_deref().and_then(crate::agents::parse_id)?;
+    let st = core.lock();
+    let agent = st.reg.agents.get(&aid)?;
+    (agent.is_live()
+        && agent.labels.get("herdr.trashed").is_none_or(String::is_empty)
+        && agent.labels.get("drove.run").map(String::as_str) == Some(run.id.as_str())
+        && agent.labels.get("drove.role").map(String::as_str) == Some("researcher")
+        && agent.labels.get("drove.restricted").map(String::as_str) == Some("1")
+        && agent.labels.get("drove.access").map(String::as_str) == Some("readonly")
+        && agent.labels.get("drove.explore.config").map(String::as_str) == Some(config_fp))
+    .then_some(aid)
 }
 
 pub(super) fn live_untrashed_agent_id(core: &Core, addr: Option<&str>) -> Option<u32> {
@@ -1880,6 +1958,8 @@ async fn try_in_place_model_failover(core: &Arc<Core>, worker: &Worker, attempt:
         stagnant_rejections: attempt.stagnant_rejections,
         last_verify_hash: attempt.last_verify_hash.clone(),
         last_tree_sha: attempt.last_tree_sha.clone(),
+        round_base_tree: attempt.round_base_tree.clone(),
+        round_base_commit: attempt.round_base_commit.clone(),
         verify_log_artifact_id: None,
         verify_ms: None,
         approval_wait_ms: None,
@@ -2166,6 +2246,8 @@ fn build_attempt_record(
         stagnant_rejections: None,
         last_verify_hash: None,
         last_tree_sha: None,
+        round_base_tree: None,
+        round_base_commit: None,
         verify_log_artifact_id: None,
         verify_ms: None,
         approval_wait_ms: None,

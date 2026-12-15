@@ -87,7 +87,29 @@ pub(super) async fn finalize_dispatch(
     };
     // `<pair-result>` receipts are extracted from the UNTRUNCATED reply BEFORE the 12 KiB head
     // truncation so long replies never lose their trailing receipt (#11).
-    let (cleaned_reply, mut sub_receipt) = patch_file::extract_and_strip_sub_receipt(sub_reply_raw.trim());
+    let (cleaned_reply, mut sub_receipt) = receipt::extract_and_strip_sub_receipt(sub_reply_raw.trim());
+    // Turn-message receipts may be legacy id-less (old CLIs), but a receipt naming another
+    // dispatch or echoing the prompt's own template example is rejected at every merge point.
+    let ambiguous_trailer = sub_receipt.is_none()
+        && (receipt::has_truncated_receipt_open(sub_reply_raw.trim())
+            || !receipt::standalone_receipt_payloads(sub_reply_raw.trim()).is_empty());
+    let mut receipt_diagnostics: Vec<String> = Vec::new();
+    let accept_receipt = |r: &receipt::SubResultReceipt, id: &str, diags: &mut Vec<String>| -> bool {
+        if let Some(err) = receipt::receipt_identity_error(r, id) {
+            diags.push(err);
+            return false;
+        }
+        if receipt::receipt_is_prompt_template_echo(r, id) {
+            diags.push("echoed prompt receipt template ignored (not a worker report)".into());
+            return false;
+        }
+        true
+    };
+    if let Some(r) = sub_receipt.as_ref()
+        && !accept_receipt(r, &ctx.dispatch_id, &mut receipt_diagnostics)
+    {
+        sub_receipt = None;
+    }
     let (mut sub_reply, _) = truncate_utf8(cleaned_reply.trim(), MAX_SUB_REPLY_BYTES);
 
     // A follow-up replaces the visible outcome. Count the original turn first,
@@ -177,9 +199,11 @@ pub(super) async fn finalize_dispatch(
                         reply_slice
                     };
                     if !followup_text.trim().is_empty() {
-                        let (cleaned_sr, sr_receipt) = patch_file::extract_and_strip_sub_receipt(&followup_text);
-                        if let Some(r) = sr_receipt {
-                            sub_receipt = Some(patch_file::merge_sub_receipts(sub_receipt.take(), r));
+                        let (cleaned_sr, sr_receipt) = receipt::extract_and_strip_sub_receipt(&followup_text);
+                        if let Some(r) = sr_receipt
+                            && accept_receipt(&r, &ctx.dispatch_id, &mut receipt_diagnostics)
+                        {
+                            sub_receipt = Some(receipt::merge_sub_receipts(sub_receipt.take(), r));
                         }
                         sub_reply = truncate_utf8(
                             format!("{}\n\n{}", sub_reply.trim(), cleaned_sr.trim()).trim(),
@@ -199,9 +223,11 @@ pub(super) async fn finalize_dispatch(
                     let (r2, p2, q2, live2, u2, o2, e2) =
                         extract_cli_sub_post_turn(&ctx, sub_tid, &fresh_wait, is_timeout, true).await;
                     if !r2.trim().is_empty() {
-                        let (cleaned_r2, r2_receipt) = patch_file::extract_and_strip_sub_receipt(&r2);
-                        if let Some(r) = r2_receipt {
-                            sub_receipt = Some(patch_file::merge_sub_receipts(sub_receipt.take(), r));
+                        let (cleaned_r2, r2_receipt) = receipt::extract_and_strip_sub_receipt(&r2);
+                        if let Some(r) = r2_receipt
+                            && accept_receipt(&r, &ctx.dispatch_id, &mut receipt_diagnostics)
+                        {
+                            sub_receipt = Some(receipt::merge_sub_receipts(sub_receipt.take(), r));
                         }
                         sub_reply = truncate_utf8(
                             format!("{}\n\n{}", sub_reply.trim(), cleaned_r2.trim()).trim(),
@@ -228,6 +254,19 @@ pub(super) async fn finalize_dispatch(
                 && !is_cancelled
                 && (fresh_wait.status.as_deref() == Some("error") || (!sub_live && fresh_wait.exit_code != Some(0)));
         }
+    }
+
+    let posted = ctx.core.pair.worker_receipt(&ctx);
+    // Completion-receipt convergence (§3.3): a settled turn WITHOUT a valid receipt is diagnosed,
+    // never guessed and never auto-requested — an automatic re-prompt would start a new model
+    // turn (extra commands, cost, side effects) without the owner's consent. Idle is not success:
+    // the record keeps `workerCheck` absent (never passed) and the summary tells Main exactly how
+    // to collect the receipt if it matters.
+    if posted.is_none() && sub_receipt.is_none() && !is_blocked && !is_timeout && !is_cancelled && !is_error {
+        receipt_diagnostics.push(format!(
+            "completion receipt missing for dispatch {id} — idle is not success and Core did not auto-request it (no extra model turn); inspect `h2 pair diff --id {id}` or ask the worker to resend only the <pair-result> line with dispatchId {id} in its next reply",
+            id = ctx.dispatch_id
+        ));
     }
 
     // Capture post-dispatch checkpoint & diff (even on timeout/cancelled/error if pre_ref exists, so main can inspect/rollback).
@@ -274,12 +313,38 @@ pub(super) async fn finalize_dispatch(
     }
     // Safety net in case a receipt survived inside the (already appended) reply text.
     if sub_reply.contains("<pair-result>") {
-        let (cleaned2, rec2) = patch_file::extract_and_strip_sub_receipt(&sub_reply);
+        let (cleaned2, rec2) = receipt::extract_and_strip_sub_receipt(&sub_reply);
         sub_reply = cleaned2;
-        if let Some(r2) = rec2 {
-            sub_receipt = Some(patch_file::merge_sub_receipts(sub_receipt.take(), r2));
+        if let Some(r2) = rec2
+            && accept_receipt(&r2, &ctx.dispatch_id, &mut receipt_diagnostics)
+        {
+            sub_receipt = Some(receipt::merge_sub_receipts(sub_receipt.take(), r2));
         }
     }
+
+    // Structured receipt state for the acceptance view (persisted with the record). Diagnostics
+    // distinguish stale identities and template echoes; a present-but-unusable payload is
+    // `invalid`; absence is `missing`. A later successful merge upgrades it to `received`.
+    let conflict =
+        receipt_channel::combine(&mut sub_receipt, posted.as_ref()) || (posted.is_some() && ambiguous_trailer);
+    if conflict && let Some(report) = sub_receipt.as_mut() {
+        report.worker_check = None;
+        report.task_rev = None;
+    }
+    let receipt_state = if conflict {
+        "conflict"
+    } else if sub_receipt.is_some() {
+        "received"
+    } else if receipt_diagnostics.iter().any(|d| d.starts_with("stale receipt")) {
+        "stale"
+    } else if receipt_diagnostics.iter().any(|d| d.starts_with("echoed prompt receipt")) {
+        "echo"
+    } else if ambiguous_trailer {
+        "invalid"
+    } else {
+        "missing"
+    }
+    .to_string();
 
     let pinned = &scoped.candidate;
     let patch_slot = patch_file::dispatch_patch_path(&ctx.dispatch_id);
@@ -295,6 +360,9 @@ pub(super) async fn finalize_dispatch(
     };
     let (mut sub_patch_raw, mut patch_truncated) = preview.map(|(s, tr)| (Some(s), tr)).unwrap_or((None, false));
     let mut external_repos: Vec<String> = sub_receipt.as_ref().map(|r| r.repos.clone()).unwrap_or_default();
+    // Receipt-cited task-record revision: compared against the effective version at record
+    // time (a behind/future citation is an explicit diagnostic, never silent acceptance).
+    let receipt_task_rev = sub_receipt.as_ref().and_then(|r| r.task_rev);
     let mut ai_targets: Vec<String> = Vec::new();
     let edit_tools = patch_file::detect_completed_edit_tool_calls(&turn_entries);
     let mut mutation_detected = sub_patch_raw.is_some()
@@ -345,7 +413,7 @@ pub(super) async fn finalize_dispatch(
                 } else if let Some(ref rec) = sub_receipt {
                     if rec.changed { None } else { Some("sub-agent reported no code changes".into()) }
                 } else if let Some((ai_rec, conf)) =
-                    patch_file::detect_unreported_mutation_ai(&ctx.core.ai, &ctx.task, &sub_reply).await
+                    receipt::detect_unreported_mutation_ai(&ctx.core.ai, &ctx.task, &sub_reply).await
                 {
                     if ai_rec.changed && conf >= 0.70 {
                         mutation_detected = true;
@@ -472,6 +540,9 @@ pub(super) async fn finalize_dispatch(
     })
     .await
     .map_err(|e| RpcError::internal(e.to_string()))?;
+    if conflict {
+        evidence.issues.push("worker reports disagree. Reconcile the reports and check all changed paths".into());
+    }
     if let Some(receipt) = &sub_receipt
         && receipt.changed
     {
@@ -511,6 +582,9 @@ pub(super) async fn finalize_dispatch(
     if review_eligible && let Some(rev) = ctx.reviewer.clone() {
         ctx.core.pair.update_binding_state(&ctx.core, &ctx.main_addr, |b| {
             b.status = PairStatus::Reviewing;
+            if let Some(tr) = b.tasks.get_mut(&ctx.task_id) {
+                tr.push_progress("reviewing", Some(ctx.dispatch_id.clone()), now_ms());
+            }
             b.updated_ms = now_ms();
         });
         let round = ctx.prev_review_round.saturating_add(1).clamp(1, rev.max_rounds);
@@ -702,13 +776,12 @@ pub(super) async fn finalize_dispatch(
         if !turn_usage.is_empty() {
             b.total_usage.accumulate(&turn_usage);
         }
-        let reviewer_errored = review.as_ref().is_some_and(|r| r.verdict == "error");
+        // Implementation-failure counter: only the worker's own failed/errored dispatches count.
+        // A reviewer PROCESS failure (spawn/timeout/crash) is not an implementation failure — it
+        // must not consume the rework circuit-breaker budget or push the task toward takeover.
         match status_str {
             "done" | "pending" => b.consecutive_failures = 0,
             "verify_failed" | "timeout" | "error" => {
-                b.consecutive_failures = b.consecutive_failures.saturating_add(1);
-            }
-            _ if reviewer_errored => {
                 b.consecutive_failures = b.consecutive_failures.saturating_add(1);
             }
             _ => {}
@@ -772,6 +845,15 @@ pub(super) async fn finalize_dispatch(
         } else {
             b.last_error = None;
         }
+        if let Some(tr) = b.tasks.get_mut(&ctx.task_id) {
+            // Only the exact effective revision counts as current; behind/future citations
+            // surface as explicit diagnostics. Acknowledgement marks delivered revisions only.
+            if let Some(diag) = tr.check_receipt_revision(receipt_task_rev) {
+                final_summary.push_str(&format!("\n{diag}"));
+            }
+            tr.acknowledge_receipt(receipt_task_rev, finished_ms);
+            tr.push_progress(&format!("settled:{status_str}"), None, finished_ms);
+        }
         if status_str == "pending" && let Some(c) = pinned {
             final_summary.push_str(&format!("\nPending candidate {} for {}. Inspect with h2 pair diff, then choose merge, merged --commit <sha>, or reject.",c.commit,c.target_branch));
         }
@@ -787,7 +869,12 @@ pub(super) async fn finalize_dispatch(
         if !evidence.issues.is_empty() {
             final_summary.push_str(&format!(" Incomplete evidence: {}. Export again.", evidence.issues.join(", ")));
         }
+        for note in &receipt_diagnostics {
+            final_summary.push_str(&format!("\n{note}"));
+        }
         let rec = PairDispatchRecord {
+            submitted_receipt: posted.clone(),
+            async_notice_epoch: b.history.last().and_then(|r| r.async_notice_epoch),
             meter: b.history.last_mut().and_then(|r| r.meter.take()).map(|mut m| {
                 m.finish(status_str, cli_usage);
                 m
@@ -816,6 +903,7 @@ pub(super) async fn finalize_dispatch(
             reverted_unhinted_files: reverted_unhinted_files.clone(),
             verify: None,
             worker_check: worker_check.clone(),
+            receipt_state: Some(receipt_state.clone()),
             review: review.clone(),
             review_skipped_reason: review_skipped_reason.clone(),
             usage: usage_opt.clone(),
@@ -872,6 +960,7 @@ pub(super) async fn finalize_dispatch(
         diff_truncated,
         verify: None,
         worker_check,
+        receipt_state: Some(receipt_state),
         review,
         usage: usage_opt,
         consecutive_failures,

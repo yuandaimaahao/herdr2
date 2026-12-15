@@ -25,11 +25,38 @@ pub(super) async fn checkpoint(
         return Ok(None);
     };
     let Some(run) = store.get_run(run_id) else { return Ok(None) };
-    let saved = tokio::task::spawn_blocking(move || {
-        crate::worktree::reuse::save(Path::new(&run.cwd), Path::new(&d.worktree), &d.base, &d.attempt_id)
+    let outcome = tokio::task::spawn_blocking(move || {
+        crate::worktree::save_verified(Path::new(&run.cwd), Path::new(&d.worktree), &d.base, &d.attempt_id, None)
     })
     .await
     .map_err(|e| e.to_string())?;
+    // A repeated checkpoint can allocate a suffixed immutable ref. Always record the exact
+    // reference returned by this save; never reconstruct one from the attempt ID on retry,
+    // and never erase a prior real reference on a transient failure.
+    let saved: Result<Option<String>, String> = match &outcome {
+        crate::worktree::RecoveryOutcome::Clean { .. } => store
+            .record_checkpoint(attempt_id, None)
+            .map(|()| None)
+            .map_err(|e| format!("clean checkpoint could not clear its mapping: {e}")),
+        crate::worktree::RecoveryOutcome::Complete { reference, .. } => {
+            store
+                .record_checkpoint(attempt_id, Some(reference))
+                .map_err(|e| format!("recovery snapshot saved in {reference} but checkpoint mapping failed: {e}"))?;
+            Ok(Some(reference.clone()))
+        }
+        crate::worktree::RecoveryOutcome::Incomplete { reference, .. } => {
+            let summary = outcome.summary_reason();
+            if let Some(r) = reference {
+                if let Err(e) = store.record_checkpoint(attempt_id, Some(r)) {
+                    return Err(format!("{summary}; partial recovery saved in {r} (mapping failed: {e})"));
+                }
+                Err(format!("{summary}; partial recovery saved in {r}"))
+            } else {
+                Err(summary)
+            }
+        }
+        crate::worktree::RecoveryOutcome::Failed { reason } => Err(format!("recovery snapshot failed: {reason}")),
+    };
     let note = match &saved {
         Ok(None) => return saved,
         Ok(Some(name)) => format!("Recovery: {name}"),
@@ -82,7 +109,10 @@ pub async fn worktree_for_task(
             && prior.outcome == Some(Outcome::Failed)
         {
             let info = if owner.branch.as_deref() == Some(previous.branch.as_str()) {
-                crate::worktree::reuse::restore(&owner.repo_root, Path::new(&root), &prior.id)?
+                match core.drove.store.checkpoint_ref(&prior.id) {
+                    Some(reference) => crate::worktree::reuse::restore(&owner.repo_root, Path::new(&root), &reference)?,
+                    None => None,
+                }
             } else {
                 None
             };
@@ -153,6 +183,7 @@ pub async fn handle_task_failure(
             should_notify = true;
         }
     });
+    super::pool::retire_failed_explore_worker(core, task_id, attempt_id).await;
     if should_notify && let (Some(run), Some(task)) = (core.drove.store.get_run(run_id), updated_task) {
         // Propagate terminal failure to pending `AllSuccess` dependents immediately so `drove wait`
         // wakes up with a consistent settled/skipped task graph.

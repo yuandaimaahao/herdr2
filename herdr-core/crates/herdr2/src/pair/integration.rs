@@ -81,6 +81,23 @@ pub(super) fn lock_pair(this: &PairRuntime, main_addr: &str) -> Result<tokio::sy
     })
 }
 
+fn record_decision(
+    rec: &mut PairDispatchRecord,
+    tasks: &mut std::collections::BTreeMap<String, super::task_record::PairTaskRecord>,
+    status: &str,
+) {
+    let now = super::now_ms();
+    if !rec.by_main
+        && rec.status == "pending"
+        && let Some(m) = rec.meter.as_mut()
+    {
+        m.decision_latency_ms = now.checked_sub(rec.created_ms.saturating_add(rec.elapsed_ms));
+    }
+    if let Some(task) = rec.task_id.as_ref().and_then(|id| tasks.get_mut(id)) {
+        task.push_progress(status, Some(rec.id.clone()), now);
+    }
+}
+
 impl PairRuntime {
     async fn check_external(&self, core: &Core, main: &str, record: &PairDispatchRecord) -> Result<(), RpcError> {
         if record.external_patches.is_empty() {
@@ -351,6 +368,7 @@ impl PairRuntime {
         // candidate reference, and the sub-agent stay in place for the next dispatch.
         self.update_binding_state(core, &main_addr, |b| {
             if let Some(rec) = b.history.iter_mut().rev().find(|r| r.id == dispatch_id) {
+                record_decision(rec, &mut b.tasks, "rejected");
                 rec.status = "rejected".to_string();
                 rec.landed = None;
             }
@@ -401,6 +419,7 @@ impl PairRuntime {
                     b.review_handoff_turn = None;
                     b.review_round = 0;
                     b.review_base_ref = None;
+                    record_decision(rec, &mut b.tasks, new_status);
                     rec.status = new_status.to_string();
                     rec.landed = landed.clone();
                     updated_record = true;

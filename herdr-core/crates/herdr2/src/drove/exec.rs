@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 
 pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: super::integrate::WorktreeBatch) {
     let attempt_id = super::crypto::rand_id("att");
-    let attempt = Attempt {
+    let mut attempt = Attempt {
         id: attempt_id.clone(),
         task_id: task.id.clone(),
         run_id: run.id.clone(),
@@ -35,6 +35,8 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
         stagnant_rejections: None,
         last_verify_hash: None,
         last_tree_sha: None,
+        round_base_tree: None,
+        round_base_commit: None,
         verify_log_artifact_id: None,
         verify_ms: None,
         approval_wait_ms: None,
@@ -64,7 +66,7 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
         Ok(Some(d)) => d,
         _ => {
             core.drove.release_task_reservation(&task.id);
-            super::integrate::cleanup_worktree_dir(&run.cwd, std::path::Path::new(&dir));
+            super::retention::retire(&core, &run, &dir);
             super::fail_or_retry_task(
                 &core,
                 &run.id,
@@ -78,6 +80,28 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
             return;
         }
     };
+    match super::rounds::capture_round_base(&run, &delivery) {
+        Ok(Some(rb)) => {
+            attempt.round_base_tree = Some(rb.tree);
+            attempt.round_base_commit = Some(rb.commit);
+        }
+        Ok(None) => {}
+        Err(err) => {
+            core.drove.release_task_reservation(&task.id);
+            super::delivery::release(&core, &run, &delivery);
+            super::fail_or_retry_task(
+                &core,
+                &run.id,
+                &task.id,
+                "",
+                FailureKind::AgentError,
+                &format!("Round baseline snapshot failed: {err}"),
+                0,
+            )
+            .await;
+            return;
+        }
+    }
     core.drove.store.insert_attempt(attempt.clone());
     // Start guard: a task cancelled between the scheduler's Ready snapshot and here never
     // resurrects — settle the fresh attempt as cancelled instead of running it.
@@ -88,7 +112,7 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
             a.failure = Some(AttemptFailure { kind: FailureKind::Cancelled, message: "Cancelled before start".into() });
         });
         core.drove.cleanup_attempt(&attempt_id);
-        super::delivery::release(&run, &delivery);
+        super::delivery::release(&core, &run, &delivery);
         core.drove.release_task_reservation(&task.id);
         core.drove.wake_scheduler();
         return;
@@ -155,7 +179,7 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
             a.failure = Some(AttemptFailure { kind: FailureKind::Cancelled, message: msg.clone() });
         });
         core.drove.cleanup_attempt(&attempt_id);
-        super::delivery::release(&run, &delivery);
+        super::delivery::release(&core, &run, &delivery);
         core.drove.wake_scheduler();
         return;
     }
@@ -214,6 +238,7 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
                             super::review::Author::Exec(&stdout),
                             &attempt,
                             &cwd,
+                            Some(&delivery),
                             cancel_rx.clone(),
                         )
                         .await?;
@@ -259,7 +284,7 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
                         }
                         core.drove.cleanup_attempt(&attempt_id);
                         if !super::delivery::retained(&core, &run, &delivery.worktree) {
-                            super::delivery::release(&run, &delivery);
+                            super::delivery::release(&core, &run, &delivery);
                         }
                         core.drove.wake_scheduler();
                         return;
@@ -318,7 +343,7 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
         }
     }
     if !super::delivery::retained(&core, &run, &delivery.worktree) {
-        super::delivery::release(&run, &delivery);
+        super::delivery::release(&core, &run, &delivery);
     }
     core.drove.wake_scheduler();
 }

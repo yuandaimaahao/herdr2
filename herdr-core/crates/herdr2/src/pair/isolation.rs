@@ -334,9 +334,16 @@ pub(crate) fn ensure_dispatch_isolation(
                     .ok_or_else(|| RpcError::internal(format!("isolated worktree {active} lost its target branch")))?;
                 if new_task {
                     // Explicitly switching tasks must not silently destroy unfinished or uncovered edits.
+                    // Keep-ignored mode: ignored files never block (the non-destructive refresh
+                    // below preserves them); loss-capable content still refuses.
                     let id = &newest.expect("status from record").id;
-                    let outcome =
-                        crate::worktree::save_verified(&norm.repo_root, &worktree_dir, &base_commit, id, None);
+                    let outcome = crate::worktree::save_verified_keep_ignored(
+                        &norm.repo_root,
+                        &worktree_dir,
+                        &base_commit,
+                        id,
+                        None,
+                    );
                     if !outcome.is_safe_to_clear() {
                         return Err(RpcError::new(
                             "recovery_incomplete",
@@ -402,7 +409,9 @@ pub(crate) fn ensure_dispatch_isolation(
             let recovery_id = newest
                 .map(|r| format!("pre_refresh_{}", r.id))
                 .unwrap_or_else(|| format!("pre_refresh_{}", crate::drove::crypto::rand_id("wt")));
-            let (notice, _) = crate::worktree::refresh_owned_worktree_safe(
+            // Non-destructive refresh: same checkout, no `git clean` — ignored artifacts and
+            // user-protected files survive the switch; Git itself refuses blocked paths.
+            let (notice, _) = crate::worktree::refresh_owned_worktree_keep_ignored(
                 &norm.repo_root,
                 &dir,
                 prev_base,
@@ -414,7 +423,7 @@ pub(crate) fn ensure_dispatch_isolation(
                 RpcError::new(
                     "worktree_protected",
                     e,
-                    "inspect the retained worktree edits or resolve them before starting a new dispatch",
+                    "resolve the conflicting or retained worktree paths before starting a new dispatch",
                 )
             })?;
             return Ok(IsolationDecision {

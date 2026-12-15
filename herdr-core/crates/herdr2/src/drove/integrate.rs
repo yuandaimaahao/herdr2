@@ -57,6 +57,20 @@ pub async fn prepare_task_worktree(
     let lock = core.drove.run_merge_lock(&run.id);
     let _guard = lock.lock().await;
     let wt_parent = wt_dir.parent().map(Path::to_path_buf).unwrap_or_else(|| std::path::PathBuf::from(&run_cwd));
+    let reuse_run_id = run.id.clone();
+    let canonical_reuse =
+        reuse_wt.as_deref().map(|p| Path::new(p).canonicalize().unwrap_or_else(|_| Path::new(p).to_path_buf()));
+    let reuse_recovery_id = task
+        .delivery
+        .as_ref()
+        .filter(|d| {
+            canonical_reuse.as_ref().is_some_and(|c| {
+                Path::new(&d.worktree).canonicalize().unwrap_or_else(|_| Path::new(&d.worktree).to_path_buf()) == *c
+            })
+        })
+        .filter(|d| core.drove.store.get_attempt(&d.attempt_id).is_some_and(|a| a.outcome == Some(Outcome::Failed)))
+        .map(|d| d.attempt_id.clone());
+    let reuse_core = core.clone();
     let mut hints: Vec<String> = Vec::new();
     if !task.spec.target.trim().is_empty() {
         hints.push(task.spec.target.trim().to_string());
@@ -101,35 +115,25 @@ pub async fn prepare_task_worktree(
             return Err("owner switched branches during batch setup".into());
         }
         if let Some(existing) = reuse_wt.as_deref()
+            && super::retention::reuse_allowed(&reuse_core, &reuse_run_id, existing)
             && Path::new(existing).is_dir()
         {
             let existing_path = Path::new(existing);
-            let prev_base = crate::worktree::reuse::read_active_base(existing_path)
-                .or_else(|| crate::worktree::git_head_of(existing_path).ok())
-                .unwrap_or_else(|| base_commit.clone());
-            let recovery_id = format!("drove_reuse_{}", crate::drove::crypto::rand_id("wt"));
-            match crate::worktree::refresh_owned_worktree_safe(
-                &owner.repo_root,
-                existing_path,
-                &prev_base,
-                &base_commit,
-                &recovery_id,
-                None,
-            ) {
-                Ok((notice, _)) => return Ok((existing.to_string(), Some(existing.to_string()), notice)),
-                Err(refresh_err) => {
-                    // Only discard an existing Drove checkout as fallback if it has no uncovered edits;
-                    // otherwise preserve the directory untouched and allocate a fresh worktree.
-                    let outcome =
-                        crate::worktree::save_verified(&owner.repo_root, existing_path, &prev_base, &recovery_id, None);
-                    if outcome.is_safe_to_clear() {
-                        let _ = crate::worktree::discard_owned_worktree(&owner.repo_root, existing_path);
-                    } else {
-                        eprintln!(
-                            "drove: preserving worktree {existing} after refresh guard ({refresh_err}): {}",
-                            outcome.summary_reason()
-                        );
-                    }
+            // Do not discard a failed refresh. The old worker can still be alive and a
+            // missing active base must not bless a unique detached HEAD as a clean baseline.
+            if let Some(prev_base) = crate::worktree::reuse::read_active_base(existing_path) {
+                let recovery_id = reuse_recovery_id
+                    .clone()
+                    .unwrap_or_else(|| format!("drove_reuse_{}", crate::drove::crypto::rand_id("wt")));
+                if let Ok((notice, _)) = crate::worktree::refresh_owned_worktree_safe(
+                    &owner.repo_root,
+                    existing_path,
+                    &prev_base,
+                    &base_commit,
+                    &recovery_id,
+                    None,
+                ) {
+                    return Ok((existing.to_string(), Some(existing.to_string()), notice));
                 }
             }
         }

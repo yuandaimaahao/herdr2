@@ -123,9 +123,11 @@ cases:
       - "Trigger `server.restart`."
       - "After restart, call `agent.get` and verify the adapter received `session/load` with original `sessionId` and re-applied `config_options`."
       - "Disable via `agent.keep` (`keep: false`) and verify persistence flag updates."
+      - "Repeat a planned restart during scope cleanup with max_eager_acp_recoveries set to zero. Then send a message to the parked agent."
     oracles:
       - "Agent survives `server.restart` in `idle` state with same address and preserved transcript history."
       - "Config overrides are re-applied immediately after `session/load`."
+      - "With the zero eager limit, startup leaves the session parked with no PID until the first send, even while old processes were draining."
     ai_probe_hints:
       - "Check what happens if an adapter refuses `session/load` or returns error during restart recovery."
 

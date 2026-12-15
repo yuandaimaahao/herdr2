@@ -281,6 +281,17 @@ fn invalid_batch() -> ApiErr {
     )
 }
 
+/// Persisted batch policy identity. Runs without `verifyPolicy` keep the historical
+/// three-field serialization so already-interrupted batches still resume; only policies
+/// that actually set `verifyPolicy` include the new field.
+pub(super) fn policy_hash(run: &Run) -> Result<String, serde_json::Error> {
+    let bytes = match run.verify_policy.as_ref() {
+        Some(_) => serde_json::to_vec(&(&run.goal, &run.verify, &run.verify_policy, &run.cwd))?,
+        None => serde_json::to_vec(&(&run.goal, &run.verify, &run.cwd))?,
+    };
+    Ok(crypto::sha256_hex(&bytes))
+}
+
 impl Store {
     // Caller holds the per-run completion permit for the entire batch. Never
     // persist a bearer token or a patch. A new review is required on resume.
@@ -309,8 +320,7 @@ impl Store {
                 })
             })
             .collect::<Result<Vec<_>, ApiErr>>()?;
-        let policy =
-            crypto::sha256_hex(&serde_json::to_vec(&(&run.goal, &run.verify, &run.cwd)).map_err(|_| invalid_batch())?);
+        let policy = policy_hash(run).map_err(|_| invalid_batch())?;
         let batch = if let Some(id) = resume {
             let index = journal.batches.iter().position(|b| b.id == id).ok_or_else(invalid_batch)?;
             let mut b = journal.batches.remove(index);
@@ -441,5 +451,162 @@ impl Store {
         drop(flushed);
         self.emit_change("runs", json!(run.id), Some(run.id.clone()));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_with_policy(policy: Option<VerifyPolicy>) -> Run {
+        serde_json::from_value(json!({
+            "id":"run_1","objective":"o","cwd":"/repo",
+            "coordinator":{"host":"local","hostSession":"t1","generation":1},
+            "maxConcurrency":2,"status":"active",
+            "verify": {"cmd":"cargo test"},
+            "verifyPolicy": policy,
+            "goal": {"batchApproval":"low"},
+            "createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn batch_policy_hash_keeps_legacy_three_field_identity_without_verify_policy() {
+        let plain = run_with_policy(None);
+        assert!(plain.verify_policy.is_none());
+        let legacy = crypto::sha256_hex(&serde_json::to_vec(&(&plain.goal, &plain.verify, &plain.cwd)).unwrap());
+        assert_eq!(policy_hash(&plain).unwrap(), legacy, "no-policy batch keeps historical hash");
+        assert_ne!(
+            policy_hash(&plain).unwrap(),
+            crypto::sha256_hex(
+                &serde_json::to_vec(&(&plain.goal, &plain.verify, &None::<VerifyPolicy>, &plain.cwd)).unwrap()
+            ),
+            "old paused batches must not acquire a null policy slot"
+        );
+        let with_policy = run_with_policy(Some(VerifyPolicy {
+            mode: Some("defer_to_run".into()),
+            tasks: vec!["a".into(), "b".into()],
+            local_verify: BTreeMap::from([("a".into(), "true".into()), ("b".into(), "true".into())]),
+            command: Some("cargo test".into()),
+        }));
+        let four = crypto::sha256_hex(
+            &serde_json::to_vec(&(
+                &with_policy.goal,
+                &with_policy.verify,
+                &with_policy.verify_policy,
+                &with_policy.cwd,
+            ))
+            .unwrap(),
+        );
+        assert_eq!(policy_hash(&with_policy).unwrap(), four);
+        assert_ne!(policy_hash(&with_policy).unwrap(), policy_hash(&plain).unwrap());
+    }
+
+    fn temp_store() -> Arc<Store> {
+        let dir = std::env::temp_dir().join(format!("herdr2-journal-test-{}", crypto::rand_id("t")));
+        let paths = DrovePaths::from_paths(&crate::paths::Paths {
+            state: dir.clone(),
+            config: dir.join("config.toml"),
+            socket: dir.join("core.sock"),
+            holder_socket: dir.join("core.holder.sock"),
+        });
+        Store::open(&paths).expect("open temp store")
+    }
+
+    #[test]
+    fn interrupted_legacy_no_policy_batch_still_resumes_after_verify_policy_upgrade() {
+        let store = temp_store();
+        let run = store.create_run(crate::drove::store::CreateRunInput {
+            objective: "resume legacy batch".into(),
+            cwd: "/tmp".into(),
+            host: "local".into(),
+            host_session: "t1".into(),
+            agent: None,
+            model: None,
+            host_pid: None,
+            session_bound: None,
+            max_concurrency: 2,
+            budget: None,
+            verify: Some(VerifySpec::Cmd("true".into())),
+            verify_policy: None,
+            goal: Some(serde_json::from_value(json!({"batchApproval": "low"})).unwrap()),
+        });
+        let task = store.create_task(crate::drove::store::CreateTaskInput {
+            run_id: run.id.clone(),
+            key: "fix".into(),
+            title: "Fix".into(),
+            phase: None,
+            spec: Spec {
+                target: "a.txt".into(),
+                change: "edit".into(),
+                constraints: None,
+                ownership: None,
+                acceptance: "ok".into(),
+                verify: Some(VerifySpec::Cmd("true".into())),
+                verify_mode: None,
+            },
+            tags: vec![],
+            files: vec![],
+            strict_files: None,
+            deps: vec![],
+            output_schema: None,
+            isolation: Isolation::None,
+            timeout_sec: None,
+            stall_warn_sec: None,
+            stall_kill_sec: None,
+            when: None,
+            assign: None,
+            status: TaskStatus::AwaitingApproval,
+            result: None,
+            kind: None,
+            trigger_rule: None,
+            context: None,
+            exec: None,
+            foreach_from: None,
+            template: None,
+            expanded_from: None,
+            review: None,
+            cache: None,
+            cached_from: None,
+            retry_on_worker_reported: None,
+            fork_from: None,
+            fork_mode: None,
+            channels: vec![],
+            research_refs: vec![],
+        });
+        let delivery = Delivery {
+            worktree: "/tmp/wt".into(),
+            base: String::new(),
+            branch: String::new(),
+            attempt_id: "att_1".into(),
+            worker_id: "w1".into(),
+            candidate: None,
+            provider_hash: None,
+            provider_base: None,
+            refresh_required: false,
+            integration_interrupted: None,
+            landed: None,
+            reverted: None,
+        };
+        let task = store.update_task(&task.id, |t| t.delivery = Some(delivery)).unwrap();
+        let items = vec![(task, "cand_1".to_string())];
+        let mut batch = store.start_batch(&run, &items, None).expect("initial batch");
+        // Rewrite the durable batch policy to the exact historical three-field hash
+        // persisted by pre-verifyPolicy binaries, then resume as after an interruption.
+        let legacy_hash = crypto::sha256_hex(&serde_json::to_vec(&(&run.goal, &run.verify, &run.cwd)).unwrap());
+        {
+            let mut g = store.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let journal = g.data.journals.get_mut(&run.id).expect("journal");
+            let stored = journal.batches.iter_mut().find(|b| b.id == batch.id).expect("batch");
+            stored.policy = legacy_hash.clone();
+            stored.state = "interrupted".into();
+        }
+        batch.policy = legacy_hash.clone();
+        assert_eq!(policy_hash(&run).unwrap(), legacy_hash);
+        let resumed = store.start_batch(&run, &items, Some(&batch.id)).expect("legacy batch must resume");
+        assert_eq!(resumed.id, batch.id);
+        assert_eq!(resumed.state, "applying");
+        assert_eq!(resumed.completed, 0);
     }
 }

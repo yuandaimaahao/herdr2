@@ -425,6 +425,9 @@ impl PairRuntime {
         if let Some((main_addr, snap_opt)) = sync_main_update {
             sync_main_labels(core, &main_addr, snap_opt.as_ref());
             self.notify_change(core);
+            if snap_opt.is_none() {
+                self.cancel_mid_turn_bind_notice(core, &main_addr);
+            }
         }
         if let Some((cwd, main_addr)) = gc_target {
             spawn_delete_all_pair_refs(core.pair.clone(), cwd, main_addr);

@@ -558,6 +558,80 @@ fn pair_rejects_unsupported_cli_terminals_and_auto_binds_only_supported_mains() 
 }
 
 #[test]
+fn pair_bind_mid_turn_notifies_working_acp_main_once_and_preserves_authorization() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo_dir = s.root.join("repo-acp-midturn");
+    init_git_repo(&repo_dir);
+    let repo_str = repo_dir.to_str().unwrap();
+
+    // ACP main is actively working when the user binds a lazy sub-agent.
+    let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "HOLD"]);
+    wait_until("ACP main working", || get(&s, &main_a)["status"]["state"] == "working");
+    let bound = s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--lazy", "--sandbox", "false"]);
+    assert_eq!(bound["mainAddr"], main_a, "{bound}");
+    assert_eq!(bound["subAddr"], Value::Null, "lazy binding must not spawn a worker yet: {bound}");
+    wait_until("queued automatic mid-turn Pair notice", || {
+        get(&s, &main_a)["inbox"].as_array().is_some_and(|items| items.iter().any(|item| item["from"] == "pair"))
+    });
+
+    // The active turn is not interrupted; once it ends, the queued notice runs with the full
+    // binding rules and an explicit non-authorization boundary.
+    s.json(&["interrupt", &main_a]);
+    wait_until("mid-turn notice turn ran", || {
+        let g = get(&s, &main_a);
+        g["status"]["state"] == "idle"
+            && g["inbox_len"].as_u64().unwrap_or(0) == 0
+            && g["turn"].as_u64().is_some_and(|t| t >= 2)
+    });
+    let last = s.json(&["read", "--last", &main_a])["text"].as_str().unwrap().to_owned();
+    assert!(last.contains("Herdr2 Pair automatic notice"), "{last}");
+    assert!(last.contains("not a new user request or authorization"), "{last}");
+    assert!(last.contains("<h2-pair event=\"bound\""), "notice turn must receive full binding rules: {last}");
+
+    // Next real user turn gets the compact anchor and never repeats the automatic notice.
+    s.json(&["send", "--wait", &main_a, "continue the task"]);
+    let next = s.json(&["read", "--last", &main_a])["text"].as_str().unwrap().to_owned();
+    assert!(next.contains("<h2-pair sub="), "{next}");
+    assert!(!next.contains("event=\"bound\""), "{next}");
+    assert!(!next.contains("Herdr2 Pair automatic notice"), "{next}");
+    assert!(!s.json(&["pair", "status", "--main", &main_a])["binding"]["activeDispatchId"].is_string());
+
+    // Binding while an ACP main is idle must not auto-start a turn.
+    let idle = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
+    wait_until("idle ACP main ready", || get(&s, &idle)["turn"].as_u64().is_some_and(|t| t >= 1));
+    s.json(&["pair", "bind", "--main", &idle, "--agent", "fake", "--lazy", "--sandbox", "false"]);
+    assert_eq!(
+        get(&s, &idle)["inbox_len"].as_u64().unwrap_or(0),
+        0,
+        "idle ACP bind must not queue an automatic notice"
+    );
+    let idle_last = s.json(&["read", "--last", &idle])["text"].as_str().unwrap().to_owned();
+    assert!(!idle_last.contains("Herdr2 Pair automatic notice"), "{idle_last}");
+
+    // Unbinding before the queued notice runs cancels the stale notice.
+    let blocked = run_fake(&s, &["--cwd", repo_str, "--prompt", "HOLD"]);
+    wait_until("blocked ACP main working", || get(&s, &blocked)["status"]["state"] == "working");
+    s.json(&["pair", "bind", "--main", &blocked, "--agent", "fake", "--lazy", "--sandbox", "false"]);
+    wait_until("queued notice before unbind", || {
+        get(&s, &blocked)["inbox"].as_array().is_some_and(|items| items.iter().any(|item| item["from"] == "pair"))
+    });
+    s.json(&["pair", "unbind", "--main", &blocked]);
+    assert_eq!(
+        get(&s, &blocked)["inbox_len"].as_u64().unwrap_or(0),
+        0,
+        "unbind must remove the undelivered automatic notice"
+    );
+    s.json(&["interrupt", &blocked]);
+    wait_until("blocked ACP main idle after interrupt", || {
+        let g = get(&s, &blocked);
+        g["status"]["state"] == "idle" && g["inbox_len"].as_u64().unwrap_or(0) == 0
+    });
+    let blocked_hist = s.json(&["read", "--lines", "100", &blocked])["text"].as_str().unwrap().to_owned();
+    assert!(!blocked_hist.contains("Herdr2 Pair automatic notice"), "{blocked_hist}");
+}
+
+#[test]
 fn pair_live_worktree_context_follows_pending_candidate() {
     let s = Session::new();
     configure_fake_preset(&s);
@@ -1000,3 +1074,9 @@ mod insights;
 
 #[path = "pair/codex_hooks.rs"]
 mod codex_hooks;
+
+#[path = "pair/async_notice.rs"]
+mod async_notice;
+
+#[path = "pair/receipt_channel.rs"]
+mod receipt_channel;
