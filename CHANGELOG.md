@@ -1,5 +1,35 @@
 # Changelog
 
+## v2.0.46
+
+### 中文
+
+#### 新增功能
+
+- **Pair 交付与环境探索优化**：精简 Pair 交付与接管流程，在 UI 和状态输出中区分 CLI Hook 进度，并新增 `explore_env` 只读环境探索支持。
+- **Drove 接管、回滚预览与增量检查**：新增任务接管与验证能力、安全回滚预览（`--dry-run` / `--expected-tree`）、增量检查（`--since-read`）以及非栈式批量重放。
+- **桌面端与 Digest 体验改进**：保留后台聊天 Mod 温热状态，隐藏专用 Pair/Drove 工作区，改进 Peek 滚动状态与 Mermaid 图表布局；新增标题锚点（`title_anchors`）和语言偏好以抑制语义标题抖动，并对 UI 侧 Digest 拉取进行节流。
+
+#### 问题修复
+
+- **Pair CLI 与重启恢复**：修复 CLI 副手启动确认框恢复与外部 Provider 差异统计缺失问题；重启恢复时先执行 `attach_all` 再运行 `pair.reconcile_startup`，清理已失效的 CLI 副手/审查员记录，并在侧边栏保留带 Pair 标签的主会话。
+- **Drove 验证证据校验**：拒绝空的测试过滤条件，并对验证输出进行证据分级，防止零测试或无效过滤误判通过。
+- **Codex Fork 修复**：保留标准的 `rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl` 文件名前缀并重写 `session_meta.payload.session_id`。
+
+### English
+
+#### New Features
+
+- **Pair Delivery & Environment Exploration**: Streamlined Pair delivery and takeover workflows, distinguished CLI hook progress in UI/status output, and added `explore_env` support.
+- **Drove Takeover, Rollback Preview & Incremental Inspect**: Added task takeover/verify, safe rollback preview (`--dry-run` / `--expected-tree`), incremental inspect (`--since-read`), and off-stack batch replay.
+- **Desktop & Digest Improvements**: Retained warm background chat mods, hid dedicated Pair/Drove spaces, improved Peek scroll state and Mermaid diagram layout, and added `title_anchors` / `preferred_digest_language` with UI digest fetch throttling to reduce title jitter.
+
+#### Bug Fixes
+
+- **Pair CLI & Reboot Restore**: Fixed CLI startup dialog resumption and populated external provider diff stats; ordered `attach_all` before `pair.reconcile_startup` on reboot, cleaned dead kept CLI sub/reviewer records, and kept main sessions with pair labels visible in the sidebar.
+- **Drove Verification Evidence**: Rejected empty test filters and classified verification evidence to prevent zero-test false passes.
+- **Codex Fork**: Preserved the canonical `rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl` filename prefix and rewrote `session_meta.payload.session_id`.
+
 ## v2.0.45
 
 ### 中文
