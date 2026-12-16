@@ -1,16 +1,32 @@
 # Changelog
 
-## Unreleased
+## v2.0.50
 
 ### 中文
 
-- **Pair 分工**。主 Agent 根据实际任务决定分工和审查。`pair plan` 和 MCP `plan` 继续接受旧参数，改为返回精简状态。读取旧建议字段的脚本需迁移到 `binding.activeTask` 和 `binding.reviewerEnabled`。`inspect` 保留删除和审查意见标记，移除文件名风险标签。
-- **Pair 状态与无钩子兜底**。精简状态直接透传 `bindingEpoch`、`fullSpecInjectedEpoch`、`bindNotice` 与 `totalDispatches`，区分指令已返回与实际派单，旧字段缺失时省略。Pair 面板兼容 `t6p` 等实际终端地址，在等待首次派单时提示手动启动的 Codex 可能未加载 Herdr2 钩子，并提供只复制绑定检查指令的按钮。主会话指南与 Pair 技能补充主动检查绑定的兜底，恢复“Planning alone authorizes no edits”提示。
+#### 新增功能
+
+- **Pair 分工与自主决策**：主 Agent 根据实际任务决定分工和审查。`pair plan` 和 MCP `plan` 继续接受旧参数，改为返回精简状态。读取旧建议字段的脚本需迁移到 `binding.activeTask` 和 `binding.reviewerEnabled`。`inspect` 保留删除和审查意见标记，移除文件名风险标签。
+- **Pair 状态与无钩子兜底**：精简状态直接透传 `bindingEpoch`、`fullSpecInjectedEpoch`、`bindNotice` 与 `totalDispatches`，区分指令已返回与实际派单，旧字段缺失时省略。Pair 面板兼容 `t6p` 等实际终端地址，在等待首次派单时提示手动启动的 Codex 可能未加载 Herdr2 钩子，并提供只复制绑定检查指令的按钮。主会话指南与 Pair 技能补充主动检查绑定的兜底，恢复“Planning alone authorizes no edits”提示。
+
+#### 问题修复
+
+- **对话视图清屏与陈旧会话自愈**：识别终端手动输入的 `/clear`、`/new`、`/reset` 与 Codex 会话切换，阻止清屏后回放 160 行旧 scrollback，`#peek` 切换视图时即时清旧重载；新增陈旧 pin 自动自愈，修复无钩子 `codex resume` 在进程内切换新 rollout 后闪念回复漏展示的问题，并忽略焦点/鼠标 CSI 转义序列对输入门控的干扰。
+- **Pair 副手/审查员状态收敛**：将 `pair.role` 为 `sub` / `reviewer` 的子 Agent 严格收敛为「空闲 / 运行 / 已完成」三态，抑制对话式 `blocked` 状态及简报权限项，并在状态菜单隐藏「待确认」。
+- **闪念自动保存**：在输入、编辑标题、失焦、增删条目、图片变更、AI 润色及关闭弹窗时自动落盘草稿，并在界面显示轻量「已自动保存」状态。
 
 ### English
 
-- **Pair workflow**. Main assesses the task and chooses delegation and review. CLI and MCP `plan` still accept legacy arguments and now return compact status. Migrate scripts reading recommendations to `binding.activeTask` and `binding.reviewerEnabled`. Inspect retains deletion and review markers and drops filename risk labels.
-- **Pair status and no-hook fallback**. Compact status passes through `bindingEpoch`, `fullSpecInjectedEpoch`, `bindNotice` and `totalDispatches` to separate returned instructions from actual dispatches, omitting legacy missing fields. The Pair dialog accepts real terminal addresses such as `t6p`, warns that manually started Codex sessions may lack Herdr2 hooks while waiting, and offers a copy-only binding check button. Main-session guidance and the Pair skill add a proactive binding check fallback, and the "Planning alone authorizes no edits" notice is restored.
+#### New Features
+
+- **Pair Workflow & Delegation**: Main assesses the task and chooses delegation and review. CLI and MCP `plan` still accept legacy arguments and now return compact status. Migrate scripts reading recommendations to `binding.activeTask` and `binding.reviewerEnabled`. Inspect retains deletion and review markers and drops filename risk labels.
+- **Pair Status & No-Hook Fallback**: Compact status passes through `bindingEpoch`, `fullSpecInjectedEpoch`, `bindNotice` and `totalDispatches` to separate returned instructions from actual dispatches, omitting legacy missing fields. The Pair dialog accepts real terminal addresses such as `t6p`, warns that manually started Codex sessions may lack Herdr2 hooks while waiting, and offers a copy-only binding check button. Main-session guidance and the Pair skill add a proactive binding check fallback, and the "Planning alone authorizes no edits" notice is restored.
+
+#### Bug Fixes
+
+- **Conversation View Reset & Stale Pin Self-Heal**: Detect viewer-typed `/clear`, `/new`, `/reset` and Codex session switches, stop replaying stale 160-line scrollback after clear, and refresh immediately on `#peek` view toggles; add stale pinned transcript self-healing so hookless `codex resume` sessions that switch rollouts in-process surface flash-note replies, and ignore focus/mouse CSI escapes in PTY input gating.
+- **Pair Sub-Agent / Reviewer Status Convergence**: Restrict `pair.role` `sub` and `reviewer` agents to `idle` / `working` / `done`, suppress conversational `blocked` states and briefing permission items, and hide the "Blocked" menu item.
+- **Flash Note Auto-Save**: Auto-save draft notes on input/title edits, blur, item/image changes, AI polish, and dialog close with a quiet "Auto-saved" indicator.
 
 ## v2.0.49
 
