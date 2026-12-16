@@ -112,9 +112,12 @@ and independent Core checks separately. Model labels show the current request
 and a matching live worker's CLI status bar or ACP configuration. Neither
 confirms the backend model or cost.
 Before a CLI main dispatches its first task, the Pair dialog shows whether
-Core returned the Pair instructions. If a new Codex message leaves the hook
-waiting, review the Herdr2 UserPromptSubmit, PostCompact, and PostToolUse
-commands in `/hooks`. Binding or rebinding during an in-flight turn delivers
+Core returned the Pair instructions. A manually started Codex (for example
+`codex resume` in a plain zsh) may lack Herdr2 hooks; if a new message leaves
+the hook waiting, review the Herdr2 UserPromptSubmit, PostCompact, and PostToolUse
+commands in `/hooks`. While waiting, **Copy binding check** copies a message
+asking the main session to run `h2 pair status --compact`, verify the binding
+and report any existing task without authorizing edits or dispatching. Binding or rebinding during an in-flight turn delivers
 one automatic mid-turn notice (Codex PostToolUse additionalContext, Claude/ZCode
 PreToolUse, Antigravity PreInvocation, or one queued prompt for a working ACP
 main) without typing into the terminal; it states that it is not a new user
@@ -122,7 +125,8 @@ request or authorization and only covers already-authorized unfinished work.
 PostCompact, `/clear`, and session changes keep the full protocol for the next
 real prompt, stale session IDs cannot claim the notice, and unbind cancels it.
 Use **Copy implementation request** to prepare a message for the main session.
-Review it and send it when ready to implement.
+Review it and send it when ready to implement. Copy buttons only write to the
+clipboard; they never send terminal input, change hook trust or modify settings.
 
 - A **space** is a place to work, on one machine: this one, or another
   from `h2 machine ls` (`spaces()[i].machine`). Herdr2 leaves out machines

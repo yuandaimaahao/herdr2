@@ -13,6 +13,10 @@
 
 新增 Rust、JS、TS 源文件遵守 48 KiB 上限。旧文件过大时按职责拆分，避免为通过检查而放宽 `scripts/arch_guard_baseline.json`。Core 和 App 共用 `vendor/ghostty/`，第三方源码补丁记录在 [vendor/PATCHES.md](vendor/PATCHES.md)。
 
+## Pair 主会话兜底检查
+
+在 Herdr2 主会话中（设置了 `H2_TERMINAL_ID`，且 `H2_PAIR_ROLE` 未设置或不是 `sub`/`reviewer`/`explorer` 等子角色），开工前以及会话中途绑定时主动运行 `h2 pair status --compact` 兜底，避免 hook 未触发或 `codex resume` 等场景漏掉注入而感知不到副手。核对绑定状态、已有任务和 `cwd`；精简结果不够时再读完整 `h2 pair status`。未绑定、命令不可用或调用失败时按正常工作继续，不自动绑定、不自动授权，也不重复派单。
+
 ## 同步接口和文档
 
 | 变更 | 同步操作 |

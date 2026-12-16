@@ -142,20 +142,26 @@ async function act(d, cx, rec, action) {
 }
 
 function awaitingFirstDispatch(main, b) {
-  return /^t\d+$/.test(main) && b?.status === "ready" && !b.activeDispatchId && !b.takeover &&
-    !b.history?.length && !b.totalDispatches && b.bindingEpoch > 0 && Number.isFinite(b.fullSpecInjectedEpoch);
+  // Terminal addresses are `t` + a digit 1-9 + consonants/digits (e.g. t1, t1b, t6p).
+  return /^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$/.test(main) && b?.status === "ready" && !b.activeDispatchId &&
+    !b.takeover && !b.history?.length && !b.totalDispatches && b.bindingEpoch > 0 &&
+    Number.isFinite(b.fullSpecInjectedEpoch);
 }
 
 function firstDispatchCard(d, t) {
   if (!awaitingFirstDispatch(d.mainLocal, d.binding)) return null;
   const waiting = d.binding.fullSpecInjectedEpoch < d.binding.bindingEpoch;
+  const bindingCheck = tr(
+    "Run h2 pair status --compact to verify the Pair binding for this session and report any existing task. Do not edit files or dispatch work; this check does not authorize implementation.",
+    "请运行 h2 pair status --compact 核实当前会话的 Pair 绑定，并报告是否已绑定副手及已有任务。请勿修改文件或派单；这项检查不构成实施授权。",
+  );
   return v_flex().id("pair-first-dispatch").gap(6).p(10).rounded(8).bg(t.raised)
     .child(div().text_size(12).child(waiting
       ? tr("Waiting for the next prompt hook", "已绑定，等待主会话的下一次提交钩子")
       : tr("Pair instructions returned to the CLI · Awaiting first dispatch", "已向 CLI 返回 Pair 提示，等待首次派单")))
     .when(waiting, (el) => el.child(div().text_size(11.5).text_color(t.muted).child(tr(
-      "If still waiting after a new message in Codex CLI, review the Herdr2 UserPromptSubmit and PostCompact commands in /hooks.",
-      "若已在 Codex CLI 发送新消息仍未触发，请在 /hooks 中核对 Herdr2 的 UserPromptSubmit 与 PostCompact 命令。",
+      "Manually started Codex (for example codex resume in a plain zsh) may lack Herdr2 hooks. If a new message still waits, copy the binding check or review UserPromptSubmit and PostCompact in /hooks.",
+      "手动启动的 Codex（例如在普通 zsh 中执行 codex resume）可能没有加载 Herdr2 钩子。若发送新消息后仍在等待，可复制绑定检查，或在 /hooks 中核对 UserPromptSubmit 与 PostCompact。",
     ))))
     .child(h_flex().gap(6)
       .child(d.pill("pair-copy-dispatch", tr("Copy implementation request", "复制实施请求"), false, (_e, cx) => {
@@ -166,6 +172,11 @@ function firstDispatchCard(d, t) {
         d.notice = tr("Copied. Paste into the main session when ready to implement.", "已复制。确认要实施时，粘贴到主会话并发送。");
         cx.notify();
       }))
+      .when(waiting, (el) => el.child(d.pill("pair-copy-binding-check", tr("Copy binding check", "复制绑定检查"), false, (_e, cx) => {
+        cx.write_to_clipboard(bindingCheck);
+        d.notice = tr("Copied. Paste into the main session to verify the binding.", "已复制。请粘贴到主会话核实绑定。");
+        cx.notify();
+      })))
       .child(d.pill("pair-task-refresh", tr("Refresh", "刷新"), false, (_e, cx) => refresh(d, cx))));
 }
 

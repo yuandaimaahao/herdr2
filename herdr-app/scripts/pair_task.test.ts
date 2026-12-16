@@ -59,6 +59,49 @@ for (const lang of ["en", "zh-CN"]) {
     expect(tree()).toBeUndefined();
   });
 
+  test(lang + " offers a copy-only binding check for manually started Codex sessions without hooks", async () => {
+    const { d, tree, calls, ui } = await fixture(lang);
+    const first = { status: "ready", bindingEpoch: 2, fullSpecInjectedEpoch: 1, history: [] };
+    for (const bad of ["a1", "t0", "t1a", "tmp", ""]) {
+      d.mainLocal = bad;
+      d.binding = { ...first };
+      expect(ui.awaitingFirstDispatch(bad, d.binding)).toBe(false);
+      expect(tree()).toBeUndefined();
+    }
+    for (const addr of ["t1", "t9z", "t65jk", "t6p"]) {
+      d.mainLocal = addr;
+      d.binding = { ...first };
+      expect(ui.awaitingFirstDispatch(addr, d.binding)).toBe(true);
+      expect(tree()).toBeDefined();
+    }
+    d.mainLocal = "t6p";
+    const card = textOf(tree());
+    expect(card).toContain(zh ? "手动启动的 Codex" : "Manually started Codex");
+    expect(card).toContain(zh ? "可能没有加载 Herdr2 钩子" : "may lack Herdr2 hooks");
+    let copied = "";
+    let notified = 0;
+    findById(tree(), "pair-copy-binding-check").click({}, {
+      notify() { notified++; },
+      write_to_clipboard: (s: string) => { copied = s; },
+    });
+    expect(copied).toContain("h2 pair status --compact");
+    expect(copied).toContain(zh ? "核实当前会话的 Pair 绑定" : "verify the Pair binding");
+    expect(copied).toContain(zh ? "报告是否已绑定副手及已有任务" : "report any existing task");
+    expect(copied).not.toContain("h2 pair dispatch");
+    expect(copied).not.toContain(zh ? "开始实施" : "Implement the agreed plan");
+    expect(d.notice).toContain(zh ? "请粘贴到主会话" : "Paste into the main session");
+    expect(calls).toEqual([]);
+    expect(notified).toBe(1);
+    let request = "";
+    findById(tree(), "pair-copy-dispatch").click({}, { ...cx, write_to_clipboard: (s: string) => { request = s; } });
+    expect(request).toContain("h2 pair dispatch --stdin --compact");
+    expect(calls).toEqual([]);
+    d.binding.fullSpecInjectedEpoch = 2;
+    expect(textOf(tree())).not.toContain(zh ? "手动启动的 Codex" : "Manually started Codex");
+    expect(findById(tree(), "pair-copy-binding-check")).toBeNull();
+    expect(findById(tree(), "pair-copy-dispatch")).not.toBeNull();
+  });
+
   test(lang + " keeps receipt, worker checks, independent verification and model provenance separate", async () => {
     const { binding, rec, task, tree } = await fixture(lang);
     Object.assign(binding, { spec: { model: "requested-model" }, subModel: { model: "observed-model", source: "cli_status_bar" } });

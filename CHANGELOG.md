@@ -5,10 +5,12 @@
 ### 中文
 
 - **Pair 分工**。主 Agent 根据实际任务决定分工和审查。`pair plan` 和 MCP `plan` 继续接受旧参数，改为返回精简状态。读取旧建议字段的脚本需迁移到 `binding.activeTask` 和 `binding.reviewerEnabled`。`inspect` 保留删除和审查意见标记，移除文件名风险标签。
+- **Pair 状态与无钩子兜底**。精简状态直接透传 `bindingEpoch`、`fullSpecInjectedEpoch`、`bindNotice` 与 `totalDispatches`，区分指令已返回与实际派单，旧字段缺失时省略。Pair 面板兼容 `t6p` 等实际终端地址，在等待首次派单时提示手动启动的 Codex 可能未加载 Herdr2 钩子，并提供只复制绑定检查指令的按钮。主会话指南与 Pair 技能补充主动检查绑定的兜底，恢复“Planning alone authorizes no edits”提示。
 
 ### English
 
 - **Pair workflow**. Main assesses the task and chooses delegation and review. CLI and MCP `plan` still accept legacy arguments and now return compact status. Migrate scripts reading recommendations to `binding.activeTask` and `binding.reviewerEnabled`. Inspect retains deletion and review markers and drops filename risk labels.
+- **Pair status and no-hook fallback**. Compact status passes through `bindingEpoch`, `fullSpecInjectedEpoch`, `bindNotice` and `totalDispatches` to separate returned instructions from actual dispatches, omitting legacy missing fields. The Pair dialog accepts real terminal addresses such as `t6p`, warns that manually started Codex sessions may lack Herdr2 hooks while waiting, and offers a copy-only binding check button. Main-session guidance and the Pair skill add a proactive binding check fallback, and the "Planning alone authorizes no edits" notice is restored.
 
 ## v2.0.49
 

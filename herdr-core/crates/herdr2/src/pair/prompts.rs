@@ -67,7 +67,7 @@ pub(crate) fn build_unbound_pair_notice() -> String {
 // delegation directive until an actual dispatch starts.
 fn first_dispatch_hint(b: &PairBinding) -> &'static str {
     if b.status == PairStatus::Ready && b.active_dispatch_id.is_none() && b.history.is_empty() && b.takeover.is_none() {
-        "No dispatch yet. Planning grants no approval. If delegating, dispatch the agreed plan before local edits. "
+        "No dispatch yet. Planning alone authorizes no edits. If delegating, dispatch the agreed plan before local edits. "
     } else {
         ""
     }
@@ -711,6 +711,8 @@ mod tests {
         assert!(micro_ctx.contains("--compact") && micro_ctx.contains("prior decisions"), "{micro_ctx}");
         assert!(full_ctx.contains("dispatch the agreed plan before local edits"));
         assert!(micro_ctx.contains("dispatch the agreed plan before local edits"));
+        assert!(full_ctx.contains("Planning alone authorizes no edits"), "{full_ctx}");
+        assert!(micro_ctx.contains("Planning alone authorizes no edits"), "{micro_ctx}");
         assert!(full_ctx.contains("You decide risk") && !full_ctx.contains("pair plan"));
         assert!(micro_ctx.len() < 400, "idle reminder grew to {} bytes", micro_ctx.len());
         let cli_ctx = build_full_pair_context(&binding, false, None);

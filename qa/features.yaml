@@ -814,13 +814,14 @@ features:
       /clear and session changes keep the full protocol for the next real prompt; tool callbacks and stale
       session IDs cannot consume it, and unbind cancels an undelivered notice.
       CLI status and PairDialog distinguish waiting for a prompt hook from waiting for dispatch.
+      PairDialog accepts real terminal addresses (t1, t1b, t6p), notes that manually started Codex may lack Herdr2 hooks, and offers a copy-only binding check.
       CLI startup confirmation requires explicit approval of a recognized choice. Pair distinguishes
       dispatch creation from prompt submission and ignores Qoder's updating spinner only on a stable empty input
       in Default and Don't Ask modes.
       Setup errors before submission preserve the worker failure budget and report not_submitted.
       The bilingual task card separates the receipt, self-report, independent verification and review.
       With a matching live worker it distinguishes the requested model from the CLI or ACP observation.
-      Copying an implementation request does not send terminal input or change hook trust.
+      Copying an implementation request does not send terminal input or change hook trust. Copy binding check copies only a status-check instruction using h2 pair status --compact without authorizing edits or dispatching.
       CLI and MCP offer compact dispatch and status views plus ID-scoped result sections from retained history.
       Main delegates a verifiable outcome with constraints, acceptance criteria and optional check hints.
       The worker locates implementation and tests. File hints are optional unless strict scope is enabled.

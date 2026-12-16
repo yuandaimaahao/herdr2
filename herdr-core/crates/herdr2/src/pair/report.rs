@@ -323,7 +323,15 @@ pub(crate) fn status(r: &Value) -> Value {
                 "subLive",
                 "subState",
                 "subModel",
+                // Raw Core-observed delivery and dispatch facts. These never assert model
+                // acknowledgement or a dispatch from instruction delivery: the main compares
+                // `fullSpecInjectedEpoch` with `bindingEpoch`, while `bindNotice` only reports
+                // an undelivered reminder and `totalDispatches` counts completed dispatches.
+                // Legacy bindings that omit these fields keep them absent rather than 0/false.
+                "bindingEpoch",
+                "fullSpecInjectedEpoch",
                 "bindNotice",
+                "totalDispatches",
                 "reviewerAddr",
                 "reviewerState",
                 "activeTask",
@@ -595,6 +603,57 @@ mod tests {
         let legacy = status(&json!({"bound":true,"binding":{"status":"ready","history":[]}}));
         assert!(legacy["binding"].get("subModel").is_none());
         assert!(legacy["binding"].get("bindNotice").is_none());
+    }
+
+    #[test]
+    fn compact_status_separates_instruction_delivery_from_dispatch_state() {
+        // Waiting: the current binding epoch's reminder has not reached the main session yet.
+        let waiting = status(&json!({"bound":true,"binding":{
+            "status":"ready", "bindingEpoch":2, "fullSpecInjectedEpoch":1,
+            "bindNotice":"armed", "totalDispatches":0, "history":[]
+        }}));
+        let b = &waiting["binding"];
+        assert_eq!(b["bindingEpoch"], 2);
+        assert_eq!(b["fullSpecInjectedEpoch"], 1);
+        assert_eq!(b["bindNotice"], "armed");
+        assert_eq!(b["totalDispatches"], 0);
+
+        // Returned: Core returned the full instructions to the CLI, still before any dispatch.
+        let returned = status(&json!({"bound":true,"binding":{
+            "status":"ready", "bindingEpoch":2, "fullSpecInjectedEpoch":2,
+            "totalDispatches":0, "history":[]
+        }}));
+        let b = &returned["binding"];
+        assert_eq!(b["bindingEpoch"], 2);
+        assert_eq!(b["fullSpecInjectedEpoch"], 2);
+        assert!(b.get("bindNotice").is_none());
+        assert_eq!(b["totalDispatches"], 0);
+
+        // Dispatched: the factual count and active ID are independent from instruction delivery.
+        let dispatched = status(&json!({"bound":true,"binding":{
+            "status":"dispatching", "bindingEpoch":2, "fullSpecInjectedEpoch":2,
+            "totalDispatches":3, "activeDispatchId":"dp3",
+            "history":[{"id":"dp3","status":"dispatching","summary":"running"}]
+        }}));
+        let b = &dispatched["binding"];
+        assert_eq!(b["bindingEpoch"], 2);
+        assert_eq!(b["fullSpecInjectedEpoch"], 2);
+        assert_eq!(b["totalDispatches"], 3);
+        assert_eq!(b["activeDispatchId"], "dp3");
+
+        // Legacy bindings without these fields omit them: absent is unknown, not waiting/0/dispatched.
+        let legacy = status(&json!({"bound":true,"binding":{"status":"ready","history":[]}}));
+        let b = &legacy["binding"];
+        for key in ["bindingEpoch", "fullSpecInjectedEpoch", "bindNotice", "totalDispatches", "activeDispatchId"] {
+            assert!(b.get(key).is_none(), "legacy compact status must omit {key}");
+        }
+        // Explicit null is also omitted rather than reported as zero.
+        let nulls = status(&json!({"bound":true,"binding":{
+            "status":"ready", "bindingEpoch":null, "fullSpecInjectedEpoch":null, "totalDispatches":null
+        }}));
+        for key in ["bindingEpoch", "fullSpecInjectedEpoch", "totalDispatches"] {
+            assert!(nulls["binding"].get(key).is_none());
+        }
     }
 
     #[test]

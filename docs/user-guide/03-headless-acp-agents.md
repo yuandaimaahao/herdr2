@@ -183,6 +183,8 @@ h2 answer a2 --cancel
 
 面板显示“已向 CLI 返回 Pair 提示”说明 Core 已响应钩子，实际派单以任务记录为准。也可以点击“复制实施请求”，核对内容后粘贴到主会话发送。复制操作不会修改 Codex 设置或提交消息。
 
+普通 zsh 中手动启动的 Codex（例如 `codex resume`）可能没有加载 Herdr2 钩子。仍在等待时，可点击“复制绑定检查”，把只要求主会话运行 `h2 pair status --compact` 核实绑定并报告已有任务的提示粘贴到主会话；该提示不授权编码、不派单，复制按钮也不会发送消息或修改设置。
+
 ### 6.2 副手的工作区与任务生命周期
 
 - **工作区与副手启动**。在 Git 仓库中手动绑定时，Core 默认先准备隔离工作区，再启动 ACP 副手（`a*`）或 CLI 副手（`t*`）。使用 `--lazy` 或自动绑定时，首次派单或首次执行普通 `explore` 会启动副手。如果要求立即启动审查员，Core 会提前准备工作区。受限调查使用独立的临时工作区。
@@ -251,7 +253,7 @@ Pair 对话框顶部将副手进程和任务分开展示。副手空闲时，任
 
 接管后，在「智能体」中展开主会话，仍可查看副手和审查员的对话。请在卡片所示机器的隔离目录中修改，提交模式下先在任务分支提交，再验证并点击「完成并合入」。界面显示“已应用到工作区，尚未提交”时仍需自行提交。对话框里的 `/pair rollback` 会先预览，确认前请核对目标和影响文件。若操作过期，先刷新并重新核对。旧版 Core 缺少任务信息时仅提供兼容入口。
 
-`pair status --compact` 中，`binding.latest.elapsedMs` 在派单执行期间随查询更新，结束后固定。完整状态中的 `binding.spec.model` 是请求值。若有 `binding.subModel`，可查看副手协议配置或 CLI 状态栏显示的模型及来源。该值不能确认后端路由或计费。看到 `binding.bindNotice` 为 `armed` 或 `queued` 时，提醒仍待投递。判断是否已派单请查看实际派单记录。
+`pair status --compact` 中，`binding.latest.elapsedMs` 在派单执行期间随查询更新，结束后固定。精简结果会直接透传 `binding.bindingEpoch`、`binding.fullSpecInjectedEpoch`、`binding.bindNotice`、`binding.activeDispatchId` 和 `binding.totalDispatches`：比较 `fullSpecInjectedEpoch >= bindingEpoch` 可确认 Core 已向 CLI 返回完整指令，但这不代表模型已读或已经派单；`binding.bindNotice` 为 `armed` 或 `queued` 时表示提醒仍待投递；实际派单次数和进行中的派单以 `binding.totalDispatches` 与 `binding.activeDispatchId` 为准。旧版数据缺少这些字段时会省略，不会写成 `0` 或 `false`。完整状态中的 `binding.spec.model` 是请求值。若有 `binding.subModel`，可查看副手协议配置或 CLI 状态栏显示的模型及来源。该值不能确认后端路由或计费。
 
 首次派发的 `dispatchId` 也是任务的 `taskId`。返工会产生新的 `dispatchId`，沿用同一 `taskId`。例如首轮修改 A 和 B，退回后只需修改 B，可以传 `--strict-files --files B`。提交模式下再改 A 会阻止交付，需追加修复。旧快照流程会恢复越界修改，可查看 `revertedUnhintedFiles`。`pair diff --attempt` 查看本轮差异，最终仍要核对 `pair diff` 中 A 和 B 的累计变化。严格模式使用相对路径或通配符。若绑定在 `pkg/`，可写 `src/foo.txt` 或 `pkg/src/foo.txt`。
 
