@@ -1,5 +1,33 @@
 # Changelog
 
+## v2.0.48
+
+### 中文
+
+#### 新增功能
+
+- **Pair 独立回执通道与异步通知**：新增独立的 `h2 pair` 回执通道、持久化任务修订记录（task revisions）以及 `--no-wait` / `--wake-main` 异步通知（支持重启恢复）。
+- **Pair 状态与上下文恢复**：新增实时耗时统计、CLI 页脚噪声过滤、模型来源追踪、回合中绑定通知及 `/compact` 后上下文恢复。
+- **Drove 轮次与验证策略**：新增轮次差异与回退（`round diff` / `revert-round`）、检出目录保留/GC/恢复 CLI（`drove worktrees`）、`verifyMode` 验证策略及受限上下文隔离。
+- **桌面端 Pair 任务卡片**：更新 Pair 任务卡片 UI 展示状态与回执信息。
+
+#### 问题修复
+
+- **Pair Worktree 非破坏性切换**：切换 Git 检出分支时不再执行 `git clean`，新增冲突/规则暴露防护与只读回滚预览，并修复 Qoder 启动与权限问题。
+
+### English
+
+#### New Features
+
+- **Pair Receipt Channel & Async Notices**: Added an independent `h2 pair` receipt channel, persistent task revisions, and `--no-wait` / `--wake-main` async notices with restart recovery.
+- **Pair Status & Context Recovery**: Added live elapsed timing, CLI footer noise filtering, model provenance, mid-turn bind notices, and post-compact recovery.
+- **Drove Rounds & Verification Policies**: Added round diff/revert (`revert-round`), checkout retention/GC/recovery CLI (`drove worktrees`), `verifyMode` policies, and restricted context isolation.
+- **Desktop Pair Task Card**: Updated the Pair task card UI to reflect status and receipt details.
+
+#### Bug Fixes
+
+- **Pair Non-Destructive Worktree Switching**: Switched Git checkouts without running `git clean`, added collision/rule-exposure guards and read-only rollback preview, and fixed Qoder startup/permission handling.
+
 ## v2.0.47
 
 ### 中文
