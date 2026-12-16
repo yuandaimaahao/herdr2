@@ -21,7 +21,7 @@ use tokio::sync::{Notify, oneshot};
 mod persistence;
 mod pty;
 use persistence::{CheckpointFileOp, CheckpointWriter, RegistryWriter};
-pub use pty::Link;
+pub use pty::{Link, PtySessionReset};
 
 /// Identifies either an ACP agent (`a*`) or a PTY terminal (`t*`) in shared
 /// maps (waits, notes, messages, last sends, remote outboxes).

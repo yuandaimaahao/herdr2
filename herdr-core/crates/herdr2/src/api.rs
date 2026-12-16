@@ -974,12 +974,16 @@ async fn agent_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcError
             let lines = match p.lines {
                 Some(n) => n,
                 None if !entries.is_empty() => 0,
+                // After an in-process `/clear` there is no post-clear transcript yet: reading
+                // scrollback history would resurface the pre-clear conversation as the fallback
+                // snapshot, so limit the read to the current screen only.
                 None => {
-                    if core.lock().screens.get(&id).is_some_and(|s| s.alt_screen()) {
-                        0
-                    } else {
-                        160
-                    }
+                    let after_clear = {
+                        let st = core.lock();
+                        crate::pty_input::pty_session_reset_active(&st, id)
+                            || st.screens.get(&id).is_some_and(|s| s.alt_screen())
+                    };
+                    if after_clear { 0 } else { 160 }
                 }
             };
             let r = terminal_read(core, TerminalReadParams { terminal: term_addr, caller: p.caller, lines }).await?;

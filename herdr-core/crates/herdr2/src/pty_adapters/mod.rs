@@ -10,6 +10,7 @@ mod hooks;
 mod hooks_tests;
 mod launch;
 mod rollback;
+mod session_sync;
 #[cfg(test)]
 mod tests;
 
@@ -35,7 +36,7 @@ pub use rollback::{
 };
 
 #[allow(unused_imports)]
-use self::{argv::*, hooks::*, launch::*, rollback::*};
+use self::{argv::*, hooks::*, launch::*, rollback::*, session_sync::*};
 #[allow(unused_imports)]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

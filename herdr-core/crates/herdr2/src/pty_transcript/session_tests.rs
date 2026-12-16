@@ -208,3 +208,172 @@ fn cleared_pty_session_excludes_old_transcript_and_picks_only_post_clear_session
     assert!(matches!(&entries_new[1], Entry::Assistant { turn: 1, text, .. } if text == "Fresh reply"));
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn clear_filters_preclear_entries_from_a_reused_pinned_session() {
+    let root = tmp_dir("claude-clear-reuse");
+    let project = "/tmp/my/clear-reuse-repo";
+    let proj_dir = root.join("projects").join(claude_slug(project));
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    // A CLI that keeps appending to the SAME session file across `/clear` (or a file still
+    // pinned by the pre-clear checkpoint): pre-clear entries must never resurface, and the
+    // surviving post-clear conversation renumbers from turn 1.
+    let sid = "cccccccc-dddd-eeee-ffff-000000000001";
+    let path = proj_dir.join(format!("{sid}.jsonl"));
+    let pre_ms = parse_ts_ms("2026-11-17T10:00:00.000Z");
+    let post_user_ms = parse_ts_ms("2026-11-17T10:05:02.000Z");
+    let post_reply_ms = parse_ts_ms("2026-11-17T10:05:04.000Z");
+    let lines = [
+        serde_json::json!({
+            "type": "user",
+            "cwd": project,
+            "sessionId": sid,
+            "timestamp": pre_ms.to_string(),
+            "message": { "role": "user", "content": "Pre-clear prompt" }
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "cwd": project,
+            "sessionId": sid,
+            "timestamp": (pre_ms + 1000).to_string(),
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": "Pre-clear reply" }] }
+        }),
+        serde_json::json!({
+            "type": "user",
+            "cwd": project,
+            "sessionId": sid,
+            "timestamp": post_user_ms.to_string(),
+            "message": { "role": "user", "content": "Post-clear prompt" }
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "cwd": project,
+            "sessionId": sid,
+            "timestamp": post_reply_ms.to_string(),
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": "Post-clear reply" }] }
+        }),
+    ];
+    fs::write(&path, lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+
+    let snap = PtySnapshot {
+        cwd: project.into(),
+        started_ms: pre_ms,
+        agent_hint: Some("claude".into()),
+        turn: 1,
+        resumed: false,
+        fg_pid: None,
+        pinned_session_id: Some(sid.to_string()),
+        session_cleared_ms: Some(post_user_ms),
+        ..Default::default()
+    };
+    let entries = extract_entries_with_home(&snap, &root, Some(&root), None);
+    assert_eq!(entries.len(), 2, "pre-clear entries must be dropped: {entries:?}");
+    assert!(matches!(&entries[0], Entry::User { turn: 1, text, .. } if text == "Post-clear prompt"));
+    assert!(matches!(&entries[1], Entry::Assistant { turn: 1, text, .. } if text == "Post-clear reply"));
+
+    // A pinned file with ONLY pre-clear entries yields nothing at all.
+    let pre_only = proj_dir.join("dddddddd-dddd-eeee-ffff-000000000002.jsonl");
+    fs::write(
+        &pre_only,
+        serde_json::json!({
+            "type": "user",
+            "cwd": project,
+            "sessionId": "dddddddd-dddd-eeee-ffff-000000000002",
+            "timestamp": pre_ms.to_string(),
+            "message": { "role": "user", "content": "Only the past" }
+        })
+        .to_string()
+            + "\n",
+    )
+    .unwrap();
+    let pre_snap = PtySnapshot { pinned_session_id: Some("dddddddd-dddd-eeee-ffff-000000000002".into()), ..snap };
+    assert!(
+        extract_entries_with_home(&pre_snap, &root, Some(&root), None).is_empty(),
+        "all-pre-clear pinned transcript must read empty"
+    );
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn affinity_rejects_stale_checkpoint_pid_on_fresh_non_resumed_cli() {
+    let root = tmp_dir("affinity-stale-pid");
+    let paths = crate::paths::Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core =
+        crate::runtime::Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let id = {
+        let mut st = core.lock();
+        let id = st
+            .pty_reg
+            .create(
+                crate::terminals::NewTerminal {
+                    argv: vec!["/usr/bin/zsh".into()],
+                    cwd: "/repo/stale-pid".into(),
+                    cols: 120,
+                    rows: 40,
+                    ..Default::default()
+                },
+                300,
+            )
+            .unwrap();
+        st.checkpoints.insert(
+            crate::terminals::address(id),
+            crate::checkpoint::TargetCheckpoints {
+                addr: crate::terminals::address(id),
+                cli_kind: Some("codex".into()),
+                cli_session_id: Some("stale-session-id".into()),
+                cli_fg_pid: Some(700),
+                ..Default::default()
+            },
+        );
+        id
+    };
+    let addr = crate::terminals::address(id);
+
+    // A fresh codex process (pid 900, no resume flag): the checkpoint session pinned by the
+    // previous pid 700 process must NOT be pinned onto it. A resumed process still keeps the
+    // resumed session pinned over the stale checkpoint.
+    let snapshot = |resume: bool| {
+        let mut argv = vec!["codex".into(), "--no-daemon".into()];
+        if resume {
+            argv = vec!["codex".into(), "resume".into(), "resumed-session-id".into()];
+        }
+        let mut st = core.lock();
+        if let Some(t) = st.pty_reg.terminals.get_mut(&id) {
+            t.foreground = Some(crate::foreground::Foreground {
+                pid: 900,
+                name: "codex".into(),
+                argv,
+                cwd: "/repo/stale-pid".into(),
+            });
+        }
+        let t = st.pty_reg.terminals.get(&id).unwrap().clone();
+        snapshot_from_terminal(&t, None)
+    };
+
+    let mut snap = snapshot(false);
+    {
+        let mut st = core.lock();
+        populate_session_affinity(&mut snap, &addr, &core, &mut st);
+    }
+    assert!(
+        snap.pinned_session_id.is_none(),
+        "stale checkpoint session must not pin a fresh non-resumed CLI: {:?}",
+        snap.pinned_session_id
+    );
+
+    let mut snap = snapshot(true);
+    {
+        let mut st = core.lock();
+        populate_session_affinity(&mut snap, &addr, &core, &mut st);
+    }
+    assert_eq!(snap.pinned_session_id.as_deref(), Some("resumed-session-id"));
+    drop(core);
+    fs::remove_dir_all(root).ok();
+}

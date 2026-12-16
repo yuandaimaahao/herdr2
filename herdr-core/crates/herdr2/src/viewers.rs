@@ -400,6 +400,16 @@ impl Core {
             if concrete_action {
                 self.clear_manual_status_pty(&mut st, id);
             }
+            // A person submitting `/clear` / `/new` / `/reset` in a terminal or split pane must
+            // reset the PTY session state exactly like the same command sent via `h2 send`,
+            // so the structured conversation view never resurfaces the cleared conversation.
+            let submitted = st.gates.get_mut(&id).and_then(|g| g.take_submitted_line());
+            if !automatic
+                && submitted.is_some_and(|line| crate::pty_input::is_pty_session_reset_cmd(&line))
+                && pty_cli_session_target(&st, id)
+            {
+                self.reset_pty_session_for_clear(&mut st, id, crate::runtime::now_ms(), None);
+            }
         }
     }
 
@@ -536,6 +546,17 @@ impl Core {
             link.input(id, &replies);
         }
     }
+}
+
+/// Returns true when terminal `id` is hosting (or recently hosted) a CLI coding agent whose
+/// conversation view tracks a CLI session: a recognized agent hint, saved resume state, or
+/// checkpoint-pinned CLI session. Plain shells never get session-reset handling.
+fn pty_cli_session_target(st: &State, id: u32) -> bool {
+    st.pty_reg.terminals.get(&id).is_some_and(|t| {
+        crate::pty_transcript::detect_agent_hint(t).is_some()
+            || t.saved_cli.is_some()
+            || st.checkpoints.get(&t.address).is_some_and(|c| c.cli_kind.is_some() || c.cli_session_id.is_some())
+    })
 }
 
 /// DA1 must follow already queued viewer answers, even after their relay wait ended.

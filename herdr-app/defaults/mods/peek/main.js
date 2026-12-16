@@ -5,7 +5,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, TextareaState, Textarea, InputState, Input, TextView, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, run, theme, settings, home, props, closeOverlay, openOverlay, checking, h2, exec, notify, shared, setShared, nextCommand, keys, window as appWindow, readImageDataUrl, pasteClipboardAttachments, prepareAttachments, pickAttachments } from "herdr";
-import { buildConversationItems, buildPtySessionBadges, summarizeActivityGroup, toolIconPath, isQuestionTool, formatTime, shortenPath, normalizeConfigOptions, filterConfigChoices, normalizeInboxItems, parseToolDetail, resolveEffortVisual, resolvePeerAddress, isImageAttachment, formatAttachmentBytes, attachmentDisplayName, extractTurnFilePatch, resolveChangedFilePath, isAbsoluteFilePath, extractTranscriptPromptHistory, mergePromptHistory, stepPromptHistory, isCodexAgentRecord, normalizeAvailableCommands, detectComposerTrigger, buildCompletionItems, applyComposerCompletion, parseTaskSlashCommand, parsePairSlashCommand, supportsPairMain, resolveAcpAuthErrorAction, normalizePendingQuestion, createQuestionDraft, getQuestionFocusIndex, stepQuestionFocus, buildQuestionSubmission, linkifyFilePaths, resolveLinkPaths, parseClickableFileLink } from "./acp_model.js";
+import { buildConversationItems, buildPtySessionBadges, detectPtySessionReset, summarizeActivityGroup, toolIconPath, isQuestionTool, formatTime, shortenPath, normalizeConfigOptions, filterConfigChoices, normalizeInboxItems, parseToolDetail, resolveEffortVisual, resolvePeerAddress, isImageAttachment, formatAttachmentBytes, attachmentDisplayName, extractTurnFilePatch, resolveChangedFilePath, isAbsoluteFilePath, extractTranscriptPromptHistory, mergePromptHistory, stepPromptHistory, isCodexAgentRecord, normalizeAvailableCommands, detectComposerTrigger, buildCompletionItems, applyComposerCompletion, parseTaskSlashCommand, parsePairSlashCommand, supportsPairMain, resolveAcpAuthErrorAction, normalizePendingQuestion, createQuestionDraft, getQuestionFocusIndex, stepQuestionFocus, buildQuestionSubmission, linkifyFilePaths, resolveLinkPaths, parseClickableFileLink } from "./acp_model.js";
 import { renderMermaidSvg } from "@herdr/shared/mermaid_svg.js";
 import { renderMathSvg, rewriteInlineMathInMarkdown } from "@herdr/shared/math_svg.js";
 import { escapeXml } from "@herdr/shared/svg_utils.js";
@@ -265,6 +265,9 @@ export default class Peek extends View {
     this.autoFollow = true;
     this.revealedSig = "";
     this.lastKey = "";
+    this.lastPtyView = "";
+    this.lastObservedTurn = null;
+    this.lastObservedFgPid = null;
     this.inputFocused = false;
     this.agentDetail = null;
     this.lastDetailTerminal = "";
@@ -587,6 +590,9 @@ export default class Peek extends View {
       autoFollow: Boolean(this.autoFollow),
       scrollY,
       revealedSig: this.revealedSig,
+      lastPtyView: this.lastPtyView,
+      lastObservedTurn: this.lastObservedTurn,
+      lastObservedFgPid: this.lastObservedFgPid,
     });
     while (this.terminalViewCache.size > 8) {
       const oldest = this.terminalViewCache.keys().next().value;
@@ -617,6 +623,9 @@ export default class Peek extends View {
     this.expandedSteps = { ...(cached.expandedSteps || {}) };
     this.expandedStepLimits = { ...(cached.expandedStepLimits || {}) };
     this.revealedSig = cached.revealedSig ?? "";
+    this.lastPtyView = cached.lastPtyView ?? "";
+    this.lastObservedTurn = cached.lastObservedTurn ?? null;
+    this.lastObservedFgPid = cached.lastObservedFgPid ?? null;
     this._itemsCache = null;
     this._lastObservedScrollY = cached.scrollY;
     if (cached.autoFollow) {
@@ -7554,6 +7563,9 @@ export default class Peek extends View {
         this.expandedSteps = {};
         this.expandedStepLimits = {};
         this.revealedSig = "";
+        this.lastPtyView = "";
+        this.lastObservedTurn = null;
+        this.lastObservedFgPid = null;
         this._lastObservedScrollY = null;
         this.followBottom();
       }
@@ -7564,6 +7576,27 @@ export default class Peek extends View {
     }
     const isTab = Boolean(tab);
     const isPty = this.isPtyMode();
+    // Track the terminal's view mode and CLI session identity so a warm toggle back from the
+    // terminal grid still reloads, and an in-process `/clear` / fresh CLI process drops stale
+    // entries immediately instead of flashing or sticking to the previous conversation.
+    const ptyView = String(k?.labels?.["herdr.view"] ?? "");
+    const curTurn = Number(k?.turn ?? 0) || 0;
+    const curFgPid = k?.foreground?.pid ?? null;
+    if (isPty && detectPtySessionReset(this.lastObservedTurn, this.lastObservedFgPid, curTurn, curFgPid, true)) {
+      this.entries = [];
+      this.fallbackText = "";
+      this.readHow = null;
+      this._itemsCache = null;
+      this.lastReadStdout = "";
+      this.lastKey = "";
+      this.terminalViewCache?.delete?.(terminal);
+      if (this.sessionMeta && typeof this.sessionMeta === "object") {
+        this.sessionMeta = { ...this.sessionMeta, session_id: null, context_usage: null };
+      }
+    }
+    this.lastObservedTurn = curTurn;
+    this.lastObservedFgPid = curFgPid;
+    this.lastPtyView = ptyView;
     const isDark = Boolean(readSettings()?.dark ?? true);
     const myPane = pane ?? this.framePanes().find((p) => (p.acp || p.structured) && p.terminal === terminal)?.pane ?? null;
     const rawSync = String(shared("checkpoint.sync") ?? "");
@@ -7600,7 +7633,7 @@ export default class Peek extends View {
         }
       }
     }
-    const key = `${terminal}:${st}:${k?.turn ?? 0}:${k?.transcript_seq ?? 0}:${k?.foreground?.pid ?? ""}:${k?.checkpoint_seq ?? 0}:${k?.pending_permission?.request_id ?? ""}:${k?.pending_question?.request_id ?? ""}:${k?.inbox_len ?? 0}:${k?.printed ?? 0}:${k?.status_ms ?? 0}:${syncForMe}`;
+    const key = `${terminal}:${st}:${k?.turn ?? 0}:${k?.transcript_seq ?? 0}:${k?.foreground?.pid ?? ""}:${k?.checkpoint_seq ?? 0}:${k?.pending_permission?.request_id ?? ""}:${k?.pending_question?.request_id ?? ""}:${k?.inbox_len ?? 0}:${k?.printed ?? 0}:${k?.status_ms ?? 0}:${syncForMe}:${this.lastPtyView}`;
     if (!checking() && (ckptChanged || key !== this.lastKey || (returnedFromHidden && isPty))) {
       this.lastKey = key;
       this.scheduleReload(cx, { forceDetail: ckptChanged });

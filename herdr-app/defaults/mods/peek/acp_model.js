@@ -1003,6 +1003,22 @@ export function parseTerminalShellBlocks(cleanedText) {
 }
 
 /**
+ * Decides whether a PTY terminal just reset its CLI session (in-process `/clear` / `/new`,
+ * reported as `turn` dropping to 0, or a fresh foreground process replacing a known one).
+ * Only transitions count: a settled turn-0 baseline and normal turn progress never reset,
+ * so the caller can drop stale entries the instant the session changes without wiping a
+ * live conversation.
+ */
+export function detectPtySessionReset(lastObservedTurn, lastObservedFgPid, curTurn, curFgPid, isPty) {
+  if (!isPty) return false;
+  const prevTurn = Number(lastObservedTurn);
+  const turn = Number(curTurn) || 0;
+  const turnReset = Number.isFinite(prevTurn) && prevTurn > 0 && turn === 0;
+  const pidChanged = lastObservedFgPid != null && curFgPid != null && lastObservedFgPid !== curFgPid;
+  return turnReset || pidChanged;
+}
+
+/**
  * Builds read-only Composer footer badges for structured PTY terminals from
  * `ReadResult.session_meta` (or record fallback).
  */

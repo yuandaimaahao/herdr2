@@ -1,117 +1,6 @@
 #[allow(unused_imports)]
 use super::*;
 
-pub(super) fn terminal_cli_fg_pid(st: &crate::runtime::State, id: u32) -> Option<u32> {
-    let t = st.pty_reg.terminals.get(&id)?;
-    let fg = t.foreground.as_ref()?;
-    let pid = u32::try_from(fg.pid).ok()?;
-    (Some(pid) != t.pid).then_some(pid)
-}
-
-/// Clears previous CLI session checkpoints when a hook arrives for a different CLI kind or session ID
-/// (e.g. exiting Agent A and starting Agent B, or running `/clear` / `/new` inside the same CLI).
-pub(super) fn reset_if_new_cli_session(
-    core: &Core,
-    st: &mut crate::runtime::State,
-    id: u32,
-    addr: &str,
-    cwd: &str,
-    new_kind: &str,
-    new_sid: Option<&str>,
-) {
-    let tc = core.target_checkpoints(st, addr);
-    if tc.pending_rollback_turn.is_some() || tc.pending_handoff.is_some() {
-        return;
-    }
-    let clean_new_sid = new_sid.map(str::trim).filter(|s| !s.is_empty());
-    if let Some(ns) = clean_new_sid {
-        if let Some(reset) = st.pty_session_resets.get_mut(&id) {
-            reset.excluded_sids.remove(ns);
-        }
-        st.pty_last_session_id.insert(id, ns.to_string());
-    }
-    let old_sid = tc.cli_session_id.clone();
-    let kind_changed = tc.cli_kind.as_deref().is_some_and(|old| !old.is_empty() && old != "generic" && old != new_kind);
-    let sid_changed = matches!(
-        (tc.cli_session_id.as_deref(), new_sid),
-        (Some(old), Some(new)) if !old.is_empty() && !new.is_empty() && old != new
-    );
-    if !kind_changed && !sid_changed {
-        // If current target has no checkpoints yet but the incoming hook belongs to an archived CLI session, restore it.
-        if tc.checkpoints.is_empty()
-            && let Some(sid) = new_sid.filter(|s| !s.is_empty())
-            && let Some(mut archived) = core.load_archived_cli_session(new_kind, Some(sid), Some(cwd))
-        {
-            archived.addr = addr.to_string();
-            archived.cli_kind = Some(new_kind.to_string());
-            archived.cli_session_id = Some(sid.to_string());
-            archived.cli_fg_pid = terminal_cli_fg_pid(st, id);
-            let max_turn = archived.checkpoints.iter().map(|c| c.turn).max().unwrap_or(0);
-            core.save_target_checkpoints(st, archived);
-            if let Some(t) = st.pty_reg.terminals.get_mut(&id)
-                && t.turn != max_turn
-            {
-                t.turn = max_turn;
-                core.emit_pty(st, "turn", id, json!({ "turn": max_turn }));
-            }
-            core.emit_pty(st, "checkpoint", id, json!({ "restored_session": sid }));
-        }
-        return;
-    }
-    if let Some(old) = old_sid.as_deref().map(str::trim).filter(|s| !s.is_empty() && clean_new_sid != Some(*s)) {
-        let fg_pid = terminal_cli_fg_pid(st, id);
-        let reset = st.pty_session_resets.entry(id).or_default();
-        if reset.fg_pid.is_some() && fg_pid.is_some() && reset.fg_pid != fg_pid {
-            reset.excluded_sids.clear();
-        }
-        reset.fg_pid = fg_pid;
-        reset.cleared_ms = reset.cleared_ms.max(crate::runtime::now_ms());
-        reset.excluded_sids.insert(old.to_string());
-    }
-    core.detach_target_checkpoints(st, addr, cwd);
-    st.pty_prompts.remove(&id);
-    st.pty_digest_last_ai.remove(&id);
-    let mut digest_cleared = false;
-    if let Some(t) = st.pty_reg.terminals.get_mut(&id) {
-        t.turn = 0;
-        if t.semantic_title.take().is_some() | t.micro_summary.take().is_some() {
-            digest_cleared = true;
-        }
-        // `/clear` / `/new` (or a CLI-kind switch) invalidated the recorded resume target: sync
-        // `saved_cli` to the hook-reported session so stale `--conversation`/`--resume` startup
-        // argv or an old transcript path can never be reused for discovery or auto-resume.
-        if let Some(saved) = t.saved_cli.as_mut() {
-            saved.session_id = clean_new_sid.map(str::to_string);
-            saved.transcript_path = None;
-            if kind_changed {
-                saved.kind = new_kind.to_string();
-            }
-            core.save_pty_soon();
-        }
-    }
-    if digest_cleared {
-        core.emit_pty(st, "digest", id, json!({ "semantic_title": Value::Null, "micro_summary": Value::Null }));
-    }
-    if let Some(sid) = new_sid.filter(|s| !s.is_empty())
-        && let Some(mut archived) = core.load_archived_cli_session(new_kind, Some(sid), Some(cwd))
-    {
-        archived.addr = addr.to_string();
-        archived.cli_kind = Some(new_kind.to_string());
-        archived.cli_session_id = Some(sid.to_string());
-        archived.cli_fg_pid = terminal_cli_fg_pid(st, id);
-        let max_turn = archived.checkpoints.iter().map(|c| c.turn).max().unwrap_or(0);
-        core.save_target_checkpoints(st, archived);
-        if let Some(t) = st.pty_reg.terminals.get_mut(&id) {
-            t.turn = max_turn;
-        }
-        core.emit_pty(st, "turn", id, json!({ "turn": max_turn }));
-        core.emit_pty(st, "checkpoint", id, json!({ "restored_session": sid }));
-    } else {
-        core.emit_pty(st, "turn", id, json!({ "turn": 0 }));
-        core.emit_pty(st, "checkpoint", id, json!({ "cleared": true }));
-    }
-}
-
 /// Extracts `(1-based user turn number, prompt text)` of the latest user turn in a CLI transcript.
 pub(super) fn latest_transcript_user_turn(kind: &str, path: &Path) -> (Option<u64>, Option<String>) {
     let entries = parse_cli_transcript(kind, path);
@@ -517,6 +406,15 @@ pub async fn handle_checkpoint_hook(
                     .or_else(|| payload.get("thread-id"))
                     .or_else(|| payload.get("conversation-id"))
                     .and_then(Value::as_str);
+                // Pin a session switch (in-process `/clear` / `/new`) as soon as the first
+                // post-tool hook of the new session arrives, instead of waiting for `codex-notify`.
+                if let Some(s) = sid {
+                    let mut st = core.lock();
+                    reset_if_new_cli_session(core, &mut st, id, &addr, &cwd, "codex", Some(s));
+                    sync_tc_session_affinity(&mut st, core, id, &addr, "codex", Some(s), |sid| {
+                        find_codex_rollout_by_sid(&cwd, sid)
+                    });
+                }
                 if let Some(bound) = core.pair.take_mid_turn_bind_context(&addr, sid) {
                     return json!({
                         "injectSteps": [{
@@ -590,6 +488,21 @@ pub async fn handle_checkpoint_hook(
                         || prompt.as_deref().is_none_or(is_codex_internal_helper_prompt))
                 {
                     return json!({});
+                }
+                // Pin the reported session (and reset on an in-process `/clear` / `/new`) at
+                // submit time, not only when `codex-notify` reports the finished turn.
+                {
+                    let mut st = core.lock();
+                    if prompt.as_deref().is_some_and(crate::pty_input::is_pty_session_reset_cmd) {
+                        core.reset_pty_session_for_clear(&mut st, id, crate::runtime::now_ms(), None);
+                    } else if source == "codex"
+                        && let Some(s) = sid
+                    {
+                        reset_if_new_cli_session(core, &mut st, id, &addr, &cwd, "codex", Some(s));
+                        sync_tc_session_affinity(&mut st, core, id, &addr, "codex", Some(s), |sid| {
+                            find_codex_rollout_by_sid(&cwd, sid)
+                        });
+                    }
                 }
                 let real_user_message = source == "dsh" || prompt.is_some();
                 if let Some(pair_ctx) =
