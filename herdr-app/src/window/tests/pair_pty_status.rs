@@ -22,7 +22,7 @@ fn reported_pty_trust_folder_blocked_hold_releases_on_working_or_idle(cx: &mut g
             crate::window::Tab::new("tb-t124", "", "p-t124", "t124"),
         );
 
-        // 1. Claude Code CLI sub-agent `t124` starts on its folder trust dialog and latches BlockedHold.
+        // 1. A regular reported Claude Code CLI `t124` starts on its folder trust dialog and latches BlockedHold.
         this.terminals_listed(json!({
             "terminals": [{
                 "address": "t124",
@@ -35,10 +35,7 @@ fn reported_pty_trust_folder_blocked_hold_releases_on_working_or_idle(cx: &mut g
                 "status": { "app": "claude-code", "state": "blocked", "msg": "trust this folder" },
                 "labels": {
                     "herdr.space": "sp-e2e",
-                    "herdr.tab": "tb-t124",
-                    "pair.role": "sub",
-                    "pair.kind": "cli",
-                    "pair.main": "t11p"
+                    "herdr.tab": "tb-t124"
                 }
             }]
         }), window, cx);
@@ -284,5 +281,146 @@ fn reboot_pair_binding_stays_visible_in_sidebar_and_cleans_dead_pty_children_inn
         assert!(this.model.pane_of("t2").is_none(), "dead PTY pair sub-agent tab must close after reboot");
         assert!(this.model.pane_of("t3").is_none(), "dead PTY pair reviewer tab must close after reboot");
         assert!(this.model.space("sp-wt").is_none(), "empty pair worktree space must close once stale pair child tabs are gone");
+    });
+}
+
+#[test]
+fn pair_sub_and_reviewer_never_enter_blocked_and_only_expose_idle_working_done() {
+    in_own_process("pair_pty_status::pair_sub_and_reviewer_status_contract");
+}
+
+#[gpui::test]
+fn pair_sub_and_reviewer_status_contract(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("pair_sub_and_reviewer_status_contract") {
+        return;
+    }
+    let (view, cx) = open_window(cx, "unused", "", json!({
+        "id": "context", "type": "block", "content": { "tab": "active" }
+    }));
+    view.update_in(cx, |this, window, cx| {
+        this.documents.entry(String::new()).or_default().available = true;
+        this.model.spaces.clear();
+        this.model.add_space(
+            "sp-pair",
+            "repo",
+            "/tmp/repo",
+            crate::window::Tab::new("tb-sub", "", "p-sub", "t-sub"),
+        );
+        this.model.add_tab_unselected(
+            "sp-pair",
+            crate::window::Tab::new("tb-rev", "", "p-rev", "t-rev"),
+        );
+
+        // 1. Sub-agent reports `blocked` at turn 0 -> normalized to `idle`, never latches BlockedHold.
+        //    Reviewer reports `blocked` at turn 1 -> normalized to `done`, never latches BlockedHold.
+        this.terminals_listed(json!({
+            "terminals": [
+                {
+                    "address": "t-sub",
+                    "state": "live",
+                    "keep": true,
+                    "reported": true,
+                    "turn": 0,
+                    "argv": ["claude", "--dangerously-skip-permissions"],
+                    "cwd": "/tmp/repo",
+                    "status": { "app": "claude-code", "state": "blocked", "msg": "trust this folder" },
+                    "labels": {
+                        "herdr.space": "sp-pair",
+                        "herdr.tab": "tb-sub",
+                        "pair.role": "sub",
+                        "pair.kind": "cli",
+                        "pair.main": "t-main"
+                    }
+                },
+                {
+                    "address": "t-rev",
+                    "state": "live",
+                    "keep": true,
+                    "reported": true,
+                    "turn": 1,
+                    "argv": ["codex"],
+                    "cwd": "/tmp/repo",
+                    "status": { "app": "codex", "state": "blocked", "msg": "need approval" },
+                    "labels": {
+                        "herdr.space": "sp-pair",
+                        "herdr.tab": "tb-rev",
+                        "herdr.seen": "0",
+                        "pair.role": "reviewer",
+                        "pair.kind": "cli",
+                        "pair.main": "t-main"
+                    }
+                }
+            ]
+        }), window, cx);
+        assert!(!this.blocked_holds.contains_key("t-sub"));
+        assert!(!this.blocked_holds.contains_key("t-rev"));
+        assert_eq!(this.model.status("t-sub"), Some("idle"));
+        assert_eq!(this.model.status("t-rev"), Some("done"));
+        assert_eq!(this.live["t-sub"]["status"], json!("idle"));
+        assert_eq!(this.live["t-rev"]["status"], json!("done"));
+
+        // 2. Manual `agent.status --status blocked` is rejected for sub-agent and reviewer.
+        let r_sub = this.run_as("agent.status", json!({"terminal": "t-sub", "status": "blocked"}), false, window, cx);
+        assert!(
+            r_sub.get("error").and_then(|v| v.as_str()).is_some(),
+            "must reject manual blocked on pair sub-agent: {r_sub}"
+        );
+        let r_rev = this.run_as("agent.status", json!({"terminal": "t-rev", "status": "blocked"}), false, window, cx);
+        assert!(
+            r_rev.get("error").and_then(|v| v.as_str()).is_some(),
+            "must reject manual blocked on pair reviewer: {r_rev}"
+        );
+        assert_ne!(this.model.status("t-sub"), Some("blocked"));
+        assert_ne!(this.model.status("t-rev"), Some("blocked"));
+
+        // 3. `working` and `done` transitions work normally.
+        this.terminals_listed(json!({
+            "terminals": [
+                {
+                    "address": "t-sub",
+                    "state": "live",
+                    "keep": true,
+                    "reported": true,
+                    "turn": 1,
+                    "argv": ["claude", "--dangerously-skip-permissions"],
+                    "cwd": "/tmp/repo",
+                    "status": { "app": "claude-code", "state": "working" },
+                    "labels": {
+                        "herdr.space": "sp-pair",
+                        "herdr.tab": "tb-sub",
+                        "pair.role": "sub",
+                        "pair.kind": "cli",
+                        "pair.main": "t-main"
+                    }
+                }
+            ]
+        }), window, cx);
+        assert_eq!(this.model.status("t-sub"), Some("working"));
+
+        // 4. Transitioning from working -> blocked on a pair worker becomes done (never blocked).
+        this.terminals_listed(json!({
+            "terminals": [
+                {
+                    "address": "t-sub",
+                    "state": "live",
+                    "keep": true,
+                    "reported": true,
+                    "turn": 1,
+                    "argv": ["claude", "--dangerously-skip-permissions"],
+                    "cwd": "/tmp/repo",
+                    "status": { "app": "claude-code", "state": "blocked", "msg": "approval needed" },
+                    "labels": {
+                        "herdr.space": "sp-pair",
+                        "herdr.tab": "tb-sub",
+                        "pair.role": "sub",
+                        "pair.kind": "cli",
+                        "pair.main": "t-main"
+                    }
+                }
+            ]
+        }), window, cx);
+        assert!(!this.blocked_holds.contains_key("t-sub"));
+        assert_eq!(this.model.status("t-sub"), Some("done"));
     });
 }

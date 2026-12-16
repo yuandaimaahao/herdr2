@@ -740,15 +740,22 @@ export default class Peek extends View {
     const addr = this.activeTerminal();
     if (!addr) return null;
     const fromAgent = this.frameAgents().find((a) => a.address === addr)?.status;
-    if (fromAgent) return fromAgent;
     const fromTerm = this.frameTerminals().find((t) => t.address === addr)?.status;
-    if (typeof fromTerm === "string" && fromTerm) return fromTerm;
-    if (fromTerm?.state) return fromTerm.state;
     const fromPane = this.framePanes().find((p) => p.terminal === addr)?.status;
-    if (fromPane) return fromPane;
-    if (this.lastDetailTerminal === addr && this.agentDetail?.status?.state === "working") return "working";
-    if (this.lastDetailTerminal === addr && this.agentDetail?.status?.state === "starting") return "starting";
-    return this.lastDetailTerminal === addr && this.agentDetail?.state === "finished" ? "ended" : null;
+    const raw = fromAgent
+      ?? (typeof fromTerm === "string" && fromTerm ? fromTerm : fromTerm?.state)
+      ?? fromPane
+      ?? (this.lastDetailTerminal === addr && this.agentDetail?.status?.state === "working" ? "working"
+        : this.lastDetailTerminal === addr && this.agentDetail?.status?.state === "starting" ? "starting"
+        : this.lastDetailTerminal === addr && this.agentDetail?.state === "finished" ? "ended" : null);
+    const termRec = this.frameTerminals().find((t) => t.address === addr) ?? (this.lastDetailTerminal === addr ? this.agentDetail : null);
+    const pairRole = termRec?.labels?.["pair.role"];
+    if ((pairRole === "sub" || pairRole === "reviewer") && raw && raw !== "ended") {
+      if (raw === "working" || raw === "done") return raw;
+      if (raw === "blocked" || raw === "error") return Number(termRec?.turn ?? 0) > 0 ? "done" : "idle";
+      return "idle";
+    }
+    return raw;
   }
 
   getConversationItems(k, st, isPty) {

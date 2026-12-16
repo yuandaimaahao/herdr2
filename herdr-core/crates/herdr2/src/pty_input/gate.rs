@@ -214,11 +214,18 @@ impl Gate {
             }
             return;
         }
-        // Navigation/editing keys (arrows, Home/End, Delete, mouse reports, focus) move
-        // the cursor somewhere this buffer cannot model: never match such a line.
+        // Focus-in (`\x1b[I`) and focus-out (`\x1b[O`) are passive notifications and never alter
+        // the input buffer; navigation/mouse sequences while the line is still empty also leave
+        // the upcoming typed command untouched. Mid-line navigation/mouse may move the cursor,
+        // so mark non-empty drafts untrackable.
         self.draft_ended = false;
-        self.line.clear();
-        self.line_dirty = true;
+        if seq == b"\x1b[I" || seq == b"\x1b[O" {
+            return;
+        }
+        if !self.line.is_empty() {
+            self.line.clear();
+            self.line_dirty = true;
+        }
     }
 
     pub(super) fn track(&mut self, bytes: &[u8]) {
@@ -462,9 +469,13 @@ mod tests {
         assert_eq!(line(&[b"\x1b[13u"]).as_deref(), Some(""));
         assert_eq!(line(&[b"/clear", b"\x1b[13;2u"]), None);
         assert_eq!(line(&[b"/clear", b"\x1b\r"]), None, "legacy shift+enter does not submit");
-        // Arrow navigation, focus reports and mouse reports make the line untrackable.
+        // Mid-line arrow navigation or mouse clicks make a non-empty draft untrackable,
+        // while focus events and clicks/arrows BEFORE typing still allow matching `/clear`.
         assert_eq!(line(&[b"/clear\x1b[A\r"]), None);
-        assert_eq!(line(&[b"/clear", b"\x1b[I\x1b[<0;1;1M", b"\r"]), None);
+        assert_eq!(line(&[b"/clear", b"\x1b[<0;1;1M", b"\r"]), None);
+        assert_eq!(line(&[b"\x1b[I", b"\x1b[<0;10;5M\x1b[<0;10;5m", b"/clear\r"]).as_deref(), Some("/clear"));
+        assert_eq!(line(&[b"\x1b[A", b"/clear\r"]).as_deref(), Some("/clear"));
+        assert_eq!(line(&[b"/cle", b"\x1b[I", b"ar\r"]).as_deref(), Some("/clear"));
         // Win32 input mode: '/' key-down then Enter key-down.
         assert_eq!(line(&[b"\x1b[70;18;47;1;0;1_", b"\x1b[13;28;13;1;0;1_"]).as_deref(), Some("/"));
         // Oversized input is never a command.

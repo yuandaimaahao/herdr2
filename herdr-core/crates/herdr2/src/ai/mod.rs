@@ -21,6 +21,7 @@ pub mod session;
 pub mod terminal_state;
 
 pub use bisect::{BisectAlternative, CheckpointBisectParams, CheckpointBisectResult, generate_checkpoint_label};
+pub(crate) use briefing::collect_briefing_inputs;
 pub use briefing::{
     BatchPermissionGroup, BriefingAgentInput, BriefingCounts, BriefingDroveInput, BriefingItem, BriefingParams,
     BriefingSnapshot, BriefingTerminalInput, build_deterministic_briefing, enhance_briefing_headline,

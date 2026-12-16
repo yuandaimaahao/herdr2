@@ -6,6 +6,7 @@ mod codebuddy;
 mod discovery;
 mod parsers;
 mod parsers_ext;
+mod pin_heal;
 mod question;
 #[cfg(test)]
 mod session_tests;
@@ -27,6 +28,7 @@ pub(crate) use parsers_ext::{
     clean_cursor_user_text, clean_grok_user_text, parse_agy_jsonl, parse_cursor_jsonl, parse_gemini_json,
     parse_grok_jsonl, parse_pi_jsonl, strip_user_request_wrapper,
 };
+pub(crate) use pin_heal::record_healed_session;
 
 #[allow(unused_imports)]
 use self::{codebuddy::*, discovery::*, parsers::*, parsers_ext::*, question::*};
@@ -67,6 +69,10 @@ pub struct PtySnapshot {
     /// Epoch ms of the most recent in-process `/clear` (or `/new` / `/reset`) on this terminal;
     /// when set, discovery rejects older transcripts and never falls back to older sessions.
     pub session_cleared_ms: Option<u64>,
+    /// Epoch ms of the terminal's most recent status/activity update (used for stale-pin self-healing).
+    pub last_activity_ms: Option<u64>,
+    /// Recent visible non-empty lines from the live terminal screen (used for stale-pin self-healing).
+    pub screen_lines: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +245,8 @@ pub fn snapshot_from_terminal(t: &Terminal, sent_prompts: Option<&Vec<(u64, u64,
         pinned_session_id: None,
         excluded_session_ids: HashSet::new(),
         session_cleared_ms: None,
+        last_activity_ms: t.status_ms,
+        screen_lines: Vec::new(),
     }
 }
 
@@ -439,8 +447,10 @@ pub fn populate_session_affinity(
             blocked_pin_sids.insert(sid.clone());
         }
         snap.resumed = false;
-        snap.started_ms = snap.started_ms.max(reset.cleared_ms);
-        snap.session_cleared_ms = Some(reset.cleared_ms);
+        if reset.cleared_ms > 0 {
+            snap.started_ms = snap.started_ms.max(reset.cleared_ms);
+            snap.session_cleared_ms = Some(reset.cleared_ms);
+        }
     }
     let agy_probe = if is_agy {
         target.as_ref().and_then(|t| t.foreground.as_ref()).and_then(|f| u32::try_from(f.pid).ok()).map(probe_agy_proc)
@@ -522,6 +532,7 @@ pub fn populate_session_affinity(
             snap.excluded_session_ids.insert(sid);
         }
     }
+    pin_heal::populate_screen_lines_if_pinned(snap, target.as_ref(), st);
 }
 
 pub fn extract_entries(snap: &PtySnapshot) -> Vec<Entry> {
@@ -662,28 +673,22 @@ pub(super) fn extract_transcript_with_home(
                 .position(|c| candidate_session_id(c).as_deref() == Some(wanted))
                 .map(|idx| candidates.remove(idx))
         });
-        let picked = if snap.pinned_session_id.is_some() {
-            pinned_hit
+        let (picked, preparsed) = if snap.pinned_session_id.is_some() {
+            match pinned_hit {
+                Some(pinned) => {
+                    let (chosen, parsed) = pin_heal::resolve_pinned_or_heal(snap, pinned, candidates);
+                    (Some(chosen), parsed)
+                }
+                None => (None, None),
+            }
         } else {
-            pick_best_candidate(candidates, effective_start, fg_started_ms, allow_older_fallback, start_slack_ms)
+            (
+                pick_best_candidate(candidates, effective_start, fg_started_ms, allow_older_fallback, start_slack_ms),
+                None,
+            )
         };
         if let Some(best) = picked {
-            let (mut entries, mut meta) = match best.provider {
-                Provider::Claude | Provider::Qoder | Provider::QoderCn => parse_claude_jsonl(&best.path),
-                Provider::Codex => parse_codex_jsonl(&best.path),
-                Provider::Cursor => parse_cursor_jsonl(&best.path),
-                Provider::Grok => parse_grok_jsonl(&best.path),
-                Provider::Qwen => {
-                    if best.path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
-                        parse_claude_jsonl(&best.path)
-                    } else {
-                        parse_gemini_json(&best.path)
-                    }
-                }
-                Provider::Pi => parse_pi_jsonl(&best.path),
-                Provider::Agy => parse_agy_jsonl(&best.path),
-                Provider::Codebuddy => parse_codebuddy_jsonl(&best.path),
-            };
+            let (mut entries, mut meta) = preparsed.unwrap_or_else(|| pin_heal::parse_candidate(&best));
             // A CLI that reuses the same session file across an in-process `/clear` (or a file
             // still pinned by the pre-clear checkpoint) would otherwise resurface pre-clear
             // entries: drop everything recorded before the clear and renumber cleanly.

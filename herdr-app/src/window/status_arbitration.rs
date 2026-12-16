@@ -15,33 +15,6 @@ pub(super) struct ManualStatus {
     pub(super) latched_raw_state: Option<String>,
 }
 
-pub(super) fn should_release_manual_status(
-    entry: &ManualStatus,
-    now: Instant,
-    cur_action_at: Option<Instant>,
-    cur_turn: u64,
-    cur_raw_state: Option<&str>,
-    is_reported: bool,
-) -> bool {
-    if entry.status.is_none() {
-        return false;
-    }
-    if cur_action_at > entry.latched_action_at && cur_action_at.is_some_and(|t| t > entry.set_at) {
-        return true;
-    }
-    // If an external agent/CLI triggered a brand-new turn or working run after the override settled,
-    // resume live tracking automatically while ignoring passive polls on the existing turn.
-    if is_reported && entry.label_synced && now.saturating_duration_since(entry.set_at) > Duration::from_millis(800) {
-        if cur_turn > entry.latched_turn {
-            return true;
-        }
-        if entry.latched_raw_state.as_deref() != Some("working") && cur_raw_state == Some("working") {
-            return true;
-        }
-    }
-    false
-}
-
 #[derive(Clone, Debug)]
 pub(super) struct BlockedHold {
     /// Preserved blocker kind (`permission`, `question`, `auth`, `error`) while held.
@@ -60,81 +33,6 @@ pub(super) struct BlockedHold {
     pub(super) had_pending_permission: bool,
     /// Whether this address is a headless ACP agent.
     pub(super) is_acp: bool,
-}
-
-pub(super) fn should_release_blocked_hold(
-    hold: &BlockedHold,
-    has_manual_status: bool,
-    cur_action_at: Option<Instant>,
-    cur_turn: u64,
-    cur_has_pending_permission: bool,
-    cur_raw_state: Option<&str>,
-    cur_inbox_len: u64,
-    cur_is_reported: bool,
-) -> bool {
-    if has_manual_status {
-        return true;
-    }
-    if cur_action_at > hold.latched_action_at {
-        return true;
-    }
-    if hold.had_pending_permission && !cur_has_pending_permission {
-        return true;
-    }
-    if hold.is_acp {
-        if cur_turn > hold.latched_turn || cur_inbox_len > 0 {
-            return true;
-        }
-        if cur_raw_state == Some("working") && !cur_has_pending_permission {
-            return true;
-        }
-    } else if cur_is_reported {
-        // Protocol-reported PTY agents (OSC 7501 / hooks such as Claude Code, Codex, Antigravity):
-        // passive UI events (focus/resize/redraw/draft typing/bare Enter) never mutate Core's
-        // reported state or turn. Release automatically whenever Core reports the agent genuinely
-        // resumed working, advanced to a newer non-blocked turn (e.g. driven externally via
-        // `h2 pair` / `h2 send` / `h2 keys`), or cleared a protocol-reported/unreported startup
-        // `"blocked"` gate such as `"trust this folder"`.
-        if cur_raw_state == Some("working") && !cur_has_pending_permission {
-            return true;
-        }
-        if matches!(hold.latched_raw_state.as_deref(), Some("blocked") | None)
-            && matches!(cur_raw_state, Some("idle" | "done"))
-        {
-            return true;
-        }
-        if cur_turn > hold.latched_turn && !matches!(cur_raw_state, Some("blocked" | "error")) {
-            return true;
-        }
-    }
-    false
-}
-
-pub(super) fn parse_manual_status_label(raw: &str) -> Option<(String, Option<u64>)> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let (word, turn) = match trimmed.split_once('@') {
-        Some((w, t)) => (w.trim(), t.trim().parse::<u64>().ok()),
-        None => (trimmed, None),
-    };
-    let canonical = match word {
-        "idle" | "working" | "blocked" | "done" => word,
-        _ => return None,
-    };
-    Some((canonical.to_owned(), turn))
-}
-
-pub(super) fn normalize_manual_status(raw: &str) -> Option<Option<&'static str>> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "idle" => Some(Some("idle")),
-        "working" => Some(Some("working")),
-        "blocked" | "needs_you" | "needs-you" => Some(Some("blocked")),
-        "done" => Some(Some("done")),
-        "auto" | "clear" | "reset" => Some(None),
-        _ => None,
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -333,6 +231,9 @@ impl AppWindow {
         let Some(rec) = self.live.get(addr) else {
             return;
         };
+        if is_pair_sub_or_reviewer_record(rec) {
+            return;
+        }
         if rec.get("manual_status").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
             return;
         }
@@ -747,8 +648,16 @@ impl AppWindow {
                 changed = true;
             }
         }
-        for (addr, want, want_summary, want_kind, fill_sem, fill_micro) in updates {
-            if want.as_str() == Some("blocked") {
+        for (addr, mut want, mut want_summary, mut want_kind, fill_sem, fill_micro) in updates {
+            let pair_worker = self.live.get(&addr).is_some_and(is_pair_sub_or_reviewer_record);
+            if pair_worker && matches!(want.as_str(), Some("blocked" | "error" | "starting")) {
+                let turn = self.live.get(&addr).and_then(|r| r.get("turn")).and_then(Value::as_u64).unwrap_or(0);
+                let norm = normalize_pair_worker_status(want.as_str(), turn, false);
+                want = Value::String(norm.to_owned());
+                want_summary = Value::Null;
+                want_kind = Value::Null;
+            }
+            if want.as_str() == Some("blocked") && !pair_worker {
                 let kind_opt = want_kind.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
                 let summary_opt = want_summary.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
                 let src = if summary_opt.is_some() || kind_opt.is_some() { "ai" } else { "inferred" };
@@ -827,9 +736,10 @@ impl AppWindow {
                     }
                     let accepted = val.get("accepted").and_then(Value::as_bool) == Some(true);
                     let turn = rec.get("turn").and_then(Value::as_u64).unwrap_or(0);
+                    let pair_worker = is_pair_sub_or_reviewer_record(rec);
                     let raw_state = val.get("state").and_then(Value::as_str).unwrap_or("idle");
                     let _ = fallback_state;
-                    let (mapped_state, kind, summary) = if accepted {
+                    let (mut mapped_state, mut kind, mut summary) = if accepted {
                         let mapped = if rec_reported || job_reported {
                             match raw_state {
                                 "blocked" | "error" => "blocked",
@@ -856,6 +766,11 @@ impl AppWindow {
                         };
                         (non_blocked, String::new(), String::new())
                     };
+                    if pair_worker && matches!(mapped_state, "blocked" | "error" | "starting") {
+                        mapped_state = normalize_pair_worker_status(Some(mapped_state), turn, core_state == Some("done"));
+                        kind.clear();
+                        summary.clear();
+                    }
                     let allow_digest = accepted && !(raw_state == "idle" && turn == 0 && typed_at.is_none());
                     let semantic_title = if allow_digest {
                         val.get("semanticTitle").and_then(Value::as_str).unwrap_or("").trim().to_owned()

@@ -616,7 +616,7 @@ pub(crate) fn is_bare_pty_session_reset_cmd(text: &str) -> bool {
 /// True while a `/clear` (or `/new`) session reset is in force on terminal `id` for its current
 /// foreground process: screen reads must not fall back to pre-clear scrollback history.
 pub(crate) fn pty_session_reset_active(st: &State, id: u32) -> bool {
-    let Some(reset) = st.pty_session_resets.get(&id) else {
+    let Some(reset) = st.pty_session_resets.get(&id).filter(|r| r.cleared_ms > 0) else {
         return false;
     };
     let fg_pid =

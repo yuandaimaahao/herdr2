@@ -86,7 +86,11 @@ function buildWorkSummary(p, term, isAgent, displayName) {
     const text = p.title && p.title !== displayName ? p.title : tr("Interactive terminal", "交互式终端");
     return { text, tone: "dim", tooltip: text };
   }
-  const st = p.manual_status ?? term?.manual_status ?? p.status ?? term?.status ?? "idle";
+  const rawSt = p.manual_status ?? term?.manual_status ?? p.status ?? term?.status ?? "idle";
+  const isPairWorker = term?.labels?.["pair.role"] === "sub" || term?.labels?.["pair.role"] === "reviewer";
+  const st = isPairWorker && (rawSt === "blocked" || rawSt === "error")
+    ? (Number(term?.turn ?? 0) > 0 ? "done" : "idle")
+    : (isPairWorker && rawSt === "starting" ? "idle" : rawSt);
   const manual = Boolean(p.manual_status || term?.manual_status);
   const permTitle = !manual && term?.pending_permission?.title ? String(term.pending_permission.title).trim() : "";
   const micro = String(term?.micro_summary ?? p.micro_summary ?? "").trim();
@@ -343,7 +347,10 @@ export default class Pane extends View {
       : (customName || ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || p.program?.name || "shell");
     const isEditing = this.editing && Boolean(p.terminal) && this.editingTerminal === p.terminal;
     const pic = icon(p.program, 14, t.dim);
-    const st = p.status;
+    const isPairWorker = term?.labels?.["pair.role"] === "sub" || term?.labels?.["pair.role"] === "reviewer";
+    const st = isPairWorker && (p.status === "blocked" || p.status === "error")
+      ? (Number(term?.turn ?? 0) > 0 ? "done" : "idle")
+      : (isPairWorker && p.status === "starting" ? "idle" : p.status);
     const pane = p.pane;
     const usage = p.context_usage ?? term?.context_usage ?? null;
     const hasUsage = (isAcp || isStructured) && usage && typeof usage.size === "number" && usage.size > 0;

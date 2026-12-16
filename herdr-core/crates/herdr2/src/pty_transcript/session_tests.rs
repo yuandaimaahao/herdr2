@@ -166,6 +166,7 @@ fn cleared_pty_session_excludes_old_transcript_and_picks_only_post_clear_session
         pinned_session_id: None,
         excluded_session_ids: HashSet::from([old_sid.to_string()]),
         session_cleared_ms: Some(clear_ms),
+        ..Default::default()
     };
     let (entries_after_clear, meta_after_clear) = extract_transcript_with_home(&cleared_snap, &root, Some(&root), None);
     assert!(
@@ -375,5 +376,124 @@ fn affinity_rejects_stale_checkpoint_pid_on_fresh_non_resumed_cli() {
     }
     assert_eq!(snap.pinned_session_id.as_deref(), Some("resumed-session-id"));
     drop(core);
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn stale_pinned_codex_rollout_self_heals_from_sent_prompts_and_screen() {
+    let root = tmp_dir("codex-pin-heal");
+    let project = "/tmp/my/herdr2-t62";
+    let old_dir = root.join("sessions/2026/12/13");
+    let new_dir = root.join("sessions/2026/12/16");
+    fs::create_dir_all(&old_dir).unwrap();
+    fs::create_dir_all(&new_dir).unwrap();
+
+    let old_sid = "01a26f14-9798-7ac3-8ed4-50bce0a2c4b3";
+    let new_sid = "01a27d64-24e6-7fb3-9214-c099f8fa4e7b";
+    let old_path = old_dir.join(format!("rollout-2026-12-13T19-05-50-{old_sid}.jsonl"));
+    let new_path = new_dir.join(format!("rollout-2026-12-16T13-47-24-{new_sid}.jsonl"));
+
+    let old_lines = [
+        serde_json::json!({
+            "timestamp": "2026-12-13T19:05:50.000Z",
+            "type": "session_meta",
+            "payload": { "id": old_sid, "cwd": project }
+        }),
+        serde_json::json!({
+            "timestamp": "2026-12-14T10:00:00.000Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{ "type": "input_text", "text": "Old Dec 14 conversation" }]
+            }
+        }),
+        serde_json::json!({
+            "timestamp": "2026-12-14T10:00:05.000Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{ "type": "output_text", "text": "Old Dec 14 answer" }]
+            }
+        }),
+    ];
+    fs::write(&old_path, old_lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+    // Backdate the old rollout's mtime by 2 days so it clearly predates today's flash-note prompt.
+    let old_mtime = SystemTime::now().checked_sub(std::time::Duration::from_secs(172_800)).unwrap();
+    fs::File::options().write(true).open(&old_path).unwrap().set_modified(old_mtime).unwrap();
+
+    let new_lines = [
+        serde_json::json!({
+            "timestamp": "2026-12-16T12:08:27.000Z",
+            "type": "session_meta",
+            "payload": { "id": new_sid, "cwd": project }
+        }),
+        serde_json::json!({
+            "timestamp": "2026-12-16T13:22:50.000Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{ "type": "input_text", "text": "plan 辅助判断，是固定代码判断吗？" }]
+            }
+        }),
+        serde_json::json!({
+            "timestamp": "2026-12-16T13:23:10.000Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{ "type": "output_text", "text": "当前代码已经实现了这个设计，无需修改。" }]
+            }
+        }),
+    ];
+    fs::write(&new_path, new_lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+
+    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+
+    // 1. Signal A: Flash Note / `h2 send` prompt newer than pinned file's mtime heals to new_sid.
+    let snap_prompt = PtySnapshot {
+        cwd: project.into(),
+        started_ms: now_ms.saturating_sub(200_000),
+        agent_hint: Some("codex".into()),
+        sent_prompts: vec![(1, now_ms.saturating_sub(500), "plan 辅助判断，是固定代码判断吗？".into())],
+        turn: 1,
+        resumed: true,
+        pinned_session_id: Some(old_sid.into()),
+        ..Default::default()
+    };
+    let (entries, meta) = extract_transcript_with_home(&snap_prompt, &root, None, Some(&root));
+    assert_eq!(meta.as_ref().and_then(|m| m.session_id.as_deref()), Some(new_sid));
+    assert!(
+        entries.iter().any(|e| matches!(e, Entry::Assistant { text, .. } if text.contains("无需修改"))),
+        "healed transcript must include the agent's reply from the new rollout: {entries:?}"
+    );
+    assert!(
+        !entries.iter().any(|e| matches!(e, Entry::User { text, .. } if text.contains("Old Dec 14"))),
+        "healed transcript must not retain old conversation: {entries:?}"
+    );
+
+    // 2. Signal B: No sent_prompts, but live screen matches new_sid while pinned is stale.
+    let snap_screen = PtySnapshot {
+        cwd: project.into(),
+        started_ms: now_ms.saturating_sub(200_000),
+        agent_hint: Some("codex".into()),
+        turn: 1,
+        resumed: true,
+        pinned_session_id: Some(old_sid.into()),
+        last_activity_ms: Some(now_ms),
+        screen_lines: vec!["当前代码已经实现了这个设计，无需修改。".into()],
+        ..Default::default()
+    };
+    let (entries_s, meta_s) = extract_transcript_with_home(&snap_screen, &root, None, Some(&root));
+    assert_eq!(meta_s.as_ref().and_then(|m| m.session_id.as_deref()), Some(new_sid));
+    assert!(entries_s.iter().any(|e| matches!(e, Entry::Assistant { text, .. } if text.contains("无需修改"))));
+
+    // 3. If new_sid is excluded (owned by another live terminal), never hijack it.
+    let snap_owned = PtySnapshot { excluded_session_ids: HashSet::from([new_sid.to_string()]), ..snap_prompt };
+    let (_, meta_o) = extract_transcript_with_home(&snap_owned, &root, None, Some(&root));
+    assert_eq!(meta_o.as_ref().and_then(|m| m.session_id.as_deref()), Some(old_sid));
+
     fs::remove_dir_all(root).ok();
 }

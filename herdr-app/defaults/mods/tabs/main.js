@@ -207,7 +207,11 @@ function paneDisplayName(p) {
 function buildTabMicroTooltip(tab, lead, displayName, elapsed, termByAddr) {
   if (!lead) return "";
   const rec = lead.terminal ? termByAddr.get(lead.terminal) : null;
-  const st = lead.status ?? tab.status ?? "idle";
+  const rawSt = lead.status ?? tab.status ?? "idle";
+  const isPairWorker = rec?.labels?.["pair.role"] === "sub" || rec?.labels?.["pair.role"] === "reviewer";
+  const st = isPairWorker && (rawSt === "blocked" || rawSt === "error")
+    ? (Number(rec?.turn ?? 0) > 0 ? "done" : "idle")
+    : (isPairWorker && rawSt === "starting" ? "idle" : rawSt);
   const stMap = {
     starting: tr("Starting…", "启动中…"),
     working: tr("Working", "运行中"),

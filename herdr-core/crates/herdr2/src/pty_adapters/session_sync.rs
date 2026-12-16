@@ -149,11 +149,14 @@ pub(super) fn sync_tc_session_affinity(
         tc.cli_fg_pid = Some(pid);
     }
     let clean_sid = sid.map(str::trim).filter(|s| !s.is_empty());
+    let sid_changed = clean_sid.is_some_and(|s| tc.cli_session_id.as_deref() != Some(s));
     if let Some(s) = clean_sid {
         tc.cli_session_id = Some(s.to_string());
         st.pty_last_session_id.insert(id, s.to_string());
     }
-    if let Some(found) = clean_sid.and_then(&find_by_sid) {
+    if (tc.cli_transcript_path.is_none() || sid_changed)
+        && let Some(found) = clean_sid.and_then(&find_by_sid)
+    {
         tc.cli_transcript_path = Some(found.to_string_lossy().to_string());
     }
     let resolved = tc.cli_transcript_path.clone();

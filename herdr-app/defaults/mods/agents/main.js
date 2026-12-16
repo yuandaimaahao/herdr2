@@ -116,7 +116,16 @@ function title(tab, l) {
 const RANK = { error: 4, blocked: 4, done: 3, working: 2, idle: 1, starting: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
 // blocked. It's never done: it reports to its parent, and the parent's done is the news.
+const pairChildStatus = (raw, rec) => {
+  const s = typeof raw === "string" ? raw : raw?.state;
+  if (s === "working" || s === "done") return s;
+  if (s === "blocked" || s === "error") return Number(rec?.turn ?? 0) > 0 ? "done" : "idle";
+  return "idle";
+};
 const kidStatus = (k, listed) => {
+  if (isPairChild(k)) {
+    return pairChildStatus(k.manual_status ?? listed.get(k.address) ?? k.status, k);
+  }
   if (k.manual_status) return k.manual_status;
   const s = listed.get(k.address) ?? k.status;
   return s === "error" ? "blocked" : s === "done" || s === "starting" ? "idle" : s;
@@ -471,7 +480,8 @@ export default class Agents extends View {
     const manual = ag?.manual_status ?? term?.manual_status ?? null;
     const liveStatus = ag?.status ?? term?.status ?? "idle";
     const active = manual ?? "auto";
-    const items = statusItems();
+    const hideBlocked = isPairChild(term ?? ag);
+    const items = hideBlocked ? statusItems().filter((it) => it.id !== "blocked") : statusItems();
     const select = (id) => {
       if (terminal) run("agent.status", { terminal, status: id });
       closeOverlay(props()?.overlay);
@@ -869,7 +879,8 @@ export default class Agents extends View {
       const label = statusLabels()[stObj.status] ?? tr("Idle", "空闲");
       const open = this.briefingStatusAddr === addr;
       const activeId = stObj.manual_status ?? "auto";
-      const items = statusItems();
+      const hideBlocked = isPairChild(liveTermByAddr.get(addr) ?? liveAgentByAddr.get(addr));
+      const items = hideBlocked ? statusItems().filter((it) => it.id !== "blocked") : statusItems();
       const tip = tr(
         `Status: ${label}${stObj.manual_status ? " (manual)" : ""} — click to change`,
         `状态：${label}${stObj.manual_status ? "（手动）" : ""} — 点击手动修改`,
@@ -1845,7 +1856,7 @@ export default class Agents extends View {
     const paneObj = isPairPending ? null : (this.paneObjByAddr?.get(k.address) ?? null);
     const agObj = isPairPending ? null : (this.agentByAddr?.get(k.address) ?? null);
     const canFocusPane = !isPairPending && !isSideChat && (Boolean(pane) || (!isAcp && !isPairSub && !isPairReviewer && this.listed.has(k.address)));
-    const st = isPairPending ? (k.status === "error" ? "error" : "idle") : kidStatus(k, this.listed);
+    const st = isPairPending ? "idle" : kidStatus(k, this.listed);
     const pic = icon(k.program, 14, t.foreground);
     const on = !isPairPending && (focusedSet instanceof Set ? focusedSet.has(k.address) : k.address === focusedSet);
     const lBadge = lineageBadgeInfo(k);

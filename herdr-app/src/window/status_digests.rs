@@ -1,6 +1,232 @@
 use super::*;
 
+pub(super) fn is_pair_sub_or_reviewer_record(rec: &Value) -> bool {
+    is_pair_sub_record(rec) || is_pair_reviewer_record(rec)
+}
+
+/// Pair sub-agents and independent reviewers only expose `idle`, `working`, or `done`
+/// to the user — never `blocked` ("待确认") or `starting`.
+pub(super) fn normalize_pair_worker_status(raw: Option<&str>, turn: u64, had_done: bool) -> &'static str {
+    match raw {
+        Some("working") => "working",
+        Some("done") => "done",
+        Some("blocked" | "error") => {
+            if turn > 0 || had_done {
+                "done"
+            } else {
+                "idle"
+            }
+        }
+        _ => "idle",
+    }
+}
+
+pub(super) fn should_release_manual_status(
+    entry: &ManualStatus,
+    now: Instant,
+    cur_action_at: Option<Instant>,
+    cur_turn: u64,
+    cur_raw_state: Option<&str>,
+    is_reported: bool,
+) -> bool {
+    if entry.status.is_none() {
+        return false;
+    }
+    if cur_action_at > entry.latched_action_at && cur_action_at.is_some_and(|t| t > entry.set_at) {
+        return true;
+    }
+    if is_reported && entry.label_synced && now.saturating_duration_since(entry.set_at) > Duration::from_millis(800) {
+        if cur_turn > entry.latched_turn {
+            return true;
+        }
+        if entry.latched_raw_state.as_deref() != Some("working") && cur_raw_state == Some("working") {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn should_release_blocked_hold(
+    hold: &BlockedHold,
+    has_manual_status: bool,
+    cur_action_at: Option<Instant>,
+    cur_turn: u64,
+    cur_has_pending_permission: bool,
+    cur_raw_state: Option<&str>,
+    cur_inbox_len: u64,
+    cur_is_reported: bool,
+) -> bool {
+    if has_manual_status {
+        return true;
+    }
+    if cur_action_at > hold.latched_action_at {
+        return true;
+    }
+    if hold.had_pending_permission && !cur_has_pending_permission {
+        return true;
+    }
+    if hold.is_acp {
+        if cur_turn > hold.latched_turn || cur_inbox_len > 0 {
+            return true;
+        }
+        if cur_raw_state == Some("working") && !cur_has_pending_permission {
+            return true;
+        }
+    } else if cur_is_reported {
+        if cur_raw_state == Some("working") && !cur_has_pending_permission {
+            return true;
+        }
+        if matches!(hold.latched_raw_state.as_deref(), Some("blocked") | None)
+            && matches!(cur_raw_state, Some("idle" | "done"))
+        {
+            return true;
+        }
+        if cur_turn > hold.latched_turn && !matches!(cur_raw_state, Some("blocked" | "error")) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn parse_manual_status_label(raw: &str) -> Option<(String, Option<u64>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (word, turn) = match trimmed.split_once('@') {
+        Some((w, t)) => (w.trim(), t.trim().parse::<u64>().ok()),
+        None => (trimmed, None),
+    };
+    let canonical = match word {
+        "idle" | "working" | "blocked" | "done" => word,
+        _ => return None,
+    };
+    Some((canonical.to_owned(), turn))
+}
+
+pub(super) fn normalize_manual_status(raw: &str) -> Option<Option<&'static str>> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "idle" => Some(Some("idle")),
+        "working" => Some(Some("working")),
+        "blocked" | "needs_you" | "needs-you" => Some(Some("blocked")),
+        "done" => Some(Some("done")),
+        "auto" | "clear" | "reset" => Some(None),
+        _ => None,
+    }
+}
+
 impl AppWindow {
+    pub(super) fn resolve_terminal_tend_status(
+        &mut self,
+        addr: &str,
+        republished: &mut bool,
+    ) -> Option<(bool, bool, bool, Option<String>, Option<String>)> {
+        let rec = self.live.get(addr)?;
+        let is_acp = is_acp_addr(addr) || rec.get("acp").and_then(Value::as_bool) == Some(true);
+        let is_agent_prog = rec.pointer("/program/agent").and_then(Value::as_bool) == Some(true);
+        let is_pair_worker = is_pair_sub_or_reviewer_record(rec);
+        let turn = rec.get("turn").and_then(Value::as_u64).unwrap_or(0);
+        let manual = rec
+            .get("manual_status")
+            .and_then(Value::as_str)
+            .filter(|s| !(is_pair_worker && matches!(*s, "blocked" | "error")))
+            .map(str::to_owned);
+        let raw_word = rec.get("status").and_then(Value::as_str).map(str::to_owned);
+        let word = if is_pair_worker {
+            let had_done = self.model.status(addr) == Some("done");
+            Some(normalize_pair_worker_status(raw_word.as_deref(), turn, had_done).to_owned())
+        } else {
+            raw_word.clone()
+        };
+        if is_pair_worker && raw_word.as_deref() != word.as_deref() {
+            if let Some(obj) = self.live.get_mut(addr).and_then(Value::as_object_mut) {
+                obj.insert("status".into(), word.as_deref().map_or(Value::Null, |s| json!(s)));
+                obj.insert("ai_status_summary".into(), Value::Null);
+                obj.insert("ai_status_kind".into(), Value::Null);
+            }
+            self.blocked_holds.remove(addr);
+            *republished = true;
+        }
+        Some((is_acp, is_agent_prog, is_pair_worker, manual, word))
+    }
+
+    pub(super) fn handle_agent_status_cmd(&mut self, a: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = Self::arg(a, "status").unwrap_or_default();
+        let Some(next) = normalize_manual_status(raw) else {
+            return self.fail("agent.status requires --status idle|working|blocked|done|auto");
+        };
+        let t = Self::owned(a, "terminal")
+            .or_else(|| self.peeked_agent.clone())
+            .or_else(|| self.model.focused_pane().and_then(|p| self.model.any_address_of(&p)))
+            .or_else(|| self.shown_agent())
+            .unwrap_or_default();
+        let Some(rec) = self.live.get(&t) else {
+            return self.fail(format!("no running terminal {t:?}"));
+        };
+        if next == Some("blocked") && is_pair_sub_or_reviewer_record(rec) {
+            return self.fail("pair sub-agent and reviewer statuses only support idle, working, done, or auto");
+        }
+        let app = rec
+            .pointer("/report/app")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| rec.get("agent").and_then(Value::as_str).filter(|s| !s.is_empty()))
+            .or_else(|| rec.pointer("/program/key").and_then(Value::as_str))
+            .map(str::to_owned);
+        let next_owned = next.map(str::to_owned);
+        let cur_turn = rec.get("turn").and_then(Value::as_u64).unwrap_or(0);
+        let cur_raw_state = rec
+            .get("raw_state")
+            .and_then(Value::as_str)
+            .or_else(|| rec.pointer("/report/state").and_then(Value::as_str))
+            .or_else(|| rec.get("status").and_then(Value::as_str))
+            .map(str::to_owned);
+        let latched_action_at = self.latest_user_action_at(&t, cx);
+        self.release_blocked_hold(&t);
+        self.manual_statuses.insert(t.clone(), ManualStatus {
+            status: next_owned.clone(),
+            set_at: Instant::now(),
+            label_synced: next.is_none(),
+            latched_action_at,
+            latched_turn: cur_turn,
+            latched_raw_state: cur_raw_state,
+        });
+        if next.is_some() {
+            self.ai_terminal_states.remove(&t);
+            self.pending_ai_alerts.retain(|(a, _)| a != &t);
+        }
+        if let Some(obj) = self.live.get_mut(&t).and_then(Value::as_object_mut) {
+            obj.insert("manual_status".into(), next.map_or(Value::Null, |s| json!(s)));
+            if next.is_some() {
+                obj.insert("ai_status_summary".into(), Value::Null);
+                obj.insert("ai_status_kind".into(), Value::Null);
+            }
+        }
+        self.model.set_manual_status(&t, next_owned, app.clone());
+        if next.is_none() {
+            self.refresh_inferred_statuses(cx);
+            let word = self.live.get(&t).and_then(|r| r.get("status")).and_then(Value::as_str).map(str::to_owned);
+            let looking = self.visible_addresses().iter().any(|v| v == &t) && self.window_active;
+            self.model.set_word(&t, word, app, looking);
+        }
+        if let Some(a) = self.model.agents.get(&t)
+            && let Some(obj) = self.live.get_mut(&t).and_then(Value::as_object_mut)
+        {
+            obj.insert("working_since".into(), a.working_since.map_or(Value::Null, |v| json!(v)));
+            obj.insert("work_ms".into(), a.work_ms.map_or(Value::Null, |v| json!(v)));
+            obj.insert("total_work_ms".into(), json!(a.total_work_ms));
+        }
+        mods::publish_terminals(self.ordered_live_values());
+        self.sync(window, cx);
+        self.refresh_snapshot_mods(cx);
+        Self::write_core_label(
+            self.core.clone(),
+            t,
+            "herdr.status",
+            next.map_or_else(String::new, str::to_owned),
+            cx,
+        );
+    }
     pub(super) fn effective_away_status(&self, addr: &str, rec: &Value) -> Option<String> {
         if is_trashed_record(rec)
             || self.closing_terminals.contains_key(addr)
@@ -51,6 +277,12 @@ impl AppWindow {
                         && !self.closing_terminals.contains_key(p)
                 })
             });
+        let is_pair_worker = is_pair_sub_or_reviewer_record(rec);
+        if is_pair_worker {
+            let turn = rec.get("turn").and_then(Value::as_u64).unwrap_or(0);
+            let norm = normalize_pair_worker_status(Some(status), turn, status == "done");
+            return Some(norm.to_owned());
+        }
         if manual.is_none() && has_live_parent && !is_standalone_lineage && !is_pinned && status == "done" {
             status = "idle";
         }
@@ -150,6 +382,11 @@ impl AppWindow {
         let Some(rec) = self.live.get(addr) else {
             return (Some("protocol"), None, None);
         };
+        if is_pair_sub_or_reviewer_record(rec) && eff != "working" {
+            let is_acp = is_acp_addr(addr) || rec.get("acp").and_then(Value::as_bool) == Some(true);
+            let is_reported = is_acp || rec.get("reported").and_then(Value::as_bool) == Some(true);
+            return (Some(if is_reported { "protocol" } else { "inferred" }), None, None);
+        }
         let is_acp = is_acp_addr(addr) || rec.get("acp").and_then(Value::as_bool) == Some(true);
         let is_reported = is_acp || rec.get("reported").and_then(Value::as_bool) == Some(true);
 

@@ -35,6 +35,7 @@ use prompt_assist::*;
 use render::*;
 use shell_probe::*;
 use status_arbitration::*;
+use status_digests::*;
 
 use crate::layout::{Axis, Background as Paint, Content, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span};
 use crate::model::{self, Tab, Model};
@@ -3881,11 +3882,12 @@ impl AppWindow {
             if self.closing_terminals.contains_key(&addr) {
                 continue;
             }
+            let Some((is_acp, is_agent_prog, is_pair_worker, manual, word)) =
+                self.resolve_terminal_tend_status(&addr, &mut republished)
+            else {
+                continue;
+            };
             let Some(rec) = self.live.get(&addr) else { continue };
-            let is_acp = is_acp_addr(&addr) || rec.get("acp").and_then(Value::as_bool) == Some(true);
-            let is_agent_prog = rec.pointer("/program/agent").and_then(Value::as_bool) == Some(true);
-            let manual = rec.get("manual_status").and_then(Value::as_str).map(str::to_owned);
-            let word = rec.get("status").and_then(Value::as_str).map(str::to_owned);
             if !is_acp && !is_agent_prog && word.is_none() && manual.is_none() {
                 changed |= self.model.clear_agent(&addr);
                 if let Some(obj) = self.live.get_mut(&addr).and_then(Value::as_object_mut) {
@@ -3910,7 +3912,8 @@ impl AppWindow {
                 .or_else(|| word.as_ref().and_then(|_| rec.pointer("/program/key").and_then(Value::as_str)))
                 .map(str::to_owned);
             let looking = visible.contains(&addr) && self.window_active;
-            let should_latch_blocked = if manual.is_none()
+            let should_latch_blocked = if !is_pair_worker
+                && manual.is_none()
                 && word.as_deref() == Some("blocked")
                 && !self.blocked_holds.contains_key(&addr)
                 && !released_blocked.contains(&addr)
@@ -6430,80 +6433,7 @@ impl AppWindow {
                 }
                 self.empty_trash(cx);
             }
-            "agent.status" => {
-                let raw = Self::arg(a, "status").unwrap_or_default();
-                let Some(next) = normalize_manual_status(raw) else {
-                    return self.fail("agent.status requires --status idle|working|blocked|done|auto");
-                };
-                let t = Self::owned(a, "terminal")
-                    .or_else(|| self.peeked_agent.clone())
-                    .or_else(|| self.model.focused_pane().and_then(|p| self.model.any_address_of(&p)))
-                    .or_else(|| self.shown_agent())
-                    .unwrap_or_default();
-                let Some(rec) = self.live.get(&t) else {
-                    return self.fail(format!("no running terminal {t:?}"));
-                };
-                let app = rec
-                    .pointer("/report/app")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| rec.get("agent").and_then(Value::as_str).filter(|s| !s.is_empty()))
-                    .or_else(|| rec.pointer("/program/key").and_then(Value::as_str))
-                    .map(str::to_owned);
-                let next_owned = next.map(str::to_owned);
-                let cur_turn = rec.get("turn").and_then(Value::as_u64).unwrap_or(0);
-                let cur_raw_state = rec
-                    .get("raw_state")
-                    .and_then(Value::as_str)
-                    .or_else(|| rec.pointer("/report/state").and_then(Value::as_str))
-                    .or_else(|| rec.get("status").and_then(Value::as_str))
-                    .map(str::to_owned);
-                let latched_action_at = self.latest_user_action_at(&t, cx);
-                self.release_blocked_hold(&t);
-                self.manual_statuses.insert(t.clone(), ManualStatus {
-                    status: next_owned.clone(),
-                    set_at: Instant::now(),
-                    label_synced: next.is_none(),
-                    latched_action_at,
-                    latched_turn: cur_turn,
-                    latched_raw_state: cur_raw_state,
-                });
-                if next.is_some() {
-                    self.ai_terminal_states.remove(&t);
-                    self.pending_ai_alerts.retain(|(a, _)| a != &t);
-                }
-                if let Some(obj) = self.live.get_mut(&t).and_then(Value::as_object_mut) {
-                    obj.insert("manual_status".into(), next.map_or(Value::Null, |s| json!(s)));
-                    if next.is_some() {
-                        obj.insert("ai_status_summary".into(), Value::Null);
-                        obj.insert("ai_status_kind".into(), Value::Null);
-                    }
-                }
-                self.model.set_manual_status(&t, next_owned, app.clone());
-                if next.is_none() {
-                    self.refresh_inferred_statuses(cx);
-                    let word = self.live.get(&t).and_then(|r| r.get("status")).and_then(Value::as_str).map(str::to_owned);
-                    let looking = self.visible_addresses().iter().any(|v| v == &t) && self.window_active;
-                    self.model.set_word(&t, word, app, looking);
-                }
-                if let Some(a) = self.model.agents.get(&t)
-                    && let Some(obj) = self.live.get_mut(&t).and_then(Value::as_object_mut)
-                {
-                    obj.insert("working_since".into(), a.working_since.map_or(Value::Null, |v| json!(v)));
-                    obj.insert("work_ms".into(), a.work_ms.map_or(Value::Null, |v| json!(v)));
-                    obj.insert("total_work_ms".into(), json!(a.total_work_ms));
-                }
-                mods::publish_terminals(self.ordered_live_values());
-                self.sync(window, cx);
-                self.refresh_snapshot_mods(cx);
-                Self::write_core_label(
-                    self.core.clone(),
-                    t,
-                    "herdr.status",
-                    next.map_or_else(String::new, str::to_owned),
-                    cx,
-                );
-            }
+            "agent.status" => self.handle_agent_status_cmd(a, window, cx),
             "agent.briefing" => {
                 let away_minutes = a.get("away_minutes").and_then(Value::as_u64);
                 mods::set_shared_ephemeral("briefing.away".into(), Value::Null);
