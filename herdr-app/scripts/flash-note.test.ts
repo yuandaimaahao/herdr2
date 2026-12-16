@@ -14,6 +14,8 @@ import {
   formatEntriesForSend,
   catalogForPreset,
   buildTaskDraftFromFlashNote,
+  draftSnapshotSignature,
+  autoSaveDraftNotes,
 } from "../defaults/mods/flash-note/model.js";
 
 test("Flash note model migrates legacy single notes into single-entry groups cleanly", () => {
@@ -262,4 +264,51 @@ test("Flash note model supports image-only and text+image entries across save, t
   expect(imgOnlyDraft).not.toBeNull();
   expect(imgOnlyDraft!.name).toBe("[2 Images] clip-1.png");
   expect(imgOnlyDraft!.prompt).toBe(`[Attached image: ${img1.path}]\n[Attached image: ${img2.path}]`);
+});
+
+test("autoSaveDraftNotes persists non-empty ideas automatically without duplicates", () => {
+  // Empty draft is skipped.
+  const empty = autoSaveDraftNotes([], { id: null, title: "Draft", entries: [{ id: "e1", text: "   " }], lastSignature: "", now: 1000 });
+  expect(empty.saved).toBe(false);
+  expect(empty.list).toBeNull();
+
+  // First non-empty entry auto-creates a saved note and returns its id + signature.
+  const first = autoSaveDraftNotes([], {
+    id: null,
+    title: "",
+    entries: [{ id: "e1", text: "Remember to add unit tests" }],
+    lastSignature: "",
+    now: 2000,
+  });
+  expect(first.saved).toBe(true);
+  expect(first.id).toBeTruthy();
+  expect(first.list).toHaveLength(1);
+  expect(first.signature).toBe(draftSnapshotSignature("", [{ id: "e1", text: "Remember to add unit tests" }]));
+
+  // Identical snapshot skips redundant writes.
+  const unchanged = autoSaveDraftNotes(first.list, {
+    id: first.id,
+    title: "",
+    entries: [{ id: "e1", text: "Remember to add unit tests" }],
+    lastSignature: first.signature,
+    now: 3000,
+  });
+  expect(unchanged.saved).toBe(false);
+
+  // Adding a second idea updates the SAME note in place (no duplicate note created).
+  const second = autoSaveDraftNotes(first.list, {
+    id: first.id,
+    title: "Testing ideas",
+    entries: [
+      { id: "e1", text: "Remember to add unit tests" },
+      { id: "e2", text: "Also verify auto-save on blur" },
+    ],
+    lastSignature: first.signature,
+    now: 4000,
+  });
+  expect(second.saved).toBe(true);
+  expect(second.id).toBe(first.id);
+  expect(second.list).toHaveLength(1);
+  expect(second.note!.entries).toHaveLength(2);
+  expect(second.note!.title).toBe("Testing ideas");
 });
