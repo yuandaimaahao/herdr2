@@ -81,7 +81,7 @@ pub(super) fn lock_pair(this: &PairRuntime, main_addr: &str) -> Result<tokio::sy
     })
 }
 
-fn record_decision(
+pub(super) fn record_decision(
     rec: &mut PairDispatchRecord,
     tasks: &mut std::collections::BTreeMap<String, super::task_record::PairTaskRecord>,
     status: &str,

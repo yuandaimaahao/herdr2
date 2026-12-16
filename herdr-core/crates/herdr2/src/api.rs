@@ -527,6 +527,9 @@ methods! { Ctx<'_>;
     "pair.reject" => pair_reject, crate::pair::types::PairRejectParams => crate::pair::types::PairRejectResult,
         "Owner-only: return a pending candidate to the worker for edits (keeps the isolated worktree, invalidates approval).",
         errors ["not_found", "busy", "invalid_state", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.rebase" => pair_rebase, crate::pair::types::PairRebaseParams => crate::pair::types::PairRebaseResult,
+        "Owner-only: rebase a pinned task-branch candidate onto the current target tip inside its isolated worktree (optional worker conflict delegation).",
+        errors ["not_found", "busy", "invalid_state", "invalid_params", "machine_unknown", "unavailable"];
     "pair.rollback.confirmed" => pair_rollback_confirmed, crate::pair::types::PairRollbackParams => crate::pair::types::PairRollbackResult,
         "Discard the previewed checkout only after matching its dispatch ID and fingerprint.",
         errors ["not_found", "busy", "invalid_params", "unavailable", "conflict", "machine_unknown"];

@@ -100,6 +100,7 @@ pub(crate) fn route_with_role(
         ("external_repo", "externalRepo"),
         ("expected_tree", "expectedTree"),
         ("dispatch_id", "dispatchId"),
+        ("delegate_conflicts", "delegateConflicts"),
         ("kill_sub", "killSub"),
         ("dry_run", "dryRun"),
         ("auto_checkpoint", "autoCheckpoint"),
@@ -124,6 +125,13 @@ pub(crate) fn route_with_role(
         {
             obj.insert(camel.into(), v);
         }
+    }
+    // `delegate` is the ergonomic shorthand for the rebase conflict hand-off.
+    if action == "rebase"
+        && !obj.contains_key("delegateConflicts")
+        && let Some(v) = obj.remove("delegate")
+    {
+        obj.insert("delegateConflicts".into(), v);
     }
     if action == "dispatch"
         && (obj.contains_key("mode") || obj.contains_key("read_only") || obj.contains_key("readOnly"))
@@ -166,11 +174,12 @@ pub(crate) fn route_with_role(
         "merge" => "pair.merge",
         "merged" => "pair.merged",
         "reject" => "pair.reject",
+        "rebase" => "pair.rebase",
         "reset" => "pair.reset",
         "config" => "pair.config.get",
         other => {
             return Err(format!(
-                "unknown h2_pair action {other:?} (use status, result, plan, stats, explore, inspect, list, bind, unbind, dispatch, steer, diff, takeover, finish, merge, merged, reject, rollback, reset, config)"
+                "unknown h2_pair action {other:?} (use status, result, plan, stats, explore, inspect, list, bind, unbind, dispatch, steer, diff, takeover, finish, merge, merged, reject, rebase, rollback, reset, config)"
             ));
         }
     };
@@ -182,7 +191,7 @@ pub(crate) fn pair_tool_definition() -> Value {
     let mut props = json!({
         "action": {
             "type": "string",
-            "enum": ["status", "result", "plan", "stats", "explore", "inspect", "list", "bind", "unbind", "dispatch", "steer", "diff", "takeover", "finish", "merge", "merged", "reject", "rollback", "reset", "config"]
+            "enum": ["status", "result", "plan", "stats", "explore", "inspect", "list", "bind", "unbind", "dispatch", "steer", "diff", "takeover", "finish", "merge", "merged", "reject", "rebase", "rollback", "reset", "config"]
         },
         "main": { "type": "string" },
         "agent": { "type": "string", "description": "ACP preset (codex, claude, agy, qwen, ...); omit for default" },

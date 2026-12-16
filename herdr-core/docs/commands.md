@@ -3273,6 +3273,7 @@ Commands:
   merge       Accept a pending candidate by fast-forward or apply its snapshot delta to the working tree
   merged      Owner-only: record the real commit produced by a manual integration of a pending candidate
   reject      Owner-only: return a pending candidate to the worker for edits (rework, nothing discarded)
+  rebase      Rebase a pinned task-branch candidate onto the current target branch tip (owner only, inside the isolated worktree)
   rollback    Discard unmerged edits, undo an applied delta or revert an isolated commit. Legacy records use saved patches
   reset       Terminate the live paired sub-agent and clear its context while keeping the binding
   patch       Sub-agent-authored per-dispatch `.patch` recorder & scoped exporter (zero-RPC local Git helper)
@@ -3862,6 +3863,22 @@ Options:
       --main <MAIN>   Main agent or terminal. Defaults to the current session
       --on <MACHINE>  Target remote machine
   -h, --help          Print help
+```
+
+## h2 pair rebase
+
+```text
+Rebase a pinned task-branch candidate onto the current target branch tip (owner only, inside the isolated worktree)
+
+Usage: h2 pair rebase [OPTIONS]
+
+Options:
+      --json                       JSON output even in a terminal
+      --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate
+      --delegate                   On conflicts, keep the rebase paused and let the bound worker resolve it in the isolated worktree
+      --on <MACHINE>               Target remote machine (`h2 machine ls`)
+  -h, --help                       Print help
 ```
 
 ## h2 pair receipt

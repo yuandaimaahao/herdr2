@@ -6175,7 +6175,7 @@
         "description": "Read-only diagnosis of integrating a candidate into the current target branch tip.\nProduced without mutating anything; `conflict_files` comes from a real in-memory merge.",
         "properties": {
           "aheadCommits": {
-            "description": "Up to 20 commits `base_commit..target_head`, oldest first.",
+            "description": "Up to 20 commits `base_commit..target_head` in `git log` order (newest first).",
             "items": {
               "$ref": "#/components/schemas/AheadCommit"
             },
@@ -7810,6 +7810,96 @@
           "commit",
           "tree",
           "evidenceDigest"
+        ],
+        "type": "object"
+      },
+      "PairRebaseResult": {
+        "description": "`pair.rebase` result.",
+        "properties": {
+          "conflictFiles": {
+            "description": "Conflicted paths (conflict status only).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dispatchId": {
+            "type": "string"
+          },
+          "hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "newBase": {
+            "description": "Target tip the candidate now sits on (equals `old_base` when up to date).",
+            "type": "string"
+          },
+          "newCandidate": {
+            "description": "Re-pinned candidate tip after a successful rebase.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oldBase": {
+            "description": "Candidate base before the rebase.",
+            "type": "string"
+          },
+          "oldCandidate": {
+            "description": "Candidate tip before the rebase.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preflight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MergePreflight"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Read-only merge diagnostics gathered before the rebase."
+          },
+          "recoveryRef": {
+            "description": "Hidden ref (`refs/herdr2/recovery/…`) retaining the pre-rebase tip.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolvedByWorker": {
+            "default": false,
+            "description": "True when the bound worker finished the delegated conflict resolution.",
+            "type": "boolean"
+          },
+          "status": {
+            "description": "`\"up_to_date\" | \"rebased\" | \"conflict\"`.",
+            "type": "string"
+          },
+          "targetBranch": {
+            "type": "string"
+          },
+          "taskId": {
+            "description": "Stable task ID (`dispatch_id` when the record predates task IDs).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dispatchId",
+          "taskId",
+          "mainAddr",
+          "targetBranch",
+          "status",
+          "oldBase",
+          "newBase"
         ],
         "type": "object"
       },
@@ -26424,6 +26514,115 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PairRejectResult"
+        }
+      }
+    },
+    {
+      "description": "Owner-only: rebase a pinned task-branch candidate onto the current target tip inside its isolated worktree (optional worker conflict delegation).",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.rebase",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "On conflicts, keep the rebase paused and let the bound worker resolve it in the\nisolated worktree. Default aborts back to the old tip and reports the conflicts.",
+          "name": "delegateConflicts",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "On conflicts, keep the rebase paused and let the bound worker resolve it in the\nisolated worktree. Default aborts back to the old tip and reports the conflicts.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Dispatch ID whose candidate should rebase (defaults to the latest pending candidate).",
+          "name": "dispatchId",
+          "required": false,
+          "schema": {
+            "description": "Dispatch ID whose candidate should rebase (defaults to the latest pending candidate).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairRebaseResult"
         }
       }
     },

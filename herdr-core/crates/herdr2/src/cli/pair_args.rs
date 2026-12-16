@@ -540,6 +540,22 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
+    /// Rebase a pinned task-branch candidate onto the current target branch tip (owner only,
+    /// inside the isolated worktree).
+    Rebase {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
+        #[arg(long, alias = "id")]
+        dispatch_id: Option<String>,
+        /// On conflicts, keep the rebase paused and let the bound worker resolve it in the isolated worktree.
+        #[arg(long)]
+        delegate: bool,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
     /// Discard unmerged edits, undo an applied delta or revert an isolated commit. Legacy records use saved patches.
     Rollback {
         /// Confirm the live checkout fingerprint from --dry-run (required for Main edits).

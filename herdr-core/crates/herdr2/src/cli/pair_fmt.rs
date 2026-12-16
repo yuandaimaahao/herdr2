@@ -444,6 +444,43 @@ pub(super) fn format_dispatch(r: &Value) -> String {
     lines.join("\n")
 }
 
+/// Human-readable `h2 pair rebase` outcome.
+pub(super) fn format_rebase(r: &Value) -> String {
+    let id = r["dispatchId"].as_str().unwrap_or("?");
+    let base = r["newBase"].as_str().unwrap_or("?");
+    let mut human = match r["status"].as_str().unwrap_or("?") {
+        "up_to_date" => format!("Dispatch {id} is already at the target tip {base}; nothing to rebase."),
+        "rebased" => {
+            let by = if r["resolvedByWorker"].as_bool() == Some(true) { " resolved by the worker" } else { "" };
+            format!(
+                "Rebased dispatch {id} onto {base}{by}; candidate tip {}.",
+                r["newCandidate"].as_str().unwrap_or("?")
+            )
+        }
+        "conflict" => {
+            let files = r["conflictFiles"]
+                .as_array()
+                .map(|fs| fs.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "(unknown)".into());
+            let mut out = format!("Rebase of dispatch {id} hit conflicts in: {files}");
+            if r["resolvedByWorker"].as_bool() != Some(true)
+                && let Some(rec) = r["recoveryRef"].as_str()
+            {
+                out.push_str(&format!(
+                    "\n  recovery ref: {rec} (abort with `git rebase --abort` in the isolated worktree)"
+                ));
+            }
+            out
+        }
+        other => format!("Dispatch {id} rebase status: {other}"),
+    };
+    if let Some(h) = r["hint"].as_str() {
+        human.push_str(&format!("\n  hint: {h}"));
+    }
+    human
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

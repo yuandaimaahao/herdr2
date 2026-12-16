@@ -45,7 +45,7 @@ pub struct AheadCommit {
 pub struct MergePreflight {
     /// Current commit the target branch points at.
     pub target_head: String,
-    /// Up to 20 commits `base_commit..target_head`, oldest first.
+    /// Up to 20 commits `base_commit..target_head` in `git log` order (newest first).
     pub ahead_commits: Vec<AheadCommit>,
     /// Sorted paths changed on BOTH sides since the base (may still merge cleanly).
     pub overlapping_files: Vec<String>,
@@ -289,10 +289,10 @@ fn parse_ahead_commits(raw: &str) -> Vec<AheadCommit> {
 fn conflicted_files(dir: &Path) -> Result<Vec<String>, String> {
     let mut files = git_z(dir, &["diff", "--name-only", "--diff-filter=U", "-z"], &[])?;
     if files.is_empty() {
-        // Fallback for index states the diff filter misses; each entry is four NUL-separated
-        // fields: <mode> <sha> <stage> <path>.
+        // Fallback for index states the diff filter misses; each NUL-terminated entry is
+        // `<mode> <sha> <stage>\t<path>`.
         let raw = git_z(dir, &["ls-files", "--unmerged", "-z"], &[])?;
-        files = raw.chunks_exact(4).map(|e| e[3].to_string()).collect();
+        files = raw.iter().filter_map(|e| e.split_once('\t')).map(|(_, p)| p.to_string()).collect();
     }
     files.sort();
     files.dedup();
@@ -303,6 +303,25 @@ fn rebase_in_progress(dir: &Path) -> bool {
     let Ok(git_dir) = git(dir, &["rev-parse", "--absolute-git-dir"], &[]) else { return false };
     let gd = Path::new(&git_dir);
     gd.join("rebase-merge").exists() || gd.join("rebase-apply").exists()
+}
+
+/// Owner-repo helpers for the pair-level rebase driver (`pair/rebase.rs`): checked-out branch,
+/// in-progress refusal, paused-rebase detection and unmerged path listing of an arbitrary
+/// checkout. Thin wrappers over this module's private internals — no new behavior.
+pub(crate) fn checked_out_branch_of(repo_root: &Path) -> Option<String> {
+    super::checked_out_branch(repo_root)
+}
+
+pub(crate) fn refuse_in_progress_in(repo_root: &Path) -> Result<(), String> {
+    super::refuse_in_progress(repo_root)
+}
+
+pub(crate) fn rebase_in_progress_in(dir: &Path) -> bool {
+    rebase_in_progress(dir)
+}
+
+pub(crate) fn unmerged_files_in(dir: &Path) -> Result<Vec<String>, String> {
+    conflicted_files(dir)
 }
 
 /// Reduces a caller-supplied tag to a safe single ref component (no separators, no `..`,
@@ -412,7 +431,9 @@ mod tests {
         let source = commit_all(&root, "worker adds g");
         run(&root, &["checkout", "main"]);
         write(&root.join("h.txt"), "main\n");
-        let head = commit_all(&root, "main adds h");
+        let older = commit_all(&root, "main adds h");
+        write(&root.join("i.txt"), "main more\n");
+        let head = commit_all(&root, "main adds i");
         let before = status(&root);
 
         let p = preflight_merge(&root, &base, "main", &source).unwrap();
@@ -420,9 +441,12 @@ mod tests {
         assert!(p.clean_mergeable);
         assert!(p.overlapping_files.is_empty());
         assert!(p.conflict_files.is_empty());
-        assert_eq!(p.ahead_commits.len(), 1);
+        // git log order: newest first.
+        assert_eq!(p.ahead_commits.len(), 2);
         assert_eq!(p.ahead_commits[0].sha, head);
-        assert_eq!(p.ahead_commits[0].subject, "main adds h");
+        assert_eq!(p.ahead_commits[0].subject, "main adds i");
+        assert_eq!(p.ahead_commits[1].sha, older);
+        assert_eq!(p.ahead_commits[1].subject, "main adds h");
         assert_eq!(status(&root), before, "preflight must not touch the owner working tree");
     }
 

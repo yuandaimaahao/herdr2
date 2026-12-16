@@ -37,6 +37,7 @@ pub(crate) mod mcp_tool;
 pub(crate) mod meter;
 pub(crate) mod patch_file;
 pub(crate) mod prompts;
+pub(crate) mod rebase;
 pub(crate) mod receipt;
 mod receipt_channel;
 pub(crate) mod reviewer;

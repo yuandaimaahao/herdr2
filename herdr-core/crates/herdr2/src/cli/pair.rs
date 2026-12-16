@@ -2,7 +2,7 @@
 //! background PTY CLI `t*` via `--kind cli`) collaboration CLI.
 
 use super::Out;
-use super::pair_fmt::{format_config, format_dispatch, format_list, format_status, spec_display};
+use super::pair_fmt::{format_config, format_dispatch, format_list, format_rebase, format_status, spec_display};
 use crate::client;
 use crate::pair::report;
 use crate::pair::types::{PairExploreMode, PairReviewMode, PairSubKind, PairSubSpec};
@@ -918,6 +918,24 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 "Returned dispatch {} to the worker for edits (worktree kept; re-dispatch to rework)",
                 r["dispatchId"].as_str().unwrap_or("?"),
             );
+            Ok(Out { json: r, human })
+        }
+        PairSub::Rebase { main, dispatch_id, delegate, on } => {
+            let mut params = json!({ "delegateConflicts": delegate });
+            if let Some(m) = main {
+                params["main"] = json!(m);
+            }
+            if let Some(c) = caller {
+                params["caller"] = json!(c);
+            }
+            if let Some(d) = dispatch_id {
+                params["dispatchId"] = json!(d);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = rpc_call(paths, "pair.rebase", params)?;
+            let human = format_rebase(&r);
             Ok(Out { json: r, human })
         }
         PairSub::Rollback { main, dispatch_id, force, dry_run, expected_tree, on } => {

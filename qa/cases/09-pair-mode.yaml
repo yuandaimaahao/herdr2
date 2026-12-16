@@ -29,6 +29,7 @@ cases:
         - pair.merge
         - pair.merged
         - pair.reject
+        - pair.rebase
         - pair.rollback
         - pair.rollback.preview
         - pair.rollback.confirmed
@@ -60,6 +61,7 @@ cases:
         - "h2 pair merge"
         - "h2 pair merged"
         - "h2 pair reject"
+        - "h2 pair rebase"
         - "h2 pair rollback"
         - "h2 pair reset"
         - "h2 pair worktrees"
@@ -98,9 +100,11 @@ cases:
       - "Preview discard, edit an extra file, then confirm with the previous ID and expectedTree. Preview snapshot and fast-forward reversals after local edits and a branch switch."
       - "Use unbind --keep-sub with ACP and CLI workers. Close Main, restart the sandbox, rebind and finally close the detached worker. Repeat with an unavailable state file or a changed checkout marker."
       - "In snapshot mode with a HEAD baseline stage an unrelated file, accept with h2 pair merge, check the index and preview rollback. Commit the unrelated work and roll back."
+      - "Advance Main with a disjoint commit so h2 pair merge reports manual_required with preflight diagnostics, then run `h2 pair rebase` to move the pending candidate onto the new tip and merge cleanly. Rewrite the same file on Main instead and rerun with `--delegate` off for a structured conflict report, then with `--delegate` to let the worker resolve conflicts inside the isolated worktree."
       - "Run `h2 pair reset` and verify killing or closing the main terminal stops any live sub-agent, removes the binding, and GCs `refs/herdr2/pair/...`."
     oracles:
       - "In commit mode the candidate equals the verified worker tip. Missing proof, changed branches, dirty checkouts and rewritten history block acceptance. Successful merge fast-forwards to that exact tip."
+      - "Rebase keeps the pre-rebase tip under a refs/herdr2/recovery ref, updates activeWorktreeBase and the pinned candidate so the next merge fast-forwards cleanly; without delegation conflicts abort back to the old tip and report conflictFiles, while delegation re-pins only after a clean linear conclusion."
       - "The active task keeps its delivery mode. New tasks align to Main HEAD and preserve prior branches and ignored files. A collision blocks switching. Unmerged rollback keeps commits, and landed rollback restores the cumulative tree."
       - "Plan returns compact status with the same task actions, pending requests, reviewerEnabled and takeover identity, without choosing an action or dispatching. Filename keywords alone add no inspect signals. Stats sum distinct attempts, show shared turns separately and leave unknown costs null."
       - "Main can delegate an outcome with acceptance criteria and verification without listing files. The worker locates implementation and tests. Explicit and inferred hints are suggestions. Strict mode limits edits to the specified paths."

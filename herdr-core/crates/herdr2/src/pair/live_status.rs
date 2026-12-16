@@ -299,6 +299,19 @@ fn task_view(core: &Core, view: &PairBindingView) -> Option<super::types::PairTa
             }
             actions.push("reject".into());
         }
+        // A stale base (target moved past the pinned candidate base) makes `rebase` the
+        // natural next step for commit-mode task-branch candidates — same predicate the
+        // `pair.rebase` RPC enforces.
+        let rebaseable = r.candidate.as_ref().is_some_and(|c| c.branch.is_some() && c.provider_repos.is_empty());
+        let owner_moved = pending
+            && checkout.is_some()
+            && crate::checkpoint::run_git_bytes(Path::new(&b.cwd), &["rev-parse", "HEAD"], &[], None)
+                .ok()
+                .map(|v| String::from_utf8_lossy(&v).trim().to_string())
+                .is_some_and(|head| r.candidate.as_ref().is_some_and(|c| c.base_commit != head));
+        if rebaseable && checkout.is_some() && (r.status == "manual_required" || owner_moved) {
+            actions.push("rebase".into());
+        }
         if checkout.is_some()
             && repair
             && view.sub_state.as_deref() != Some("working")

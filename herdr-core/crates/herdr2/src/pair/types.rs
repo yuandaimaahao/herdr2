@@ -805,6 +805,10 @@ pub struct PairBindingView {
 mod rpc_types;
 pub use rpc_types::*;
 
+// Defined in the rebase engine module; re-exported here so the RPC method table (and the
+// generated schema) names them under `pair::types`.
+pub use super::rebase::{PairRebaseParams, PairRebaseResult};
+
 #[cfg(test)]
 mod tests {
     use super::*;

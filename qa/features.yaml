@@ -888,6 +888,7 @@ features:
         - pair.merge
         - pair.merged
         - pair.reject
+        - pair.rebase
         - pair.rollback
         - pair.rollback.preview
         - pair.rollback.confirmed

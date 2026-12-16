@@ -223,6 +223,18 @@ pub(super) async fn pair_reject(core: Ctx<'_>, p: PairRejectParams) -> Result<Pa
     core.pair.reject(core.core, p).await
 }
 
+pub(super) async fn pair_rebase(
+    core: Ctx<'_>,
+    p: crate::pair::types::PairRebaseParams,
+) -> Result<crate::pair::types::PairRebaseResult, RpcError> {
+    if let Some(r) =
+        forward_if_remote(core, p.on.as_deref(), "pair.rebase", serde_json::to_value(&p).unwrap_or_default()).await?
+    {
+        return Ok(r);
+    }
+    core.pair.rebase(core.core, p).await
+}
+
 pub(super) async fn pair_rollback_confirmed(
     core: Ctx<'_>,
     p: PairRollbackParams,
