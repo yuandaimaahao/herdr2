@@ -511,6 +511,11 @@ pub struct PairMergeResult {
     /// Suggested next command for the manual path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// Stale-base merge diagnostics: commits the target gained since the base, overlapping
+    /// paths, and textual conflicts of an in-memory trial merge. Present only for
+    /// `manual_required` outcomes caused by a moved target branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preflight: Option<crate::worktree::rebase::MergePreflight>,
 }
 
 /// `pair.merged` — record a manually integrated commit for a pending candidate.

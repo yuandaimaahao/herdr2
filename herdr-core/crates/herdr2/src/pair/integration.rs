@@ -216,6 +216,7 @@ impl PairRuntime {
                     target_branch,
                     reason: Some(reason),
                     files: drift_files,
+                    preflight: None,
                     hint: Some(if record.by_main {
                         "run pair finish again in the retained Main checkout".into()
                     } else {
@@ -261,6 +262,7 @@ impl PairRuntime {
                     target_branch: landed_branch,
                     reason: None,
                     files: Vec::new(),
+                    preflight: None,
                     hint: None,
                 })
             }
@@ -289,23 +291,35 @@ impl PairRuntime {
                         "snapshot baseline: the worker delta was applied to the working tree only; HEAD, the branch and the index are untouched".into(),
                     ),
                     files,
+                    preflight: None,
                     hint: Some("commit the applied delta when satisfied, or run `h2 pair rollback` to undo it".into()),
                 })
             }
-            MergeOutcome::ManualRequired { reason, files } => Ok(PairMergeResult {
-                external_repos: record.external_repos,
-                dispatch_id: dispatch_id.clone(),
-                main_addr: main_addr.clone(),
-                merged: false,
-                status: "manual_required".into(),
-                landed_commit: None,
-                target_branch,
-                reason: Some(reason),
-                files,
-                hint: Some(format!(
-                    "integrate manually in the owner workspace, then run `h2 pair merged --id {dispatch_id} --commit <sha>`"
-                )),
-            }),
+            MergeOutcome::ManualRequired { reason, files, preflight } => {
+                let hint = if preflight.is_some() {
+                    format!(
+                        "rebase the retained task worktree onto the updated target branch (`h2 pair rebase --id {dispatch_id}`), \
+                         or integrate manually and register it with `h2 pair merged --id {dispatch_id} --commit <sha>`"
+                    )
+                } else {
+                    format!(
+                        "integrate manually in the owner workspace, then run `h2 pair merged --id {dispatch_id} --commit <sha>`"
+                    )
+                };
+                Ok(PairMergeResult {
+                    external_repos: record.external_repos,
+                    dispatch_id: dispatch_id.clone(),
+                    main_addr: main_addr.clone(),
+                    merged: false,
+                    status: "manual_required".into(),
+                    landed_commit: None,
+                    target_branch,
+                    reason: Some(reason),
+                    files,
+                    preflight,
+                    hint: Some(hint),
+                })
+            }
         }
     }
 

@@ -331,6 +331,7 @@ impl PairRuntime {
                 target_branch: iso.target_branch,
                 reason: drift,
                 files: vec![],
+                preflight: None,
                 hint: None,
             });
         }

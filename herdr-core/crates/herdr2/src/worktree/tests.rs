@@ -261,7 +261,7 @@ fn merge_refuses_overlapping_dirty_owner_paths_without_mutation() {
     // Owner has an unstaged edit on exactly the candidate path.
     write(&owner.join("a.txt"), b"local conflicting edit\n");
     let outcome = merge_candidate(&owner, &cand).unwrap();
-    let MergeOutcome::ManualRequired { reason, files } = outcome else {
+    let MergeOutcome::ManualRequired { reason, files, .. } = outcome else {
         panic!("expected manual required, got {outcome:?}");
     };
     assert_eq!(files, vec!["a.txt".to_string()]);
@@ -288,14 +288,14 @@ fn merge_refuses_stale_base_and_moved_target_without_mutation() {
     write(&owner.join("keep.txt"), b"owner moved on\n");
     let moved = commit_all(&owner, "owner advance");
     let outcome = merge_candidate(&owner, &cand).unwrap();
-    let MergeOutcome::ManualRequired { reason, files } = outcome else {
+    let MergeOutcome::ManualRequired { reason, files, .. } = outcome else {
         panic!("expected manual required, got {outcome:?}");
     };
     assert!(files.is_empty());
     assert!(reason.contains("stale") || reason.contains("moved"), "reason: {reason}");
     assert_eq!(git(&owner, &["rev-parse", "HEAD"]), moved);
     // Candidate identity is validated too: a doctored candidate is rejected.
-    let mut fake = cand.clone();
+    let mut fake = cand;
     fake.commit = moved.clone();
     fake.tree = git(&owner, &["rev-parse", &format!("{moved}^{{tree}}")]);
     let outcome2 = merge_candidate(&owner, &fake).unwrap();
@@ -455,14 +455,13 @@ fn discard_drops_owned_worktree_and_refs_and_refuses_foreign_paths() {
     assert!(!wt.dir.exists());
     assert!(!git(&owner, &["worktree", "list", "--porcelain"]).contains(wt.dir.to_string_lossy().as_ref()));
     assert!(
-        Command::new("git")
+        !Command::new("git")
             .args(["rev-parse", "--verify", &cand.ref_name()])
             .current_dir(&owner)
             .output()
             .unwrap()
             .status
             .success()
-            == false
     );
     // Arbitrary paths are refused; the main worktree is refused; and a registered worktree
     // that lacks our ownership marker (foreign) is refused too.
@@ -632,7 +631,7 @@ fn merge_overlap_comes_from_authoritative_diff_and_preserves_whitespace() {
     write(&owner.join("a b.txt"), b"local spaced\n");
     write(&owner.join(" lead.txt"), b"local leading\n");
     let outcome = merge_candidate(&owner, &cand).unwrap();
-    let MergeOutcome::ManualRequired { reason, files } = outcome else {
+    let MergeOutcome::ManualRequired { reason, files, .. } = outcome else {
         panic!("expected manual required, got {outcome:?}");
     };
     // The overlap is derived from Git's own diff of the validated commits, with exact paths.

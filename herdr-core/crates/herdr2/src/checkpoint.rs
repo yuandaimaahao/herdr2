@@ -189,7 +189,7 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-fn apply_safe_git_flags(cmd: &mut Command) {
+pub(crate) fn apply_safe_git_flags(cmd: &mut Command) {
     cmd.args([
         "-c",
         "core.fsmonitor=false",

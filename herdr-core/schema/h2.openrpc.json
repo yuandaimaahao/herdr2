@@ -683,6 +683,22 @@
         ],
         "type": "object"
       },
+      "AheadCommit": {
+        "description": "One commit the target branch gained since the candidate's base.",
+        "properties": {
+          "sha": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha",
+          "subject"
+        ],
+        "type": "object"
+      },
       "AiCompleteResult": {
         "properties": {
           "content": {
@@ -6155,6 +6171,48 @@
         ],
         "type": "object"
       },
+      "MergePreflight": {
+        "description": "Read-only diagnosis of integrating a candidate into the current target branch tip.\nProduced without mutating anything; `conflict_files` comes from a real in-memory merge.",
+        "properties": {
+          "aheadCommits": {
+            "description": "Up to 20 commits `base_commit..target_head`, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/AheadCommit"
+            },
+            "type": "array"
+          },
+          "cleanMergeable": {
+            "description": "Whether the in-memory trial merge of `target_head` and `source_commit` is conflict-free.",
+            "type": "boolean"
+          },
+          "conflictFiles": {
+            "description": "Sorted paths with true textual conflicts (empty when cleanly mergeable).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "overlappingFiles": {
+            "description": "Sorted paths changed on BOTH sides since the base (may still merge cleanly).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "targetHead": {
+            "description": "Current commit the target branch points at.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "targetHead",
+          "aheadCommits",
+          "overlappingFiles",
+          "cleanMergeable",
+          "conflictFiles"
+        ],
+        "type": "object"
+      },
       "PairBindingView": {
         "description": "Live enriched view returned by `pair.get` / `pair.list` / `pair.bind`.",
         "properties": {
@@ -7515,6 +7573,17 @@
           "merged": {
             "description": "True after successful integration, including a working-tree application.",
             "type": "boolean"
+          },
+          "preflight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MergePreflight"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stale-base merge diagnostics: commits the target gained since the base, overlapping\npaths, and textual conflicts of an in-memory trial merge. Present only for\n`manual_required` outcomes caused by a moved target branch."
           },
           "reason": {
             "description": "Actionable reason when `manual_required` (overlap/divergence/drift).",
@@ -11687,7 +11756,7 @@
       "name": "Apache-2.0"
     },
     "title": "herdr2",
-    "version": "2.0.48"
+    "version": "2.0.50"
   },
   "methods": [
     {

@@ -170,7 +170,7 @@ fn snapshot_merge_fails_closed_on_overlapping_and_stale_state() {
     // The owner edits an inherited dirty file AFTER the snapshot: overlap → fail closed.
     write(&owner.join("lib.txt"), b"committed\nowner wip moved on\n");
     let outcome = merge_candidate(&owner, &cand).unwrap();
-    let MergeOutcome::ManualRequired { reason, files } = outcome else {
+    let MergeOutcome::ManualRequired { reason, files, .. } = outcome else {
         panic!("expected manual required, got {outcome:?}");
     };
     assert_eq!(files, vec!["lib.txt".to_string()]);

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod provider;
+pub mod rebase;
 pub(crate) mod visibility;
 pub(crate) use visibility::live_diff;
 pub(crate) mod retention;
@@ -205,9 +206,9 @@ pub enum MergeOutcome {
     /// Snapshot-based candidate: ONLY the worker delta was applied to the owner working tree;
     /// the owner index, branch and HEAD are untouched (the owner reviews and commits).
     AppliedToWorktree { commit: String, target_branch: String, files: Vec<String> },
-    /// Nothing was mutated; the caller must integrate manually. `reason` is actionable and
-    /// `files` lists the blocking paths when known.
-    ManualRequired { reason: String, files: Vec<String> },
+    /// Nothing was mutated; the caller must integrate manually. `reason` is actionable, `files`
+    /// lists blocking paths when known, and `preflight` carries merge diagnostics on a stale base.
+    ManualRequired { reason: String, files: Vec<String>, preflight: Option<rebase::MergePreflight> },
 }
 
 // ---------------------------------------------------------------------------
@@ -727,10 +728,7 @@ pub fn merge_candidate_guarded(
     let head = git_head_of(repo)?;
     let snapshot = head != candidate.base_commit;
     if snapshot && snapshot::snapshot_parent(repo, &candidate.base_commit).as_ref() != Some(&head) {
-        return Ok(MergeOutcome::ManualRequired {
-            reason: format!("stale base: HEAD moved to {head} since {}", candidate.base_commit),
-            files: Vec::new(),
-        });
+        return Ok(rebase::stale_base_outcome(repo, candidate, &head));
     }
 
     // Target ref must exist and point at the base.
@@ -744,6 +742,7 @@ pub fn merge_candidate_guarded(
                 candidate.target_branch
             ),
             files: Vec::new(),
+            preflight: None,
         });
     }
 
@@ -758,19 +757,25 @@ pub fn merge_candidate_guarded(
                     candidate.target_branch, candidate.target_branch
                 ),
                 files: Vec::new(),
+                preflight: None,
             });
         }
         None => {
             return Ok(MergeOutcome::ManualRequired {
                 reason: format!("HEAD is detached; check out {} before integrating", candidate.target_branch),
                 files: Vec::new(),
+                preflight: None,
             });
         }
     }
 
     // Never attempt (nor abort) an in-progress operation owned by someone else.
     if let Err(e) = refuse_in_progress(repo) {
-        return Ok(MergeOutcome::ManualRequired { reason: format!("{e}; integrate manually"), files: Vec::new() });
+        return Ok(MergeOutcome::ManualRequired {
+            reason: format!("{e}; integrate manually"),
+            files: Vec::new(),
+            preflight: None,
+        });
     }
 
     // Candidate identity: the commit must exist with the recorded tree, and either be a legacy
@@ -782,6 +787,7 @@ pub fn merge_candidate_guarded(
         return Ok(MergeOutcome::ManualRequired {
             reason: "candidate commit identity mismatch".into(),
             files: Vec::new(),
+            preflight: None,
         });
     }
     if let Some(branch) = &candidate.branch {
@@ -794,6 +800,7 @@ pub fn merge_candidate_guarded(
                     "task branch {branch} moved to {ref_sha} since the candidate was pinned; re-review the new tip or integrate manually"
                 ),
                 files: Vec::new(),
+                preflight: None,
             });
         }
         if !branch::is_ancestor(repo, &candidate.base_commit, &candidate.commit)? {
@@ -803,6 +810,7 @@ pub fn merge_candidate_guarded(
                     candidate.commit, candidate.base_commit
                 ),
                 files: Vec::new(),
+                preflight: None,
             });
         }
     } else {
@@ -815,18 +823,24 @@ pub fn merge_candidate_guarded(
                     candidate.base_commit
                 ),
                 files: Vec::new(),
+                preflight: None,
             });
         }
         if parents[0] != candidate.base_commit {
             return Ok(MergeOutcome::ManualRequired {
                 reason: format!("candidate parent {} is not the recorded base {}", parents[0], candidate.base_commit),
                 files: Vec::new(),
+                preflight: None,
             });
         }
     }
     let tree = git(repo, &["rev-parse", &format!("{}^{{tree}}", candidate.commit)], &[])?;
     if tree != candidate.tree {
-        return Ok(MergeOutcome::ManualRequired { reason: "candidate tree mismatch".into(), files: Vec::new() });
+        return Ok(MergeOutcome::ManualRequired {
+            reason: "candidate tree mismatch".into(),
+            files: Vec::new(),
+            preflight: None,
+        });
     }
 
     if snapshot {
@@ -849,6 +863,7 @@ pub fn merge_candidate_guarded(
                     if total > sample.len() { " …" } else { "" }
                 ),
                 files: sample,
+                preflight: None,
             });
         }
     } else {
@@ -873,6 +888,7 @@ pub fn merge_candidate_guarded(
                     overlap.join(", ")
                 ),
                 files: overlap,
+                preflight: None,
             });
         }
     }
@@ -889,6 +905,7 @@ pub fn merge_candidate_guarded(
                 return Ok(MergeOutcome::ManualRequired {
                     reason: format!("merge reported success but HEAD is {head}"),
                     files: Vec::new(),
+                    preflight: None,
                 });
             }
             Ok(MergeOutcome::Merged {
@@ -899,6 +916,7 @@ pub fn merge_candidate_guarded(
         Err(e) => Ok(MergeOutcome::ManualRequired {
             reason: format!("fast-forward merge refused by git: {e}; integrate manually"),
             files: Vec::new(),
+            preflight: None,
         }),
     }
 }

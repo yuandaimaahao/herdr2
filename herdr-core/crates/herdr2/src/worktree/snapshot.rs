@@ -215,6 +215,7 @@ pub(super) fn apply_candidate_delta(repo: &Path, c: &Candidate) -> Result<MergeO
     let manual = |reason: String| MergeOutcome::ManualRequired {
         reason: format!("stale or conflicting workspace changes ({}) — {reason}", conflicts.join(", ")),
         files: if conflicts.is_empty() { changed.clone() } else { conflicts.clone() },
+        preflight: None,
     };
     let after = match combine(repo, &before, c) {
         Ok(result) => result,

@@ -517,7 +517,7 @@ async fn decide(
                         candidate: Some(c.clone()),
                         worktree_applied: true,
                     },
-                    MergeOutcome::ManualRequired { reason, files } => {
+                    MergeOutcome::ManualRequired { reason, files, .. } => {
                         return Err(ApiErr::new(
                             409,
                             "manual_required",
