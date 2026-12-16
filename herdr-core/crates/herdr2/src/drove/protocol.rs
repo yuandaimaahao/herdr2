@@ -377,13 +377,9 @@ pub(super) fn build_task_prompt_with_drove_and_research(
     );
     if access_mode != RoleAccessMode::Readonly {
         sections.push("Work only in your assigned isolated checkout. Never write to the coordinator checkout, switch branches, integrate, or resolve owner conflicts. Local Git completion captures the full worktree before Verify and Review. Remove incidental files before submitting. After submission, stop editing. The coordinator alone decides whether to integrate. Use --no-changes only for zero edits.".into());
-        if crate::worktree::provider::supported(std::path::Path::new(&run.cwd))
-            && task.delivery.as_ref().is_none_or(|d| d.provider_base.is_some())
-        {
+        if super::integrate::is_external(&run.cwd) {
             sections.push("Edit only the assigned repositories. Use the scoped workspace tools. Core pins each repository at submission. Do not commit or export patches.".into());
-        } else if super::integrate::is_external(&run.cwd)
-            || super::patch_provider::discover_patch_provider(&run.cwd, &run.cwd).is_some()
-        {
+        } else if super::patch_provider::discover_patch_provider(&run.cwd, &run.cwd).is_some() {
             sections.push("For an isolated external provider, run h2 drove worker patch-init before editing and h2 drove worker patch-export before each done. Never edit a shared remote checkout.".into());
         }
     }

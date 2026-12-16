@@ -282,36 +282,10 @@ fn snapshot_working_tree_commit(run_cwd: &str, wt_parent: &Path) -> Result<Strin
     Ok(String::from_utf8_lossy(&commit_out.stdout).trim().to_string())
 }
 
-/// Outcome of merging an isolated worktree back into `run.cwd`.
-#[derive(Clone, Debug, Default)]
-pub(super) struct MergeOutcome {
-    pub changed_files: Vec<String>,
-    /// `true` when `run.cwd`'s working tree had advanced since this worktree branched (e.g. a sibling
-    /// parallel worktree merged while this task was running), indicating post-merge semantic `verify`
-    /// should re-run on the combined `run.cwd` tree if `task.spec.verify` is configured.
-    pub base_diverged: bool,
-}
-
-pub(super) fn merge_legacy_provider(cwd: &str, wt: &str) -> Result<bool, ApiErr> {
-    if !is_external(cwd) {
-        return Err(ApiErr::new(409, "invalid_state", "expected external workspace"));
+fn merge_worktree_blocking(run_cwd: &str, wt_dir: &str, keep_for_reuse: bool) -> Result<Vec<String>, ApiErr> {
+    if is_external(run_cwd) || is_external(wt_dir) {
+        return Err(ApiErr::new(409, "invalid_state", "External workspaces require a pinned provider manifest"));
     }
-    merge_worktree_stage_one(cwd, wt).map(|outcome| outcome.base_diverged)
-}
-
-fn merge_worktree_stage_one(run_cwd: &str, wt_dir: &str) -> Result<MergeOutcome, ApiErr> {
-    if is_external(run_cwd) {
-        return provider::legacy_merge(run_cwd, wt_dir)
-            .map(|(changed_files, base_diverged)| MergeOutcome { changed_files, base_diverged })
-            .map_err(|e| ApiErr::new(422, "merge_conflict", e));
-    }
-
-    let wt_base_tree = git_stdout_trimmed(wt_dir, &["rev-parse", "--verify", "HEAD^{tree}"], None).ok();
-    let pre_main_tree = super::roles::compute_git_working_tree_sha(run_cwd);
-    let base_diverged = match (&wt_base_tree, &pre_main_tree) {
-        (Some(a), Some(b)) => a != b,
-        _ => false,
-    };
 
     // Purge untracked ephemeral caches (e.g. __pycache__, .pyc) before `git add -A` so
     // verify gates don't bundle binary caches into the merge-back patch.
@@ -400,19 +374,12 @@ fn merge_worktree_stage_one(run_cwd: &str, wt_dir: &str) -> Result<MergeOutcome,
         }
     }
 
-    Ok(MergeOutcome { changed_files, base_diverged })
-}
-
-fn merge_worktree_blocking(run_cwd: &str, wt_dir: &str, keep_for_reuse: bool) -> Result<Vec<String>, ApiErr> {
-    let outcome = merge_worktree_stage_one(run_cwd, wt_dir)?;
-    if !is_external(run_cwd) {
-        if keep_for_reuse {
-            reset_worktree_clean(wt_dir);
-        } else {
-            cleanup_worktree_dir(run_cwd, Path::new(wt_dir));
-        }
+    if keep_for_reuse {
+        reset_worktree_clean(wt_dir);
+    } else {
+        cleanup_worktree_dir(run_cwd, Path::new(wt_dir));
     }
-    Ok(outcome.changed_files)
+    Ok(changed_files)
 }
 
 /// Base-blob-aware 3-way working-tree merge fallback used only when plain `git apply --check` fails
@@ -567,6 +534,10 @@ pub(crate) fn cleanup_worktree_dir(run_cwd: &str, wt_dir: &Path) {
     if !wt_dir.is_dir() || wt_dir.canonicalize().ok() == Path::new(run_cwd).canonicalize().ok() {
         return;
     }
+    if is_external(run_cwd) || provider::managed(wt_dir) || is_external(&wt_dir.to_string_lossy()) {
+        provider::cleanup(Path::new(run_cwd), wt_dir);
+        return;
+    }
     if wt_dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with("herdr2-wt-")) {
         let root = crate::worktree::normalize_owner(Path::new(run_cwd))
             .map(|o| o.repo_root)
@@ -595,10 +566,6 @@ pub(crate) fn cleanup_worktree_dir(run_cwd: &str, wt_dir: &Path) {
             return;
         }
         eprintln!("drove: preserving worktree {} during cleanup: missing baseline commit", wt_dir.display());
-        return;
-    }
-    if is_external(run_cwd) {
-        provider::cleanup(Path::new(run_cwd), wt_dir);
         return;
     }
     let _ = super::bg_std_command("git")
@@ -837,15 +804,15 @@ fn find_nested_unborn_git_dirs(origin_cwd: &str) -> Vec<String> {
 #[allow(clippy::result_large_err)]
 pub fn check_drove_worktree_ready(origin_cwd: &str) -> Result<DroveWorktreePreflightOk, DroveWorktreeBlocker> {
     if is_external(origin_cwd) {
-        return provider::drove_preflight(origin_cwd)
+        return provider::preflight(Path::new(origin_cwd))
             .map(|()| DroveWorktreePreflightOk { is_external: true, ..Default::default() })
-            .map_err(|b| DroveWorktreeBlocker {
-                code: b.code,
+            .map_err(|message| DroveWorktreeBlocker {
+                code: "provider_not_ready".into(),
                 cwd: origin_cwd.into(),
-                message: b.message,
-                fix_hint: b.fix_hint,
-                op: b.op,
-                files: b.files,
+                message,
+                fix_hint: "Check workspace provider trust, version and availability".into(),
+                op: None,
+                files: Vec::new(),
             });
     }
     if !Path::new(origin_cwd).is_dir() {

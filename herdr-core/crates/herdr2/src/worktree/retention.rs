@@ -69,6 +69,9 @@ pub(crate) fn terminal_occupies(t: &crate::terminals::Terminal, path: &str) -> b
 /// the provider's own `status` / `changedFiles` report.
 fn find_uncovered_provider_files(owner: &Path, dir: &Path, id: &str) -> Result<Vec<worktree::UncoveredPath>, String> {
     let live = provider::live(owner, dir, id, None)?;
+    if provider::verify_overlay(dir, &live.files)? {
+        return Ok(Vec::new());
+    }
     let covered_names: BTreeSet<String> = live
         .files
         .iter()

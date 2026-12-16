@@ -10,6 +10,8 @@ use std::{
     sync::Arc,
 };
 
+const MISSING_MANIFEST: &str = "Missing provider baseline. Preserve this checkout for manual recovery and start a new task with workspace provider v1.";
+
 fn invalid(reason: impl Into<String>) -> ApiErr {
     ApiErr::new(409, "invalid_state", reason)
 }
@@ -60,9 +62,10 @@ pub(super) fn start(run: &Run, task: &Task, dir: Option<&str>, attempt: &Attempt
         worktree::validate_owned_worktree(Path::new(&run.cwd), Path::new(dir))?;
     }
     let owner = Path::new(&run.cwd);
-    let provider_base = if base.is_empty() && worktree::provider::supported(owner) {
+    let provider_base = if base.is_empty() {
         if let Some(prior) = task.delivery.as_ref().filter(|d| d.worktree == dir && reserved(task)) {
-            prior.provider_base.clone()
+            worktree::provider::checkout(owner, Path::new(dir))?;
+            Some(prior.provider_base.clone().ok_or(MISSING_MANIFEST)?)
         } else {
             let baseline = worktree::provider::create(owner, Path::new(dir), None)?;
             if !baseline.files.is_empty() {
@@ -89,22 +92,6 @@ pub(super) fn start(run: &Run, task: &Task, dir: Option<&str>, attempt: &Attempt
     }))
 }
 
-fn legacy_diff(run: &Run, dir: &str) -> Result<(String, crate::worktree::provider::Status), ApiErr> {
-    let mut diff =
-        integrate::provider_status(&run.cwd, dir, false).ok_or_else(|| drift("provider", "unavailable diff"))?;
-    diff.changed_files.sort();
-    if diff.truncated
-        || (diff.tree_sha.as_deref().unwrap_or_default().is_empty()
-            && (diff.file_hashes.is_empty() || diff.changed_files.iter().any(|p| !diff.file_hashes.contains_key(p))))
-    {
-        return Err(drift("provider", "incomplete tree identity"));
-    }
-    let hash = super::crypto::sha256_hex(
-        json!([diff.tree_sha, diff.changed_files, diff.file_hashes, diff.patch]).to_string().as_bytes(),
-    );
-    Ok((hash, diff))
-}
-
 fn manifest_patch(run: &Run, id: &str) -> Result<String, ApiErr> {
     let diff = worktree::provider::diff(Path::new(&run.cwd), id, None, None).map_err(invalid)?;
     if diff.truncated {
@@ -113,40 +100,24 @@ fn manifest_patch(run: &Run, id: &str) -> Result<String, ApiErr> {
     Ok(diff.patch)
 }
 
-/// Patch of the frozen candidate exactly as the `diff` decision reports it:
-/// commit-backed candidates diff their pinned tree, provider manifests diff their
-/// pinned manifest, and legacy live provider diffs are re-hashed with a drift guard.
+/// Read only the pinned Git candidate or provider manifest.
 pub(super) fn candidate_patch(run: &Run, d: &Delivery) -> Result<String, ApiErr> {
-    let token = d.candidate.as_ref().map(|c| c.commit.as_str()).or(d.provider_hash.as_deref());
     if let Some(c) = d.candidate.as_ref() {
         return worktree::diff_patch(Path::new(&run.cwd), c, &[]).map_err(invalid);
     }
     if d.provider_base.is_some() {
         return manifest_patch(run, d.provider_hash.as_deref().ok_or_else(stale)?);
     }
-    if d.provider_hash.is_some() {
-        let (hash, diff) = legacy_diff(run, &d.worktree)?;
-        if Some(hash.as_str()) != token {
-            return Err(drift("diff", "provider changed"));
-        }
-        return Ok(diff.patch);
-    }
     Err(invalid("No pinned candidate to inspect"))
 }
 
 pub(super) fn export_provider_review(run: &Run, d: &Delivery, expected: &str) -> Result<(), ApiErr> {
-    if d.provider_base.is_some() {
-        let patch = manifest_patch(run, expected)?;
-        super::review_patch::write_patch_file(&super::review_patch::attempt_patch_path(&d.attempt_id), &patch)
-            .ok_or_else(|| invalid("Cannot export pinned review material"))?;
-        return Ok(());
+    if d.provider_base.is_none() {
+        return Err(invalid(MISSING_MANIFEST));
     }
-    let (hash, diff) = legacy_diff(run, &d.worktree)?;
-    if hash != expected {
-        return Err(drift("review", "provider changed"));
-    }
-    super::review_patch::write_patch_file(&super::review_patch::attempt_patch_path(&d.attempt_id), &diff.patch)
-        .ok_or_else(|| invalid("Cannot save provider candidate diff for review"))?;
+    let patch = manifest_patch(run, expected)?;
+    super::review_patch::write_patch_file(&super::review_patch::attempt_patch_path(&d.attempt_id), &patch)
+        .ok_or_else(|| invalid("Cannot export pinned review material"))?;
     Ok(())
 }
 
@@ -175,9 +146,7 @@ pub(super) fn pin(run: &Run, delivery: &mut Delivery) -> Result<Vec<String>, Api
         return Ok(pin.files.into_iter().map(|f| f.path).collect());
     }
     if delivery.base.is_empty() {
-        let (hash, diff) = legacy_diff(run, &delivery.worktree)?;
-        delivery.provider_hash = Some(hash);
-        return Ok(diff.changed_files);
+        return Err(invalid(MISSING_MANIFEST));
     }
     let wt = Path::new(&delivery.worktree);
     delivery.candidate = worktree::pin_candidate(wt, &delivery.base, &delivery.branch).map_err(invalid)?;
@@ -189,19 +158,13 @@ pub(super) fn pin(run: &Run, delivery: &mut Delivery) -> Result<Vec<String>, Api
 }
 
 pub(super) fn check(run: &Run, d: &Delivery, phase: &str) -> Result<(), ApiErr> {
-    if let Some(hash) = &d.provider_hash {
-        if d.provider_base.is_some() {
-            return worktree::provider::action(Path::new(&run.cwd), "check", hash, Some(Path::new(&d.worktree)))
-                .map_err(|e| drift(phase, e));
-        }
-        if &legacy_diff(run, &d.worktree)?.0 != hash {
-            return Err(drift(phase, "provider tree changed"));
-        }
-    } else {
-        worktree::check_workspace(Path::new(&d.worktree), &d.base, d.candidate.as_ref())
-            .map_err(|e| drift(phase, e))?;
+    if d.base.is_empty() || d.provider_hash.is_some() {
+        let base = d.provider_base.as_deref().ok_or_else(|| invalid(MISSING_MANIFEST))?;
+        let hash = d.provider_hash.as_deref().unwrap_or(base);
+        return worktree::provider::action(Path::new(&run.cwd), "check", hash, Some(Path::new(&d.worktree)))
+            .map_err(|e| drift(phase, e));
     }
-    Ok(())
+    worktree::check_workspace(Path::new(&d.worktree), &d.base, d.candidate.as_ref()).map_err(|e| drift(phase, e))
 }
 
 /// An identical done retry must never silently include output from a previous gate.
@@ -568,21 +531,18 @@ async fn decide(
             result.integration_interrupted = None;
             result.landed = Some(record);
         } else if result.provider_hash.is_some() && operation == "merge" {
-            if let Some(base) = &result.provider_base {
-                let id = result.provider_hash.as_deref().ok_or_else(stale)?;
-                worktree::provider::action(owner, "merge", id, Some(Path::new(&result.worktree))).map_err(invalid)?;
-                result.landed = Some(worktree::LandedRecord {
-                    base_commit: base.clone(),
-                    landed_commit: id.to_owned(),
-                    target_branch: result.branch.clone(),
-                    manual: false,
-                    auto_revert_safe: true,
-                    candidate: None,
-                    worktree_applied: false,
-                });
-            } else {
-                integrate::merge_legacy_provider(&root, &result.worktree)?;
-            }
+            let base = result.provider_base.as_ref().ok_or_else(|| invalid(MISSING_MANIFEST))?;
+            let id = result.provider_hash.as_deref().ok_or_else(stale)?;
+            worktree::provider::action(owner, "merge", id, Some(Path::new(&result.worktree))).map_err(invalid)?;
+            result.landed = Some(worktree::LandedRecord {
+                base_commit: base.clone(),
+                landed_commit: id.to_owned(),
+                target_branch: result.branch.clone(),
+                manual: false,
+                auto_revert_safe: true,
+                candidate: None,
+                worktree_applied: false,
+            });
         } else {
             return Err(invalid("No Git candidate for manual registration"));
         }

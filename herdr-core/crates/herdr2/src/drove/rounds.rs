@@ -310,15 +310,6 @@ pub(super) fn attempt_diff_http(core: &Arc<Core>, id: &str, query: &BTreeMap<Str
             "attempt has no preserved provider round baseline (older data); only cumulative candidate diff is available",
         ));
     }
-    if d.provider_hash.is_some() {
-        return Ok(cumulative_response(
-            &task,
-            d,
-            &attempt,
-            cumulative,
-            "legacy provider only supports cumulative candidate diff; round comparison unavailable",
-        ));
-    }
     Ok(cumulative_response(
         &task,
         d,

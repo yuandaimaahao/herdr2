@@ -1,6 +1,9 @@
 mod common;
 #[path = "common/delivery.rs"]
 mod delivery;
+#[cfg(unix)]
+#[path = "common/provider.rs"]
+mod workspace;
 
 use common::*;
 use serde_json::{Value, json};
@@ -397,257 +400,50 @@ else:
 
 #[cfg(unix)]
 #[test]
-fn drove_aosp_harness_buildlink_worktree_retires_ephemeral_worker_and_exports_remote_patches() {
-    use std::os::unix::fs::PermissionsExt;
-
+fn drove_workspace_provider_reviews_pinned_diff_and_retires_ephemeral_worker() {
     let s = drove_session();
-    let remote_aosp = s.root.join("bl_server/aosp");
-    let remote_fw = remote_aosp.join("frameworks/base");
-    init_git_repo_with_file(&remote_fw, "SidebarService.java", "class SidebarService { int phase = 0; }\n");
     let _ = wait_web_port(&s);
-
-    let harness_dir = s.root.join("sidebar-harness");
-    std::fs::create_dir_all(harness_dir.join("bin")).unwrap();
-    std::fs::create_dir_all(harness_dir.join(".herdr2")).unwrap();
-    std::fs::create_dir_all(harness_dir.join("features/dev-sidebar")).unwrap();
-    std::fs::write(harness_dir.join("harness.json"), r#"{"feature":"dev-sidebar"}"#).unwrap();
-    std::fs::write(harness_dir.join("features/dev-sidebar/repos.tsv"), "frameworks/base\tSystem service\n").unwrap();
-    std::fs::write(
-        harness_dir.join(".harness-target.json"),
-        serde_json::to_vec(&json!({
-            "mode": "buildlink",
-            "profile": "buildlink",
-            "remote_root": remote_aosp.display().to_string(),
-            "physical_root": remote_aosp.display().to_string(),
-            "root_arg": remote_aosp.display().to_string(),
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    // Realistic `./bin/harness` simulator for `buildlink` mode (`worktree preflight/add/merge/remove` + `diff --json`).
-    let harness_py = s.root.join("harness_sim.py");
-    std::fs::write(
-        &harness_py,
-        format!(
-            r#"import hashlib, json, os, shutil, subprocess, sys
-
-MAIN_HARNESS = {main_h:?}
-REMOTE_AOSP = {remote_a:?}
-REPO_REL = "frameworks/base"
-MAIN_REPO = os.path.join(REMOTE_AOSP, REPO_REL)
-
-args = sys.argv[1:]
-if args[:2] == ["worktree", "preflight"]:
-    print(json.dumps({{"ok": True, "is_aosp": True, "feature": "dev-sidebar", "repos": [REPO_REL]}}))
-    sys.exit(0)
-if args[:2] == ["worktree", "add"]:
-    wt_dir = os.path.abspath(args[2])
-    wt_id = os.path.basename(wt_dir)
-    remote_wt = f"{{REMOTE_AOSP}}.worktrees/drove-{{wt_id}}"
-    remote_wt_repo = os.path.join(remote_wt, REPO_REL)
-    os.makedirs(os.path.dirname(remote_wt_repo), exist_ok=True)
-    subprocess.check_call(["git", "-C", MAIN_REPO, "worktree", "add", "-q", "-b", f"drove/{{wt_id}}", remote_wt_repo, "HEAD"])
-    os.makedirs(wt_dir, exist_ok=True)
-    for entry in ("bin", ".herdr2", "harness.json", "features"):
-        dst = os.path.join(wt_dir, entry)
-        if not os.path.lexists(dst):
-            os.symlink(os.path.join(MAIN_HARNESS, entry), dst)
-    with open(os.path.join(wt_dir, ".harness-target.json"), "w") as f:
-        json.dump({{
-            "mode": "buildlink",
-            "profile": "buildlink",
-            "remote_root": remote_wt,
-            "physical_root": remote_wt,
-            "primary_remote_root": REMOTE_AOSP,
-            "root_arg": remote_wt,
-        }}, f)
-    with open(os.path.join(wt_dir, ".harness-worktree.json"), "w") as f:
-        json.dump({{
-            "mode": "buildlink",
-            "feature": "dev-sidebar",
-            "profile": "buildlink",
-            "remote_root": REMOTE_AOSP,
-            "remote_worktree": remote_wt,
-            "wt_id": wt_id,
-            "branch": f"drove/{{wt_id}}",
-            "repos": [REPO_REL],
-            "repo_worktrees": {{REPO_REL: remote_wt_repo}},
-        }}, f)
-    print(json.dumps({{"ok": True, "worktree": wt_dir, "remote_worktree": remote_wt}}))
-    sys.exit(0)
-if args[:2] == ["worktree", "merge"]:
-    wt_dir = os.path.abspath(args[2])
-    meta = json.load(open(os.path.join(wt_dir, ".harness-worktree.json")))
-    wt_repo = meta["repo_worktrees"][REPO_REL]
-    br = meta["branch"]
-    subprocess.check_call(["git", "-C", wt_repo, "add", "-A"])
-    st = subprocess.check_output(["git", "-C", wt_repo, "status", "--porcelain"], text=True).strip()
-    changed = []
-    if st:
-        subprocess.check_call(["git", "-C", wt_repo, "-c", "user.name=Test", "-c", "user.email=t@drove.local", "commit", "-q", "-m", "wt changes"])
-        names = subprocess.check_output(["git", "-C", MAIN_REPO, "diff", "--name-only", "HEAD", br], text=True).splitlines()
-        changed = [f"{{REPO_REL}}/{{n.strip()}}" for n in names if n.strip()]
-        subprocess.check_call(["git", "-C", MAIN_REPO, "merge", "--squash", "-q", br])
-        subprocess.check_call(["git", "-C", MAIN_REPO, "-c", "user.name=Test", "-c", "user.email=t@drove.local", "commit", "-q", "-m", "squash merge"])
-    subprocess.call(["git", "-C", MAIN_REPO, "worktree", "remove", "--force", wt_repo])
-    subprocess.call(["git", "-C", MAIN_REPO, "branch", "-D", br])
-    shutil.rmtree(meta["remote_worktree"], ignore_errors=True)
-    print(json.dumps({{"ok": True, "status": "merged", "changed_files": changed, "base_diverged": False}}))
-    sys.exit(0)
-if args[:2] == ["worktree", "remove"]:
-    wt_dir = args[-1]
-    if os.path.isfile(os.path.join(wt_dir, ".harness-worktree.json")):
-        meta = json.load(open(os.path.join(wt_dir, ".harness-worktree.json")))
-        wt_repo = meta["repo_worktrees"][REPO_REL]
-        subprocess.call(["git", "-C", MAIN_REPO, "worktree", "remove", "--force", wt_repo])
-        subprocess.call(["git", "-C", MAIN_REPO, "branch", "-D", meta["branch"]])
-        shutil.rmtree(meta["remote_worktree"], ignore_errors=True)
-    shutil.rmtree(wt_dir, ignore_errors=True)
-    print(json.dumps({{"ok": True}}))
-    sys.exit(0)
-if args[:1] == ["patch-provider"]:
-    req = json.loads(sys.stdin.read())
-    wt_dir = req.get("cwd") or os.getcwd()
-    repo = MAIN_REPO
-    meta_file = os.path.join(wt_dir, ".harness-worktree.json")
-    if os.path.isfile(meta_file):
-        repo = json.load(open(meta_file))["repo_worktrees"][REPO_REL]
-    if req["op"] == "init":
-        tree = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD^{{tree}}"], text=True).strip()
-        print("H2_DROVE_PATCH_JSON:" + json.dumps({{"ok": True, "repos": [{{"label": REPO_REL, "root": repo, "baseline": tree}}]}}))
-    elif req["op"] == "diff":
-        subprocess.check_call(["git", "-C", repo, "add", "-A"])
-        post = subprocess.check_output(["git", "-C", repo, "write-tree"], text=True).strip()
-        base = (req.get("entries") or [{{}}])[0].get("baseline") or subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD^{{tree}}"], text=True).strip()
-        diff = subprocess.check_output(["git", "-C", repo, "diff", f"--src-prefix=a/{{REPO_REL}}/", f"--dst-prefix=b/{{REPO_REL}}/", base, post], text=True)
-        print("H2_DROVE_PATCH_JSON:" + json.dumps({{"ok": True, "patch": diff, "truncated": False}}))
-    sys.exit(0)
-if args[:1] == ["diff"]:
-    wt_dir = None
-    if "--worktree" in args:
-        wt_dir = args[args.index("--worktree") + 1]
-    elif os.path.isfile(".harness-worktree.json"):
-        wt_dir = os.getcwd()
-    repo = MAIN_REPO
-    if wt_dir and os.path.isfile(os.path.join(wt_dir, ".harness-worktree.json")):
-        repo = json.load(open(os.path.join(wt_dir, ".harness-worktree.json")))["repo_worktrees"][REPO_REL]
-    tree = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD^{{tree}}"], text=True).strip()
-    diff = subprocess.check_output(["git", "-C", repo, "diff", f"--src-prefix=a/{{REPO_REL}}/", f"--dst-prefix=b/{{REPO_REL}}/", "HEAD"], text=True)
-    names = subprocess.check_output(["git", "-C", repo, "diff", "--name-only", "HEAD"], text=True).splitlines()
-    changed = [f"{{REPO_REL}}/{{n.strip()}}" for n in names if n.strip()]
-    hashes = {{}}
-    for n in names:
-        n = n.strip()
-        if n:
-            p = os.path.join(repo, n)
-            hashes[f"{{REPO_REL}}/{{n}}"] = hashlib.sha256(open(p, "rb").read()).hexdigest() if os.path.isfile(p) else "deleted"
-    print(json.dumps({{"ok": True, "tree_sha": hashlib.sha256((tree + diff).encode()).hexdigest(), "changed_files": changed, "file_hashes": hashes, "patch": diff}}))
-    sys.exit(0)
-sys.exit(0)
-"#,
-            main_h = harness_dir.display().to_string(),
-            remote_a = remote_aosp.display().to_string(),
-        ),
-    )
-    .unwrap();
-    let harness_bin = harness_dir.join("bin/harness");
-    std::fs::write(
-        &harness_bin,
-        format!("#!/usr/bin/env bash\nexec python3 {:?} \"$@\"\n", harness_py.display().to_string()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&harness_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let provider_hook = harness_dir.join(".herdr2/patch-provider");
-    std::fs::write(&provider_hook, "#!/usr/bin/env bash\nSCRIPT_DIR=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd -P)\"\nexec \"$SCRIPT_DIR/../bin/harness\" patch-provider \"$@\"\n")
-        .unwrap();
-    std::fs::set_permissions(&provider_hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let rev_plan = s.root.join("aosp_bl_rev.json");
+    let owner = workspace::fixture(&s);
+    // The declared provider takes precedence even when the owner is also a Git repository.
+    delivery::init(&owner);
+    workspace::trust(&s, &owner);
+    let rev_plan = s.root.join("provider_rev.json");
     std::fs::write(
         &rev_plan,
         serde_json::to_vec(&json!([
-            { "verdict": "approved", "summary": "Remote buildlink worktree patch & root rule verified", "findings": [] }
+            { "verdict": "approved", "summary": "Pinned note and review hint verified", "findings": [] }
         ]))
         .unwrap(),
     )
     .unwrap();
     configure_drove_roles(&s, &rev_plan);
 
-    let wt_author_py = s.root.join("aosp_wt_author.py");
+    let author = s.root.join("author.py");
     std::fs::write(
-        &wt_author_py,
-        r#"import json, os, subprocess
-
-# 1. Native `patch-init` in AOSP Harness + buildlink isolated worktree!
-subprocess.check_call(["herdr2", "drove", "worker", "patch-init"])
-
-# 2. Simulate `buildlink.server_edit` modifying the remote worktree repository.
-meta = json.load(open(".harness-worktree.json"))
-wt_repo = meta["repo_worktrees"]["frameworks/base"]
-open(os.path.join(wt_repo, "SidebarService.java"), "w").write("class SidebarService { int phase = 500; // AOSP_BL_WT_OK }\n")
-
-# 3. Native `patch-export` (no manual shell LEDGER or `--stdin` needed!) + `done`.
-subprocess.check_call(["herdr2", "drove", "worker", "patch-export"])
-subprocess.check_call(["herdr2", "drove", "worker", "done", "--outcome", "done", "--summary", "updated boot phase in remote worktree"])
+        &author,
+        r#"from pathlib import Path
+import subprocess
+Path("note").write_text("PROVIDER_EDIT_OK\n")
+subprocess.check_call(["herdr2", "drove", "worker", "done", "--outcome", "done", "--summary", "updated note"])
 "#,
     )
     .unwrap();
+    let downstream = s.root.join("downstream.py");
+    std::fs::write(&downstream, format!(r#"from pathlib import Path
+import subprocess
+owner = Path({owner:?})
+assert Path.cwd() != owner and (owner / "published").read_text() == "PROVIDER_EDIT_OK\n"
+subprocess.check_call(["herdr2", "drove", "worker", "done", "--outcome", "done", "--no-changes", "--summary", "verified published note"])
+"#)).unwrap();
+    let plan = s.root.join("plan.json");
+    std::fs::write(&plan, json!({"objective":"Review external work and retire the isolated worker", "tasks":[
+        {"key":"impl_wt","title":"Edit the isolated note","role":"coder","isolation":"worktree",
+         "review":{"maxRounds":1},"spec":{"target":"doc/note","change":format!("SH:python3 {}",author.display()),"acceptance":"Note updated"}},
+        {"key":"downstream_verify","title":"Verify the published note","role":"coder","deps":["impl_wt"],
+         "spec":{"target":"doc/note","change":format!("SH:python3 {}",downstream.display()),"acceptance":"Note published"}}
+    ]}).to_string()).unwrap();
 
-    let downstream_py = s.root.join("aosp_downstream.py");
-    std::fs::write(
-        &downstream_py,
-        format!(
-            r#"import os, subprocess
-
-# Must run in a live existing `cwd` separate from main harness (NEVER warm-reusing the deleted worktree process!).
-cwd = os.path.realpath(os.getcwd())
-expected = os.path.realpath({main_h:?})
-assert os.path.isfile(".harness-worktree.json") and cwd != expected, f"dangling or wrong cwd: {{cwd}} != {{expected}}"
-merged_txt = open(os.path.join({remote_fw:?}, "SidebarService.java")).read()
-assert "AOSP_BL_WT_OK" in merged_txt, f"upstream remote worktree not merged: {{merged_txt}}"
-subprocess.check_call(["herdr2", "drove", "worker", "done", "--outcome", "done", "--no-changes", "--summary", "verified merged main tree"])
-"#,
-            main_h = harness_dir.display().to_string(),
-            remote_fw = remote_fw.display().to_string(),
-        ),
-    )
-    .unwrap();
-
-    let plan_yaml = s.root.join("aosp-bl-plan.yaml");
-    std::fs::write(
-        &plan_yaml,
-        format!(
-            "objective: Validate AOSP Harness + buildlink worktree patch-export, review root, and worker retirement\n\
-             tasks:\n  \
-               - key: impl_wt\n    \
-                 title: Edit SidebarService in isolated remote buildlink worktree\n    \
-                 role: coder\n    \
-                 isolation: worktree\n    \
-                 review:\n      \
-                   maxRounds: 1\n    \
-                 spec:\n      \
-                   target: aosp/frameworks/base/SidebarService.java\n      \
-                   change: |\n        \
-                     SH:python3 {wt_s}\n      \
-                   acceptance: Boot phase >= 500\n  \
-               - key: downstream_verify\n    \
-                 title: Downstream main-tree check after worktree removal\n    \
-                 role: coder\n    \
-                 deps: [impl_wt]\n    \
-                 spec:\n      \
-                   target: flows/build-services-jar.md\n      \
-                   change: |\n        \
-                     SH:python3 {ds_s}\n      \
-                   acceptance: Main remote branch has squash-merged change and live cwd\n",
-            wt_s = wt_author_py.display(),
-            ds_s = downstream_py.display(),
-        ),
-    )
-    .unwrap();
-
-    let planned =
-        s.json(&["drove", "plan", "--file", plan_yaml.to_str().unwrap(), "--cwd", harness_dir.to_str().unwrap()]);
+    let planned = s.json(&["drove", "plan", "--file", plan.to_str().unwrap(), "--cwd", owner.to_str().unwrap()]);
     let run_id = planned["run"]["id"].as_str().unwrap().to_string();
     let waited = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run_id, "--timeout", "30"]);
     assert_eq!(waited["settled"], true, "waited: {waited}");
@@ -656,17 +452,13 @@ subprocess.check_call(["herdr2", "drove", "worker", "done", "--outcome", "done",
 
     let prompts = read_review_prompt_log(&rev_plan);
     assert_eq!(prompts.len(), 1);
-    assert!(prompts[0].contains("AOSP_BL_WT_OK"), "review prompt missing remote diff:\n{}", prompts[0]);
-    assert!(
-        prompts[0].contains("IMPORTANT REMOTE WORKTREE PATH RULE") && prompts[0].contains(".worktrees/drove-"),
-        "review prompt missing remote buildlink worktree root guidance:\n{}",
-        prompts[0]
-    );
+    assert!(prompts[0].contains("PROVIDER_EDIT_OK"), "review prompt missing remote diff:\n{}", prompts[0]);
+    assert!(prompts[0].contains("Read the isolated note under"), "{}", prompts[0]);
 
     // Ephemeral worktree worker from `impl_wt` must be `closed`, never left `idle` with a deleted cwd!
     let show = s.json(&["drove", "show", &run_id]);
     let workers = show["workers"].as_array().unwrap();
     let coder_workers: Vec<&Value> = workers.iter().filter(|w| w["role"] == "coder").collect();
     assert_eq!(coder_workers.len(), 2, "downstream task must spawn a fresh coder worker after wt removal: {workers:?}");
-    assert_eq!(coder_workers[0]["state"], "closed", "ephemeral AOSP wt worker must be closed: {coder_workers:?}");
+    assert_eq!(coder_workers[0]["state"], "closed", "ephemeral provider worker must be closed: {coder_workers:?}");
 }

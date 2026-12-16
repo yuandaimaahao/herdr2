@@ -443,7 +443,7 @@ pub(crate) fn build_dispatch_prompt(
     } else {
         body.push_str(&format!(
             "\n\nSub-agent patch & completion receipt (YOU own LOCAL `{patch}` — Core never generates `.patch` on your behalf):\n\
-             - Local or symlinked Git repo(s) (single repo, submodules, `aosp/<repo>` trees, or sibling dirs):\n\
+             - Local or symlinked Git repo(s) (single repo, submodules, nested repositories, or sibling dirs):\n\
                1) Before your FIRST edit in each repo, snapshot its pre-turn tree (idempotent): `h2 pair patch record --id {id} <repo_dirs...>` (defaults to `.`).\n\
                2) Before finishing, export ONLY the files YOU modified into `{patch}`: `h2 pair patch export --id {id} --files '<comma-separated files you edited>'`.\n\
              - Remote Git repo(s) without `h2` (e.g. SSH):\n\

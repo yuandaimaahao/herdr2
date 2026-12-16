@@ -13,13 +13,13 @@ with Path("calls").open("a") as log:
     print(op, file=log)
 result = dict(version=1, op=op, ok=True)
 wt = Path(request.get("worktree") or ".")
-source = wt / "note"
+mode = Path("mode").read_text() if Path("mode").exists() else ""
+source = Path("remote-note") if mode == "mapped" else wt / "note"
 content = source.read_text() if source.exists() else ""
 digest = lambda text: hashlib.sha256(text.encode()).hexdigest()
 base = digest("")
 current = digest(content)
 files = [dict(path="doc/note", change="added")] if content else []
-mode = Path("mode").read_text() if Path("mode").exists() else ""
 if op == "capabilities":
     caps = ("preflight prepare snapshot diff live status verify merge preview-rollback rollback release").split()
     if mode in ("v2", "v2-partial"):
@@ -33,7 +33,13 @@ elif op == "preflight":
     pass
 elif op == "prepare":
     wt.mkdir()
+    if mode == "mapped":
+        result["pathRoots"] = {"/remote/project/doc": "doc"}
+        (wt / "note").symlink_to(source.resolve())
+        (wt / "config").write_text("prepared")
+        (wt / "guide").symlink_to(Path.cwd() / "guide")
     result["workerHint"] = "Edit note in this directory."
+    result["reviewHint"] = f"Read the isolated note under {wt} for this review."
 elif op == "status":
     result.update(treeSha=current, changedFiles=[f["path"] for f in files],
                   fileHashes={"doc/note": current} if files else {}, patch="", truncated=False)

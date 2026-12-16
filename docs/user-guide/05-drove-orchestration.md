@@ -331,7 +331,7 @@ Drove 会把新任务热追加到当前 Run 中，并**直接复用刚才保持�
 
 使用新版外部工作区前，按[工作区协议](../workspace-provider-v1.md)授权主目录。协议不兼容时修正入口或更新工作区，避免在正式源码上绕过隔离。
 
-任务的 `delivery.providerBase` 有值时，`providerHash` 是正式合入要确认的清单摘要。用 `h2 drove diff` 审查固定版本。Harness 先核对所有仓，再逐仓快进到已审查的提交。回滚结果的 `providerReverts` 记录各仓撤销前后的提交。旧模板仍使用原交付流程，审查归档保持兼容。
+任务的 `delivery.providerBase` 有值时，`providerHash` 是正式合入要确认的清单摘要。用 `h2 drove diff` 审查固定版本。Harness 先核对所有仓，再逐仓快进到已审查的提交。回滚结果的 `providerReverts` 记录各仓撤销前后的提交。旧模板请先用原版本处理待合入任务，再升级并授权 v1 入口。缺少候选基线时，Drove 会拒绝合入。
 
 ## 3. Drove Web 可视化编排工作台
 

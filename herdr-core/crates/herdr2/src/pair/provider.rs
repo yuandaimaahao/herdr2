@@ -69,10 +69,8 @@ pub(super) fn prepare(state: &Path, b: &PairBinding, new_task: bool) -> Result<I
     let setup = || -> Result<IsolationCtx, String> {
         let parent = isolation::worktrees_root(state);
         std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
-        let dir = parent
-            .canonicalize()
-            .map_err(|e| e.to_string())?
-            .join(crate::drove::crypto::rand_id(backend::task_prefix(root)));
+        let dir =
+            parent.canonicalize().map_err(|e| e.to_string())?.join(crate::drove::crypto::rand_id(backend::PREFIX));
         backend::preflight(root)?;
         let notice = backend::prepare(root, &dir, &[])?;
         let p = create(root, &dir, None).map_err(|e| format!("{}: {e}", dir.display()))?;

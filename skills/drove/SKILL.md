@@ -109,7 +109,7 @@ Writers require a named Git branch with a commit or a trusted workspace provider
 
 ---
 
-A v1 workspace provider must be authorized in the JSON array `workspace-providers.json` beside Core config.toml. Use the canonical owner root and respect trust errors. A compatible provider returns `delivery.providerBase` and a pinned manifest digest in `delivery.providerHash`. Use that digest for approval. For AOSP Harness, keep the source repositories on the configured feature branch. Harness integrates each repository by fast-forward and reports per-repository revert IDs in `providerReverts`. The archived review diff is for inspection. Use the main Harness for explicit builds after merge.
+A v1 workspace provider must be authorized in the JSON array `workspace-providers.json` beside Core config.toml. Use the canonical owner root and respect trust errors. A compatible provider returns `delivery.providerBase` and a pinned manifest digest in `delivery.providerHash`. Use that digest for approval. For AOSP Harness, resolve old tasks before upgrading to the v1 template. Core requires the authorized provider for isolation and a pinned manifest for integration. Keep the source repositories on the configured feature branch. Harness integrates each repository by fast-forward and reports per-repository revert IDs in `providerReverts`. The archived review diff is for inspection. Use the main Harness for explicit builds after merge.
 
 ## 3. Event Loop & Handling Worker Messages
 

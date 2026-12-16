@@ -14,7 +14,9 @@ Pair 与 Drove 共同使用工作区提供者。普通 Git 项目沿用内置实
 ["/home/dev/projects/alpha", "/opt/workspaces/phone"]
 ```
 
-升级已有工程前先完成或撤销活跃候选。旧版模板通过独立兼容模块保留原有调用方式。旧检查名 `harness:check` 仍可用。旧状态文件的 `harnessRepos`、`harnessBase` 和 `harnessHash` 在读取时可识别。新响应使用 `providerRepos`、`providerBase`、`providerHash`、`providerReverts` 和 `isExternal`。读取响应的脚本需要更新字段名。
+升级前用原版本完成或撤销活跃候选。Pair 和 Drove 已停止直接调用旧版 `bin/harness`。旧工作区需要升级模板，审查并授权 v1 入口，再发起新任务。把派单脚本中的 `harness:check` 改为 `provider:check`。文件范围按提供者返回的逻辑路径填写，Core 不再自动省略 `aosp/` 前缀。
+
+缺少路由记录的旧隔离目录应保留并人工核对，不能直接交给新入口合入或清理。旧状态文件的 `harnessRepos`、`harnessBase` 和 `harnessHash` 在读取时可识别。新响应使用 `providerRepos`、`providerBase`、`providerHash`、`providerReverts` 和 `isExternal`。读取响应的脚本需要更新字段名。
 
 ## 调用格式
 
@@ -46,14 +48,16 @@ Core 在主目录直接启动入口，每次传一个 UTF-8 JSON 参数。stdout
 
 id、tree 和每仓的 base、commit、tree 为 40 或 64 位小写十六进制标识。repos 按逻辑仓名索引。files 是包含 path 和 change 的对象数组，change 取 added、modified、deleted。target 表示目标分支。必须拒绝错误基线、来源变更和其他工作区的摘要。多仓操作中断时先查回执及实际状态，禁止推测成功。
 
+提供者返回 `pathRoots` 时，Core 会记录隔离目录内的配置文件摘要和软链接目标。自动清理前，Core 核对这些记录，并检查映射到本地的 Git 工作树里是否有清单未覆盖的文件，包括忽略文件。配置发生变化、缺少可验证的基线或发现额外文件时会保留目录，供人工检查。
+
 外部提供者还可声明 `job.start`、`job.status`、`job.logs`。当前由适配器直接提供，以 id 和 batch 关联任务，启动时另传 command。Core 尚未提供通用任务调度或桌面进度。真实编译与设备操作单独授权。
 
 ## 复验
 
-从 `herdr-core/` 执行以下命令。第一组使用不依赖 Git 或 Android 的独立测试提供者，覆盖信任、版本、能力、派单和审批。第二组使用并列放置的 AOSP Harness 模板及临时 Git 子仓。
+从 `herdr-core/` 执行以下命令。第一组使用独立测试提供者，覆盖信任、版本、能力、派单、审批和清理。第二组使用并列放置的 AOSP Harness 模板及临时 Git 子仓。
 
 ```bash
-cargo test --locked -p herdr2 --test pair --test drove workspace_provider
+cargo test --locked -p herdr2 --test pair --test drove --test drove_patch_guard workspace_provider
 HARNESS_TEMPLATE_DIR="$(realpath ../../aosp-harness/harness)" \
   cargo test --locked -p herdr2 --test pair --test drove harness_commit_delivery -- --ignored
 ```

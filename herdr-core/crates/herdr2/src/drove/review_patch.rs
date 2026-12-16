@@ -573,9 +573,9 @@ pub(crate) fn capture_candidate_patch(work_cwd: &str, baseline: &DirtyBaseline) 
 
 pub(crate) fn git_tree_sha(work_cwd: &str) -> Option<String> {
     if super::integrate::is_external(work_cwd)
-        && let Some(aosp_diff) = super::integrate::provider_status(work_cwd, work_cwd, true)
+        && let Some(external_diff) = super::integrate::provider_status(work_cwd, work_cwd, true)
     {
-        return aosp_diff.tree_sha;
+        return external_diff.tree_sha;
     }
     super::roles::compute_git_working_tree_sha(work_cwd)
 }
@@ -1022,7 +1022,7 @@ mod tests {
     }
 
     #[test]
-    fn inline_review_prompt_injects_remote_buildlink_worktree_root_disambiguation() {
+    fn inline_review_prompt_ignores_untrusted_worktree_metadata() {
         let tmp = std::env::temp_dir().join(format!("herdr2-rev-blwt-{}", super::super::crypto::rand_id("t")));
         let run_dir = tmp.join("harness");
         let wt_dir = tmp.join("wt-1");
@@ -1068,9 +1068,8 @@ mod tests {
             round_diff_fallback: None,
             rework_attempt: false,
         });
-        assert!(prompt.contains("IMPORTANT REMOTE WORKTREE PATH RULE"), "{prompt}");
-        assert!(prompt.contains("root: \"/work/aosp.worktrees/drove-wt-99\""), "{prompt}");
-        assert!(prompt.contains("isolated repo(s): [frameworks/base]"), "{prompt}");
+        assert!(!prompt.contains("/work/aosp.worktrees"), "{prompt}");
+        assert!(prompt.contains(wt_dir.to_str().unwrap()), "{prompt}");
 
         let _ = fs::remove_dir_all(tmp);
     }

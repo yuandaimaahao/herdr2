@@ -2,7 +2,7 @@
 //!
 //! Decouples Core from specific remote/multi-repo tooling (`buildlink`, `aosp-harness`, etc.):
 //! - Discovery priority: `H2_DROVE_PATCH_PROVIDER` env -> `DroveConfig.patch_provider` (`drove.json`)
-//!   -> workspace hook `.herdr2/patch-provider` (walking up worktree/harness overlays).
+//!   -> workspace hook `.herdr2/patch-provider` (searching workspace ancestors).
 //! - Protocol: JSON over stdin -> stdout (`op: "init"` and `op: "diff"`), allowing optional log
 //!   lines before a final JSON line or `H2_DROVE_PATCH_JSON:<json>` marker.
 
@@ -107,14 +107,6 @@ fn workspace_provider_candidates(work_cwd: &str, target_dir: &str) -> Vec<PathBu
         let p = PathBuf::from(trimmed);
         if !roots.contains(&p) {
             roots.push(p.clone());
-        }
-        if let Ok(bin_canon) = fs::canonicalize(p.join("bin"))
-            && let Some(main_root) = bin_canon.parent()
-        {
-            let mp = main_root.to_path_buf();
-            if !roots.contains(&mp) {
-                roots.push(mp);
-            }
         }
         let mut cur: Option<&Path> = p.parent();
         for _ in 0..2 {

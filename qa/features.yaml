@@ -369,7 +369,7 @@ features:
       (default `independent` keeps the Core command gate; opt-in `worker` trusts only an explicit
       passed `worker_check` report bound to the attempt with fail-closed admission and completion
       gating, `both` requires report and command; explicit failed reports never pass and stick to
-      their attempt across omitted resubmissions), shared libtest zero-tests rejection (`[zero-tests]`, no auto-repair, Breaker ignores invalid verification), disposable Git verification checkouts, batch-scoped Git snapshots, candidate-bound Git/AOSP worktree integration, downstream rollback invalidation, multi-round
+      their attempt across omitted resubmissions), shared libtest zero-tests rejection (`[zero-tests]`, no auto-repair, Breaker ignores invalid verification), disposable Git verification checkouts, batch-scoped Git snapshots, candidate-bound Git and authorized workspace provider v1 integration, downstream rollback invalidation, multi-round
       workspace provider v1 with per-repository reverts and evidence-bound incremental reads,
       opt-in restricted reviewer access for inline and standalone reviews,
       adversarial `review.rs` (R1 full diff, R2+ delta diff), and three-stage Review Circuit
@@ -407,7 +407,6 @@ features:
       - "herdr-core/crates/herdr2/src/drove/delivery.rs"
       - "herdr-core/crates/herdr2/src/drove/takeover.rs"
       - "herdr-core/crates/herdr2/src/worktree/provider.rs"
-      - "herdr-core/crates/herdr2/src/worktree/provider/**/*.rs"
       - "herdr-core/crates/herdr2/src/drove/store/rollback.rs"
       - "herdr-core/crates/herdr2/src/drove/integrate.rs"
       - "herdr-core/crates/herdr2/src/drove/review.rs"
@@ -806,6 +805,7 @@ features:
     description: >
       1-to-1 Master/Sub-Agent pairing (`pair.*` RPC, `h2 pair` CLI, `h2_pair` MCP tool, bundled
       `skills/pair/SKILL.md`, and `defaults/mods/pair` UI dialog + pane pill + `/pair` slash command).
+      External isolation requires workspace provider v1. Retired worktrees without routing records are preserved.
       Binding during planning keeps first-dispatch guidance active across discussion turns.
       Codex PostCompact queues the full instructions once for the next matching user prompt while preserving the worker and task.
       Mid-turn bind/rebind sends one automatic non-authorizing notice at the next safe hook/turn boundary

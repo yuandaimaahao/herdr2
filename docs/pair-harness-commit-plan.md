@@ -4,7 +4,7 @@
 
 ## 工作区协议升级
 
-Pair 和 Drove 现已共用[工作区协议 v1](workspace-provider-v1.md)。新版模板的入口是 `.herdr2/workspace-provider`。首次启用需要在用户配置中授权主目录。旧模板由独立兼容模块处理，协议字段和启用步骤以 v1 文档为准。
+Pair 和 Drove 现已共用[工作区协议 v1](workspace-provider-v1.md)。新版模板的入口是 `.herdr2/workspace-provider`。首次启用需要在用户配置中授权主目录。旧模板必须升级，协议字段和启用步骤以 v1 文档为准。
 
 ## 实施顺序与验收
 
@@ -31,7 +31,7 @@ Pair 和 Drove 现已共用[工作区协议 v1](workspace-provider-v1.md)。新�
 
 ### 启用和日常操作
 
-使用包含本次变更的 Herdr2 Core 和 AOSP Harness 模板。已部署的工作区先按模板升级流程更新，再在可信的主目录用 `./bin/harness candidate --help` 核对能力。旧 Harness 的 Pair 隔离会明确报错，Drove 兼容原流程。首次绑定、服务端连接和设备授权仍由使用者完成。
+使用包含本次变更的 Herdr2 Core 和 AOSP Harness 模板。已部署的工作区先按模板升级流程更新，再审查并授权主目录的 v1 入口。缺少入口时，旧 Harness 的 Pair 和 Drove 隔离都会报错。首次绑定、服务端连接和设备授权仍由使用者完成。
 
 1. 从主 Harness 启动 Main 并绑定副手。派单使用 `h2 pair dispatch --verify provider:check "任务说明"`。该验证只检查 Git 对象与任务隔离树是否对应，不代表编译通过。
 2. 用 `h2 pair diff --id "$ID"` 审查派单。返工可以加 `--attempt`，查看具体子仓用 `--path frameworks/base`。Git 对象保留在源码机，差异只在查看或审查时生成。

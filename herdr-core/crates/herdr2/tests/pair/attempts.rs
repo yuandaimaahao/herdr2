@@ -635,6 +635,43 @@ fn aosp_harness_commit_delivery() {
 }
 
 #[test]
+fn workspace_provider_refuses_retired_owner_and_missing_route() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let owner = workspace::fixture(&s);
+    let hook = owner.join(".herdr2/workspace-provider");
+    let saved = s.root.join("saved-provider");
+    std::fs::rename(&hook, &saved).unwrap();
+    init_git_repo(&owner);
+    std::fs::create_dir_all(owner.join("bin")).unwrap();
+    let old = owner.join("bin/harness");
+    std::fs::write(&old, "#!/bin/sh\ntouch legacy-called\nexit 1\n").unwrap();
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(owner.join("harness.json"), "{}").unwrap();
+    std::fs::write(owner.join(".harness-target.json"), "{}").unwrap();
+    let main = spawn_mock_claude_terminal(&s, owner.to_str().unwrap());
+    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
+    let blocked = s.h2(&["pair", "dispatch", "--main", &main, "SH:echo wrong > note"]);
+    assert!(!blocked.status.success(), "{blocked:?}");
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("workspace-provider"), "{blocked:?}");
+
+    std::fs::rename(&saved, &hook).unwrap();
+    workspace::trust(&s, &owner);
+    let result = dispatch(&s, &main, &["SH:echo pending > note"]);
+    let work = Path::new(result["worktree"].as_str().unwrap());
+    let id = result["candidate"]["commit"].as_str().unwrap();
+    let record = work.with_file_name(format!(".{}.workspace.json", work.file_name().unwrap().to_string_lossy()));
+    std::fs::remove_file(record).unwrap();
+    let merge = s.h2(&["pair", "merge", "--main", &main, "--candidate", id]);
+    assert!(!merge.status.success(), "{merge:?}");
+    assert!(!owner.join("published").exists());
+    assert!(!owner.join("legacy-called").exists());
+    assert_eq!(std::fs::read_to_string(work.join("note")).unwrap(), "pending\n");
+}
+
+#[test]
 fn workspace_provider_without_git_is_explicit_and_versioned() {
     let s = Session::new();
     configure_fake_preset(&s);
@@ -667,6 +704,40 @@ fn workspace_provider_without_git_is_explicit_and_versioned() {
     assert!(!owner.join("published").exists());
     s.json(&["pair", "unbind", "--main", &main]);
     wait_until("provider released checkout", || !Path::new(result["worktree"].as_str().unwrap()).exists());
+}
+
+#[test]
+fn workspace_provider_preserves_changed_overlay_until_restored() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let owner = workspace::fixture(&s);
+    workspace::trust(&s, &owner);
+    std::fs::write(owner.join("mode"), "mapped").unwrap();
+    let main = spawn_mock_claude_terminal(&s, owner.to_str().unwrap());
+    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    let result = dispatch(&s, &main, &["SH:echo published > note"]);
+    let work = Path::new(result["worktree"].as_str().unwrap());
+    let id = result["candidate"]["commit"].as_str().unwrap();
+    s.json(&["pair", "merge", "--main", &main, "--candidate", id]);
+    // A remote provider's local overlay is independent of its pinned source.
+    std::fs::write(work.join("config"), "user edit").unwrap();
+    s.json(&["pair", "unbind", "--main", &main]);
+    let mut checkout = None;
+    wait_until("quarantine changed overlay", || {
+        let inv = s.json(&["pair", "worktrees"]);
+        checkout = inv["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["state"] == "quarantined" && e["path"] == result["worktree"])
+            .map(|e| e["checkoutId"].as_str().unwrap().to_owned());
+        checkout.is_some()
+    });
+    assert_eq!(std::fs::read_to_string(work.join("config")).unwrap(), "user edit");
+    std::fs::write(work.join("config"), "prepared").unwrap();
+    let retry = s.json(&["pair", "gc", "--apply", "--checkout", &checkout.unwrap(), "--retry"]);
+    assert_eq!(retry["released"], 1, "{retry}");
+    assert!(!work.exists());
 }
 
 #[test]

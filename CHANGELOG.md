@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### 中文
+
+- Pair 和 Drove 的外部工作区隔离与合入统一使用已授权的工作区协议 v1，移除直接调用旧版 Harness 的入口。升级前请处理待合入任务，升级模板后将 `harness:check` 改为 `provider:check`。文件范围按实际逻辑路径匹配，保留 `aosp/` 前缀。
+
+### English
+
+- Pair and Drove now require an authorized workspace provider v1 for external isolation and integration. Resolve pending tasks before upgrading older Harness templates and replace `harness:check` with `provider:check`. File scopes preserve literal `aosp/` prefixes.
+
 ## v2.0.48
 
 ### 中文

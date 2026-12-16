@@ -180,13 +180,7 @@ pub fn find_scope_violations(role_cfg: &RoleConfig, touched: &[String]) -> Vec<S
             }
             touched
                 .iter()
-                .filter(|rel| {
-                    let alt = crate::worktree::provider::logical_path(rel);
-                    !role_cfg
-                        .allowed_paths
-                        .iter()
-                        .any(|pat| matches_glob(pat, rel) || (alt != rel.as_str() && matches_glob(pat, alt)))
-                })
+                .filter(|rel| !role_cfg.allowed_paths.iter().any(|pat| matches_glob(pat, rel)))
                 .cloned()
                 .collect()
         }
@@ -397,11 +391,7 @@ pub fn check_pre_tool_paths(
                 match rel_opt {
                     None => violations.push(trimmed.to_string()),
                     Some(rel) => {
-                        let alt = crate::worktree::provider::logical_path(&rel);
-                        let matched = allowed_paths
-                            .iter()
-                            .any(|pat| matches_glob(pat, &rel) || (alt != rel && matches_glob(pat, alt)));
-                        if !matched {
+                        if !allowed_paths.iter().any(|pat| matches_glob(pat, &rel)) {
                             violations.push(rel);
                         }
                     }
@@ -799,42 +789,8 @@ mod tests {
         assert_eq!(extract_tool_target_paths(&payload), vec!["/repo/src/lib.rs", "/repo/src/main.rs"]);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn aosp_provider_baseline_and_diff_touched_paths_use_harness_diff() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let base = std::env::temp_dir().join(format!("herdr2-aosp-roles-{}", super::super::crypto::rand_id("t")));
-        let bin_dir = base.join("bin");
-        std::fs::create_dir_all(&bin_dir).unwrap();
-        let state_file = base.join("state.json");
-        std::fs::write(&state_file, r#"{"ok":true,"tree_sha":"t1","changed_files":[],"file_hashes":{},"patch":""}"#)
-            .unwrap();
-        let script = format!("#!/usr/bin/env bash\ncat {:?}\n", state_file.display().to_string());
-        let bin_path = bin_dir.join("harness");
-        std::fs::write(&bin_path, script).unwrap();
-        let mut perm = std::fs::metadata(&bin_path).unwrap().permissions();
-        perm.set_mode(0o755);
-        std::fs::set_permissions(&bin_path, perm).unwrap();
-
-        let cwd = base.to_str().unwrap();
-        let baseline = capture_dirty_baseline(cwd);
-        assert!(baseline.is_external);
-        assert_eq!(baseline.tree_sha.as_deref(), Some("t1"));
-        assert!(diff_touched_paths(cwd, &baseline).is_empty());
-
-        std::fs::write(
-            &state_file,
-            r#"{"ok":true,"tree_sha":"t2","changed_files":["frameworks/base/Sidebar.java"],"file_hashes":{"frameworks/base/Sidebar.java":"sha_new"},"patch":""}"#,
-        )
-        .unwrap();
-        assert_eq!(diff_touched_paths(cwd, &baseline), vec!["frameworks/base/Sidebar.java"]);
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn aosp_buildlink_scoped_write_tester_allows_nested_tests_remote_worktree_paths_and_upgrades_legacy_v1() {
+    fn scoped_tester_accepts_nested_tests_but_ignores_untrusted_workspace_metadata() {
         let tmp = std::env::temp_dir().join(format!("herdr2-aosp-tester-{}", super::super::crypto::rand_id("t")));
         std::fs::create_dir_all(&tmp).unwrap();
         std::fs::write(
@@ -861,7 +817,7 @@ mod tests {
         ];
         let tester = super::super::config::resolve_role_config(&cfg, "tester").unwrap();
 
-        // AOSP nested Java/Kotlin/C++ test paths pass both post-turn and pre-tool (relative + remote worktree abs paths).
+        // Legacy metadata cannot authorize remote writes, even to otherwise allowed test files.
         let ok_touched = vec![
             "frameworks/base/services/tests/servicestests/src/com/android/server/SidebarServiceTest.java".to_string(),
             "cts/tests/tests/view/src/android/view/cts/ViewTest.kt".to_string(),
@@ -878,11 +834,11 @@ mod tests {
                 &[
                     "/work/aosp.worktrees/drove-wt1/frameworks/base/services/tests/SidebarServiceTest.java".into(),
                     "/work/aosp/cts/tests/tests/view/ViewTest.java".into(),
-                    "frameworks/base/services/tests/FooTest.java".into(),
                 ],
             )
-            .is_ok()
+            .is_err()
         );
+        assert!(check_pre_tool_paths(ws, RoleAccessMode::ScopedWrite, &tester.allowed_paths, &ok_touched).is_ok());
 
         // Production service code in remote worktree and unrelated remote/host paths are still blocked!
         assert!(

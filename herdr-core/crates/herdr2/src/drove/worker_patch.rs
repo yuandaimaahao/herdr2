@@ -608,31 +608,21 @@ fn map_files_for_repo_opts(
     let base_prefix = root_path.file_name().and_then(|n| n.to_str()).filter(|s| !s.is_empty()).map(|b| format!("{b}/"));
     let mut matched = Vec::new();
     for raw in requested_files {
-        let orig_clean = raw.trim().trim_start_matches("./");
-        if orig_clean.is_empty() {
-            continue;
-        }
-        let mut clean = orig_clean;
-        if let Some(stripped_aosp) = clean.strip_prefix("aosp/")
-            && !label_trimmed.starts_with("aosp/")
-        {
-            clean = stripped_aosp;
-        }
+        let clean = raw.trim().trim_start_matches("./");
         if clean.is_empty() {
             continue;
         }
-        let orig_p = Path::new(orig_clean);
         let p = Path::new(clean);
-        let rel_opt = if orig_p.is_absolute() {
-            orig_p.strip_prefix(root_path).ok().map(|r| r.to_string_lossy().replace('\\', "/")).or_else(|| {
-                crate::pair::patch_file::canonicalize_with_missing_tail(orig_p)
+        let rel_opt = if p.is_absolute() {
+            p.strip_prefix(root_path).ok().map(|r| r.to_string_lossy().replace('\\', "/")).or_else(|| {
+                crate::pair::patch_file::canonicalize_with_missing_tail(p)
                     .strip_prefix(&root_canon)
                     .ok()
                     .map(|r| r.to_string_lossy().replace('\\', "/"))
             })
         } else if root_exists_locally
-            && let Ok(stripped) = crate::pair::patch_file::canonicalize_with_missing_tail(&work_cwd.join(orig_p))
-                .strip_prefix(&root_canon)
+            && let Ok(stripped) =
+                crate::pair::patch_file::canonicalize_with_missing_tail(&work_cwd.join(p)).strip_prefix(&root_canon)
         {
             Some(stripped.to_string_lossy().replace('\\', "/"))
         } else if !virtual_remote && let Ok(stripped) = work_cwd.join(p).strip_prefix(root_path) {

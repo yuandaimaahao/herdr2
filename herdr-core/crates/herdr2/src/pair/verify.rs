@@ -153,12 +153,6 @@ pub(crate) fn compute_unhinted_files(files: &[CheckpointFileStat], hints: &[Stri
 }
 
 fn file_matches_hint(path: &str, hint: &str) -> bool {
-    file_matches_hint_exact(path, hint)
-        || path.strip_prefix("aosp/").is_some_and(|p| file_matches_hint_exact(p, hint))
-        || hint.strip_prefix("aosp/").is_some_and(|h| file_matches_hint_exact(path, h))
-}
-
-fn file_matches_hint_exact(path: &str, hint: &str) -> bool {
     if path == hint {
         return true;
     }
@@ -589,8 +583,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compute_unhinted_files_matches_aosp_prefixed_hints() {
-        // Leading `aosp/` prefix equivalence in `compute_unhinted_files`.
+    fn compute_unhinted_files_keeps_literal_directory_prefixes() {
         let stat = vec![CheckpointFileStat {
             path: "aosp/frameworks/base/services/Foo.java".into(),
             status: Some("M".into()),
@@ -598,7 +591,11 @@ mod tests {
             deleted: 0,
             binary: false,
         }];
-        assert!(compute_unhinted_files(&stat, &["frameworks/base/services/Foo.java".into()]).is_empty());
+        assert_eq!(
+            compute_unhinted_files(&stat, &["frameworks/base/services/Foo.java".into()]),
+            [stat[0].path.clone()]
+        );
+        assert!(compute_unhinted_files(&stat, std::slice::from_ref(&stat[0].path)).is_empty());
     }
 
     #[test]

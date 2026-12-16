@@ -1,6 +1,5 @@
 //! Workspace provider v1. Only the owner can select an executable. Worker directories
 //! have an adjacent routing record, never an executable discovered by walking up.
-mod legacy;
 use super::{ChangedFile, RepositoryCommit, visibility::LiveDiff};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -25,29 +24,34 @@ const REQUIRED: &[&str] = &[
     "rollback",
     "release",
 ];
-const PREFIX: &str = "herdr2-wt-provider-";
+pub(crate) const PREFIX: &str = "herdr2-wt-provider-";
 
 fn declared(root: &Path) -> bool {
     root.join(HOOK).symlink_metadata().is_ok()
 }
 
-pub(crate) fn bound(root: &Path) -> bool {
-    declared(root) || legacy::bound(root)
+// Recognize retired state only to keep it out of Git isolation and cleanup.
+// Never run the old tool or use its metadata to grant access to paths.
+fn retired_workspace(root: &Path) -> bool {
+    root.join(".harness-worktree.json").is_file()
+        || (root.join("harness.json").is_file()
+            && (root.join(".harness-target.json").is_file() || root.join("aosp").is_symlink()))
 }
-pub(crate) fn supported(root: &Path) -> bool {
-    declared(root) || legacy::supported(root)
+
+pub(crate) fn bound(root: &Path) -> bool {
+    declared(root) || retired_workspace(root)
 }
 pub(crate) fn managed(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(PREFIX)) || legacy::managed(path)
-}
-pub(crate) fn task_prefix(root: &Path) -> &'static str {
-    if declared(root) { PREFIX } else { legacy::PREFIX }
+    path.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy();
+        name.starts_with(PREFIX) || name.starts_with("herdr2-wt-harness-")
+    })
 }
 pub(crate) fn check_command(cmd: &str) -> bool {
-    cmd == "provider:check" || legacy::check_command(cmd)
+    cmd == "provider:check"
 }
 pub(crate) fn marker_id(marker: &str) -> Option<&str> {
-    marker.strip_prefix("provider=").or_else(|| legacy::marker_id(marker))
+    marker.strip_prefix("provider=").filter(|id| !id.is_empty())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -59,6 +63,8 @@ struct Route {
     review_hint: String,
     #[serde(default)]
     path_roots: BTreeMap<String, String>,
+    #[serde(default)]
+    overlay_digest: Option<String>,
 }
 fn record(dir: &Path) -> PathBuf {
     dir.with_file_name(format!(".{}.workspace.json", dir.file_name().unwrap_or_default().to_string_lossy()))
@@ -68,11 +74,14 @@ fn route(dir: &Path) -> Option<Route> {
 }
 pub(crate) fn external(cwd: &str) -> bool {
     let path = Path::new(cwd);
-    declared(path) || record(path).is_file() || legacy::detect(cwd)
+    bound(path) || record(path).is_file()
 }
 fn trusted_hook(root: &Path) -> Result<PathBuf, String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     let bin = root.join(HOOK);
+    if !declared(&root) {
+        return Err("missing .herdr2/workspace-provider. Upgrade the workspace to provider v1 and authorize its owner before starting a new task. Preserve existing checkouts for manual recovery.".into());
+    }
     if !bin.is_file() || bin.canonicalize().ok().as_ref() != Some(&bin) {
         return Err("workspace provider must be a regular owner file without symlinks".into());
     }
@@ -133,18 +142,11 @@ fn negotiate(root: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn preflight(root: &Path) -> Result<(), String> {
-    if !declared(root) {
-        return legacy::pair_preflight(root);
-    }
     negotiate(root)?;
     call::<Value>(root, "preflight", json!({})).map(drop)
 }
 
 pub(crate) fn prepare(root: &Path, dir: &Path, hints: &[String]) -> Result<String, String> {
-    if !declared(root) {
-        legacy::prepare(&root.to_string_lossy(), dir, hints)?;
-        return Ok(legacy::worker_hint().into());
-    }
     if dir.exists() || record(dir).exists() {
         return Err("provider destination exists".into());
     }
@@ -152,7 +154,8 @@ pub(crate) fn prepare(root: &Path, dir: &Path, hints: &[String]) -> Result<Strin
     if !dir.is_dir() || dir.is_symlink() {
         return Err("provider did not create the requested isolated directory".into());
     }
-    let route = Route {
+    let mut route = Route {
+        overlay_digest: None,
         owner: root.canonicalize().map_err(|e| e.to_string())?,
         worker_hint: data["workerHint"].as_str().unwrap_or_default().into(),
         review_hint: data["reviewHint"].as_str().unwrap_or_default().into(),
@@ -172,9 +175,72 @@ pub(crate) fn prepare(root: &Path, dir: &Path, hints: &[String]) -> Result<Strin
             return Err("invalid provider path mapping".into());
         }
     }
+    if !route.path_roots.is_empty() {
+        // An unverifiable overlay can still be used, but cannot be automatically removed.
+        route.overlay_digest = overlay_digest(dir, &route.path_roots, &[]).ok();
+    }
     let f = fs::OpenOptions::new().write(true).create_new(true).open(record(dir)).map_err(|e| e.to_string())?;
     serde_json::to_writer(f, &route).map_err(|e| e.to_string())?;
     Ok(route.worker_hint)
+}
+
+/// A provider may prepare local configuration files and symlinks around its
+/// repositories. Fingerprint these without following links or reading remote roots.
+/// Only descend through the checkout itself, never through a provider-supplied path.
+fn overlay_digest(dir: &Path, roots: &BTreeMap<String, String>, files: &[ChangedFile]) -> Result<String, String> {
+    let mut entries = BTreeMap::new();
+    let mut stack = vec![dir.to_owned()];
+    let mut budget = 16 * 1024 * 1024u64;
+    while let Some(cur) = stack.pop() {
+        if let Some(label) = cur.to_str().and_then(|path| roots.get(path)) {
+            // Provider verification covers tracked files. Check ignored and other
+            // untracked files independently, since they may be absent from the pin.
+            if !cur.join(".git").is_file() || cur.join(".git").is_symlink() {
+                return Err("expected a mapped Git worktree".into());
+            }
+            super::git(&cur, &["diff-index", "--cached", "--quiet", "HEAD", "--"], &[])?;
+            for path in super::git_z(&cur, &["ls-files", "-z", "--others", "--"], &[])? {
+                let logical = format!("{label}/{path}");
+                if !files.iter().any(|file| file.path == logical) {
+                    return Err(format!("uncovered provider file: {logical}"));
+                }
+            }
+            entries.insert(cur, "repository".to_owned());
+            continue;
+        }
+        for entry in fs::read_dir(cur).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            budget = budget.checked_sub(meta.len()).ok_or("provider overlay too large to verify")?;
+            let digest = if meta.is_symlink() {
+                let target = fs::read_link(&path).map_err(|e| e.to_string())?;
+                format!("link:{}", target.to_str().ok_or("invalid link path")?)
+            } else if meta.is_file() {
+                crate::drove::crypto::sha256_hex(&fs::read(&path).map_err(|e| e.to_string())?)
+            } else {
+                return Err("unsupported provider overlay entry".into());
+            };
+            entries.insert(path, digest);
+        }
+    }
+    Ok(crate::drove::crypto::sha256_hex(&serde_json::to_vec(&entries).map_err(|e| e.to_string())?))
+}
+
+/// Return false for providers without mapped roots, which use flat file coverage instead.
+pub(super) fn verify_overlay(dir: &Path, files: &[ChangedFile]) -> Result<bool, String> {
+    let route = route(dir).ok_or("missing provider routing record")?;
+    if route.path_roots.is_empty() {
+        return Ok(false);
+    }
+    let expected = route.overlay_digest.ok_or("missing provider overlay baseline")?;
+    if overlay_digest(dir, &route.path_roots, files)? != expected {
+        return Err("provider overlay changed since preparation".into());
+    }
+    Ok(true)
 }
 
 pub(crate) fn checkout(root: &Path, dir: &Path) -> Result<String, String> {
@@ -188,20 +254,16 @@ pub(crate) fn checkout(root: &Path, dir: &Path) -> Result<String, String> {
         trusted_hook(root)?;
         return Ok(route.worker_hint);
     }
-    if declared(root) {
-        return Err("missing provider routing record".into());
-    }
-    legacy::checkout(root, dir)
+    Err("missing provider routing record. Preserve this checkout for manual recovery".into())
 }
 
 pub(crate) fn review_hint(run: &str, work: &str) -> Option<String> {
-    if declared(Path::new(run)) {
-        return route(Path::new(work))
-            .filter(|r| Some(&r.owner) == Path::new(run).canonicalize().ok().as_ref())
-            .map(|r| r.review_hint)
-            .filter(|s| !s.is_empty());
+    let owner = Path::new(run);
+    let r = route(Path::new(work))?;
+    if r.owner != owner.canonicalize().ok()? || trusted_hook(owner).is_err() || r.review_hint.is_empty() {
+        return None;
     }
-    legacy::review_hint(run, work)
+    Some(r.review_hint)
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -223,17 +285,14 @@ pub(crate) fn status(run: &str, work: &str, stat_only: bool) -> Option<Status> {
     {
         return None;
     }
-    if !declared(owner) && saved.is_none() {
-        return legacy::status(run, work, stat_only);
+    if owner != dir && saved.is_none() {
+        return None;
     }
     let path = (owner != dir).then_some(dir);
     call(owner, "status", json!({"worktree":path,"statOnly":stat_only})).ok()
 }
 
 pub(crate) fn cleanup(root: &Path, dir: &Path) {
-    if !declared(root) && !record(dir).exists() {
-        return legacy::cleanup(&root.to_string_lossy(), dir);
-    }
     if checkout(root, dir).is_ok() && call::<Value>(root, "release", json!({"worktree":dir})).is_ok() {
         let _ = fs::remove_file(record(dir));
     }
@@ -248,15 +307,8 @@ pub(crate) struct Pin {
     pub repos: BTreeMap<String, RepositoryCommit>,
 }
 pub(crate) fn create(root: &Path, dir: &Path, base: Option<&str>) -> Result<Pin, String> {
-    if record(dir).exists() && !declared(root) {
-        return Err("workspace provider disappeared".into());
-    }
-    let pin: Pin = if declared(root) {
-        checkout(root, dir)?;
-        call(root, "snapshot", json!({"worktree":dir,"base":base}))?
-    } else {
-        legacy::candidate(root, "create", None, Some(dir), base, None)?
-    };
+    checkout(root, dir)?;
+    let pin: Pin = call(root, "snapshot", json!({"worktree":dir,"base":base}))?;
     super::require_branch_name(&pin.target)?;
     if pin.repos.is_empty() {
         return Err("provider returned no repositories".into());
@@ -285,16 +337,10 @@ fn read_diff(
     from: Option<&str>,
     path: Option<&str>,
 ) -> Result<LiveDiff, String> {
-    if let Some(dir) = dir
-        && record(dir).exists()
-    {
+    if let Some(dir) = dir {
         checkout(root, dir)?;
     }
-    let d: Diff = if declared(root) {
-        call(root, op, json!({"id":id,"worktree":dir,"from":from,"path":path}))?
-    } else {
-        legacy::candidate(root, op, Some(id), dir, from, path)?
-    };
+    let d: Diff = call(root, op, json!({"id":id,"worktree":dir,"from":from,"path":path}))?;
     Ok(LiveDiff { files: d.files, patch: d.patch, truncated: d.truncated })
 }
 pub(crate) fn diff(root: &Path, id: &str, from: Option<&str>, path: Option<&str>) -> Result<LiveDiff, String> {
@@ -305,15 +351,6 @@ pub(crate) fn live(root: &Path, dir: &Path, base: &str, path: Option<&str>) -> R
 }
 
 pub(crate) fn action(root: &Path, op: &str, id: &str, dir: Option<&Path>) -> Result<(), String> {
-    if let Some(work) = dir
-        && record(work).exists()
-        && !declared(root)
-    {
-        return Err("workspace provider disappeared".into());
-    }
-    if !declared(root) {
-        return legacy::candidate::<Value>(root, op, Some(id), dir, None, None).map(drop);
-    }
     if let Some(dir) = dir {
         checkout(root, dir)?;
     }
@@ -406,46 +443,10 @@ pub(crate) struct Revert {
     pub landed: BTreeMap<String, Value>,
 }
 pub(crate) fn rollback(root: &Path, id: &str) -> Result<Revert, String> {
-    if declared(root) {
-        call(root, "rollback", json!({"id":id}))
-    } else {
-        legacy::candidate(root, "rollback", Some(id), None, None, None)
-    }
+    call(root, "rollback", json!({"id":id}))
 }
 
-pub(crate) fn legacy_merge(root: &str, dir: &str) -> Result<(Vec<String>, bool), String> {
-    if declared(Path::new(root)) {
-        return Err("provider requires a pinned manifest".into());
-    }
-    legacy::merge(root, dir)
-}
-pub(crate) struct Blocker {
-    pub code: String,
-    pub message: String,
-    pub fix_hint: String,
-    pub op: Option<String>,
-    pub files: Vec<String>,
-}
-pub(crate) fn drove_preflight(root: &str) -> Result<(), Blocker> {
-    if !declared(Path::new(root)) {
-        return legacy::preflight(root);
-    }
-    preflight(Path::new(root)).map_err(|message| Blocker {
-        code: "provider_not_ready".into(),
-        message,
-        fix_hint: "Check workspace provider trust, version and availability".into(),
-        op: None,
-        files: vec![],
-    })
-}
-
-pub(crate) fn logical_path(path: &str) -> &str {
-    legacy::logical_path(path)
-}
 pub(crate) fn external_roots(dir: &Path) -> Vec<(String, String)> {
-    if !record(dir).exists() {
-        return if declared(dir) { vec![] } else { legacy::external_roots(dir) };
-    }
     let Some(r) = route(dir) else { return vec![] };
     if trusted_hook(&r.owner).is_err() {
         return vec![];
@@ -457,17 +458,23 @@ pub(crate) fn external_roots(dir: &Path) -> Vec<(String, String)> {
 
 #[cfg_attr(not(any(target_os = "linux", target_os = "macos", test)), allow(dead_code))]
 pub(crate) fn readonly_roots(dir: &Path) -> Vec<PathBuf> {
-    let mut roots: Vec<_> = legacy::readonly_root(dir).into_iter().collect();
-    if let Some(r) = route(dir) {
-        for path in r.path_roots.keys() {
-            if let Ok(target) = Path::new(path).canonicalize()
-                && target.is_dir()
-                && target.parent().is_some()
-                && !target.starts_with(dir)
-                && !roots.contains(&target)
-            {
-                roots.push(target)
-            }
+    // Read-only sandboxes also protect directories reached via top-level symlinks.
+    let links = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_symlink()))
+        .map(|e| e.path());
+    let mapped = route(dir).into_iter().flat_map(|r| r.path_roots.into_keys()).map(PathBuf::from);
+    let mut roots = Vec::new();
+    for path in links.chain(mapped) {
+        if let Ok(target) = path.canonicalize()
+            && target.is_dir()
+            && target.parent().is_some()
+            && !target.starts_with(dir)
+            && !roots.contains(&target)
+        {
+            roots.push(target)
         }
     }
     roots
@@ -503,7 +510,9 @@ mod tests {
         let value = serde_json::to_value(parsed).unwrap();
         assert_eq!(value["providerRepos"]["doc"]["commit"], commit);
         assert!(value.get("harnessRepos").is_none());
-        assert_eq!(marker_id("harness=old"), Some("old"));
-        assert!(check_command("harness:check"));
+        assert_eq!(marker_id("harness=old"), None);
+        assert!(managed(Path::new("herdr2-wt-harness-old")));
+        assert!(!check_command("harness:check"));
+        assert!(check_command("provider:check"));
     }
 }

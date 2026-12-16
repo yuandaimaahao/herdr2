@@ -590,14 +590,8 @@ fn infer_workspace_repo_label(entry: &LedgerRepoEntry, cwd_raw: &Path, cwd_canon
             return Some(clean.to_string());
         }
     }
-    // Check `<cwd>/aosp` and `<cwd>/ext/*` symlinks (AOSP Harness workspace conventions) plus
-    // any top-level symlink directory inside `<cwd>`.
+    // Resolve workspace mount aliases and top-level directory symlinks.
     let mut symlink_mounts: Vec<(String, PathBuf)> = Vec::new();
-    if let Ok(target) = fs::canonicalize(cwd_raw.join("aosp"))
-        && target.is_dir()
-    {
-        symlink_mounts.push(("aosp".into(), target));
-    }
     let ext_dir = cwd_raw.join("ext");
     if let Ok(rd) = fs::read_dir(&ext_dir) {
         for item in rd.flatten() {
@@ -616,7 +610,7 @@ fn infer_workspace_repo_label(entry: &LedgerRepoEntry, cwd_raw: &Path, cwd_canon
                 continue;
             }
             let os_name = item.file_name();
-            let Some(name) = os_name.to_str().filter(|s| !s.is_empty() && *s != "aosp") else {
+            let Some(name) = os_name.to_str().filter(|s| !s.is_empty()) else {
                 continue;
             };
             if let Ok(target) = fs::canonicalize(item.path())
@@ -682,11 +676,7 @@ fn map_files_for_repo(
     }
     let root_path = Path::new(repo_root);
     let label_prefix = format!("{}/", repo_label.trim_matches('/'));
-    let label_without_aosp = repo_label.strip_prefix("aosp/").map(|rest| format!("{rest}/"));
     let base_prefix = root_path.file_name().and_then(|n| n.to_str()).filter(|s| !s.is_empty()).map(|b| format!("{b}/"));
-    let aosp_link = cwd_raw.join("aosp");
-    let has_aosp_dir = aosp_link.is_dir();
-
     let mut matched = Vec::new();
     for raw in requested_files {
         let clean_norm = raw.trim().replace('\\', "/");
@@ -710,24 +700,14 @@ fn map_files_for_repo(
             Some(stripped.to_string_lossy().replace('\\', "/"))
         } else if let Ok(stripped) = cwd_canon.join(p).strip_prefix(root_path) {
             Some(stripped.to_string_lossy().replace('\\', "/"))
-        } else if has_aosp_dir
-            && let Ok(stripped) = canonicalize_with_missing_tail(&aosp_link.join(p)).strip_prefix(root_path)
-        {
-            Some(stripped.to_string_lossy().replace('\\', "/"))
         } else if let Some(after_label) = clean.strip_prefix(&label_prefix) {
             Some(after_label.to_string())
-        } else if let Some(ref no_aosp_pfx) = label_without_aosp
-            && let Some(after_no_aosp) = clean.strip_prefix(no_aosp_pfx.as_str())
-        {
-            Some(after_no_aosp.to_string())
         } else if let Some(ref bp) = base_prefix
             && let Some(after_base) = clean.strip_prefix(bp.as_str())
             && root_path.join(after_base).exists()
         {
             Some(after_base.to_string())
-        } else if root_path.join(p).exists()
-            || (single_repo && !traversed_external_symlink && !clean.starts_with("aosp/"))
-        {
+        } else if root_path.join(p).exists() || (single_repo && !traversed_external_symlink) {
             Some(clean.to_string())
         } else {
             None

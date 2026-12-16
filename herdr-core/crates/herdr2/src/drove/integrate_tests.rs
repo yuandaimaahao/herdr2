@@ -219,92 +219,34 @@ fn merge_worktree_handles_unstaged_dirty_base_and_preserves_index() {
 
 #[cfg(unix)]
 #[test]
-fn aosp_harness_preflight_diff_merge_and_force_cleanup_contract() {
+fn retired_workspace_never_runs_legacy_tools_or_falls_back_to_git() {
     use std::os::unix::fs::PermissionsExt;
 
-    let base = std::env::temp_dir().join(format!("herdr2-aosp-contract-{}", super::super::crypto::rand_id("t")));
-    let bin_dir = base.join("bin");
-    let wt_dir = base.join("wt-1");
-    std::fs::create_dir_all(&bin_dir).unwrap();
-    std::fs::create_dir_all(&wt_dir).unwrap();
-
-    let log_file = base.join("calls.log");
-    let mode_file = base.join("mode.txt");
-    std::fs::write(&mode_file, "dirty").unwrap();
-    let script = format!(
-        "#!/usr/bin/env bash\n\
-             set -euo pipefail\n\
-             printf '%s\\n' \"$*\" >> {:?}\n\
-             mode=\"$(cat {:?})\"\n\
-             if [[ \"$1\" == \"worktree\" && \"$2\" == \"preflight\" ]]; then\n\
-               if [[ \"$mode\" == \"dirty\" ]]; then\n\
-                 printf '{{\"ok\":false,\"is_aosp\":true,\"code\":\"dirty_main\",\"message\":\"dirty main\",\"fix_hint\":\"commit first\",\"files\":[\"frameworks/base/Foo.java\"]}}\\n'\n\
-                 exit 1\n\
-               elif [[ \"$mode\" == \"legacy\" ]]; then\n\
-                 printf 'harness: error: argument op: invalid choice: preflight\\n' >&2\n\
-                 exit 2\n\
-               else\n\
-                 printf '{{\"ok\":true,\"is_aosp\":true,\"mode\":\"local\",\"feature\":\"dev-sidebar\"}}\\n'\n\
-                 exit 0\n\
-               fi\n\
-             elif [[ \"$1\" == \"diff\" ]]; then\n\
-               cat <<'JSON'\n\
-{{\"ok\":true,\"tree_sha\":\"abc123\",\"changed_files\":[\"frameworks/base/Foo.java\"],\"file_hashes\":{{\"frameworks/base/Foo.java\":\"h1\"}},\"patch\":\"diff --git a/frameworks/base/Foo.java b/frameworks/base/Foo.java\\n+ok\\n\",\"truncated\":false}}\n\
-JSON\n\
-               exit 0\n\
-             elif [[ \"$1\" == \"worktree\" && \"$2\" == \"merge\" ]]; then\n\
-               printf '{{\"ok\":true,\"status\":\"merged\",\"changed_files\":[\"frameworks/base/Foo.java\"],\"base_diverged\":true}}\\n'\n\
-               exit 0\n\
-             elif [[ \"$1\" == \"worktree\" && \"$2\" == \"remove\" ]]; then\n\
-               printf '{{\"ok\":true,\"status\":\"removed\"}}\\n'\n\
-               exit 0\n\
-             fi\n",
-        log_file.display().to_string(),
-        mode_file.display().to_string(),
-    );
-    let bin_path = bin_dir.join("harness");
-    std::fs::write(&bin_path, script).unwrap();
-    let mut perm = std::fs::metadata(&bin_path).unwrap().permissions();
-    perm.set_mode(0o755);
-    std::fs::set_permissions(&bin_path, perm).unwrap();
-
+    let base = std::env::temp_dir().join(format!("herdr2-retired-{}", super::super::crypto::rand_id("t")));
+    let wt = base.join("herdr2-wt-harness-retained");
+    std::fs::create_dir_all(base.join("bin")).unwrap();
+    std::fs::create_dir_all(&wt).unwrap();
+    let bin = base.join("bin/harness");
+    std::fs::write(&bin, "#!/bin/sh\ntouch called\nexit 1\n").unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let cwd = base.to_str().unwrap();
-    // 1. Preflight dirty_main blocks with actionable hint
-    let blocker = check_drove_worktree_ready(cwd).unwrap_err();
-    assert_eq!(blocker.code, "dirty_main");
-    assert_eq!(blocker.files, vec!["frameworks/base/Foo.java"]);
-
-    // 2. Legacy harness without `preflight` gracefully falls back to Ok(is_aosp=true)
-    std::fs::write(&mode_file, "legacy").unwrap();
-    let legacy_ok = check_drove_worktree_ready(cwd).unwrap();
-    assert!(legacy_ok.is_external);
-
-    // 3. Clean preflight passes
-    std::fs::write(&mode_file, "ok").unwrap();
-    let clean_ok = check_drove_worktree_ready(cwd).unwrap();
-    assert!(clean_ok.is_external);
-
-    // 4. `provider_status` parses tree_sha, changed_files, hashes, and unified diff
-    let diff = provider_status(cwd, wt_dir.to_str().unwrap(), false).unwrap();
-    assert_eq!(diff.tree_sha.as_deref(), Some("abc123"));
-    assert_eq!(diff.changed_files, vec!["frameworks/base/Foo.java"]);
-    assert_eq!(diff.file_hashes.get("frameworks/base/Foo.java").map(String::as_str), Some("h1"));
-    assert!(diff.patch.contains("+ok"));
-
-    // 5. `merge_worktree_stage_one` parses changed_files & base_diverged from harness JSON
-    let outcome = merge_worktree_stage_one(cwd, wt_dir.to_str().unwrap()).unwrap();
-    assert_eq!(outcome.changed_files, vec!["frameworks/base/Foo.java"]);
-    assert!(outcome.base_diverged);
-
-    // 6. `cleanup_worktree_dir` invokes `./bin/harness worktree remove --force <wt>`
-    std::fs::create_dir_all(&wt_dir).unwrap();
-    cleanup_worktree_dir(cwd, &wt_dir);
-    let calls = std::fs::read_to_string(&log_file).unwrap();
-    assert!(
-        calls.contains(&format!("worktree remove --force {}", wt_dir.display())),
-        "expected force remove call in log:\n{calls}"
-    );
-    assert!(!wt_dir.exists());
-
-    let _ = std::fs::remove_dir_all(&base);
+    let work = wt.to_str().unwrap();
+    assert!(!is_external(cwd), "an unrelated executable cannot select a provider");
+    std::fs::write(base.join("harness.json"), "{}").unwrap();
+    std::fs::write(base.join(".harness-target.json"), "{}").unwrap();
+    std::fs::write(wt.join("keep"), "pending edits").unwrap();
+    let err = check_drove_worktree_ready(cwd).unwrap_err();
+    assert_eq!(err.code, "provider_not_ready");
+    assert!(err.message.contains(".herdr2/workspace-provider"));
+    assert!(provider_status(cwd, work, false).is_none());
+    assert!(provider::prepare(&base, &base.join("new"), &[]).is_err());
+    assert!(provider::create(&base, &wt, None).is_err());
+    assert!(provider::live(&base, &wt, "id", None).is_err());
+    assert!(provider::action(&base, "merge", "id", Some(&wt)).is_err());
+    assert!(provider::rollback(&base, "id").is_err());
+    assert!(merge_worktree_blocking(cwd, work, false).is_err());
+    cleanup_worktree_dir(cwd, &wt);
+    assert_eq!(std::fs::read_to_string(wt.join("keep")).unwrap(), "pending edits");
+    assert!(!base.join("called").exists());
+    std::fs::remove_dir_all(base).unwrap();
 }
