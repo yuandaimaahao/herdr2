@@ -1,14 +1,22 @@
 # Changelog
 
-## Unreleased
+## v2.0.49
 
 ### 中文
 
-- Pair 和 Drove 的外部工作区隔离与合入统一使用已授权的工作区协议 v1，移除直接调用旧版 Harness 的入口。升级前请处理待合入任务，升级模板后将 `harness:check` 改为 `provider:check`。文件范围按实际逻辑路径匹配，保留 `aosp/` 前缀。
+#### 新增功能
+
+- **CodeBuddy 接入与桌面端支持**：新增 CodeBuddy 终端/转录适配器、程序预设、图标与桌面端新建菜单集成。
+- **Pair 重启恢复与工作流加固**：新增副手跨重启恢复（`pair::resume`）、分支交付隔离与尝试历史记录、回滚校验及更清晰的提示词与状态统计。
+- **工作区协议 v1（Workspace Provider v1）**：Pair 和 Drove 的外部工作区隔离与合入统一使用已授权的工作区协议 v1，移除直接调用旧版 Harness 的入口。升级前请处理待合入任务，升级模板后将 `harness:check` 改为 `provider:check`。文件范围按实际逻辑路径匹配，保留 `aosp/` 前缀。
 
 ### English
 
-- Pair and Drove now require an authorized workspace provider v1 for external isolation and integration. Resolve pending tasks before upgrading older Harness templates and replace `harness:check` with `provider:check`. File scopes preserve literal `aosp/` prefixes.
+#### New Features
+
+- **CodeBuddy Support & Desktop Integration**: Added CodeBuddy PTY/transcript adapters, program presets, icon, and desktop new-menu integration.
+- **Pair Reboot Resume & Workflow Hardening**: Added cross-reboot sub-agent resume (`pair::resume`), branch delivery isolation, attempt tracking, rollback validation, and clearer prompts/telemetry.
+- **Workspace Provider v1**: Pair and Drove now require an authorized workspace provider v1 for external isolation and integration. Resolve pending tasks before upgrading older Harness templates and replace `harness:check` with `provider:check`. File scopes preserve literal `aosp/` prefixes.
 
 ## v2.0.48
 

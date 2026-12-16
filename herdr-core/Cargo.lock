@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "herdr2"
-version = "2.0.48"
+version = "2.0.49"
 dependencies = [
  "base64 0.22.1",
  "clap",
