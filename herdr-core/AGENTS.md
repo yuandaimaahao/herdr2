@@ -62,8 +62,7 @@ Keep the two execution planes strictly separated:
 
 ## Contributing & releases
 
-Work on a feature branch and open a pull request to `main` on
-[github.com/yuandaimaahao/herdr2](https://github.com/yuandaimaahao/herdr2).
+You can work directly on `main`. Feature branches and pull requests are optional.
 CI (`just check` + doc/schema checks) must pass before merging. Use clear
 lowercase conventional commit messages (`feat:`, `fix:`, `docs:`, `chore:`).
 

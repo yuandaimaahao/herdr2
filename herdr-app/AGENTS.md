@@ -74,8 +74,7 @@ the sandbox (`../scripts/qa/sandbox.sh down`) when finished.
 
 ## Contributing & releases
 
-Work on a feature branch and open a pull request to `main` on
-[github.com/yuandaimaahao/herdr2](https://github.com/yuandaimaahao/herdr2).
+You can work directly on `main`. Feature branches and pull requests are optional.
 CI (`just test` and `just docs-check`) must pass before merging. Use lowercase
 conventional commits (`feat:`, `fix:`, `docs:`, `chore:`).
 
