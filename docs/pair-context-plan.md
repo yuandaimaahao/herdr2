@@ -48,10 +48,10 @@ cargo test --locked -p herdr2 --test pair integration::compact_
 | 批次 | 已实现 | 验证和边界 |
 | --- | --- | --- |
 | P0.3 | [explore](../herdr-core/crates/herdr2/src/pair/explore.rs) 默认 `--mode worker` 复用已绑定 CLI/ACP 副手进程、上下文和隔离工作区，保留 pending/返工文件与基线，空闲时刷新到主工作区当前基线；`--mode restricted` 使用新 ACP 进程、独立临时工作树、只读挂载和工具权限限制。 | Linux bwrap 模拟 ACP 测试覆盖直接写入原仓库、写入临时工作树、权限拒绝、待验收任务不变和沙盒关闭；worker 模式测试覆盖进程/工作区复用、基线刷新、pending/返工保留、忙碌/接管拒绝、隔离区漂移（含失败）和 CLI 回显/无 transcript 最终 JSON 提取。调查失败时也核对变化路径，排除已有且未变化的待验收文件。最终报告无效时不采信先前报告。报告上限 12 KiB，最多 24 个路径与行号。无法证明外部系统只读。 |
-| P1.1 | [plan](../herdr-core/crates/herdr2/src/pair/insights.rs) 根据风险、路径、验证条件、返工与接管状态给出建议。[inspect](../herdr-core/crates/herdr2/src/pair/inspect.rs) 存储明确确认的已读范围。 | 建议不会调度任务。已读记录绑定任务、派单、基线、提交、树和外部证据。模拟返工撤销已读内容，旧 SHA、外部补丁变化、跨任务和换基线都不沿用旧确认。手工合入仍需核对累计差异。 |
+| P1.1 | 主 Agent 根据任务语义和[精简状态](../herdr-core/crates/herdr2/src/pair/report.rs)决定分工和审查。[inspect](../herdr-core/crates/herdr2/src/pair/inspect.rs) 存储明确确认的已读范围。 | 旧入口 `plan` 只返回精简状态。已读记录绑定任务、派单、基线、提交、树和外部证据。模拟返工撤销已读内容，旧 SHA、外部补丁变化、跨任务和换基线都不沿用旧确认。手工合入仍需核对累计差异。 |
 | P1.2 | [meter](../herdr-core/crates/herdr2/src/pair/meter.rs) 用同一份派单计量覆盖前台和后台，`stats` 按任务汇总角色用量、耗时、首轮验证并验收、修复和接管次数。 | 验证跨任务共享主轮次、并发 Core AI 调用、重复 ID、主会话多次重验及费用缺测。CLI 只计派单窗口，主 ACP 按发起派发的整轮采样。角色用量和缺测率按保留记录计算，无法代替全程测量。 |
 
-CLI 和 MCP 操作见[用户指南](user-guide/03-headless-acp-agents.md)。`plan`、`stats` 使用 `pair.get`，`explore`、`inspect` 需要提供相应 RPC 的新版 Core。旧历史可读，缺少计量字段时标明缺测。调查报告、只读建议与计量查询均不增加派单次数。调查费用需另计。撤回优化时可继续使用完整派发与累计差异，已读记录不参与合入授权。
+CLI 和 MCP 操作见[用户指南](user-guide/03-headless-acp-agents.md)。`plan`、`stats` 使用 `pair.get`，`explore`、`inspect` 需要提供相应 RPC 的新版 Core。旧历史可读，缺少计量字段时标明缺测。调查报告、状态与计量查询均不增加派单次数。调查费用需另计。撤回优化时可继续使用完整派发与累计差异，已读记录不参与合入授权。
 
 复测命令在 `herdr-core/` 运行。
 

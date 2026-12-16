@@ -269,6 +269,9 @@ pub(crate) fn acceptance(r: &Value) -> Value {
             "pending" => next.push(
                 "inspect `h2 pair diff --id ID`, then `h2 pair merge --id ID --candidate SHA` or `h2 pair reject`".into(),
             ),
+            "changes_requested" if r["review"]["handoffToMain"] == true => {
+                next.push("review limit reached: use `h2 pair takeover --id ID` to continue this task".into());
+            }
             "changes_requested" | "verify_failed" => next.push(
                 "re-dispatch rework (`h2 pair dispatch`), fix directly (`h2 pair takeover --id ID`) or `h2 pair reject`".into(),
             ),
@@ -287,7 +290,8 @@ pub(crate) fn acceptance(r: &Value) -> Value {
             "done" if !r["candidate"].is_object() && r["byMain"] != true => next.push(
                 "no candidate. Check the worker summary against the goal before treating the task as fulfilled.".into(),
             ),
-            "merged" | "rejected" | "rolled_back" | "done" => next.push("no action: concluded".into()),
+            "rejected" => next.push("retained for rework or Main takeover".into()),
+            "merged" | "rolled_back" | "done" => next.push("no action: concluded".into()),
             _ => {}
         }
     }
@@ -330,6 +334,11 @@ pub(crate) fn status(r: &Value) -> Value {
                 "pendingQuestion",
             ],
         );
+        // A lazy reviewer may be configured before it has a live address.
+        binding["reviewerEnabled"] = json!(b["spec"]["reviewer"]["enabled"] == true);
+        if b["takeover"].is_object() {
+            binding["takeover"] = select(&b["takeover"], &["taskId", "dispatchId", "recoveryRef"]);
+        }
         if let Some(req) = b["spec"]["model"].as_str().filter(|s| !s.trim().is_empty()) {
             binding["requestedModel"] = json!(req);
         }

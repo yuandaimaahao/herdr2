@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### 中文
+
+- **Pair 分工**。主 Agent 根据实际任务决定分工和审查。`pair plan` 和 MCP `plan` 继续接受旧参数，改为返回精简状态。读取旧建议字段的脚本需迁移到 `binding.activeTask` 和 `binding.reviewerEnabled`。`inspect` 保留删除和审查意见标记，移除文件名风险标签。
+
+### English
+
+- **Pair workflow**. Main assesses the task and chooses delegation and review. CLI and MCP `plan` still accept legacy arguments and now return compact status. Migrate scripts reading recommendations to `binding.activeTask` and `binding.reviewerEnabled`. Inspect retains deletion and review markers and drops filename risk labels.
+
 ## v2.0.49
 
 ### 中文

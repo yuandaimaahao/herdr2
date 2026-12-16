@@ -528,9 +528,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             };
             Ok(Out { json: r, human })
         }
-        PairSub::Plan { main, on, risk, files, verify: _, new_task } => {
+        PairSub::Plan { main, on, .. } | PairSub::Status { main, on, compact: true } => {
             let r = rpc_call(paths, "pair.get", json!({"main":main,"caller":caller,"on":on}))?;
-            Ok(report_output(crate::pair::insights::plan(&r, risk, &files, new_task)))
+            Ok(report_output(report::status(&r)))
         }
         PairSub::Stats { main, on, task_id } => {
             let r = rpc_call(paths, "pair.get", json!({"main":main,"caller":caller,"on":on}))?;
@@ -540,7 +540,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             let r = rpc_call(paths, "pair.get", json!({"main":main,"caller":caller,"on":on}))?;
             Ok(report_output(report::result(&r, &dispatch_id, section).map_err(RpcError::invalid_params)?))
         }
-        PairSub::Status { main, on, compact } => {
+        PairSub::Status { main, on, compact: false } => {
             let mut params = json!({});
             if let Some(m) = main {
                 params["main"] = json!(m);
@@ -552,9 +552,6 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 params["on"] = json!(m);
             }
             let r = rpc_call(paths, "pair.get", params)?;
-            if compact {
-                return Ok(report_output(report::status(&r)));
-            }
             let human = format_status(&r);
             Ok(Out { json: r, human })
         }

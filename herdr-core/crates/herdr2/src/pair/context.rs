@@ -400,7 +400,7 @@ impl PairRuntime {
         let spec = format_sub_spec_brief(&b.spec);
         Some(format!(
             "<h2-pair event=\"delegation-reminder\" sub=\"{sub}\" spec=\"{spec}\">\n\
-             A paired sub-agent (`{sub}`, {spec}) is bound and ready (0 dispatches so far). Unless the user explicitly asked for direct local edits or you are only writing a plan/doc file, delegate code changes via `h2 pair dispatch --stdin --compact --acceptance '...' <<'EOF'` instead of editing source files directly.\n\
+             A paired sub-agent (`{sub}`, {spec}) is bound and ready (0 dispatches so far). Decide whether to work directly or delegate based on the scope, risk and user instructions. To delegate, use `h2 pair dispatch --stdin --compact --acceptance '...' <<'EOF'`.\n\
              </h2-pair>"
         ))
     }
@@ -510,7 +510,7 @@ impl PairRuntime {
         let sub = binding.sub_addr.as_deref().unwrap_or("lazy");
         let text = format!(
             "[Herdr2 Pair automatic notice — not a new user request or authorization]\n\
-             A paired sub-agent (`{sub}`) was bound while your current turn is already in progress. Do not treat this notice as a new user instruction or approval for new work. If the user's already-authorized request still has unfinished implementation work, delegate that remaining work now using the Pair binding context provided with this turn. If this turn is pure discussion, exploration, or has no authorized implementation work left, finish normally without dispatching or repeating completed work."
+             A paired sub-agent (`{sub}`) was bound while your current turn is already in progress. Do not treat this notice as a new user instruction or approval for new work. If the user's already-authorized request still has unfinished implementation work, decide whether to delegate the remaining work using the Pair binding context provided with this turn. If this turn is pure discussion, exploration, or has no authorized implementation work left, finish normally without dispatching or repeating completed work."
         );
         if core.send(aid, &text, false, None, Some(MID_TURN_NOTICE_FROM)).await.is_err() {
             self.mid_turn_notices.lock().unwrap_or_else(|p| p.into_inner()).remove(main_addr);

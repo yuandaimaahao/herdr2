@@ -1,89 +1,6 @@
-//! Client-side decisions and accounting over a single pair.get snapshot.
-use super::types::REWORK_CIRCUIT_BREAKER_LIMIT;
+//! Task accounting over a single pair.get snapshot.
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, clap::ValueEnum, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Risk {
-    Low,
-    Normal,
-    High,
-    #[default]
-    Unknown,
-}
-
-pub(super) fn path_risk(path: &str) -> Option<&'static str> {
-    let name = path.to_lowercase();
-    [
-        "auth",
-        "permission",
-        "secret",
-        "security",
-        "crypto",
-        "migration",
-        "schema",
-        "concurr",
-        "sandbox",
-        "payment",
-        "credential",
-        "token",
-        "rollback",
-        "retention",
-        "persist",
-        "cleanup",
-        "delete",
-        "revert",
-    ]
-    .into_iter()
-    .find(|word| name.contains(word))
-}
-
-pub(crate) fn plan(response: &Value, risk: Risk, files: &[String], new_task: bool) -> Value {
-    let b = &response["binding"];
-    let a = &b["activeTask"];
-
-    let last = b["history"].as_array().and_then(|h| h.last()).unwrap_or(&Value::Null);
-    let phase = a["phase"].as_str().or_else(|| last["status"].as_str()).unwrap_or("");
-    let sensitive = files.iter().any(|p| path_risk(p).is_some());
-    let repair = !new_task && super::isolation::repairable_status(phase);
-    let reviewer = b["spec"]["reviewer"]["enabled"] == true;
-    let high = risk == Risk::High || sensitive || repair;
-    let (action, reason) = if !b["pendingPermission"].is_null()
-        || !b["pendingQuestion"].is_null()
-        || (phase == "blocked" && !b["activeDispatchId"].is_null())
-    {
-        ("resolve", "blocked")
-    } else if !b["activeDispatchId"].is_null() || matches!(phase, "dispatching" | "reviewing" | "finishing") {
-        ("wait", "active_dispatch")
-    } else if phase == "pending" {
-        ("inspect", "pending_candidate")
-    } else if !b["takeover"].is_null() {
-        ("finish", "main_owns_checkout")
-    } else if !new_task
-        && (!b["reviewHandoffTurn"].is_null()
-            || (repair && last["review"]["handoffToMain"] == true)
-            || (b["consecutiveFailures"].as_u64().unwrap_or(0) >= u64::from(REWORK_CIRCUIT_BREAKER_LIMIT)
-                && !matches!(phase, "merged" | "rolled_back" | "done" | "applied")))
-    {
-        ("takeover", "handoff_or_repeated_failure")
-    } else if risk == Risk::Low && files.len() == 1 && !high {
-        ("direct", "single_low_risk_file")
-    } else if b.is_null() {
-        ("bind", "no_worker")
-    } else if risk == Risk::Unknown && !high {
-        ("explore", "clarify_scope")
-    } else if high {
-        ("implement_review", if repair { "rework" } else { "high_risk" })
-    } else {
-        ("implement", "bounded_and_verifiable")
-    };
-    json!({"action":action,"reason":reason,"dispatchId":a["dispatchId"],"phase":a["phase"],
-        "reviewerEnabled":reviewer,"reviewMode":(action=="implement_review").then_some("force"),
-        "riskSignals": files.iter().filter_map(|p| path_risk(p)).collect::<BTreeSet<_>>(),
-        "needsReviewer":action=="implement_review"&&!reviewer,
-        "requiresSandboxedAcpAndBwrap":false,"advisory":true})
-}
 
 fn role(samples: &[&Value]) -> Value {
     let mut out = json!({"samples":samples.len(),"missing":{},"missingRate":{}});
@@ -372,21 +289,6 @@ mod tests {
     }
 
     #[test]
-    fn decisions_prioritize_blockers_and_handoff() {
-        let p = |b: Value, risk| plan(&json!({"binding":b}), risk, &["one.rs".into()], false)["action"].clone();
-        assert_eq!(p(json!({}), Risk::Low), "direct");
-        assert_eq!(p(json!({}), Risk::Unknown), "explore");
-        assert_eq!(p(json!({}), Risk::Normal), "implement");
-        assert_eq!(p(json!({}), Risk::High), "implement_review");
-        assert_eq!(p(json!({"consecutiveFailures":2}), Risk::Low), "takeover");
-        assert_eq!(p(json!({"reviewHandoffTurn":0}), Risk::Low), "takeover");
-        assert_eq!(p(json!({"reviewHandoffTurn":3,"pendingQuestion":{}}), Risk::Low), "resolve");
-        assert_eq!(p(json!({"activeTask":{"phase":"rejected"}}), Risk::Low), "implement_review");
-        assert_eq!(p(json!({"activeDispatchId":"running"}), Risk::Normal), "wait");
-        assert_eq!(p(json!({"takeover":{}}), Risk::Low), "finish");
-    }
-
-    #[test]
     fn worker_checks_count_only_reported_passes() {
         for (status, passed) in [("skipped", false), ("failed", false), ("passed", true)] {
             let record = json!({"id":"a","status":"merged","workerCheck":{"status":status}});
@@ -424,21 +326,33 @@ mod tests {
     }
 
     #[test]
-    fn mcp_advice_and_stats_use_only_get() {
+    fn mcp_plan_and_stats_use_only_get() {
+        let snapshot = json!({"bound":true,"binding":{
+            "status":"ready","spec":{"reviewer":{"enabled":true}},
+            "activeTask":{"dispatchId":"d","phase":"taken_over","nextActions":["finish","rollback"]},
+            "takeover":{"taskId":"t","dispatchId":"d","findings":["large"]},
+            "reviewHandoffTurn":0,"consecutiveFailures":2,"history":[]
+        }});
         for action in ["plan", "stats"] {
             let result = crate::pair::mcp_tool::invoke(
                 Some("a1"),
-                json!({"action":action,"risk":"high","verify_cmd":"exit 1"}),
+                json!({"action":action,"risk":"high","files_hint":["auth.rs"],"verify_cmd":"exit 1",
+                    "new_task":true,"main":"a2","on":"host"}),
                 &|method, params| {
                     assert_eq!(method, "pair.get");
-                    assert!(params.get("verifyCmd").is_none());
-                    assert_eq!(params["caller"], "a1");
-                    Ok(json!({"binding":{"history":[]}}))
+                    assert_eq!(params, json!({"main":"a2","caller":"a1","on":"host"}));
+                    Ok(snapshot.clone())
                 },
             )
             .unwrap();
             if action == "plan" {
-                assert_eq!(result["action"], "implement_review");
+                assert_eq!(result, crate::pair::report::status(&snapshot));
+                assert!(result.get("action").is_none());
+                let b = &result["binding"];
+                assert_eq!(b["reviewerEnabled"], true);
+                assert_eq!(b["takeover"], json!({"taskId":"t","dispatchId":"d"}));
+                assert_eq!(b["reviewHandoffTurn"], 0);
+                assert_eq!(b["activeTask"]["nextActions"], json!(["finish", "rollback"]));
             } else {
                 assert_eq!(result["tasks"], json!([]));
             }

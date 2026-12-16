@@ -237,19 +237,15 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Recommend direct work, investigation, implementation, review or takeover without dispatching.
+    /// Compatibility alias for status --compact. Legacy planning options are ignored.
     Plan {
-        /// Use low for a tiny localized edit. Unknown requests scope discovery.
-        #[arg(long, value_enum, default_value = "unknown")]
-        risk: crate::pair::insights::Risk,
-        /// Comma-separated paths for estimating scope and risk.
-        #[arg(long, value_delimiter = ',')]
+        #[arg(long, hide = true, value_parser = ["low", "normal", "high", "unknown"])]
+        risk: Option<String>,
+        #[arg(long, hide = true, value_delimiter = ',')]
         files: Vec<String>,
-        /// Legacy argument.
         #[arg(long, hide = true)]
         verify: Option<String>,
-        /// Plan an unrelated task without inheriting rework.
-        #[arg(long)]
+        #[arg(long, hide = true)]
         new_task: bool,
         /// Main agent or terminal. Defaults to the current session.
         #[arg(long)]

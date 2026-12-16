@@ -647,7 +647,7 @@ fn inspect_tracks_reversions_and_never_approves() {
     assert_eq!(inspect(id)["scope"], "unchanged");
     s.json(&["pair", "reject", "--main", &main, "--id", id]);
     assert!(!s.h2(&["pair", "merge", "--main", &main, "--id", id, "--candidate", sha]).status.success());
-    let second = dispatch("SH:echo initial > hello.txt && echo new > other.txt");
+    let second = dispatch("SH:echo initial > hello.txt && echo new > auth_token.rs");
     let next = second["dispatchId"].as_str().unwrap();
     let review = inspect(next);
     assert_eq!(review["scope"], "incremental", "{review}");
@@ -656,6 +656,8 @@ fn inspect_tracks_reversions_and_never_approves() {
     assert_eq!(review["cumulativeFiles"], 1);
     assert_eq!(review["completeLocalPatch"], false);
     assert_eq!(review["navigation"][0]["changedSinceRead"], true);
+    let auth = review["navigation"].as_array().unwrap().iter().find(|entry| entry["path"] == "auth_token.rs").unwrap();
+    assert_eq!(auth["signals"], serde_json::json!([]));
     let stats = s.json(&["pair", "stats", "--main", &main]);
     assert!(stats["tasks"][0]["attempts"][0]["checkoutMs"].is_number());
     assert!(stats["tasks"][0]["attempts"][0]["decisionLatencyMs"].is_number());
@@ -666,7 +668,7 @@ fn inspect_tracks_reversions_and_never_approves() {
 }
 
 #[test]
-fn main_acp_is_metered_once_and_plan_is_advisory() {
+fn main_acp_is_metered_once_and_plan_aliases_compact_status() {
     let s = Session::new();
     configure_fake_preset(&s);
     let repo = s.root.join("owner");
@@ -674,9 +676,15 @@ fn main_acp_is_metered_once_and_plan_is_advisory() {
     let main = run_fake(&s, &["--cwd", repo.to_str().unwrap(), "--prompt", "ready"]);
     wait_until("main ready", || get(&s, &main)["turn"].as_u64().is_some_and(|t| t >= 1));
     s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
-    let advice = s.json(&["pair", "plan", "--main", &main, "--risk", "high", "--verify", "exit 9"]);
-    assert_eq!(advice["action"], "implement_review");
-    assert_eq!(advice["needsReviewer"], true);
+    let compact = || s.json(&["pair", "status", "--compact", "--main", &main]);
+    let idle = compact();
+    assert_eq!(idle["binding"]["reviewerEnabled"], false);
+    assert!(idle.get("action").is_none());
+    for risk in ["low", "high", "unknown"] {
+        let plan =
+            s.json(&["pair", "plan", "--main", &main, "--risk", risk, "--files", "auth.rs", "--verify", "exit 9"]);
+        assert_eq!(plan, idle);
+    }
     let dispatch = serde_json::json!({"action":"dispatch","compact":true,"sync_context":false,
         "task":"TOKENS:46:13\nSH:echo pending >> hello.txt","verify_cmd":"grep pending hello.txt"});
     s.json(&["send", "--wait", &main, &format!("MCP_CALL:h2_pair:{dispatch}\nTOKENS:107:19")]);
@@ -691,6 +699,10 @@ fn main_acp_is_metered_once_and_plan_is_advisory() {
     assert_eq!(task["roles"]["worker"]["outputTokens"], 13, "{record}");
     assert!(task["reportedCostUsd"].is_null());
     assert_eq!(task["costIncomplete"], true);
-    assert_eq!(s.json(&["pair", "plan", "--main", &main, "--new-task"])["action"], "inspect");
+    let pending = s.json(&["pair", "plan", "--main", &main, "--new-task"]);
+    assert_eq!(pending, compact());
+    let active = &pending["binding"]["activeTask"];
+    assert_eq!(active["phase"], "pending");
+    assert!(active["nextActions"].as_array().unwrap().contains(&Value::from("reject")));
     assert!(!s.h2(&["pair", "stats", "--main", &main, "--task-id", "missing"]).status.success());
 }

@@ -3254,7 +3254,7 @@ Commands:
   bind        Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an ID immediately unless `--lazy`)
   unbind      Unbind the paired sub-agent from a main session (optionally keeping its process alive)
   status      Show the paired sub-agent status, config, and recent dispatch history for a main session [alias: get]
-  plan        Recommend direct work, investigation, implementation, review or takeover without dispatching
+  plan        Compatibility alias for status --compact. Legacy planning options are ignored
   stats       Report retained task attempts, usage coverage, cost and verification outcomes
   result      Read one section of a retained dispatch without rerunning the task
   ls          List all active 1-to-1 pair bindings and default Pair Mode configuration [alias: list]
@@ -3853,18 +3853,15 @@ Options:
 ## h2 pair plan
 
 ```text
-Recommend direct work, investigation, implementation, review or takeover without dispatching
+Compatibility alias for status --compact. Legacy planning options are ignored
 
 Usage: h2 pair plan [OPTIONS]
 
 Options:
-      --json           JSON output even in a terminal
-      --risk <RISK>    Use low for a tiny localized edit. Unknown requests scope discovery [default: unknown] [possible values: low, normal, high, unknown]
-      --files <FILES>  Comma-separated paths for estimating scope and risk
-      --new-task       Plan an unrelated task without inheriting rework
-      --main <MAIN>    Main agent or terminal. Defaults to the current session
-      --on <MACHINE>   Target remote machine
-  -h, --help           Print help
+      --json          JSON output even in a terminal
+      --main <MAIN>   Main agent or terminal. Defaults to the current session
+      --on <MACHINE>  Target remote machine
+  -h, --help          Print help
 ```
 
 ## h2 pair receipt

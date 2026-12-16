@@ -175,7 +175,7 @@ h2 answer a2 --cancel
 1. **桌面端一键绑定**：在任意受支持的原生 CLI 主会话（`claude`、`codex`、`antigravity`、`zcode`、`codebuddy`、`dsh-tui`）或无头 ACP 主会话窗格顶栏，点击 **`+ 副手`** 按钮弹出 `PairDialog`——下拉选择副手的 Agent 预设、具体模型、思考强度与 **Fast 极速模式开关**；绑定后顶栏会实时统计副手累计消耗的 **Token 与估算 USD 费用**，副手节点自动折叠挂在左侧 `Agents` 列表主会话下方。
 2. **对话内 `/pair` 驱动**：确认已执行 `h2 skill install --all` 注入 `pair` 技能后，直接在主会话里输入 `/pair`（或在需求中让主 Agent 委派副手执行），主 Agent 就会自动承担「架构师 + Reviewer」，把明确的实现与补测试任务通过 `h2 pair dispatch` / `h2_pair` 派给副手。
 
-讨论方案期间也可以添加副手。主 Agent 会在下一次收到 Pair 上下文时看到绑定，首次派单前会持续收到提示。确认开始实施时，主 Agent 应将已商定的目标、约束和验收条件交给副手。绑定本身不会中断当前回答或自动启动编码。可在任务卡或 `h2 pair status` 中查看实际派单记录。
+讨论方案期间也可以添加副手。主 Agent 会在下一次收到 Pair 上下文时看到绑定，首次派单前会持续收到提示。确认开始实施后，主 Agent 决定分工。派单时会把已商定的目标、约束和验收条件交给副手。绑定本身不会中断当前回答或自动启动编码。可在任务卡或 `h2 pair status` 中查看实际派单记录。
 
 **Codex CLI 的 Pair 提示**。首次绑定时，Core 会在下一条用户消息中附上完整的协作规则。手动或自动压缩后，Core 会在同一会话的下一条有效用户消息中补发一次完整规则，之后恢复短提醒。标题生成等内部请求不消耗这次机会。压缩会保留副手和在途任务。使用 `/clear` 后，当 Core 收到新的会话 ID 时，会回收旧副手并补发一次完整规则。待验收的候选和隔离工作区仍保留，下一次普通调查可以在原目录启动新副手。
 
@@ -295,11 +295,15 @@ h2 pair diff --id "$ID"
 #### 选择分工和只读调查
 
 ```bash
-h2 pair plan --risk normal --files src/lib.rs,tests/check.rs
+h2 pair status --compact
 h2 pair explore '请求经过哪些函数到达限流判断？请列出入口和关键分支。'
 ```
 
-`plan` 仅读取状态并建议下一步。单文件小改动可标为 `low`。风险未知或没有检查办法时，先定位接口和验证条件。权限、迁移、并发等高风险变更显式标为 `high`，文件名提示可能漏判。高风险任务和返工建议独立审查，`needsReviewer` 表示还需配置审查员。优先处理权限请求、待验收成果和接管。只有无关任务才传 `--new-task`。
+主 Agent 根据需求、代码行为和验证条件决定分工。例如，只改权限模块的注释可以直接完成。改动锁的获取顺序时，即使只改一行，也值得检查并发风险并考虑独立审查。范围不清楚时可用 `explore` 调查。
+
+`status --compact` 展示当前绑定和最近一次派单。查看 `binding.activeTask.phase` 和 `binding.activeTask.nextActions` 了解任务阶段和可用操作。`binding.reviewerEnabled` 表示是否配置并启用审查员，`binding.takeover` 标识主 Agent 已接管的任务。先处理待授权请求、提问和待验收候选。连续失败后由主 Agent 判断如何处理，审查达到上限后同一任务必须由主 Agent 接手才能继续。
+
+旧命令 `h2 pair plan` 和 MCP 的 `plan` 仍可调用，返回与精简状态相同的结构。旧参数 `--risk`、`--files`、`--verify` 和 `--new-task` 在这个入口不生效。原来读取 `action`、`riskSignals` 或 `needsReviewer` 的脚本需改用上述状态字段。派单命令的文件范围、检查提示和切换任务选项仍然有效。
 
 `explore` 默认使用 `--mode worker`，复用已绑定的 CLI 或 ACP 副手及其对话上下文。副手空闲时，Core 会按仓库策略刷新隔离工作区。如果已有待验收或返工的代码，副手会直接调查这些代码，保留原有基线和修改。调查不会创建候选，也不会改变派单次数、返工轮次或审查状态。副手忙碌或主会话已接管时，请等待当前操作结束。
 
@@ -346,11 +350,11 @@ h2 pair stats --task-id "$TASK_ID"
 
 `inspect` 面向最新未合入的本地候选。首次返回 `full`。已读标记只绑定该任务、派单、基线、候选提交、树和外部证据摘要。返工后用新 ID 查询，`incremental` 对比上次读过的树，包含撤销的改动。同一候选再查为 `unchanged`。跨任务、基线或外部证据变化、旧树不可用时回到全量。发现工作树漂移或证据不完整时停止确认。若 `truncated` 为真，按路径查 `pair diff`，外部仓库用 `--external-repo` 单独检查。合入前仍核对累计差异、副手自验和审查结论，按最新 ID 和 SHA 显式合入。
 
-`navigation` 优先列出有风险提示和审查发现的路径，最多 100 项。引用行号可能来自上轮。若 `completeLocalPatch` 为真，读完该累计补丁就无需再取一次同一候选的本地 diff。外部补丁、截断和二进制内容仍需单独核对。已读标记没有批准权限。
+`navigation` 优先列出涉及删除或审查意见的路径，最多 100 项。引用行号可能来自上轮。若 `completeLocalPatch` 为真，读完该累计补丁就无需再取一次同一候选的本地 diff。外部补丁、截断和二进制内容仍需单独核对。已读标记没有批准权限。
 
 `stats` 省略任务 ID 时显示当前绑定保留的全部任务。按派单 ID 去重，同一任务多次尝试完成只算一次接管。角色分别统计输入、输出、缓存读取、观测上下文最大值、正向增量与已上报美元费用。每项的 `missing` 和 `missingRate` 给出缺测数和比例，无法区分缺测的旧版零值按缺测处理。费用是已知小计。主 ACP 在发起派单的整轮结束后入账，同一轮跨任务用量列入 `sharedMainAcrossBinding`。终端仅统计派单期间已定位日志的新增用量和可读上下文。Core AI 只计当前派单内有响应的网络请求。`metrics.exploreAcrossBinding` 单列整个绑定最近 32 次调查，查询单任务时也不把调查费归到该任务。每轮的 `checkoutMs` 单列准备工作区的时间，`decisionLatencyMs` 包括主会话离开的时间。任务级 `collaboration` 区分自报、独立验证、退回和主验收。只有有明确主审决定且保留首轮记录的任务进入首轮验收率。费用覆盖不完整时，每个验收任务的费用显示为空。完整用户耗时、工具补读、压缩次数和模型账单须额外记录。
 
-MCP 的四个 action 同名。`plan` 用 `risk`、`files_hint`，`explore` 用 `task` 和可选 `mode`（`worker` 默认，`restricted`），`inspect` 用 `dispatch_id`、`candidate`、`evidence_digest`，`stats` 可传 `task_id`。
+MCP 使用 `status` 并传 `compact: true` 查看状态。`explore` 用 `task` 和可选 `mode`（`worker` 默认，`restricted`），`inspect` 用 `dispatch_id`、`candidate`、`evidence_digest`，`stats` 可传 `task_id`。
 
 ### 6.3 常用 `h2 pair` CLI 命令参考
 

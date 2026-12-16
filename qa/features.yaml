@@ -827,8 +827,9 @@ features:
       Explore reuses the idle CLI or ACP worker, starting a lazy worker on demand. Only the current final report is accepted. Drift errors preserve files and identify the checkout and available changed paths.
       A reporting CLI can finish an investigation without a working pulse when a fresh root done report accompanies new output followed by quiet. The final reply still requires validation.
       Restricted mode uses a fresh ACP process with read-only mounts. Read receipts retain candidate and evidence identity.
-      Risk advice and task-level accounting use retained history. Shared turns and missing usage are explicit.
-      Inspect highlights risk signals, finding locations and changed paths. Stats separates checkout time, decision latency, independent exploration and owner acceptance.
+      Main decides risk, delegation and review. The legacy plan alias ignores planning hints and returns compact status with task actions, reviewer configuration and takeover identity.
+      Task-level accounting uses retained history. Shared turns and missing usage are explicit.
+      Inspect highlights deletions, finding locations and changed paths. Stats separates checkout time, decision latency, independent exploration and owner acceptance.
       Asynchronous results can reach a matching safe hook or the next Main turn once per current dispatch.
       Explicit --wake-main queues at most one ACP turn without answering pending permissions or questions.
       Task records preserve bounded goals, steer revisions, delivery, acknowledgement and ordered progress through rework and takeover.

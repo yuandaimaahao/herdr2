@@ -1,5 +1,4 @@
 //! A reading bookmark never carries a reviewer verdict or changes eligibility.
-use super::insights;
 use super::*;
 use crate::worktree;
 
@@ -58,9 +57,6 @@ fn navigation(b: &PairBinding, r: &PairDispatchRecord, read: &PairInspectResult)
         let name = path.to_ascii_lowercase();
         let mut signals = Vec::new();
         let stats = files.get(path.as_str());
-        if let Some(reason) = insights::path_risk(&name) {
-            signals.push(reason.to_owned());
-        }
         if stats.is_some_and(|f| matches!(f.status.as_deref(), Some("deleted" | "D"))) {
             signals.push("deletion".into());
         }

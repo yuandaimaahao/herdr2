@@ -67,7 +67,7 @@ pub(crate) fn build_unbound_pair_notice() -> String {
 // delegation directive until an actual dispatch starts.
 fn first_dispatch_hint(b: &PairBinding) -> &'static str {
     if b.status == PairStatus::Ready && b.active_dispatch_id.is_none() && b.history.is_empty() && b.takeover.is_none() {
-        "No dispatch yet. Planning alone authorizes no edits; on approval, MUST dispatch the agreed plan before local edits. "
+        "No dispatch yet. Planning grants no approval. If delegating, dispatch the agreed plan before local edits. "
     } else {
         ""
     }
@@ -99,7 +99,7 @@ fn full_pair_body(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>)
     format!(
         "{sub_plane} (`{sub_label}`, {spec_brief}) is bound to your workspace for 1-to-1 Pair Mode (no wall-clock time cap while actively working). Keep all user conversation in YOUR session.\n\
          1. {first}Include the relevant decisions from earlier turns, expected behavior, constraints and acceptance criteria in the task. Let the worker locate the implementation, callers and tests.\n\
-         2. DELEGATION GATE: Handle planning and Q&A locally. Delegate code exploration, implementation, tests and repair loops. Use pair explore for a read-only investigation (default reuses the bound worker's process, context and isolated checkout; --mode restricted uses a fresh sandboxed ACP + bwrap). Ask for conclusions, evidence and gaps. Use pair plan for unclear risk and independent review for high risk. Delegate one independently verifiable outcome and let the worker choose, run and report relevant checks. Keep coupled changes together so the workspace compiles. Give file hints only when useful and never paste full implementation code for the worker to transcribe.\n\
+         2. DELEGATION GATE: You decide risk, scope, delegation and review from user intent, code behavior and available checks. Use compact status for blockers, activeTask.nextActions and reviewerEnabled. Handle planning and Q&A locally. Do simple edits directly when cheaper. Prefer the worker for investigation, implementation, tests and repairs. Use pair explore for a read-only investigation (default reuses the bound worker's process, context and isolated checkout; --mode restricted uses a fresh sandboxed ACP + bwrap). Ask for conclusions, evidence and gaps. Consider independent review for changes to permissions, concurrency or data integrity. Check that a reviewer is configured before relying on review. Delegate one independently verifiable outcome and let the worker choose, run and report relevant checks. Keep coupled changes together so the workspace compiles. Give file hints only when useful and never paste full implementation code for the worker to transcribe.\n\
          3. HOW TO DISPATCH: {how_to_call} For ordinary Git tasks, check the target branch, git status and .gitignore before dispatch. Inform the user before committing identifiable local work and adding confirmed build outputs to .gitignore. Stage only reviewed paths. Stop for secrets, unknown ownership, concurrent edits or split staging. Never push. Dispatch requires a clean branch. The worker commits on its task branch and reports HEAD. Check the cumulative diff and exact SHA before merge (clean fast-forward only). Reject to append fixes on the same branch. Record manual integration with merged --commit. New tasks align to your HEAD without git clean. Existing snapshot tasks and repositories using herdr2.pairDelivery=snapshots keep workspaceBase semantics. Providers keep their own workflow. For unrelated work use --new-task (MCP new_task=true). Changing files or starting a new turn alone continues the prior repair. You own dirty workspace decisions and conflicts.\n\
          4. REVIEW & REWORK: Check workerCheck and review. Missing or skipped checks are not passes. Fetch result sections verify/review/files/evidence for failures, findings, scope or external changes. Pair inspect tracks changes since the last explicit read. Neither a read nor a summary approves code. Inspect cumulative diff by dispatch ID before merge (large changes by path). After two failures reassess whether to retry or take over. Respect reviewer handoff limits. For takeover use pair takeover with the latest dispatch ID, edit in its worktree, commit in Git commit mode and run pair finish.{reviewer_attr}{last_note}{notice_line}",
         first = first_dispatch_hint(b),
@@ -221,18 +221,20 @@ pub(crate) fn build_micro_pair_anchor(b: &PairBinding, is_acp: bool, workspace_n
         "A dispatch is active. Check status before sending more work.".into()
     } else if b.history.last().is_some_and(|r| r.status == "pending") {
         "Inspect workerCheck, findings and cumulative diff, then merge or reject before dispatching again.".into()
-    } else if b.review_handoff_turn.is_some() || b.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT {
+    } else if b.review_handoff_turn.is_some() {
         "Stop delegating this task. Use pair takeover, edit the retained checkout and run pair finish.".into()
     } else {
         let first = first_dispatch_hint(b);
-        let guidance = if first.is_empty() {
-            "Check workerCheck, findings and cumulative diff before merge. Take over after 2 failures."
+        let guidance = if b.consecutive_failures >= REWORK_CIRCUIT_BREAKER_LIMIT {
+            "Repeated failures. Inspect the cause and decide whether to retry or take over."
+        } else if first.is_empty() {
+            "Check workerCheck, findings and cumulative diff before merge."
         } else {
             "Include prior decisions and acceptance."
         };
         let review_note = micro_reviewer_note(b);
         format!(
-            "{first}Delegate 1 complete verifiable outcome via {call_hint}. {guidance} File hints are optional. Send goals, never full implementation code.{review_note}"
+            "{first}If delegating, send 1 complete verifiable outcome via {call_hint}. {guidance} File hints are optional. Send goals, never full implementation code.{review_note}"
         )
     };
     let notice_line =
@@ -709,6 +711,7 @@ mod tests {
         assert!(micro_ctx.contains("--compact") && micro_ctx.contains("prior decisions"), "{micro_ctx}");
         assert!(full_ctx.contains("dispatch the agreed plan before local edits"));
         assert!(micro_ctx.contains("dispatch the agreed plan before local edits"));
+        assert!(full_ctx.contains("You decide risk") && !full_ctx.contains("pair plan"));
         assert!(micro_ctx.len() < 400, "idle reminder grew to {} bytes", micro_ctx.len());
         let cli_ctx = build_full_pair_context(&binding, false, None);
         assert!(full_ctx.contains("never paste full implementation code"), "{full_ctx}");
@@ -720,6 +723,20 @@ mod tests {
         // Review-mode hints appear only when a reviewer is bound.
         assert!(!full_ctx.contains("--review skip") && !full_ctx.contains("--review force"));
         assert!(!micro_ctx.contains("--review skip") && !micro_ctx.contains("--review force"));
+    }
+
+    #[test]
+    fn repeated_failure_leaves_main_a_choice_but_review_handoff_blocks_rework() {
+        let mut b: PairBinding = serde_json::from_value(json!({
+            "mainAddr":"t1", "cwd":"/tmp", "boundMs":0,"updatedMs":0,
+            "spec":{"agent":"claude"}, "consecutiveFailures":2
+        }))
+        .unwrap();
+        let reminder = build_micro_pair_anchor(&b, false, None);
+        assert!(reminder.contains("decide whether to retry or take over"), "{reminder}");
+        b.review_handoff_turn = Some(0);
+        let handoff = build_micro_pair_anchor(&b, true, None);
+        assert!(handoff.contains("Stop delegating") && !handoff.contains("retry"), "{handoff}");
     }
 
     #[test]

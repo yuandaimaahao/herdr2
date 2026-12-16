@@ -20,7 +20,7 @@ pub(crate) fn invoke(
         _ => return Err(RpcError::invalid_params("compact must be boolean")),
     };
     let action = obj.get("action").and_then(Value::as_str).unwrap_or_default();
-    if compact && !matches!(action, "status" | "get" | "dispatch") {
+    if compact && !matches!(action, "status" | "get" | "dispatch" | "plan") {
         return Err(RpcError::invalid_params("compact requires status or dispatch"));
     }
     if matches!(action, "plan" | "stats") {
@@ -34,15 +34,7 @@ pub(crate) fn invoke(
                 .transpose()?;
             return super::insights::stats(&response, task).map_err(RpcError::invalid_params);
         }
-        #[derive(Default, serde::Deserialize)]
-        #[serde(default, rename_all = "camelCase")]
-        struct Advice {
-            risk: super::insights::Risk,
-            files_hint: Vec<String>,
-            new_task: bool,
-        }
-        let a: Advice = serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
-        return Ok(super::insights::plan(&response, a.risk, &a.files_hint, a.new_task));
+        return Ok(report::status(&response));
     }
     let detail = if action == "result" {
         let id = obj
@@ -234,7 +226,7 @@ pub(crate) fn pair_tool_definition() -> Value {
     });
     props["revision"] = json!({"type":"object","description":"Steer task-record revision. kind append (default), correct or replace; targetVersion names the revision version rewritten (0 = original goal); mismatch refuses so a stale client never overwrites a newer requirement.","properties":{"kind":{"type":"string","enum":["append","correct","replace"]},"target_version":{"type":"integer","minimum":0},"task_id":{"type":"string"}}});
     props["wake_main"] = json!({ "type": "boolean", "description": "Allow one automatic ACP Main turn on completion. Requires wait=false." });
-    props["risk"] = json!({"type":"string","enum":["low","normal","high","unknown"],"description":"plan only. Supply risk and optional files_hint to get a recommendation without dispatching."});
+    props["risk"] = json!({"type":"string","enum":["low","normal","high","unknown"],"description":"Ignored legacy plan option. Main assesses risk from the task and code."});
     props["compact"] = json!({"type":"boolean","description":"Prefer true for status and coding dispatches. Omits history, worker reply, diff and logs. Inspect diff before merge."});
     props["section"] = json!({"type":"string","enum":["summary","verify","review","files","evidence","task"],"description":"result only, requires dispatch_id. task returns the persistent requirement record with revisions and progress"});
     props["evidence_digest"] = json!({"type":"string","description":"inspect with candidate for external patches"});
@@ -250,7 +242,7 @@ pub(crate) fn pair_tool_definition() -> Value {
     props["commit"] = json!({"type":"string","description":"Landed commit SHA for manual integration"});
     json!({
         "name": "h2_pair",
-        "description": "Use plan for risk advice, explore for read-only investigation (default: bound worker and isolated checkout; restricted: fresh sandboxed ACP), dispatch for coding, inspect for read receipts and stats for usage. Check worker reports, review and cumulative diff before explicit worker merge. After takeover, finish integrates Main edits directly. Read retained details with result by dispatch_id.",
+        "description": "Use compact status for activeTask.nextActions, blockers and reviewerEnabled. Main decides scope, delegation and review. Legacy plan returns compact status. Use explore for read-only investigation (default: bound worker and isolated checkout; restricted: fresh sandboxed ACP), dispatch for coding, inspect for read receipts and stats for usage. Check worker reports, review and cumulative diff before explicit worker merge. After takeover, finish integrates Main edits directly. Read retained details with result by dispatch_id.",
         "inputSchema": {
             "type": "object",
             "required": ["action"],
