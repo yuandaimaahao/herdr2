@@ -61,6 +61,7 @@ pub fn detect_agent_kind(preset: Option<&str>, argv: &[String], app_hint: Option
             "zcode" | "zcode-cli" | "zcode-acp-server" => return "zcode".into(),
             "trae" | "traecli" | "traex" | "trae-cli" => return "trae".into(),
             "qodercn" | "qoder-cn" | "qoderclicn" | "qoder-cli-cn" => return "qodercn".into(),
+            "codebuddy" | "codebuddy-code" | "cbc" => return "codebuddy".into(),
             "dsh" => return "dsh".into(),
             _ => {}
         }
@@ -108,6 +109,8 @@ fn normalize_kind_token(raw: &str) -> String {
         || lower.contains("qoder-cli-cn")
     {
         "qodercn".into()
+    } else if lower.contains("codebuddy") || lower == "cbc" {
+        "codebuddy".into()
     } else if lower.contains("glm") {
         "glm".into()
     } else if lower == "dsh" {
@@ -387,6 +390,14 @@ fn command_dirs_for(kind: &str, cwd: &Path, home: Option<&Path>) -> Vec<PathBuf>
                 push_dir(&mut dirs, h.join(".qoder-cn/commands"));
             }
         }
+        "codebuddy" => {
+            if has_cwd {
+                push_dir(&mut dirs, cwd.join(".codebuddy/commands"));
+            }
+            if let Some(h) = home {
+                push_dir(&mut dirs, h.join(".codebuddy/commands"));
+            }
+        }
         _ => {
             if has_cwd {
                 push_dir(&mut dirs, cwd.join(".claude/commands"));
@@ -471,6 +482,16 @@ fn skill_dirs_for(kind: &str, cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
             }
             if let Some(h) = home {
                 push_dir(&mut dirs, h.join(".qoder-cn/skills"));
+                push_dir(&mut dirs, h.join(".agents/skills"));
+            }
+        }
+        "codebuddy" => {
+            if has_cwd {
+                push_dir(&mut dirs, cwd.join(".codebuddy/skills"));
+                push_dir(&mut dirs, cwd.join(".agents/skills"));
+            }
+            if let Some(h) = home {
+                push_dir(&mut dirs, h.join(".codebuddy/skills"));
                 push_dir(&mut dirs, h.join(".agents/skills"));
             }
         }

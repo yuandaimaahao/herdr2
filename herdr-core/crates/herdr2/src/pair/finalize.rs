@@ -32,6 +32,7 @@ async fn settle_turn(ctx: &mut DispatchFinalizeCtx) -> (crate::wait::WaitResult,
                     b.sub_addr = None;
                     b.context_synced = false;
                     b.last_synced_main_turn = 0;
+                    resume::clear_sub_resume(&ctx.core.paths.state, b);
                     ctx.core.pair.persist_state_locked(&inner.state);
                 }
             }
@@ -256,6 +257,10 @@ pub(super) async fn finalize_dispatch(
         }
     }
 
+    // Restart stops the worker and wakes its waiter. Let Attempt retain the ack without pinning partial work.
+    if ctx.core.restart.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(RpcError::internal("dispatch interrupted by core restart"));
+    }
     let posted = ctx.core.pair.worker_receipt(&ctx);
     // Completion-receipt convergence (§3.3): a settled turn WITHOUT a valid receipt is diagnosed,
     // never guessed and never auto-requested — an automatic re-prompt would start a new model
@@ -786,6 +791,10 @@ pub(super) async fn finalize_dispatch(
     };
 
     let cli_usage = meter::cli_end(&ctx.core, &ctx.main_addr).await;
+    let cli_resume = match ctx.sub_target {
+        TargetKey::Terminal(tid) if sub_live => resume::capture_cli_meta(&ctx.core, tid),
+        _ => None,
+    };
     let mut kill_errored_reviewer: Option<TargetKey> = None;
     ctx.core.pair.update_binding_state(&ctx.core, &ctx.main_addr, |b| {
         if b.active_dispatch_id.as_deref() != Some(&ctx.dispatch_id)
@@ -863,6 +872,8 @@ pub(super) async fn finalize_dispatch(
             b.context_synced = false;
             b.last_synced_main_turn = 0;
             b.pending_rollback_notices.clear();
+        } else if let Some(meta) = cli_resume {
+            resume::merge_cli_meta(b, meta);
         }
         if status_str == "error" {
             b.last_error = Some(final_summary.clone());

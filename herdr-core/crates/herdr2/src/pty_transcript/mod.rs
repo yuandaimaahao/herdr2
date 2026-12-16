@@ -2,6 +2,7 @@
 //! Codex CLI, Cursor CLI, Grok CLI, Qwen Code, Pi / oh-my-pi, and Antigravity CLI)
 //! plus optimistic merging of prompts sent via `h2 send`.
 
+mod codebuddy;
 mod discovery;
 mod parsers;
 mod parsers_ext;
@@ -11,6 +12,9 @@ mod session_tests;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use codebuddy::{
+    codebuddy_root, codebuddy_slug, find_codebuddy_session_file, find_codebuddy_session_file_in, parse_codebuddy_jsonl,
+};
 pub(crate) use discovery::{
     ProcAgyProbe, claude_root, claude_slug, codex_root, created_ms, cursor_project_slug, cwd_matches,
     find_agy_transcript_by_cid, find_claude_session_file, find_codex_rollout_by_sid, grok_project_slug,
@@ -25,7 +29,7 @@ pub(crate) use parsers_ext::{
 };
 
 #[allow(unused_imports)]
-use self::{discovery::*, parsers::*, parsers_ext::*, question::*};
+use self::{codebuddy::*, discovery::*, parsers::*, parsers_ext::*, question::*};
 #[allow(unused_imports)]
 use crate::acp::proto::AcpContextUsage;
 use crate::api::ReadSessionMeta;
@@ -76,6 +80,7 @@ pub(super) enum Provider {
     Agy,
     Qoder,
     QoderCn,
+    Codebuddy,
 }
 
 impl Provider {
@@ -90,6 +95,7 @@ impl Provider {
             Provider::Agy => "agy",
             Provider::Qoder => "qoder",
             Provider::QoderCn => "qodercn",
+            Provider::Codebuddy => "codebuddy",
         }
     }
 }
@@ -173,7 +179,12 @@ pub(super) struct Candidate {
 
 pub(super) fn candidate_session_id(c: &Candidate) -> Option<String> {
     match c.provider {
-        Provider::Claude | Provider::Cursor | Provider::Qwen | Provider::Qoder | Provider::QoderCn => c
+        Provider::Claude
+        | Provider::Cursor
+        | Provider::Qwen
+        | Provider::Qoder
+        | Provider::QoderCn
+        | Provider::Codebuddy => c
             .path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -615,6 +626,9 @@ pub(super) fn extract_transcript_with_home(
             Provider::QoderCn => {
                 discover_qoder(home, true, &norm_cwd, if snap.pinned_session_id.is_some() { 0 } else { min_mtime })
             }
+            Provider::Codebuddy => {
+                discover_codebuddy(home, &norm_cwd, if snap.pinned_session_id.is_some() { 0 } else { min_mtime })
+            }
             Provider::Agy => {
                 if let Some(cid) = snap.pinned_session_id.as_deref().filter(|s| is_valid_agy_cid(s)) {
                     let logs = home.join(".gemini/antigravity-cli/brain").join(cid).join(".system_generated/logs");
@@ -663,6 +677,7 @@ pub(super) fn extract_transcript_with_home(
                 }
                 Provider::Pi => parse_pi_jsonl(&best.path),
                 Provider::Agy => parse_agy_jsonl(&best.path),
+                Provider::Codebuddy => parse_codebuddy_jsonl(&best.path),
             };
             if !entries.is_empty() || !meta.is_empty() {
                 let prov = best.provider.as_str();
@@ -701,6 +716,23 @@ pub(super) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).filter(|s| !s.is_empty()).map(PathBuf::from)
 }
 
+/// Newest non-empty Cursor transcript under `home`, else the newest Grok session for `cwd`.
+pub(crate) fn latest_cursor_or_grok(home: &Path, cwd: &str) -> Option<(String, PathBuf)> {
+    fn pick(mut found: Vec<Candidate>, hint: Option<&str>) -> Option<(String, PathBuf)> {
+        found.sort_by_key(|c| c.mtime_ms);
+        while let Some(c) = found.pop() {
+            let Some(sid) = session_id_from_transcript_path(&c.path, hint) else {
+                continue;
+            };
+            if std::fs::metadata(&c.path).is_ok_and(|m| m.is_file() && m.len() > 0) {
+                return Some((sid, c.path));
+            }
+        }
+        None
+    }
+    pick(discover_cursor(home, cwd, 0), None).or_else(|| pick(discover_grok(home, cwd, 0), Some("grok")))
+}
+
 pub(super) fn ordered_providers(hint: Option<&str>) -> Vec<Provider> {
     match hint {
         Some("claude") => vec![Provider::Claude],
@@ -712,6 +744,7 @@ pub(super) fn ordered_providers(hint: Option<&str>) -> Vec<Provider> {
         Some("agy") => vec![Provider::Agy],
         Some("qoder") => vec![Provider::Qoder],
         Some("qodercn") => vec![Provider::QoderCn],
+        Some("codebuddy") => vec![Provider::Codebuddy],
         _ => Vec::new(),
     }
 }
@@ -855,6 +888,7 @@ pub(crate) fn resolve_transcript_for_sid(kind: &str, cwd: &str, sid: &str) -> Op
     }
     match kind {
         "claude" => find_claude_session_file(cwd, sid),
+        "codebuddy" => find_codebuddy_session_file(cwd, sid),
         "codex" => find_codex_rollout_by_sid(cwd, sid),
         "agy" => find_agy_transcript_by_cid(sid),
         _ => None,
@@ -886,6 +920,7 @@ pub(crate) fn discover_cli_transcript_excluding(
     let scan_min_mtime = if allow_older_fallback { 0 } else { effective_start.saturating_sub(MTIME_SLACK_MS) };
     let mut candidates = match kind {
         "claude" => discover_claude(&home, None, cwd, scan_min_mtime),
+        "codebuddy" => discover_codebuddy(&home, cwd, scan_min_mtime),
         "codex" => discover_codex(&home, None, cwd, scan_min_mtime),
         "cursor" => discover_cursor(&home, cwd, scan_min_mtime),
         "grok" => discover_grok(&home, cwd, scan_min_mtime),

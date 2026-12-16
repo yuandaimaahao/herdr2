@@ -789,6 +789,7 @@ pub(crate) async fn spawn_pair_cli_pty(
     mut labels_map: BTreeMap<String, String>,
     extra_env: BTreeMap<String, String>,
     sandbox_access: Option<crate::drove::types::RoleAccessMode>,
+    resume: Option<&crate::pair::resume::CliSpawnResume>,
 ) -> Result<(u32, String), RpcError> {
     not_stopping(&core.lock())?;
     core.ensure_holder().await.map_err(|e| {
@@ -854,13 +855,18 @@ pub(crate) async fn spawn_pair_cli_pty(
             prepare_windows_pty_env(&argv, &mut env);
         }
         let prep = crate::pty_adapters::prepare_pty_launch(core, id, &mut argv, &mut env);
+        let seeded_sid = resume.map(|r| r.session_id.clone()).or(prep.session_id.clone());
+        let seeded_path = resume.and_then(|r| r.transcript_path.clone());
         let initial_saved_cli =
-            crate::pty_adapters::extract_saved_cli_from_argv(&argv, None, prep.session_id.clone(), None);
+            crate::pty_adapters::extract_saved_cli_from_argv(&argv, None, seeded_sid.clone(), seeded_path.clone());
         let addr = st.pty_reg.terminals[&id].address.clone();
         let mut tc = core.target_checkpoints(&mut st, &addr);
         tc.cli_kind = Some(prep.kind.as_str().into());
-        if let Some(sid) = prep.session_id {
+        if let Some(sid) = seeded_sid {
             tc.cli_session_id = Some(sid);
+        }
+        if let Some(path) = seeded_path {
+            tc.cli_transcript_path = Some(path);
         }
         core.save_target_checkpoints(&mut st, tc);
 

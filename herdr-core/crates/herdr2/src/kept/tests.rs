@@ -228,6 +228,36 @@ fn sweep_idle_sessions_skips_reclaim_when_memory_abundant_and_evicts_lru_under_p
     let t_mounted = mk_pty(2_000, Some("sp-main"));
     let t_bg_older = mk_pty(5_000, None);
     let t_bg_newer = mk_pty(9_000, None);
+    let t_pair = {
+        let mut st = core.lock();
+        let id = st
+            .pty_reg
+            .create(
+                NewTerminal {
+                    argv: vec!["claude".into()],
+                    cwd: "/tmp".into(),
+                    keep: false,
+                    cols: 80,
+                    rows: 24,
+                    labels: BTreeMap::from([("pair.role".into(), "sub".into())]),
+                    ..Default::default()
+                },
+                1_000,
+            )
+            .unwrap();
+        let t = st.pty_reg.terminals.get_mut(&id).unwrap();
+        t.pid = Some(1000 + id);
+        t.holder = Some("holder-1".into());
+        t.status_ms = Some(1_000);
+        t.saved_cli = Some(SavedCliResume {
+            kind: "claude".into(),
+            session_id: Some("pair-sid".into()),
+            transcript_path: None,
+            cli_argv: vec!["claude".into()],
+            wrapper_shell: None,
+        });
+        id
+    };
 
     // 1. Abundant RAM (8 GiB free / 16 GiB total, reserve = 3.2 GiB): ZERO sessions reclaimed!
     let parked_abundant =
@@ -264,6 +294,8 @@ fn sweep_idle_sessions_skips_reclaim_when_memory_abundant_and_evicts_lru_under_p
             assert_eq!(st.pty_reg.terminals[&id].reason.as_deref(), Some("parked"));
             assert!(st.pty_reg.terminals[&id].pid.is_none());
         }
+        assert!(st.pty_reg.terminals[&t_pair].pid.is_some(), "pair children stay out of the idle park sweep");
+        assert_ne!(st.pty_reg.terminals[&t_pair].reason.as_deref(), Some("parked"));
     }
 
     let _ = std::fs::remove_dir_all(&root);

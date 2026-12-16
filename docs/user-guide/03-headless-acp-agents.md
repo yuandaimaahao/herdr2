@@ -1,6 +1,6 @@
 # 03. 无头 ACP 智能体、权限控制与 Pair 副手
 
-> 本篇是 Herdr2 的核心亮点：带你掌握 14 种无头 ACP 智能体预设与托管适配器管理、结构化对话视图、串行收件箱（Inbox）与实时插话（`--steer`）、权限与交互提问卡片审批、**`/pair` 主从 1v1 双 Agent 协同模式**，以及内置 11 工具 MCP 父子智能体树。
+> 本篇是 Herdr2 的核心亮点：带你掌握内置无头 ACP 智能体预设与托管适配器管理、结构化对话视图、串行收件箱（Inbox）与实时插话（`--steer`）、权限与交互提问卡片审批、**`/pair` 主从 1v1 双 Agent 协同模式**，以及内置 11 工具 MCP 父子智能体树。
 
 ---
 
@@ -9,17 +9,19 @@
 Herdr2 引入了 **ACP（Agent Client Protocol v1）无头运行时**：
 - **纯结构化 NDJSON 通信**：`h2` 通过标准输入/输出直接与 Agent 交换结构化 JSON-RPC 消息（文本块、工具调用卡片、图片/文件附件、配置选项、权限请求与交互提问表单），**不分配 PTY，不注入任何 `TERM*` 环境变量**，彻底杜绝终端控制符污染。
 - **独立编号与精准状态机**：每个无头智能体获得独立地址 `a1`, `a2`, ...，拥有精准状态机（`starting` → `working` / `blocked` / `idle` / `done` / `exited`），后台还内置了**热备池（Warm Standby Pool，`warm_pool.rs`）**为冷启动较慢的适配器（如 `agy`）提前预热进程，实现秒级开聊。
-- **14 种内置 Agent 预设开箱即用**：
+- **内置 Agent 预设开箱即用**：
 
 | 预设名 | 对应工具 / 生态 | 预设名 | 对应工具 / 生态 |
 | --- | --- | --- | --- |
 | `claude` | Claude Code | `codex` | OpenAI Codex |
-| `agy` | Antigravity（别名 `antigravity`） | `grok` | Grok CLI |
-| `opencode` | OpenCode | `copilot` | GitHub Copilot CLI |
-| `kimi` | Kimi CLI | `qwen` | Qwen Code |
-| `pi` | Pi Agent | `hermes` | Hermes |
-| `dsh` | DeepSeek Harness | `glm` | GLM Agent |
-| `zcode` | ZCode | `trae` | TRAE CLI |
+| `agy` | Antigravity（别名 `antigravity`） | `cursor` | Cursor（别名 `cursor-agent`） |
+| `grok` | Grok CLI | `opencode` | OpenCode |
+| `copilot` | GitHub Copilot CLI | `kimi` | Kimi CLI |
+| `qwen` | Qwen Code | `pi` | Pi Agent |
+| `hermes` | Hermes | `dsh` | DeepSeek Harness |
+| `glm` | GLM Agent | `zcode` | ZCode |
+| `trae` | TRAE CLI | `qodercn` | Qoder CN（别名 `qoder-cn`） |
+| `codebuddy` | CodeBuddy（别名 `codebuddy-code`、`cbc`） | | |
 
 ### 在「设置 → 智能体与 ACP」一站式管理 CLI 与托管适配器
 
@@ -170,7 +172,7 @@ h2 answer a2 --cancel
 
 ### 6.1 如何开启与使用 Pair 副手？
 
-1. **桌面端一键绑定**：在任意受支持的原生 CLI 主会话（`claude`、`codex`、`antigravity`、`zcode`、`dsh-tui`）或无头 ACP 主会话窗格顶栏，点击 **`+ 副手`** 按钮弹出 `PairDialog`——下拉选择副手的 Agent 预设、具体模型、思考强度与 **Fast 极速模式开关**；绑定后顶栏会实时统计副手累计消耗的 **Token 与估算 USD 费用**，副手节点自动折叠挂在左侧 `Agents` 列表主会话下方。
+1. **桌面端一键绑定**：在任意受支持的原生 CLI 主会话（`claude`、`codex`、`antigravity`、`zcode`、`codebuddy`、`dsh-tui`）或无头 ACP 主会话窗格顶栏，点击 **`+ 副手`** 按钮弹出 `PairDialog`——下拉选择副手的 Agent 预设、具体模型、思考强度与 **Fast 极速模式开关**；绑定后顶栏会实时统计副手累计消耗的 **Token 与估算 USD 费用**，副手节点自动折叠挂在左侧 `Agents` 列表主会话下方。
 2. **对话内 `/pair` 驱动**：确认已执行 `h2 skill install --all` 注入 `pair` 技能后，直接在主会话里输入 `/pair`（或在需求中让主 Agent 委派副手执行），主 Agent 就会自动承担「架构师 + Reviewer」，把明确的实现与补测试任务通过 `h2 pair dispatch` / `h2_pair` 派给副手。
 
 讨论方案期间也可以添加副手。主 Agent 会在下一次收到 Pair 上下文时看到绑定，首次派单前会持续收到提示。确认开始实施时，主 Agent 应将已商定的目标、约束和验收条件交给副手。绑定本身不会中断当前回答或自动启动编码。可在任务卡或 `h2 pair status` 中查看实际派单记录。

@@ -510,13 +510,9 @@ impl ConversationBridge {
                             let _ = gw_clone.send_typing(&peer, true).await;
                             match parse_target_kind(&addr) {
                                 Some((None, TargetKey::Terminal(tid))) if bridge.inproc_core().is_some() => {
-                                    let cli_kind = crate::pty_adapters::PtyCliKind::detect(&argv_clone);
-                                    let use_quiet = !matches!(
-                                        cli_kind,
-                                        crate::pty_adapters::PtyCliKind::Claude
-                                            | crate::pty_adapters::PtyCliKind::Codex
-                                            | crate::pty_adapters::PtyCliKind::Agy
-                                    );
+                                    use crate::pty_adapters::PtyCliKind as K;
+                                    let use_quiet =
+                                        !matches!(K::detect(&argv_clone), K::Claude | K::Codebuddy | K::Codex | K::Agy);
                                     let use_transcript =
                                         matches!(cfg_clone.effective_cli_output_mode(), "auto" | "transcript");
                                     let mut baseline =

@@ -21,6 +21,7 @@ mod inspect;
 mod provider;
 mod recovery;
 pub(crate) mod report;
+pub(crate) mod resume;
 mod retention;
 mod sessions;
 
@@ -307,7 +308,21 @@ impl PairRuntime {
                     if b.sub_addr.as_deref().and_then(parse_sub_target) != Some(target) {
                         continue;
                     }
-                    let sub_addr = b.sub_addr.take().unwrap_or_default();
+                    let sub_addr = b.sub_addr.clone().unwrap_or_default();
+                    let harvested = {
+                        let st = core.lock();
+                        resume::harvest_from_binding(&core.paths.state, &st, b)
+                    };
+                    let Some(b) = inner.state.bindings.get_mut(&main_addr) else {
+                        continue;
+                    };
+                    if b.sub_addr.as_deref() != Some(sub_addr.as_str()) {
+                        continue;
+                    }
+                    b.sub_addr = None;
+                    if let Some(harvested) = harvested {
+                        b.sub_resume = Some(harvested);
+                    }
                     b.context_synced = false;
                     b.last_synced_main_turn = 0;
                     b.pending_rollback_notices.clear();
@@ -740,10 +755,10 @@ fn resolve_main_target_checked(
                 return Err(RpcError::new(
                     "unsupported",
                     format!(
-                        "terminal {} runs an unsupported CLI for Pair Mode (supported CLIs: claude, codex, agy, zcode, dsh-tui; or use an ACP session)",
+                        "terminal {} runs an unsupported CLI for Pair Mode (supported CLIs: claude, codebuddy, codex, agy, zcode, dsh-tui; or use an ACP session)",
                         t.address
                     ),
-                    "start Claude Code, Codex, Antigravity (agy), ZCode, or DeepSeek Harness (dsh-tui) in the terminal, or use an ACP agent",
+                    "start Claude Code, CodeBuddy, Codex, Antigravity (agy), ZCode, or DeepSeek Harness (dsh-tui) in the terminal, or use an ACP agent",
                 ));
             }
         }
@@ -942,6 +957,20 @@ pub(crate) struct DispatchFinalizeCtx {
     /// v2 Git isolation context: the sub-agent executed in this detached worktree and all
     /// pinning happens there (None only for legacy in-flight dispatches).
     isolation: Option<isolation::IsolationCtx>,
+    /// CLI-explore-only fast settle: root-report counter and PTY output counter snapshotted
+    /// BEFORE this turn's prompt was sent. `None` on dispatch/reviewer/ACP waits, which keep
+    /// their exact turn-advance semantics. `Some(base)` lets a reported CLI that finishes a
+    /// turn without ever pulsing `working` (so `turn` never advances) settle on its own FRESH
+    /// root `done` report — a word left over from an earlier turn never counts — with output
+    /// baselined pre-send so an answer that lands before the wait starts still counts.
+    explore_send_base: Option<ExploreSendBase>,
+}
+
+/// Pre-send baseline for the CLI-explore settle in `wait_while_sub_working`.
+#[derive(Clone, Copy)]
+pub(crate) struct ExploreSendBase {
+    root_reports: u64,
+    pty_seq: u64,
 }
 
 fn collect_record_refs(rec: &PairDispatchRecord, out: &mut Vec<String>) {

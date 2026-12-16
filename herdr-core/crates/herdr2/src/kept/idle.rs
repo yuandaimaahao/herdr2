@@ -60,6 +60,9 @@ impl Core {
             if let Some(ttl) = pty_ttl {
                 let ttl_ms = ttl.as_millis() as u64;
                 for (&id, t) in &st.pty_reg.terminals {
+                    if crate::pair::is_pair_child_label(&t.labels) {
+                        continue;
+                    }
                     if !t.is_live()
                         || t.holder.is_none()
                         || t.saved_cli.is_none()
@@ -98,6 +101,9 @@ impl Core {
             if let Some(ttl) = acp_ttl {
                 let ttl_ms = ttl.as_millis() as u64;
                 for (&id, a) in &st.reg.agents {
+                    if crate::pair::is_pair_child_label(&a.labels) {
+                        continue;
+                    }
                     if !a.is_live()
                         || !st.sessions.contains_key(&id)
                         || st.recovering.contains(&id)

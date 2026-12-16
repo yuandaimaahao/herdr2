@@ -23,6 +23,7 @@ export const ACP_PRESETS = new Set([
   "zcode",
   "trae",
   "qodercn",
+  "codebuddy",
   "dsh-tui",
   "dsh",
 ]);
@@ -36,6 +37,9 @@ export const ACP_AGENT_KEY = {
   "qoder-cn": "qodercn",
   qoderclicn: "qodercn",
   "qoder-cli-cn": "qodercn",
+  "codebuddy-code": "codebuddy",
+  cbc: "codebuddy",
+  "codebuddy-cli": "codebuddy",
 };
 
 const CURATED_AGENT_CATALOG = {

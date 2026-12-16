@@ -272,6 +272,15 @@ const KNOWN_AGENTS: &[KnownAgentSpec] = &[
         shared_skills_dir: false,
     },
     KnownAgentSpec {
+        id: "codebuddy",
+        aliases: &["codebuddy-code", "cbc"],
+        name: "CodeBuddy",
+        bins: &["codebuddy", "cbc"],
+        markers: &[&[".codebuddy"]],
+        skills_rel: &[".codebuddy", "skills"],
+        shared_skills_dir: false,
+    },
+    KnownAgentSpec {
         id: "kiro",
         aliases: &[],
         name: "Kiro",
@@ -820,6 +829,7 @@ fn list_home_dot_hints(home: &Path) -> Vec<String> {
                         | ".trae-cn"
                         | ".qoder"
                         | ".qoder-cn"
+                        | ".codebuddy"
                         | ".dsh"
                         | ".dsh-tui"
                         | ".grok"

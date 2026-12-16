@@ -618,6 +618,11 @@ pub struct PairBinding {
     pub main_addr: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_addr: Option<String>,
+    /// Session identity harvested before a reboot or idle hibernation removes the sub-agent.
+    /// Internal to `state.json`; public pair views omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub sub_resume: Option<super::resume::PairSubResume>,
     pub cwd: String,
     pub spec: PairSubSpec,
     #[serde(default)]

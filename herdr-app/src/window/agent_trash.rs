@@ -757,6 +757,7 @@ impl AppWindow {
             "traecli" | "traex" | "trae-cli" => "trae",
             "qodercli" => "qoder",
             "qoderclicn" | "qoder-cn" | "qoder-cli-cn" => "qodercn",
+            "codebuddy-code" | "cbc" | "codebuddy-cli" => "codebuddy",
             "oh-my-pi" => "omp",
             other => other,
         }

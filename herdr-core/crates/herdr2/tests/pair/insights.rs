@@ -405,6 +405,124 @@ done
 }
 
 #[test]
+fn worker_explore_settles_fresh_done_report_without_working_pulse() {
+    let mut s = Session::new();
+    // A CLI that never pulses `working` never advances `turn`, so every send would otherwise
+    // eat the full start-detection window; keep it short so the test measures the settle.
+    s.env.push(("H2_STARTED_MS".into(), "800".into()));
+    let repo = s.root.join("owner");
+    init_git_repo(&repo);
+    let mock = s.root.join("mock-cli-done-explore.sh");
+    // Echo stays enabled and there is no transcript hook: the only completion signal is the
+    // CLI's own OSC 7501 root `done` report, emitted after the raw JSON without any
+    // `working` pulse ever firing (turn stays 0 forever).
+    let script = r#"#!/bin/sh
+printf '\033]7501;state=idle:app=claude-code\033\\'
+while IFS= read -r raw_line; do
+  line=$(printf '%s' "$raw_line" | tr -d '\r')
+  case "$line" in
+    *"[Pair Investigation]"*)
+      case "$line" in
+        *EXPLORE_DONE_PAUSE*)
+          printf '{"summary":"progress-not-final","callChain":["prog"],"evidence":[{"path":"hello.txt","line":1,"reason":"prog"}],"openQuestions":[]}\n'
+          sleep 4
+          printf '{"summary":"final-after-pause","callChain":["fin"],"evidence":[{"path":"hello.txt","line":1,"reason":"fin"}],"openQuestions":[]}\n'
+          printf '\033]7501;state=done:app=claude-code\033\\'
+          ;;
+        *EXPLORE_DONE_BAD*)
+          printf '{"summary":"half'
+          printf '\033]7501;state=done:app=claude-code\033\\'
+          ;;
+        *)
+          printf '{"summary":"done-report","callChain":["fn"],"evidence":[{"path":"hello.txt","line":1,"reason":"done"}],"openQuestions":[]}\n'
+          printf '\033]7501;state=done:app=claude-code\033\\'
+          ;;
+      esac
+      ;;
+  esac
+done
+"#;
+    std::fs::write(&mock, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&mock, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
+    s.json(&[
+        "pair",
+        "bind",
+        "--main",
+        &main,
+        "--kind",
+        "cli",
+        "--agent",
+        "claude",
+        "--arg",
+        mock.to_str().unwrap(),
+        "--sandbox",
+        "false",
+        "--auto-sync-context",
+        "false",
+    ]);
+    // Timeout guard: a regression re-hangs the settle until the 300 s stall watchdog; fail
+    // fast instead of burning it (the failing call keeps running server-side, but the test
+    // has already failed and Drop stops the session).
+    let explore = |task: &str| -> Value {
+        let mut cmd = s.cmd();
+        cmd.args(["--json", "pair", "explore", "--main", &main, task])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let name = task.to_string();
+        let child = cmd.spawn().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let parsed = child.wait_with_output().map_err(|e| e.to_string()).and_then(|out| {
+                if !out.status.success() {
+                    return Err(format!(
+                        "h2 pair explore failed: {} | {}",
+                        out.status,
+                        String::from_utf8_lossy(&out.stderr)
+                    ));
+                }
+                serde_json::from_slice(&out.stdout).map_err(|e| format!("bad json ({e})"))
+            });
+            let _ = tx.send(parsed);
+        });
+        match rx.recv_timeout(std::time::Duration::from_secs(45)) {
+            Ok(Ok(value)) => value,
+            Ok(Err(e)) => panic!("explore {name:?}: {e}"),
+            Err(_) => panic!("pair explore {name:?} still hanging after 45 s"),
+        }
+    };
+    // Fresh round: idle -> answer -> done, no working pulse, no Esc, far under the stall.
+    let started = std::time::Instant::now();
+    let first = explore("first question");
+    assert_eq!(first["mode"], "worker", "{first}");
+    assert_eq!(first["findings"]["summary"], "done-report", "{first}");
+    assert_eq!(first["findings"]["callChain"], serde_json::json!(["fn"]));
+    assert!(started.elapsed() < std::time::Duration::from_secs(40), "settle hung: {:?}", started.elapsed());
+    // Trap case: the previous round's `done` is still the word; this round prints a
+    // plausible progress JSON, pauses 4 s (quiet past every threshold), then gives the
+    // final JSON and a FRESH done. The pause must never be mistaken for completion.
+    let paused = explore("EXPLORE_DONE_PAUSE question");
+    assert_eq!(paused["findings"]["summary"], "final-after-pause", "{paused}");
+    assert_eq!(paused["findings"]["evidence"][0]["reason"], "fin");
+    // A half report under a fresh done settles but must fail parsing, never succeed.
+    let bad = rpc_raw(&s, "pair.explore", serde_json::json!({"main":main,"task":"EXPLORE_DONE_BAD question"}));
+    assert_eq!(bad["error"]["data"]["kind"], "invalid_params", "{bad}");
+    assert!(bad.get("result").is_none(), "{bad}");
+    // The healthy shape and the binding stay intact afterwards.
+    let next = explore("normal after done settle");
+    assert_eq!(next["findings"]["summary"], "done-report", "{next}");
+    let binding = s.json(&["pair", "status", "--main", &main])["binding"].clone();
+    assert_eq!(binding["totalDispatches"], 0);
+    assert_eq!(binding["history"].as_array().map_or(0, Vec::len), 0);
+    assert_eq!(std::fs::read_to_string(repo.join("hello.txt")).unwrap(), "initial\n");
+}
+
+#[test]
 fn worker_explore_terminates_blocked_turn_before_unlock() {
     let s = Session::new();
     configure_fake_preset(&s);

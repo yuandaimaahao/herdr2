@@ -66,36 +66,40 @@ pub fn ensure_agy_plugin_at(home: &Path, h2_exe: &str) -> Result<PathBuf, String
     Ok(dir)
 }
 
-/// Ensures `<hooks_dir>/claude-hooks.json` exists with `SessionStart`, `PreToolUse`, `UserPromptSubmit`, and `Stop` handlers.
-pub fn ensure_claude_hooks_file(hooks_dir: &Path, h2_exe: &str) -> Result<PathBuf, String> {
+fn ensure_claude_style_hooks_file(
+    hooks_dir: &Path,
+    filename: &str,
+    source: &str,
+    h2_exe: &str,
+) -> Result<PathBuf, String> {
     std::fs::create_dir_all(hooks_dir).map_err(|e| format!("failed creating {}: {e}", hooks_dir.display()))?;
-    let path = hooks_dir.join("claude-hooks.json");
+    let path = hooks_dir.join(filename);
     let quoted = shell_quote(h2_exe);
     let payload = serde_json::to_vec_pretty(&json!({
         "hooks": {
             "SessionStart": [{
                 "hooks": [{
                     "type": "command",
-                    "command": format!("{quoted} checkpoint hook --source claude --phase session-start")
+                    "command": format!("{quoted} checkpoint hook --source {source} --phase session-start")
                 }]
             }],
             "PreToolUse": [{
                 "matcher": "Read|Edit|Write|MultiEdit|NotebookEdit|Bash|Glob|Grep",
                 "hooks": [{
                     "type": "command",
-                    "command": format!("{quoted} checkpoint hook --source claude --phase guard")
+                    "command": format!("{quoted} checkpoint hook --source {source} --phase guard")
                 }]
             }],
             "UserPromptSubmit": [{
                 "hooks": [{
                     "type": "command",
-                    "command": format!("{quoted} checkpoint hook --source claude --phase pre")
+                    "command": format!("{quoted} checkpoint hook --source {source} --phase pre")
                 }]
             }],
             "Stop": [{
                 "hooks": [{
                     "type": "command",
-                    "command": format!("{quoted} checkpoint hook --source claude --phase post")
+                    "command": format!("{quoted} checkpoint hook --source {source} --phase post")
                 }]
             }]
         }
@@ -103,6 +107,16 @@ pub fn ensure_claude_hooks_file(hooks_dir: &Path, h2_exe: &str) -> Result<PathBu
     .map_err(|e| e.to_string())?;
     crate::paths::write_atomic(&path, &payload).map_err(|e| e.to_string())?;
     Ok(path)
+}
+
+/// Ensures `<hooks_dir>/claude-hooks.json` exists with `SessionStart`, `PreToolUse`, `UserPromptSubmit`, and `Stop` handlers.
+pub fn ensure_claude_hooks_file(hooks_dir: &Path, h2_exe: &str) -> Result<PathBuf, String> {
+    ensure_claude_style_hooks_file(hooks_dir, "claude-hooks.json", "claude", h2_exe)
+}
+
+/// Ensures `<hooks_dir>/codebuddy-hooks.json` exists with `SessionStart`, `PreToolUse`, `UserPromptSubmit`, and `Stop` handlers.
+pub fn ensure_codebuddy_hooks_file(hooks_dir: &Path, h2_exe: &str) -> Result<PathBuf, String> {
+    ensure_claude_style_hooks_file(hooks_dir, "codebuddy-hooks.json", "codebuddy", h2_exe)
 }
 
 /// Ensures `<hooks_dir>/dsh-herdr2-pair.mjs` and `<hooks_dir>/dsh-herdr2.patch.yml` exist so
@@ -264,8 +278,13 @@ pub fn prepare_pty_launch(
     let mut session_id = extract_flag_value(cmd_slice, &["--session-id", "--resume", "-r"]);
 
     match kind {
-        PtyCliKind::Claude => {
-            if let Ok(settings_path) = ensure_claude_hooks_file(&core.hooks_dir(), &h2_exe)
+        PtyCliKind::Claude | PtyCliKind::Codebuddy => {
+            let hooks_res = if kind == PtyCliKind::Codebuddy {
+                ensure_codebuddy_hooks_file(&core.hooks_dir(), &h2_exe)
+            } else {
+                ensure_claude_hooks_file(&core.hooks_dir(), &h2_exe)
+            };
+            if let Ok(settings_path) = hooks_res
                 && can_append_flags
                 && !cmd_slice.iter().any(|a| a == "--settings" || a.starts_with("--settings="))
             {
@@ -326,6 +345,9 @@ pub fn prepare_pty_launch(
         }
         PtyCliKind::Agy => {
             let _ = ensure_agy_plugin_installed(&h2_exe);
+            if session_id.is_none() {
+                session_id = extract_flag_value(cmd_slice, &["--conversation", "--resume", "-r"]);
+            }
         }
         // ZCode has no flags for hooks or a session of its own choosing: its hooks live in
         // one runtime config (registered here, see `zcode`), and it names its session itself.
@@ -563,7 +585,9 @@ pub async fn reattach_resumed_cli_checkpoints(core: &Arc<Core>, id: u32) -> bool
 
     let kind_str = cli_kind.as_str().to_string();
     let explicit_sid = match cli_kind {
-        PtyCliKind::Claude | PtyCliKind::Agy => extract_flag_value(&argv, &["--resume", "-r", "--conversation"]),
+        PtyCliKind::Claude | PtyCliKind::Codebuddy | PtyCliKind::Agy => {
+            extract_flag_value(&argv, &["--resume", "-r", "--conversation"])
+        }
         PtyCliKind::Codex => extract_codex_resume_id(&argv),
         PtyCliKind::Zcode | PtyCliKind::Dsh => extract_flag_value(&argv, &["--resume"]),
         PtyCliKind::Generic => None,
@@ -577,6 +601,7 @@ pub async fn reattach_resumed_cli_checkpoints(core: &Arc<Core>, id: u32) -> bool
         // Resolve transcript file for explicit sid or `-c` / `--continue` (allow_older_fallback = true).
         let transcript_path = match (&kind_c[..], explicit_c.as_deref()) {
             ("claude", Some(s)) => find_claude_session_file(&cwd_c, s),
+            ("codebuddy", Some(s)) => find_codebuddy_session_file(&cwd_c, s),
             ("codex", Some(s)) => find_codex_rollout_by_sid(&cwd_c, s),
             ("agy", Some(s)) => find_agy_transcript_by_cid(s),
             _ => crate::pty_transcript::discover_cli_transcript_excluding(&kind_c, &cwd_c, 0, None, true, &excluded),

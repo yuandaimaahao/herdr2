@@ -4655,7 +4655,7 @@ impl AppWindow {
                 | "kiro" | "kiro-cli" | "qoder" | "qodercli" | "qodercn" | "qoder-cn" | "qoderclicn" | "qoder-cli-cn" | "qoder cn" | "copilot" | "github-copilot" | "amp" | "grok"
                 | "hermes" | "goose" | "crush" | "omp" | "oh-my-pi" | "dsh" | "dsh-tui" | "deepseek"
                 | "deepseek harness" | "mastra code" | "mastracode" | "command code" | "command-code"
-                | "prime" | "prime-agent" | "empryo" | "muse" | "ollama" | "zcode" | "zcode-cli" | "trae" | "traecli" | "traex" | "trae-cli" | "trae cli" | "glm" | "agent"
+                | "prime" | "prime-agent" | "empryo" | "muse" | "ollama" | "zcode" | "zcode-cli" | "trae" | "traecli" | "traex" | "trae-cli" | "trae cli" | "codebuddy" | "codebuddy-code" | "cbc" | "codebuddy-cli" | "glm" | "agent"
         )
     }
 

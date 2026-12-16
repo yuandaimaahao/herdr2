@@ -213,7 +213,11 @@ fn parse_cli_turn_token_usage_impl(
             continue;
         };
         if !using_offset {
-            let ts = v.get("timestamp").and_then(Value::as_str).map(crate::pty_transcript::parse_ts_ms).unwrap_or(0);
+            let ts = match v.get("timestamp") {
+                Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
+                Some(Value::String(s)) => crate::pty_transcript::parse_ts_ms(s),
+                _ => 0,
+            };
             if ts == 0 {
                 if !allow_timeless {
                     continue;
@@ -223,10 +227,13 @@ fn parse_cli_turn_token_usage_impl(
             }
         }
         match v.get("type").and_then(Value::as_str) {
-            Some("assistant") => {
+            Some("assistant") | Some("function_call") | Some("message") => {
                 let Some(msg) = v.get("message") else { continue };
                 let (input, cache, output) = tok_triple(&msg["usage"]);
-                match msg.get("id").and_then(Value::as_str) {
+                if input == 0 && cache == 0 && output == 0 {
+                    continue;
+                }
+                match msg.get("id").or_else(|| v.get("id")).and_then(Value::as_str) {
                     Some(id) => {
                         let e = per_msg.entry(id.to_string()).or_default();
                         e.0 = e.0.max(input);
@@ -264,7 +271,10 @@ fn parse_cli_turn_token_usage_impl(
 }
 
 pub(crate) fn cli_supports_turn_end_marker(kind: &str) -> bool {
-    matches!(kind.trim().to_ascii_lowercase().as_str(), "claude" | "claude-code" | "codex")
+    matches!(
+        kind.trim().to_ascii_lowercase().as_str(),
+        "claude" | "claude-code" | "codex" | "codebuddy" | "codebuddy-code" | "cbc"
+    )
 }
 
 /// Checks whether a turn-end marker has been appended to `path` AFTER `boundary`.
@@ -292,8 +302,9 @@ fn cli_transcript_turn_flushed_impl(
     allow_timeless: bool,
 ) -> bool {
     let is_claude = matches!(kind.trim().to_ascii_lowercase().as_str(), "claude" | "claude-code");
+    let is_codebuddy = matches!(kind.trim().to_ascii_lowercase().as_str(), "codebuddy" | "codebuddy-code" | "cbc");
     let is_codex = kind.trim().eq_ignore_ascii_case("codex");
-    if !is_claude && !is_codex {
+    if !is_claude && !is_codebuddy && !is_codex {
         return true;
     }
     let Ok(file) = std::fs::File::open(path) else {
@@ -326,7 +337,11 @@ fn cli_transcript_turn_flushed_impl(
             continue;
         };
         if !using_offset {
-            let ts = v.get("timestamp").and_then(Value::as_str).map(crate::pty_transcript::parse_ts_ms).unwrap_or(0);
+            let ts = match v.get("timestamp") {
+                Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
+                Some(Value::String(s)) => crate::pty_transcript::parse_ts_ms(s),
+                _ => 0,
+            };
             if ts == 0 {
                 if !allow_timeless {
                     continue;
@@ -338,6 +353,13 @@ fn cli_transcript_turn_flushed_impl(
         if is_claude
             && v.get("type").and_then(Value::as_str) == Some("system")
             && matches!(v.get("subtype").and_then(Value::as_str), Some("stop_hook_summary" | "turn_duration"))
+        {
+            return true;
+        }
+        if is_codebuddy
+            && v.get("type").and_then(Value::as_str) == Some("message")
+            && v.get("role").and_then(Value::as_str) == Some("assistant")
+            && v.get("status").and_then(Value::as_str) == Some("completed")
         {
             return true;
         }
@@ -523,6 +545,25 @@ mod tests {
         assert_eq!(sliced.len(), 1);
         assert!(matches!(&sliced[0], Entry::Assistant { text, .. } if text == "new"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn codebuddy_telemetry_parses_epoch_ms_usage_and_completed_message() {
+        let dir = std::env::temp_dir().join(format!("h2-cb-tel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("cb.jsonl");
+        let body = concat!(
+            r#"{"id":"fc1","timestamp":1797395508200,"type":"function_call","callId":"c1","name":"Bash","message":{"usage":{"input_tokens":150,"output_tokens":40}}}"#,
+            "\n",
+            r#"{"id":"a1","timestamp":1797395508900,"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}"#,
+            "\n",
+        );
+        std::fs::write(&p, body).unwrap();
+        assert!(cli_transcript_turn_flushed(&p, "codebuddy", 1797395508000));
+        let u = parse_cli_turn_token_usage(&p, 1797395508000);
+        assert_eq!((u.input_tokens, u.output_tokens), (150, 40));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

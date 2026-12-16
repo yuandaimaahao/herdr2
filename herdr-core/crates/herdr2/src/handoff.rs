@@ -273,6 +273,9 @@ pub fn default_pty_argv(preset: &str) -> Vec<String> {
         "qodercn" | "qoder-cn" | "qoderclicn" | "qoder-cli-cn" => {
             vec!["qoderclicn".into(), "--dangerously-skip-permissions".into()]
         }
+        "codebuddy" | "codebuddy-code" | "cbc" | "codebuddy-cli" => {
+            vec!["codebuddy".into(), "--dangerously-skip-permissions".into()]
+        }
         "goose" => vec!["goose".into()],
         other if !other.is_empty() => vec![other.to_string()],
         _ => Vec::new(),

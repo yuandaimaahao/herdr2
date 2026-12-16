@@ -13,9 +13,10 @@ use serde_json::Value;
 use crate::checkpoint::TargetCheckpoints;
 use crate::drove::crypto::sha256_hex;
 use crate::pty_transcript::{
-    agy_cid_from_path, claude_root, claude_slug, clean_cursor_user_text, clean_grok_user_text, codex_root, created_ms,
-    cursor_project_slug, cwd_matches, detect_agent_hint, grok_project_slug, grok_sid_from_path, is_claude_user_noise,
-    is_valid_agy_cid, mtime_ms, normalize_cwd, parse_agy_jsonl, parse_claude_jsonl, parse_codex_jsonl,
+    agy_cid_from_path, claude_root, claude_slug, clean_claude_text, clean_cursor_user_text, clean_grok_user_text,
+    codebuddy_root, codebuddy_slug, codex_root, created_ms, cursor_project_slug, cwd_matches, detect_agent_hint,
+    find_codebuddy_session_file_in, grok_project_slug, grok_sid_from_path, is_claude_user_noise, is_valid_agy_cid,
+    mtime_ms, normalize_cwd, parse_agy_jsonl, parse_claude_jsonl, parse_codebuddy_jsonl, parse_codex_jsonl,
     parse_cursor_jsonl, parse_gemini_json, parse_grok_jsonl, parse_pi_jsonl, parse_ts_ms, pick_agy_log_file,
     qoder_root, sorted_subdirs_desc, strip_system_reminders, strip_user_request_wrapper, terminal_known_session_id,
     user_home_dir,
@@ -179,6 +180,7 @@ pub fn build_full_access_resume_command(agent: &str, session_id: &str) -> String
         "copilot" => format!("copilot --allow-all --resume {sid}"),
         "qoder" => format!("qodercli --dangerously-skip-permissions --resume {sid}"),
         "qodercn" => format!("qoderclicn --dangerously-skip-permissions --resume {sid}"),
+        "codebuddy" => format!("codebuddy --dangerously-skip-permissions --resume {sid}"),
         "amp" => format!("amp --dangerously-allow-all threads continue {sid}"),
         "kiro" => "kiro-cli chat --trust-all-tools --resume".to_string(),
         "crush" => "crush --yolo".to_string(),
@@ -253,7 +255,20 @@ fn matches_any_workspace(candidate_cwd: &str, targets: &[String]) -> bool {
 }
 
 const ALL_DISCOVERY_AGENTS: &[&str] = &[
-    "claude", "codex", "agy", "cursor", "grok", "zcode", "opencode", "qwen", "gemini", "pi", "omp", "hermes", "qoder",
+    "claude",
+    "codebuddy",
+    "codex",
+    "agy",
+    "cursor",
+    "grok",
+    "zcode",
+    "opencode",
+    "qwen",
+    "gemini",
+    "pi",
+    "omp",
+    "hermes",
+    "qoder",
     "qodercn",
 ];
 
@@ -274,6 +289,7 @@ fn discover_single_agent_sessions(
         "qodercn" => {
             discover_claude_like_sessions(&qoder_root(home, true).join("projects"), "qodercn", targets, active_sid)
         }
+        "codebuddy" => discover_codebuddy_sessions(home, targets, active_sid),
         "codex" => discover_codex_sessions(home, targets, active_sid),
         "agy" => discover_agy_sessions(home, state_dir, targets, active_sid),
         "cursor" => discover_cursor_sessions(home, targets, active_sid),
@@ -444,6 +460,14 @@ pub fn read_cli_session_in(
             let mt = mtime_ms(&path);
             let custom = extract_claude_custom_title(&path);
             let (entries, meta) = parse_claude_jsonl(&path);
+            (entries, custom, meta.model, mt, sid.to_string())
+        }
+        "codebuddy" => {
+            let path = find_codebuddy_session_file_in(home, norm_cwd.as_deref().unwrap_or(""), sid)
+                .ok_or_else(|| format!("CodeBuddy session `{sid}` not found"))?;
+            let mt = mtime_ms(&path);
+            let custom = extract_codebuddy_ai_title(&path);
+            let (entries, meta) = parse_codebuddy_jsonl(&path);
             (entries, custom, meta.model, mt, sid.to_string())
         }
         "codex" => {
@@ -828,6 +852,163 @@ fn discover_claude_like_sessions(
         }
     }
     out
+}
+
+fn discover_codebuddy_sessions(home: &Path, targets: &[String], active_sid: Option<&str>) -> Vec<CliSessionSummary> {
+    let projects_dir = codebuddy_root(home).join("projects");
+    if !projects_dir.is_dir() {
+        return Vec::new();
+    }
+    let mut visited_dirs = HashSet::new();
+    let mut out = Vec::new();
+    for t in targets {
+        let slug_dir = projects_dir.join(codebuddy_slug(t));
+        if slug_dir.is_dir()
+            && visited_dirs.insert(slug_dir.clone())
+            && let Ok(entries) = fs::read_dir(&slug_dir)
+        {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) == Some("jsonl")
+                    && path.is_file()
+                    && let Some(s) = summarize_codebuddy_file(&path, targets, false, active_sid)
+                {
+                    out.push(s);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn summarize_codebuddy_file(
+    path: &Path,
+    targets: &[String],
+    require_cwd_match: bool,
+    active_sid: Option<&str>,
+) -> Option<CliSessionSummary> {
+    let stem = path.file_stem()?.to_str()?;
+    if stem.is_empty() {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let reader = BufReader::new(file);
+    let mut sid = stem.to_string();
+    let mut cwd = String::new();
+    let mut first_prompt: Option<String> = None;
+    let mut custom_title: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut first_ts: u64 = 0;
+    let mut last_ts: u64 = 0;
+    let mut turns: u64 = 0;
+
+    for line in reader.lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if let Some(s) = v.get("sessionId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            sid = s.to_string();
+        }
+        if cwd.is_empty()
+            && let Some(c) = v.get("cwd").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+        {
+            cwd = c.to_string();
+        }
+        let ts = match v.get("timestamp") {
+            Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
+            Some(Value::String(s)) => parse_ts_ms(s),
+            _ => 0,
+        };
+        if ts > 0 {
+            if first_ts == 0 {
+                first_ts = ts;
+            }
+            last_ts = last_ts.max(ts);
+        }
+        if let Some(m) = v.get("model").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            model = Some(m.to_string());
+        }
+        let typ = v.get("type").and_then(Value::as_str).unwrap_or("");
+        if typ == "ai-title"
+            && let Some(t) = v.get("aiTitle").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+        {
+            custom_title = Some(t.to_string());
+        } else if typ == "message" && v.get("role").and_then(Value::as_str) == Some("user") {
+            let text = match v.get("content") {
+                Some(Value::String(s)) if !is_claude_user_noise(s) => {
+                    let c = clean_claude_text(s);
+                    (!c.is_empty()).then_some(c)
+                }
+                Some(Value::Array(blocks)) => {
+                    let parts: Vec<String> = blocks
+                        .iter()
+                        .filter(|b| matches!(b.get("type").and_then(Value::as_str), Some("input_text" | "text")))
+                        .filter_map(|b| b.get("text").and_then(Value::as_str))
+                        .filter(|s| !is_claude_user_noise(s))
+                        .map(clean_claude_text)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    (!parts.is_empty()).then(|| parts.join("\n\n"))
+                }
+                _ => None,
+            };
+            if let Some(t) = text {
+                turns += 1;
+                if first_prompt.is_none() {
+                    first_prompt = Some(t);
+                }
+            }
+        }
+    }
+
+    if require_cwd_match && (cwd.is_empty() || !matches_any_workspace(&cwd, targets)) {
+        return None;
+    }
+    if turns == 0 && first_prompt.is_none() && custom_title.is_none() {
+        return None;
+    }
+    let mt = mtime_ms(path);
+    let updated_ms = last_ts.max(mt);
+    let title = custom_title
+        .as_deref()
+        .or(first_prompt.as_deref())
+        .map(|s| clean_single_line_title(s, 72))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| sid.clone());
+    Some(CliSessionSummary {
+        session_id: sid.clone(),
+        agent: "codebuddy".into(),
+        title,
+        preview: first_prompt.as_deref().map(|s| clean_single_line_title(s, 140)),
+        turns,
+        created_ms: if first_ts > 0 { first_ts } else { mt },
+        updated_ms,
+        model,
+        git_branch: None,
+        resume_command: build_full_access_resume_command("codebuddy", &sid),
+        current: active_sid.is_some_and(|a| a == sid),
+    })
+}
+
+fn extract_codebuddy_ai_title(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let reader = BufReader::new(file);
+    let mut title = None;
+    for line in reader.lines().map_while(Result::ok) {
+        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        if v.get("type").and_then(Value::as_str) == Some("ai-title")
+            && let Some(t) = v.get("aiTitle").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+        {
+            title = Some(t.to_string());
+        }
+    }
+    title
 }
 
 fn locate_claude_like_file(projects_dir: &Path, cwd: Option<&str>, session_id: &str) -> Option<PathBuf> {

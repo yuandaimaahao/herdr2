@@ -552,7 +552,7 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
     Ok(RunResult { agent: Public(snapshot), first_message, wait, output })
 }
 
-async fn spawn_or_claim_session(
+pub(crate) async fn spawn_or_claim_session(
     core: &Arc<Core>,
     preset: Option<&str>,
     spec: SpawnSpec,
@@ -910,12 +910,14 @@ pub(crate) struct PairSpawnSpec {
     pub system_prompt: Option<String>,
     /// Owner checkout to protect alongside the restricted reviewer's checkout.
     pub review_owner: Option<String>,
+    pub resume: Option<crate::pair::resume::AcpSpawnResume>,
 }
 
 pub(crate) struct PairSpawnResult {
     pub agent_id: u32,
     pub address: String,
     pub use_quiet: bool,
+    pub resumed_session: bool,
 }
 
 /// Spawns a native `herdr2` headless ACP `a*` sub-agent bound 1-to-1 to a Pair Mode main session.
@@ -1011,10 +1013,10 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
         argv: wrapped_argv,
         env,
         cwd: req.cwd,
-        resume_session_id: None,
-        can_load_session: false,
+        resume_session_id: req.resume.as_ref().map(|r| r.session_id.clone()),
+        can_load_session: req.resume.as_ref().is_some_and(|r| r.can_load_session),
         system_prompt: req.system_prompt,
-        fallback_handoff_context: None,
+        fallback_handoff_context: req.resume.as_ref().and_then(|r| r.fallback_handoff.clone()),
         model: req.model,
         mode,
         dangerously_skip_permissions: skip_permissions,
@@ -1026,16 +1028,8 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
         handshake_timeout: None,
     };
 
-    let (started, warm_scope) =
-        match spawn_or_claim_session(core, resolved.preset.as_deref(), spec, req.review_owner.is_some()).await {
-            Ok(pair) => pair,
-            Err(err) => {
-                let mut st = core.lock();
-                st.recovering.remove(&id);
-                core.remove(&mut st, id);
-                return Err(err);
-            }
-        };
+    let (started, warm_scope, resumed_session) =
+        crate::pair::resume::claim(core, resolved.preset.as_deref(), spec, req.review_owner.is_some(), id).await?;
 
     {
         let mut st = core.lock();
@@ -1055,36 +1049,50 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
         let handle = acp::spawn_actor(core.clone(), id, started);
         let pid = handle.transport.pid();
         st.sessions.insert(id, handle);
-        let a = st.reg.agents.get_mut(&id).expect("just created");
-        if let Some(ws) = warm_scope {
-            a.scope = Some(ws);
+        {
+            let a = st.reg.agents.get_mut(&id).expect("just created");
+            if let Some(ws) = warm_scope {
+                a.scope = Some(ws);
+            }
+            a.pid = pid;
+            a.acp_session_id = Some(acp_sid);
+            a.can_load_session = can_load;
+            a.prompt_capabilities = Some(prompt_caps);
+            a.config_options = config_options;
+            if let Some(usage) = context_usage {
+                a.context_usage = Some(if resumed_session {
+                    crate::acp::proto::AcpContextUsage::merge(a.context_usage, usage)
+                } else {
+                    usage
+                });
+            }
+            if !available_commands.is_empty() {
+                a.available_commands = available_commands;
+            }
+            acp::sync_config_to_agent(a);
+            if agent_info.is_some() {
+                a.agent_info = agent_info;
+            }
+            a.program_started_ms = Some(now_ms());
+            a.reported = true;
+            let _ = crate::status::apply(a, &StatusReport::root("idle"));
         }
-        a.pid = pid;
-        a.acp_session_id = Some(acp_sid);
-        a.can_load_session = can_load;
-        a.prompt_capabilities = Some(prompt_caps);
-        a.config_options = config_options;
-        if let Some(usage) = context_usage {
-            a.context_usage = Some(usage);
-        }
-        if !available_commands.is_empty() {
-            a.available_commands = available_commands;
-        }
-        acp::sync_config_to_agent(a);
-        if agent_info.is_some() {
-            a.agent_info = agent_info;
-        }
-        a.program_started_ms = Some(now_ms());
-        a.reported = true;
-        let _ = crate::status::apply(a, &StatusReport::root("idle"));
-        let created = a.clone();
+        crate::pair::resume::hydrate_if_resumed(
+            &core.paths.state,
+            &mut st,
+            id,
+            &address,
+            req.resume.as_ref(),
+            resumed_session,
+        );
+        let created = st.reg.agents.get(&id).expect("just created").clone();
         let public = serde_json::to_value(Public(created)).unwrap_or_default();
         core.emit(&mut st, "created", id, public);
         core.save(&st);
         core.changed.notify_waiters();
     }
     core.flush_saved().await?;
-    Ok(PairSpawnResult { agent_id: id, address, use_quiet: false })
+    Ok(PairSpawnResult { agent_id: id, address, use_quiet: false, resumed_session })
 }
 
 pub(crate) struct PairCliSpawnSpec {
@@ -1101,6 +1109,7 @@ pub(crate) struct PairCliSpawnSpec {
     pub sandbox: bool,
     /// Workspace access mode (`Writable` for sub-agents, `Readonly` for reviewers).
     pub access: crate::drove::types::RoleAccessMode,
+    pub resume: Option<crate::pair::resume::CliSpawnResume>,
 }
 
 /// Spawns a background PTY CLI session (`t*`) bound 1-to-1 to a Pair Mode main session.
@@ -1133,16 +1142,22 @@ pub(crate) async fn spawn_pair_cli_terminal(
     if argv.is_empty() {
         return Err(RpcError::invalid_params("CLI sub-agent resolved to an empty command line"));
     }
-    crate::cron::runner::append_cli_model_effort(&mut argv, req.model.as_deref(), req.effort.as_deref());
-    if req.access == crate::drove::types::RoleAccessMode::Readonly {
-        crate::cron::runner::append_cli_readonly_flags(&mut argv);
-    }
+    let resume_sid = template_opt.is_none().then(|| req.resume.as_ref().map(|r| r.session_id.as_str())).flatten();
+    let resumed_session = crate::pair::resume::finish_cli_argv(
+        &mut argv,
+        clean_agent,
+        req.model.as_deref(),
+        req.effort.as_deref(),
+        req.access == crate::drove::types::RoleAccessMode::Readonly,
+        resume_sid,
+    );
     let cli_kind = crate::pty_adapters::PtyCliKind::detect(&argv);
     let quiet_from_tpl = template_opt.as_ref().map(|t| t.ready_when_quiet);
     let use_quiet = quiet_from_tpl.unwrap_or({
         !matches!(
             cli_kind,
             crate::pty_adapters::PtyCliKind::Claude
+                | crate::pty_adapters::PtyCliKind::Codebuddy
                 | crate::pty_adapters::PtyCliKind::Codex
                 | crate::pty_adapters::PtyCliKind::Agy
         ) || !req.argv.is_empty()
@@ -1158,9 +1173,10 @@ pub(crate) async fn spawn_pair_cli_terminal(
         req.labels,
         req.env,
         (req.sandbox).then_some(req.access),
+        req.resume.as_ref(),
     )
     .await?;
-    Ok(PairSpawnResult { agent_id: id, address, use_quiet })
+    Ok(PairSpawnResult { agent_id: id, address, use_quiet, resumed_session })
 }
 
 /// Updates a live agent's `title` and `labels` and broadcasts `title` + `labels` events to subscribers.

@@ -23,6 +23,7 @@ const AGENTS = [
   ["grok", "Grok", "icons/grok.svg"],
   ["kimi", "Kimi", "icons/kimi.svg"],
   ["zcode", "ZCode", "icons/zcode.svg"],
+  ["codebuddy", "CodeBuddy", "icons/codebuddy.svg"],
   ["crush", "Crush", "icons/crush.svg"],
 ];
 

@@ -85,6 +85,7 @@ impl PairRuntime {
             tasks: std::collections::BTreeMap::new(),
             explorations: Vec::new(),
             explorations_trimmed: false,
+            sub_resume: None,
         };
         {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -158,7 +159,7 @@ impl PairRuntime {
     /// - Every subsequent turn while bound: compact per-turn micro-anchor so long conversations
     ///   and background compactions never lose awareness of the paired sub-agent.
     /// - First turn after `unbind`: one-shot unbind notice so the main agent stops calling `pair.dispatch`.
-    fn pair_turn_context(
+    pub(super) fn pair_turn_context(
         &self,
         core: &Arc<Core>,
         main_addr: &str,
@@ -187,6 +188,7 @@ impl PairRuntime {
                         b.last_synced_main_turn = 0;
                         b.total_usage.context_used = 0;
                         b.pending_rollback_notices.clear();
+                        resume::clear_sub_resume(&core.paths.state, b);
                         kill_sub_target = b.sub_addr.take().and_then(|s| parse_sub_target(&s));
                         b.status = PairStatus::Ready;
                         attempt::recover_interrupted(b, "dispatch interrupted by session change");
@@ -232,6 +234,7 @@ impl PairRuntime {
                 b.context_synced = false;
                 b.last_synced_main_turn = 0;
                 b.pending_rollback_notices.clear();
+                resume::clear_sub_resume(&core.paths.state, b);
                 kill_stale_sub = b.sub_addr.take().and_then(|s| parse_sub_target(&s));
                 if kill_stale_sub.is_some() {
                     b.status = PairStatus::Ready;

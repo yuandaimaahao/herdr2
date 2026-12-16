@@ -58,10 +58,13 @@ describe("normalizeCatalogMap", () => {
           modelEfforts: { "Grok-4.7": ["Low", "High"] },
         },
         { id: "cursor-agent", installed: true, models: ["grok-4.7", "auto"], error: "boom" },
+        { id: "codebuddy-code", installed: true, models: ["glm-5", "claude-sonnet-4-6"] },
+        { id: "cbc", installed: true, models: ["deepseek-v3.2"] },
       ],
       DEFAULT_ACP_ALIAS,
     );
-    expect(Object.keys(map).sort()).toEqual(["cursor", "grok"]);
+    expect(Object.keys(map).sort()).toEqual(["codebuddy", "cursor", "grok"]);
+    expect(map.codebuddy.rawModels).toEqual(["deepseek-v3.2"]);
     expect(map.grok.rawModels).toEqual(["ergou-grok-4.6", "grok-4.7", "grok-4.7-fast"]);
     expect(map.grok.models).toEqual(map.grok.rawModels);
     expect(map.grok.defaultModel).toBe("");

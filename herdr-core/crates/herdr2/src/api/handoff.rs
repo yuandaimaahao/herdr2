@@ -5,7 +5,10 @@ use crate::handoff::{
     DEFAULT_HANDOFF_MAX_BYTES, HandoffBuildInput, Lineage, LineageKind, build_handoff_package,
     build_pair_context_package, default_pty_argv, format_turn_ranges, wrap_context_envelope, wrap_handoff_envelope,
 };
-use crate::pty_adapters::{PtyCliKind, build_rollback_argv, fork_claude_jsonl, fork_codex_jsonl, h2_exe_string};
+use crate::pty_adapters::{
+    PtyCliKind, build_rollback_argv, find_codebuddy_session_file, fork_claude_jsonl, fork_codebuddy_jsonl,
+    fork_codex_jsonl, h2_exe_string,
+};
 use crate::pty_transcript::{
     extract_transcript, find_claude_session_file, find_codex_rollout_by_sid, snapshot_from_terminal,
 };
@@ -361,7 +364,7 @@ pub(crate) async fn build_drove_fork_context(
     let mut resume_session_id = None;
     if mode != "package"
         && wt_origin.is_none()
-        && matches!(target_cli, PtyCliKind::Claude | PtyCliKind::Codex)
+        && matches!(target_cli, PtyCliKind::Claude | PtyCliKind::Codebuddy | PtyCliKind::Codex)
         && src.provider.as_deref() == Some(target_cli.as_str())
         && let Some(ref sid) = src.session_id
     {
@@ -373,12 +376,14 @@ pub(crate) async fn build_drove_fork_context(
         let ok = tokio::task::spawn_blocking(move || -> bool {
             let file = match target_cli {
                 PtyCliKind::Claude => find_claude_session_file(&src_cwd, &sid_owned),
+                PtyCliKind::Codebuddy => find_codebuddy_session_file(&src_cwd, &sid_owned),
                 PtyCliKind::Codex => find_codex_rollout_by_sid(&src_cwd, &sid_owned),
                 _ => None,
             };
             let Some(src_file) = file else { return false };
             match target_cli {
                 PtyCliKind::Claude => fork_claude_jsonl(&src_file, to_turn, &fork_uuid_bg).is_ok(),
+                PtyCliKind::Codebuddy => fork_codebuddy_jsonl(&src_file, to_turn, &fork_uuid_bg).is_ok(),
                 PtyCliKind::Codex => fork_codex_jsonl(&src_file, to_turn, &fork_uuid_bg).is_ok(),
                 _ => false,
             }
@@ -983,7 +988,7 @@ async fn handoff_to_new_pty(
     if p.kind == LineageKind::Fork
         && p.argv.is_empty()
         && cwd == src.cwd
-        && matches!(target_cli_kind, PtyCliKind::Claude | PtyCliKind::Codex)
+        && matches!(target_cli_kind, PtyCliKind::Claude | PtyCliKind::Codebuddy | PtyCliKind::Codex)
         && src.provider.as_deref() == Some(target_cli_kind.as_str())
         && let Some(ref sid) = src.session_id
     {
@@ -995,6 +1000,7 @@ async fn handoff_to_new_pty(
         let fork_res = blocking(move || {
             let file = match target_cli_kind {
                 PtyCliKind::Claude => find_claude_session_file(&src_cwd, &sid_owned),
+                PtyCliKind::Codebuddy => find_codebuddy_session_file(&src_cwd, &sid_owned),
                 PtyCliKind::Codex => find_codex_rollout_by_sid(&src_cwd, &sid_owned),
                 _ => None,
             };
@@ -1003,6 +1009,7 @@ async fn handoff_to_new_pty(
             };
             let res = match target_cli_kind {
                 PtyCliKind::Claude => fork_claude_jsonl(&src_file, to_turn, &fork_uuid_bg),
+                PtyCliKind::Codebuddy => fork_codebuddy_jsonl(&src_file, to_turn, &fork_uuid_bg),
                 PtyCliKind::Codex => fork_codex_jsonl(&src_file, to_turn, &fork_uuid_bg),
                 _ => return Ok(false),
             };
@@ -1030,7 +1037,7 @@ async fn handoff_to_new_pty(
         p.effort.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
     {
         match target_cli_kind {
-            PtyCliKind::Claude => {
+            PtyCliKind::Claude | PtyCliKind::Codebuddy => {
                 let has_effort = spawn_argv.iter().any(|a| a == "--effort" || a.starts_with("--effort="));
                 if !has_effort {
                     spawn_argv.push("--effort".into());
@@ -1108,7 +1115,8 @@ async fn handoff_to_new_pty(
     let mut prompt_sent = false;
     let mut after_turn = None;
     let use_quiet =
-        !matches!(target_cli_kind, PtyCliKind::Claude | PtyCliKind::Codex | PtyCliKind::Agy) || !p.argv.is_empty();
+        !matches!(target_cli_kind, PtyCliKind::Claude | PtyCliKind::Codebuddy | PtyCliKind::Codex | PtyCliKind::Agy)
+            || !p.argv.is_empty();
     let mut initial_msg: Option<String> = None;
 
     if native_fork {

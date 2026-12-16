@@ -166,6 +166,13 @@ pub const PROVIDERS: &[ProviderSpec] = &[
         supports_pair: false,
         transcript_provider: None,
     },
+    ProviderSpec {
+        key: "codebuddy",
+        display_name: "CodeBuddy",
+        aliases: &["codebuddy", "codebuddy-code", "cbc", "codebuddy-cli"],
+        supports_pair: true,
+        transcript_provider: Some("codebuddy"),
+    },
 ];
 
 const KNOWN_SHIM_EXTS: &[&str] = &[".exe", ".cmd", ".bat", ".ps1", ".js", ".mjs", ".cjs", ".ts", ".py", ".rb"];
@@ -358,6 +365,9 @@ mod tests {
         assert_eq!(canonical_agent_key("qoder-cli-cn"), Some("qodercn"));
         assert_eq!(canonical_agent_key("qoderclicn-1.1.109"), Some("qodercn"));
         assert_eq!(canonical_agent_key("glm-acp-agent"), Some("glm"));
+        assert_eq!(canonical_agent_key("codebuddy"), Some("codebuddy"));
+        assert_eq!(canonical_agent_key("codebuddy-code"), Some("codebuddy"));
+        assert_eq!(canonical_agent_key("cbc"), Some("codebuddy"));
         assert_eq!(canonical_agent_key("--resume"), None);
         assert_eq!(canonical_agent_key(""), None);
     }

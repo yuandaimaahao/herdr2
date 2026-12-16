@@ -239,8 +239,8 @@ pub async fn handle_checkpoint_hook(
     }
 
     match source {
-        // ZCode speaks Claude Code's hook protocol; where the two differ, `zcode` says.
-        "claude" | "zcode" => {
+        // ZCode and CodeBuddy speak Claude Code's hook protocol; where ZCode differs, `zcode` says.
+        "claude" | "zcode" | "codebuddy" => {
             let zcode = source == "zcode";
             let sid = payload.get("session_id").and_then(Value::as_str).map(str::to_string);
             // ZCode's `transcript_path` is a temporary file holding this one message, removed

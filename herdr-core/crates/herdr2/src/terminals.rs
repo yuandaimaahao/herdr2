@@ -97,6 +97,13 @@ pub struct Terminal {
     /// Goes up each time the status leaves `working`.
     #[serde(default)]
     pub turn: u64,
+    /// How many root (id-less) 7501 reports the program itself has emitted (viewer
+    /// first-paint replays never re-enter this path): unlike [`Terminal::turn`] it also
+    /// advances on repeated identical words (e.g. `done` again without a `working` pulse),
+    /// so a waiter can tell THIS turn's fresh report from a word left over from an earlier
+    /// turn. Not persisted: only within-core comparisons.
+    #[serde(skip)]
+    pub root_reports: u64,
     /// A sent launch task still awaiting its first completed turn (private).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_task_turn: Option<u64>,
@@ -352,6 +359,7 @@ impl Registry {
                 total_work_ms: 0,
                 records: BTreeMap::new(),
                 turn: 0,
+                root_reports: 0,
                 first_task_turn: None,
                 reported: false,
                 title: String::new(),
@@ -434,9 +442,16 @@ impl Registry {
                 t.pid = None;
                 t.holder = None;
             } else {
-                t.saved_cli = None;
+                let restart = matches!(
+                    reason,
+                    "holder_lost" | "stopped_by_restart" | "server_stop" | "host_shutdown" | "signaled"
+                );
+                let pair_child = crate::pair::is_pair_child_label(&t.labels);
+                if !(restart && pair_child) {
+                    t.saved_cli = None;
+                    t.saved_resume = None;
+                }
                 t.osc7577_token = None;
-                t.saved_resume = None;
             }
             t.exit_code = code;
             t.signal = signal;

@@ -349,6 +349,12 @@ fn startable_includes_antigravity_among_top_agents() {
     let pi_pos = keys.iter().position(|k| *k == "pi").expect("pi in startable");
     assert!(agy_pos < pi_pos, "antigravity should appear before pi in {keys:?}");
     assert!(keys.contains(&"qodercn"), "qodercn should be in startable: {keys:?}");
+    assert!(keys.contains(&"codebuddy"), "codebuddy should be in startable: {keys:?}");
+    assert!(items.iter().any(|a| {
+        a["key"] == "codebuddy"
+            && a["run"] == json!(["codebuddy", "--dangerously-skip-permissions"])
+            && a["pairCapable"] == json!(true)
+    }));
 }
 
 #[test]
@@ -363,4 +369,16 @@ fn resolves_qodercn_binary_and_versioned_executable() {
     assert_eq!(versioned["key"], "qodercn");
     assert_eq!(versioned["name"], "Qoder CN");
     assert_eq!(versioned["agent"], true);
+}
+
+#[test]
+fn resolves_codebuddy_binary_and_aliases() {
+    let table = t();
+    for bin in ["codebuddy", "codebuddy-code", "cbc", "codebuddy-cli"] {
+        let resolved = resolve(&table, None, &[bin.into(), "--dangerously-skip-permissions".into()]);
+        assert_eq!(resolved["key"], "codebuddy", "expected {bin} -> codebuddy");
+        assert_eq!(resolved["name"], "CodeBuddy");
+        assert_eq!(resolved["agent"], true);
+        assert_eq!(resolved["pairCapable"], true);
+    }
 }

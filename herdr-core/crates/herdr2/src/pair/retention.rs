@@ -293,7 +293,8 @@ impl PairRuntime {
     ) -> Result<Option<PairBinding>, RpcError> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let mut next = inner.state.clone();
-        let Some(old) = next.bindings.remove(main) else { return Ok(None) };
+        let Some(mut old) = next.bindings.remove(main) else { return Ok(None) };
+        resume::clear_sub_resume(&core.paths.state, &mut old);
         if keep && old.active_dispatch_id.is_some() {
             return Err(RpcError::new("busy", "dispatch active", "wait before keeping a worker"));
         }

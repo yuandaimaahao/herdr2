@@ -487,7 +487,9 @@ pub(super) fn append_im_cli_model_effort(argv: &mut Vec<String>, model: Option<&
         && let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
     {
         match cli_kind {
-            crate::pty_adapters::PtyCliKind::Claude | crate::pty_adapters::PtyCliKind::Agy
+            crate::pty_adapters::PtyCliKind::Claude
+            | crate::pty_adapters::PtyCliKind::Codebuddy
+            | crate::pty_adapters::PtyCliKind::Agy
                 if !argv.iter().any(|a| a == "--effort" || a.starts_with("--effort=")) =>
             {
                 argv.push("--effort".into());

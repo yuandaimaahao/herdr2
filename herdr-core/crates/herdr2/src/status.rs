@@ -98,6 +98,9 @@ trait StatusTarget {
     fn total_work_ms(&self) -> u64;
     fn set_total_work_ms(&mut self, ms: u64);
     fn set_reported(&mut self);
+    /// Counted on terminals for every root report, including repeated identical words;
+    /// the default no-op keeps agents unchanged.
+    fn count_root_report(&mut self) {}
 }
 
 impl StatusTarget for Agent {
@@ -176,6 +179,9 @@ impl StatusTarget for Terminal {
     fn set_reported(&mut self) {
         self.reported = true;
     }
+    fn count_root_report(&mut self) {
+        self.root_reports = self.root_reports.saturating_add(1);
+    }
 }
 
 /// What a report changed, for events and waiters.
@@ -245,6 +251,7 @@ fn apply_target<T: StatusTarget>(a: &mut T, r: &StatusReport) -> Change {
             a.records_mut().retain(|id, _| *id != r.id && !id.starts_with(&child));
         }
     } else if r.id.is_empty() {
+        a.count_root_report();
         a.set_status(Some(Status::from(r)));
     } else {
         // Over the limit, the record updated longest ago goes (approximated by first id).
@@ -850,9 +857,48 @@ mod tests {
         assert!(apply(&mut a, &report("clear", "")).turn_ended); // cleared
         apply(&mut a, &report("working", ""));
         assert!(!apply(&mut a, &report("working", "sub")).turn_ended, "child records don't count");
+
         assert!(reset(&mut a).turn_ended); // exited
         assert_eq!(a.turn, 5);
         assert!(a.status.is_none() && a.reported);
+    }
+
+    #[test]
+    fn terminal_root_reports_advance_on_repeated_words_where_turn_stays() {
+        let vt_report = |state: &'static str, id: &str| ghostty_vt::StatusReport {
+            state,
+            kind: None,
+            progress: None,
+            id: id.into(),
+            app: String::new(),
+            title: String::new(),
+            message: String::new(),
+        };
+        let mut r = crate::terminals::Registry::default();
+        let id = r
+            .create(
+                crate::terminals::NewTerminal { argv: vec!["cli".into()], cwd: "/".into(), ..Default::default() },
+                0,
+            )
+            .unwrap();
+        let t = r.terminals.get_mut(&id).unwrap();
+        apply_terminal(t, &vt_report("idle", ""));
+        let base = t.root_reports;
+        apply_terminal(t, &vt_report("working", ""));
+        apply_terminal(t, &vt_report("done", ""));
+        let after_turn = t.root_reports;
+        assert_eq!(t.turn, 1);
+        // A repeated `done` without a `working` pulse leaves `turn` and `status_ms`
+        // untouched, yet IS a fresh root report a waiter can key on to tell this turn's
+        // completion from a word left over from an earlier turn.
+        let before_ms = t.status_ms;
+        apply_terminal(t, &vt_report("done", ""));
+        assert_eq!(t.turn, 1);
+        assert_eq!(t.status_ms, before_ms);
+        assert!(t.root_reports > after_turn && after_turn > base);
+        let before_child = t.root_reports;
+        apply_terminal(t, &vt_report("working", "sub"));
+        assert_eq!(t.root_reports, before_child, "child records never count");
     }
 
     #[test]

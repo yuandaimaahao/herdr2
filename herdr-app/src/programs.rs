@@ -66,7 +66,7 @@ impl Entry {
 }
 
 /// The agents people pick most, first in menus; the rest follow by name.
-const AGENTS_FIRST: &[&str] = &["claude", "codex", "antigravity", "cursor", "grok", "pi", "opencode", "copilot", "amp", "kimi", "qwen", "hermes", "glm", "zcode", "trae"];
+const AGENTS_FIRST: &[&str] = &["claude", "codex", "antigravity", "cursor", "grok", "pi", "opencode", "copilot", "amp", "kimi", "qwen", "hermes", "glm", "zcode", "trae", "qodercn", "codebuddy"];
 
 /// Every agent the table can start (entries with `run`), most picked first:
 /// `{ key, name, icon, tint, tile, color, run }`.

@@ -16,6 +16,7 @@ pub(super) fn infer_cli_use_quiet(core: &Core, sub_tid: u32, custom_argv: bool) 
     !matches!(
         cli_kind,
         crate::pty_adapters::PtyCliKind::Claude
+            | crate::pty_adapters::PtyCliKind::Codebuddy
             | crate::pty_adapters::PtyCliKind::Codex
             | crate::pty_adapters::PtyCliKind::Agy
     ) || custom_argv

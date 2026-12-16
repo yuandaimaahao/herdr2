@@ -23,7 +23,7 @@ function editorDisplayName() {
   return raw;
 }
 
-const PAIR_SUPPORTED_CLI_KEYS = new Set(["claude", "codex", "antigravity", "agy", "zcode", "dsh-tui", "dsh", "dst"]);
+const PAIR_SUPPORTED_CLI_KEYS = new Set(["claude", "codex", "antigravity", "agy", "zcode", "codebuddy", "codebuddy-code", "cbc", "codebuddy-cli", "dsh-tui", "dsh", "dst"]);
 
 function supportsPairMain(term, paneInfo = null) {
   if (!term && !paneInfo) return false;

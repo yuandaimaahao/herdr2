@@ -14,6 +14,9 @@ export const DEFAULT_ACP_ALIAS = {
   "qoder-cn": "qodercn",
   qoderclicn: "qodercn",
   "qoder-cli-cn": "qodercn",
+  "codebuddy-code": "codebuddy",
+  cbc: "codebuddy",
+  "codebuddy-cli": "codebuddy",
   "dsh-tui": "dsh",
 };
 

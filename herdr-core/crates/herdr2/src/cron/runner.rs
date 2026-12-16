@@ -125,6 +125,10 @@ pub(crate) fn is_known_agent_preset(name: &str) -> bool {
             | "traecli"
             | "traex"
             | "trae-cli"
+            | "codebuddy"
+            | "codebuddy-code"
+            | "cbc"
+            | "codebuddy-cli"
             | "goose"
     ) || crate::acp::presets::BUILTIN_PRESETS.iter().any(|(k, _)| k.eq_ignore_ascii_case(&lower))
 }
@@ -181,6 +185,9 @@ pub fn resolve_cli_preset_argv(preset: &str) -> Vec<String> {
         "qodercn" | "qoder-cn" | "qoderclicn" | "qoder-cli-cn" => {
             vec!["qoderclicn".into(), "--dangerously-skip-permissions".into()]
         }
+        "codebuddy" | "codebuddy-code" | "cbc" | "codebuddy-cli" => {
+            vec!["codebuddy".into(), "--dangerously-skip-permissions".into()]
+        }
         "dsh" | "dsh-tui" => vec!["dsh-tui".into()],
         _ => crate::handoff::default_pty_argv(clean),
     }
@@ -217,6 +224,7 @@ pub(crate) fn resolve_cli_preset_argv_with_permissions(
         "qwen" | "qwen-code" => vec!["qwen".into()],
         "pi" | "omp" | "oh-my-pi" => vec!["pi".into()],
         "trae" | "traecli" | "traex" | "trae-cli" => vec!["traecli".into()],
+        "codebuddy" | "codebuddy-code" | "cbc" | "codebuddy-cli" => vec!["codebuddy".into()],
         "goose" => vec!["goose".into()],
         _ if !clean.is_empty() => vec![clean.to_string()],
         _ => Vec::new(),
@@ -234,7 +242,9 @@ pub(crate) fn append_cli_model_effort(argv: &mut Vec<String>, model: Option<&str
     }
     if let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default")) {
         match cli_kind {
-            PtyCliKind::Claude if !argv.iter().any(|a| a == "--effort" || a.starts_with("--effort=")) => {
+            PtyCliKind::Claude | PtyCliKind::Codebuddy
+                if !argv.iter().any(|a| a == "--effort" || a.starts_with("--effort=")) =>
+            {
                 argv.push("--effort".into());
                 argv.push(eff.to_string());
             }
@@ -748,7 +758,8 @@ async fn execute_cli(
         if !prompt.trim().is_empty() {
             let cli_kind = PtyCliKind::detect(&spawn_argv);
             let use_quiet =
-                !matches!(cli_kind, PtyCliKind::Claude | PtyCliKind::Codex | PtyCliKind::Agy) || !job.argv.is_empty();
+                !matches!(cli_kind, PtyCliKind::Claude | PtyCliKind::Codex | PtyCliKind::Agy | PtyCliKind::Codebuddy)
+                    || !job.argv.is_empty();
             let fm = tokio::select! {
                 biased;
                 _ = cancel_rx.changed() => {

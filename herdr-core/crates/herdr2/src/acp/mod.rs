@@ -292,7 +292,7 @@ pub fn normalize_mode_value(raw: &str, is_claude: bool, choices: &[AcpConfigChoi
 /// Returns the bypass mode choice offered by `config_options` (when present).
 pub fn bypass_mode_for_options(options: &[AcpConfigOption]) -> Option<(String, Option<String>)> {
     let opt = options.iter().find(|o| o.id == "mode" || o.category.as_deref() == Some("mode"))?;
-    let wire = ["bypassPermissions", "agent-full-access", "yolo"]
+    let wire = ["fullAccess", "bypassPermissions", "agent-full-access", "yolo"]
         .into_iter()
         .find(|candidate| opt.options.iter().any(|c| c.value == *candidate))?;
     Some((wire.to_string(), Some(opt.source.clone())))

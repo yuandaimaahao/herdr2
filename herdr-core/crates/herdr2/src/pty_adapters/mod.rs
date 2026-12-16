@@ -2,6 +2,8 @@
 
 mod argv;
 #[cfg(test)]
+mod codebuddy_tests;
+#[cfg(test)]
 mod codex_hooks_tests;
 mod hooks;
 #[cfg(test)]
@@ -22,12 +24,15 @@ pub(crate) use argv::{
 pub use hooks::handle_checkpoint_hook;
 pub use launch::{
     PreparedPtyLaunch, discover_and_bind_cli_session, ensure_agy_plugin_at, ensure_agy_plugin_installed,
-    ensure_claude_hooks_file, ensure_dsh_hooks_files, prepare_pty_launch, reattach_resumed_cli_checkpoints,
+    ensure_claude_hooks_file, ensure_codebuddy_hooks_file, ensure_dsh_hooks_files, prepare_pty_launch,
+    reattach_resumed_cli_checkpoints,
 };
 pub(crate) use launch::{
     h2_exe_string, needs_resumed_reattach, session_id_from_transcript, terminal_active_resume_argv,
 };
-pub use rollback::{fork_claude_jsonl, fork_codex_jsonl, prepare_agy_rollback, rollback_pty_terminal};
+pub use rollback::{
+    fork_claude_jsonl, fork_codebuddy_jsonl, fork_codex_jsonl, prepare_agy_rollback, rollback_pty_terminal,
+};
 
 #[allow(unused_imports)]
 use self::{argv::*, hooks::*, launch::*, rollback::*};
@@ -43,7 +48,9 @@ use crate::pty_transcript::{
     clean_claude_text, discover_cli_transcript, find_agy_transcript_by_cid, is_claude_user_noise, parse_cli_transcript,
     user_home_dir,
 };
-pub(crate) use crate::pty_transcript::{find_claude_session_file, find_codex_rollout_by_sid};
+pub(crate) use crate::pty_transcript::{
+    find_claude_session_file, find_codebuddy_session_file, find_codex_rollout_by_sid,
+};
 use crate::runtime::{Core, TargetKey};
 use crate::transcript::{Entry, build_portable_handoff, strip_h2_envelope};
 
@@ -55,6 +62,7 @@ pub enum PtyCliKind {
     Agy,
     Zcode,
     Dsh,
+    Codebuddy,
     Generic,
 }
 
@@ -66,6 +74,7 @@ impl PtyCliKind {
             Self::Agy => "agy",
             Self::Zcode => "zcode",
             Self::Dsh => "dsh-tui",
+            Self::Codebuddy => "codebuddy",
             Self::Generic => "generic",
         }
     }
@@ -77,6 +86,7 @@ impl PtyCliKind {
             Some("agy") => Self::Agy,
             Some("zcode") => Self::Zcode,
             Some("dsh") => Self::Dsh,
+            Some("codebuddy") => Self::Codebuddy,
             _ => Self::Generic,
         }
     }

@@ -12,7 +12,7 @@ import { formatTokens, formatElapsed, GIT_STATUS_ARGS, parseGitPorcelainV2, form
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
 
-const PAIR_SUPPORTED_CLI_KEYS = new Set(["claude", "codex", "antigravity", "agy", "zcode", "dsh-tui", "dsh", "dst"]);
+const PAIR_SUPPORTED_CLI_KEYS = new Set(["claude", "codex", "antigravity", "agy", "zcode", "codebuddy", "codebuddy-code", "cbc", "codebuddy-cli", "dsh-tui", "dsh", "dst"]);
 
 export function supportsPairMain(term, paneInfo = null) {
   if (!term && !paneInfo) return false;

@@ -5,7 +5,7 @@
 export const AGENT_CATALOG_KEY = "handoff.agentCatalog";
 export const CRON_DRAFT_KEY = "cron.draft";
 
-export const CRON_AGENT_PRESETS = ["claude", "codex", "agy", "cursor", "grok", "zcode", "trae", "qodercn", "hermes", "opencode", "kimi", "qwen"];
+export const CRON_AGENT_PRESETS = ["claude", "codex", "agy", "cursor", "grok", "zcode", "trae", "qodercn", "codebuddy", "hermes", "opencode", "kimi", "qwen"];
 
 export const AGENT_KEY_ALIAS = {
   "dsh-tui": "dsh",
@@ -20,6 +20,9 @@ export const AGENT_KEY_ALIAS = {
   "qoder-cn": "qodercn",
   qoderclicn: "qodercn",
   "qoder-cli-cn": "qodercn",
+  "codebuddy-code": "codebuddy",
+  cbc: "codebuddy",
+  "codebuddy-cli": "codebuddy",
 };
 
 export const EFFORT_ORDER = [

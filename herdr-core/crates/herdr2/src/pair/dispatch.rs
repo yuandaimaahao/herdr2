@@ -538,6 +538,7 @@ impl PairRuntime {
             main_turn: current_main_turn,
             review_mode: p.review_mode,
             isolation: Some(iso.ctx.clone()),
+            explore_send_base: None,
         };
 
         // Core owns completion even when the waiting client disconnects.

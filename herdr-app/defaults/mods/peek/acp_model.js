@@ -3232,11 +3232,11 @@ export function parseTaskSlashCommand(raw) {
   };
 }
 
-const PAIR_SUPPORTED_CLI_KEYS = new Set(["claude", "codex", "antigravity", "agy", "zcode", "dsh-tui", "dsh", "dst"]);
+const PAIR_SUPPORTED_CLI_KEYS = new Set(["claude", "codex", "antigravity", "agy", "zcode", "codebuddy", "codebuddy-code", "cbc", "codebuddy-cli", "dsh-tui", "dsh", "dst"]);
 const PAIR_KNOWN_PRESETS = new Set([
   "codex", "claude", "claude-code", "agy", "antigravity", "cursor", "cursor-agent", "grok", "opencode", "qwen", "kimi",
   "copilot", "hermes", "glm", "zcode", "pi", "dsh", "dsh-tui", "dst", "trae", "gemini",
-  "amp", "kiro", "kiro-cli", "qoder", "qodercli", "qodercn", "qoder-cn", "qoderclicn", "qoder-cli-cn", "crush", "goose", "aider", "auggie", "omp", "fake",
+  "amp", "kiro", "kiro-cli", "qoder", "qodercli", "qodercn", "qoder-cn", "qoderclicn", "qoder-cli-cn", "codebuddy", "codebuddy-code", "cbc", "codebuddy-cli", "crush", "goose", "aider", "auggie", "omp", "fake",
 ]);
 const PAIR_VALID_PERMS = new Set(["approve-all", "approve-reads", "ask", "deny-all"]);
 

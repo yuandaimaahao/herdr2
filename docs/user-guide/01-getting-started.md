@@ -171,7 +171,7 @@ Herdr2 将整个系统拆分为两个解耦组件：
 
 使用 Herdr2 最核心的日常姿势，是**在工作区里直接打开你熟悉的 AI 编程 Agent，一边保留 CLI 工具的原汁原味体验，一边叠加 Herdr2 的实时状态监控、提示词润色/预测、代码变更面板与后台持久托管**；同时按需在同一个工作区里绑定 **`/pair` 副手** 或混用**无头 ACP 智能体**处理代码审查与并行任务。
 
-下面基于一个真实的示例仓库 `order-service`，带你 5 分钟走完完整闭环（以 **Claude Code** 为例，本机若安装了 `codex`、`agy`、`grok`、`opencode`、`zcode`、`trae` 等同样适用）。
+下面基于一个真实的示例仓库 `order-service`，带你 5 分钟走完完整闭环（以 **Claude Code** 为例，本机若安装了 `codex`、`agy`、`grok`、`opencode`、`zcode`、`trae`、`codebuddy` 等同样适用）。
 
 ### 6.1 打开工作区，在原生 CLI Agent 中完成开发
 

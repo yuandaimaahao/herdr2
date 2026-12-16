@@ -107,6 +107,107 @@ pub(super) fn extract_claude_user_turn_prompt(v: &Value) -> Option<String> {
     }
 }
 
+/// Forks a CodeBuddy `.jsonl` session up to turn `to_turn` into `<fork_uuid>.jsonl`, returning
+/// `(forked_path, restored_prompt)` without touching the original file.
+pub fn fork_codebuddy_jsonl(src: &Path, to_turn: u64, fork_uuid: &str) -> Result<(PathBuf, Option<String>), String> {
+    let raw = std::fs::read_to_string(src).map_err(|e| format!("failed reading {}: {e}", src.display()))?;
+    let mut kept_lines = Vec::new();
+    let mut kept_ids = std::collections::HashSet::new();
+    let mut current_turn = 0u64;
+    let mut restored_prompt: Option<String> = None;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(mut val) = serde_json::from_str::<Value>(trimmed) else {
+            kept_lines.push(trimmed.to_string());
+            continue;
+        };
+
+        if let Some(user_prompt) = extract_codebuddy_user_turn_prompt(&val) {
+            let next_turn = current_turn + 1;
+            if next_turn == to_turn + 1 && restored_prompt.is_none() {
+                restored_prompt = Some(user_prompt);
+            }
+            if next_turn > to_turn {
+                break;
+            }
+            current_turn = next_turn;
+        }
+
+        if let Some(id) = val.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            kept_ids.insert(id.to_string());
+        }
+        if let Some(obj) = val.as_object_mut()
+            && obj.contains_key("sessionId")
+        {
+            obj.insert("sessionId".into(), Value::String(fork_uuid.to_string()));
+        }
+        kept_lines.push(serde_json::to_string(&val).unwrap_or_else(|_| trimmed.to_string()));
+    }
+
+    // Trim trailing metadata / snapshot events belonging to a discarded turn.
+    while kept_lines.last().is_some_and(|line| {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return false;
+        };
+        match v.get("type").and_then(Value::as_str) {
+            Some("queue-operation" | "session-meta") => true,
+            Some("file-history-snapshot") => {
+                v.get("messageId").and_then(Value::as_str).is_some_and(|mid| !kept_ids.contains(mid))
+            }
+            _ => false,
+        }
+    }) {
+        kept_lines.pop();
+    }
+
+    let parent = src.parent().ok_or_else(|| format!("{} has no parent directory", src.display()))?;
+    let dest = parent.join(format!("{fork_uuid}.jsonl"));
+    let mut out = kept_lines.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    crate::paths::write_atomic(&dest, out.as_bytes()).map_err(|e| format!("failed writing {}: {e}", dest.display()))?;
+    Ok((dest, restored_prompt))
+}
+
+fn extract_codebuddy_user_turn_prompt(v: &Value) -> Option<String> {
+    if v.get("type").and_then(Value::as_str) != Some("message") || v.get("role").and_then(Value::as_str) != Some("user")
+    {
+        return None;
+    }
+    let content = v.get("content")?;
+    match content {
+        Value::String(s) => {
+            if is_claude_user_noise(s) {
+                return None;
+            }
+            let clean = clean_claude_text(s);
+            (!clean.is_empty()).then_some(clean)
+        }
+        Value::Array(blocks) => {
+            let mut parts = Vec::new();
+            for block in blocks {
+                let btype = block.get("type").and_then(Value::as_str);
+                if matches!(btype, Some("input_text" | "text"))
+                    && let Some(raw) = block.get("text").and_then(Value::as_str)
+                    && !is_claude_user_noise(raw)
+                {
+                    let clean = clean_claude_text(raw);
+                    if !clean.is_empty() {
+                        parts.push(clean);
+                    }
+                }
+            }
+            (!parts.is_empty()).then(|| parts.join("\n\n"))
+        }
+        _ => None,
+    }
+}
+
 /// Forks a Codex CLI `rollout-*.jsonl` up to `to_turn` user turns with a fresh `session_meta.payload.id`,
 /// returning `(forked_path, restored_prompt)` without mutating `src`.
 pub fn fork_codex_jsonl(src: &Path, to_turn: u64, fork_uuid: &str) -> Result<(PathBuf, Option<String>), String> {
@@ -472,6 +573,10 @@ pub async fn rollback_pty_terminal(
                 .as_deref()
                 .and_then(|s| find_claude_session_file(&orig_cwd, s))
                 .or_else(|| discover_cli_transcript("claude", &orig_cwd, started_ms, fg_pid, true)),
+            PtyCliKind::Codebuddy => sid
+                .as_deref()
+                .and_then(|s| find_codebuddy_session_file(&orig_cwd, s))
+                .or_else(|| discover_cli_transcript("codebuddy", &orig_cwd, started_ms, fg_pid, true)),
             PtyCliKind::Codex => sid
                 .as_deref()
                 .and_then(|s| find_codex_rollout_by_sid(&orig_cwd, s))
@@ -490,7 +595,7 @@ pub async fn rollback_pty_terminal(
     let mut rewound_session = false;
 
     if to_turn == 0 {
-        if cli_kind == PtyCliKind::Claude {
+        if matches!(cli_kind, PtyCliKind::Claude | PtyCliKind::Codebuddy) {
             new_sid = Some(random_uuid_v4());
         }
         // Still extract turn 1's user prompt if transcript exists so UI can pre-fill composer.
@@ -498,6 +603,12 @@ pub async fn rollback_pty_terminal(
             match cli_kind {
                 PtyCliKind::Claude => {
                     if let Ok((tmp_dest, prompt)) = fork_claude_jsonl(src, 0, &random_uuid_v4()) {
+                        let _ = std::fs::remove_file(&tmp_dest);
+                        restored_prompt = prompt;
+                    }
+                }
+                PtyCliKind::Codebuddy => {
+                    if let Ok((tmp_dest, prompt)) = fork_codebuddy_jsonl(src, 0, &random_uuid_v4()) {
                         let _ = std::fs::remove_file(&tmp_dest);
                         restored_prompt = prompt;
                     }
@@ -529,6 +640,19 @@ pub async fn rollback_pty_terminal(
             PtyCliKind::Claude => {
                 let fork_uuid = random_uuid_v4();
                 let (dest, prompt) = fork_claude_jsonl(src, transcript_turn, &fork_uuid).map_err(RpcError::internal)?;
+                restored_prompt = prompt;
+                if std::fs::metadata(&dest).is_ok_and(|m| m.len() > 0) {
+                    new_sid = Some(fork_uuid);
+                    new_tpath = Some(dest.to_string_lossy().to_string());
+                    rewound_session = true;
+                } else {
+                    let _ = std::fs::remove_file(&dest);
+                }
+            }
+            PtyCliKind::Codebuddy => {
+                let fork_uuid = random_uuid_v4();
+                let (dest, prompt) =
+                    fork_codebuddy_jsonl(src, transcript_turn, &fork_uuid).map_err(RpcError::internal)?;
                 restored_prompt = prompt;
                 if std::fs::metadata(&dest).is_ok_and(|m| m.len() > 0) {
                     new_sid = Some(fork_uuid);

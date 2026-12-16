@@ -1882,6 +1882,8 @@ describe("peek composer task (#) completion and /task orchestration command", ()
     expect(supportsPairMain({ address: "t3", program: { key: "antigravity" } })).toBe(true);
     expect(supportsPairMain({ address: "t4", program: { key: "agy" } })).toBe(true);
     expect(supportsPairMain({ address: "t5", program: { key: "zcode" } })).toBe(true);
+    expect(supportsPairMain({ address: "t10", program: { key: "codebuddy" } })).toBe(true);
+    expect(supportsPairMain({ address: "t11", program: { key: "cbc" } })).toBe(true);
     expect(supportsPairMain({ address: "t6", program: { key: "dsh-tui" } })).toBe(true);
     expect(supportsPairMain({ address: "t7", program: { key: "dsh" } })).toBe(true);
 

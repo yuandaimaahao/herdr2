@@ -355,6 +355,9 @@ impl PairRuntime {
                     prev.total_usage.context_used = 0;
                     prev.pending_rollback_notices.clear();
                 }
+                if resume::core_identity_changed(&prev, &spec, &effective_cwd) {
+                    resume::clear_sub_resume(&core.paths.state, &mut prev);
+                }
                 // Reviewer launch params (or cwd/sandbox) changed, or reviewer disabled: recycle it.
                 let reviewer_changed =
                     prev.spec.reviewer != spec.reviewer || cwd_changed || prev.spec.sandbox != spec.sandbox;
@@ -412,6 +415,7 @@ impl PairRuntime {
                     tasks: std::collections::BTreeMap::new(),
                     explorations: Vec::new(),
                     explorations_trimmed: false,
+                    sub_resume: None,
                 }
             };
             inner.state.bindings.insert(main_addr.clone(), updated.clone());
@@ -695,6 +699,7 @@ impl PairRuntime {
             b.last_synced_main_turn = 0;
             b.total_usage.context_used = 0;
             b.pending_rollback_notices.clear();
+            resume::clear_sub_resume(&core.paths.state, b);
             b.status = PairStatus::Ready;
             b.active_dispatch_id = None;
             b.last_error = None;
@@ -757,6 +762,7 @@ impl PairRuntime {
         }
         let exec_cwd = isolation::binding_exec_cwd(binding);
         let mut stale_to_clean: Option<TargetKey> = None;
+        let mut context_full = false;
         if let Some(sub_addr) = &binding.sub_addr
             && let Some(tk) = parse_sub_target(sub_addr)
         {
@@ -769,7 +775,8 @@ impl PairRuntime {
             let cwd_matches = binding.sub_cwd.as_deref() == Some(exec_cwd.as_str());
             let healthy = kind_matches && cwd_matches && {
                 let st = core.lock();
-                is_sub_target_live(&st, tk, custom_argv) && !live_status::context_full(&st, tk)
+                context_full = live_status::context_full(&st, tk);
+                is_sub_target_live(&st, tk, custom_argv) && !context_full
             };
             if healthy {
                 let use_quiet = match tk {
@@ -790,10 +797,30 @@ impl PairRuntime {
                     b.sub_addr = None;
                     b.context_synced = false;
                     b.last_synced_main_turn = 0;
+                    if context_full {
+                        resume::clear_sub_resume(&core.paths.state, b);
+                    }
                     self.persist_state_locked(&inner.state);
                 }
             }
             terminate_sub_targets(core, &[stale_tk], true).await;
+        }
+
+        let plan = {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            inner
+                .state
+                .bindings
+                .get(&binding.main_addr)
+                .map(|b| resume::prepare(&core.paths.state, b, &exec_cwd))
+                .unwrap_or(resume::SpawnPlan::None)
+        };
+        if matches!(plan, resume::SpawnPlan::Stale) {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(b) = inner.state.bindings.get_mut(&binding.main_addr) {
+                resume::clear_sub_resume(&core.paths.state, b);
+                self.persist_state_locked(&inner.state);
+            }
         }
 
         let base_name = if binding.spec.agent.trim().is_empty() {
@@ -842,14 +869,28 @@ impl PairRuntime {
                         sandbox: binding.spec.sandbox,
                         system_prompt: binding.spec.system_prompt.clone(),
                         review_owner: None,
+                        resume: plan.acp().cloned(),
                     },
                 )
                 .await?;
+                let did_resume = spawned.resumed_session;
                 self.update_binding_state(core, &binding.main_addr, |b| {
                     b.sub_cwd = Some(exec_cwd.clone());
                     b.receipt_verifier = Some(verifier);
+                    if let Some(plan) = plan.acp() {
+                        if did_resume {
+                            resume::commit_resumed(
+                                &core.paths.state,
+                                b,
+                                plan.context_synced,
+                                plan.last_synced_main_turn,
+                            );
+                        } else {
+                            resume::clear_sub_resume(&core.paths.state, b);
+                        }
+                    }
                 });
-                Ok((TargetKey::Agent(spawned.agent_id), spawned.address, true, false))
+                Ok((TargetKey::Agent(spawned.agent_id), spawned.address, !did_resume, false))
             }
             PairSubKind::Cli => {
                 let spawned = spawn_pair_cli_terminal(
@@ -867,14 +908,27 @@ impl PairRuntime {
                         permissions: binding.spec.permissions,
                         sandbox: binding.spec.sandbox,
                         access: crate::drove::types::RoleAccessMode::Writable,
+                        resume: plan.cli().cloned(),
                     },
                 )
                 .await?;
                 self.update_binding_state(core, &binding.main_addr, |b| {
                     b.sub_cwd = Some(exec_cwd.clone());
                     b.receipt_verifier = Some(verifier);
+                    if let Some(cli) = plan.cli() {
+                        if spawned.resumed_session {
+                            resume::commit_resumed(&core.paths.state, b, cli.context_synced, cli.last_synced_main_turn);
+                        } else {
+                            resume::clear_sub_resume(&core.paths.state, b);
+                        }
+                    }
                 });
-                Ok((TargetKey::Terminal(spawned.agent_id), spawned.address, true, spawned.use_quiet))
+                Ok((
+                    TargetKey::Terminal(spawned.agent_id),
+                    spawned.address,
+                    !spawned.resumed_session,
+                    spawned.use_quiet,
+                ))
             }
         }
     }

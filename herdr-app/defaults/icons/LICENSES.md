@@ -5,5 +5,6 @@
 - Agent icons: from LobeHub icons (MIT) and the agents' own marks. Full notice: [LICENSE-LobeHub.txt](LICENSE-LobeHub.txt).
 - omp.svg: monochrome silhouette redrawn from the oh-my-pi project's own mark (https://github.com/can1357/oh-my-pi, MIT). Full notice: [LICENSE-oh-my-pi.txt](LICENSE-oh-my-pi.txt).
 - zcode.svg: the Z mark redrawn in one color from the ZCode app's own icon (Z.ai, https://zcode.z.ai), to name the program.
+- codebuddy.svg: monochrome terminal/code mark representing CodeBuddy CLI (`codebuddy`).
 
 The release's THIRD-PARTY-NOTICES includes these notices and the full CC0 text. Trademark rights are not granted by these licenses.

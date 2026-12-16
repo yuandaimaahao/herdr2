@@ -6,7 +6,7 @@ import { buildRoleSelectOptions, resolveRoleMeta, roleDisplayName } from "../rol
 import { ASSIGNABLE, EFFORTS, type Attempt, type Effort, type Profile, type Task } from "../types";
 import { DoodleSelect } from "./DoodleSelect";
 
-const FALLBACK_AGENTS = ["antigravity", "codex", "claude", "cursor", "dsh"];
+const FALLBACK_AGENTS = ["antigravity", "codex", "claude", "cursor", "dsh", "codebuddy"];
 
 export function assignSourceLabel(source: string, t: (key: string) => string): string {
   return source === "user"

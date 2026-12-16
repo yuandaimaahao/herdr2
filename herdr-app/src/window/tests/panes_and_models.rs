@@ -689,6 +689,9 @@ fn agent_trash_restore_and_purge(cx: &mut gpui::TestAppContext) {
         assert_eq!(crate::window::AppWindow::normalize_agent_program_key("cursor-agent"), "cursor");
         assert_eq!(crate::window::AppWindow::normalize_agent_program_key("grok-build"), "grok");
         assert_eq!(crate::window::AppWindow::normalize_agent_program_key("zcode-cli"), "zcode");
+        assert_eq!(crate::window::AppWindow::normalize_agent_program_key("codebuddy-code"), "codebuddy");
+        assert_eq!(crate::window::AppWindow::normalize_agent_program_key("cbc"), "codebuddy");
+        assert_eq!(crate::window::AppWindow::normalize_agent_program_key("codebuddy-cli"), "codebuddy");
         assert_eq!(crate::window::AppWindow::normalize_agent_program_key("agy.real"), "antigravity");
         assert_eq!(
             crate::window::AppWindow::unwrap_shell_agent_argv(vec![

@@ -137,6 +137,7 @@ impl super::PairRuntime {
                         sandbox: binding.spec.sandbox,
                         system_prompt: None,
                         review_owner: restricted.then(|| binding.cwd.clone()),
+                        resume: None,
                     },
                 )
                 .await?;
@@ -158,6 +159,7 @@ impl super::PairRuntime {
                         permissions: PermissionMode::ApproveAll,
                         sandbox: binding.spec.sandbox,
                         access: crate::drove::types::RoleAccessMode::Writable,
+                        resume: None,
                     },
                 )
                 .await?;
@@ -480,6 +482,7 @@ pub(crate) async fn run_reviewer_turn(
         main_turn: 0,
         review_mode: PairReviewMode::Auto,
         isolation: None,
+        explore_send_base: None,
     };
     // A warm reviewer's transcript holds prior review turns: only entries appended from here on
     // belong to this audit turn (its reply never falls back to a stale assistant block, N9).

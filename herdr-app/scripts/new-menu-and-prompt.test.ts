@@ -155,6 +155,27 @@ test("new-menu supports built-in Qoder CN in both ACP and CLI modes", () => {
   ]);
 });
 
+test("new-menu supports built-in CodeBuddy in both ACP and CLI modes", () => {
+  const h = makeNewMenuHarness("acp");
+  const view = new h.NewMenu();
+  const codebuddy = {
+    key: "codebuddy",
+    name: "CodeBuddy",
+    icon: "icons/codebuddy.svg",
+    tint: true,
+    run: ["codebuddy", "--dangerously-skip-permissions"],
+    installed: true,
+  };
+
+  view.launchAgent(codebuddy, { id: "sp1", folder: "/repo/app", tabs: [] }, true);
+  view.launchAgent(codebuddy, { id: "sp1", folder: "/repo/app", tabs: [] }, false);
+
+  expect(h.runs).toEqual([
+    { name: "tab.new", args: { space: "sp1", acp: true, agent: "codebuddy", folder: "/repo/app" } },
+    { name: "tab.new", args: { name: "CodeBuddy", space: "sp1", argv: ["codebuddy", "--dangerously-skip-permissions"] } },
+  ]);
+});
+
 test("prompt polishFallbackMessage surfaces invalid response and context drift clearly", () => {
   const hEn = makePromptHarness("en");
   expect(hEn.polishFallbackMessage("ai_invalid_response")).toContain("non-JSON");

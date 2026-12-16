@@ -213,5 +213,24 @@ fn discovers_and_reads_workspace_scoped_claude_codex_and_grok_sessions() {
         HashSet::from(["claude".into(), "codex".into(), "cursor".into(), "grok".into(), "qodercn".into()])
     );
 
+    let cb_dir = home.join(".codebuddy/projects").join(codebuddy_slug(&cwd_a));
+    fs::create_dir_all(&cb_dir).unwrap();
+    fs::write(
+        cb_dir.join("cb-sid-1.jsonl"),
+        concat!(
+            r#"{"id":"u1","timestamp":1797395508080,"type":"message","role":"user","content":[{"type":"input_text","text":"Implement codebuddy support"}],"sessionId":"cb-sid-1","cwd":"/tmp/alpha"}"#,
+            "\n",
+            r#"{"id":"a1","parentId":"u1","timestamp":1797395508900,"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Done."}],"sessionId":"cb-sid-1","cwd":"/tmp/alpha"}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let listed_cb = list_cli_sessions_in(&home, &state, &cwd_a, "codebuddy", None, None, None);
+    assert_eq!(listed_cb.sessions.len(), 1);
+    assert_eq!(listed_cb.sessions[0].agent, "codebuddy");
+    assert_eq!(listed_cb.sessions[0].title, "Implement codebuddy support");
+    let read_cb = read_cli_session_in(&home, &state, Some(&cwd_a), "codebuddy", "cb-sid-1", None).unwrap();
+    assert_eq!(read_cb.entries.len(), 2);
+
     let _ = fs::remove_dir_all(&root);
 }

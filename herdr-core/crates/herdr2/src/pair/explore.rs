@@ -423,6 +423,7 @@ fn investigation_ctx(
         main_turn: 0,
         review_mode: PairReviewMode::Skip,
         isolation: Some(iso.clone()),
+        explore_send_base: None,
     }
 }
 
@@ -523,6 +524,18 @@ async fn run_worker_turn(
             };
             let pre_screen = cli_screen_text(core, sub_tid);
             let boundary = super::cli_telemetry::capture_cli_turn_boundary(core, sub_tid, &binding.spec.agent).await;
+            // Snapshot BOTH baselines BEFORE the send: a turn that completes without a
+            // `working` pulse never advances `turn`, so the wait below settles only on a root
+            // report that is fresh for THIS turn — and a fast CLI's answer can already be on
+            // screen before the wait even starts, so the output baseline must also predate
+            // the send or it would swallow the very output it is meant to detect.
+            let send_base = {
+                let st = core.lock();
+                super::ExploreSendBase {
+                    root_reports: st.pty_reg.terminals.get(&sub_tid).map_or(0, |t| t.root_reports),
+                    pty_seq: st.output_seq.get(&sub_tid).copied().unwrap_or(0),
+                }
+            };
             let sent = if freshly_spawned || term == 0 {
                 core.send_first_task(sub_tid, &flat).await?
             } else {
@@ -544,6 +557,7 @@ async fn run_worker_turn(
                 created_ms,
                 started_at,
             );
+            ctx.explore_send_base = Some(send_base);
             let wait_res = wait_while_sub_working(&mut ctx).await;
             if !wait_res.ended && wait_res.reason == "timeout" {
                 stop_explore_turn(core, sub_target).await;
@@ -756,6 +770,7 @@ async fn run_restricted(
                 ("pair.main".into(), main.clone()),
             ]),
             env: BTreeMap::from([("H2_PAIR_ROLE".into(), "explorer".into()), ("H2_PAIR_MAIN".into(), main.clone())]),
+            resume: None,
         },
     )
     .await?;

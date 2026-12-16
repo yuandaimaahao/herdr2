@@ -24,6 +24,9 @@ pub const BUILTIN_PRESETS: &[(&str, &[&str])] = &[
     ("trae", &["traecli", "--acp"]),
     ("qodercn", &["qoderclicn", "--acp"]),
     ("qoder-cn", &["qoderclicn", "--acp"]),
+    ("codebuddy", &["codebuddy", "--acp"]),
+    ("codebuddy-code", &["codebuddy", "--acp"]),
+    ("cbc", &["codebuddy", "--acp"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

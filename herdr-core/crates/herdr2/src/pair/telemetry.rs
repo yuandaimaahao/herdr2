@@ -256,11 +256,28 @@ pub(crate) async fn wait_while_sub_working(ctx: &mut DispatchFinalizeCtx) -> Wai
     let mut last_progress_at = Instant::now();
 
     loop {
-        let unreported_pty = match ctx.sub_target {
-            TargetKey::Terminal(tid) => ctx.core.lock().pty_reg.terminals.get(&tid).is_some_and(|t| !t.reported),
-            TargetKey::Agent(_) => false,
+        let (unreported_pty, explore_settle_poll) = match ctx.sub_target {
+            TargetKey::Terminal(tid) => {
+                let st = ctx.core.lock();
+                let t = st.pty_reg.terminals.get(&tid);
+                (
+                    t.is_some_and(|t| !t.reported),
+                    // CLI explore only (`explore_send_base` is None on dispatch,
+                    // reviewer and ACP waits): poll fast while a reported CLI sits on a
+                    // settle word (not `working`) — a turn can complete without ever pulsing
+                    // `working`, and only short slices make that settle prompt instead of
+                    // waiting out a whole heartbeat slice.
+                    ctx.explore_send_base.is_some()
+                        && t.is_some_and(|t| t.reported && t.status.as_ref().is_none_or(|s| s.state != "working")),
+                )
+            }
+            TargetKey::Agent(_) => (false, false),
         };
-        let slice_dur = if unreported_pty { base_slice.min(Duration::from_millis(1200)) } else { base_slice };
+        let slice_dur = if unreported_pty || explore_settle_poll {
+            base_slice.min(Duration::from_millis(1200))
+        } else {
+            base_slice
+        };
         let wait_res = ctx
             .core
             .wait(
@@ -291,6 +308,7 @@ pub(crate) async fn wait_while_sub_working(ctx: &mut DispatchFinalizeCtx) -> Wai
                     let is_unhooked = !matches!(
                         kind,
                         crate::pty_adapters::PtyCliKind::Claude
+                            | crate::pty_adapters::PtyCliKind::Codebuddy
                             | crate::pty_adapters::PtyCliKind::Codex
                             | crate::pty_adapters::PtyCliKind::Agy
                             | crate::pty_adapters::PtyCliKind::Dsh
@@ -448,6 +466,57 @@ pub(crate) async fn wait_while_sub_working(ctx: &mut DispatchFinalizeCtx) -> Wai
             }
         }
 
+        // CLI explore only. A reporting CLI can finish a whole turn without ever pulsing
+        // `working` (fast CLIs, adapters that only speak at turn boundaries): `turn` only
+        // advances when the root status LEAVES `working`, so the after_turn-scoped wait above
+        // never observes `cur_turn > after_turn` and would hang until the stall watchdog even
+        // though the CLI already reported its completion word and went quiet. Settle on the
+        // CLI's own FRESH root `done` report for THIS turn — the root-report counter above the
+        // pre-send snapshot, so a `done` left over from an earlier turn (which also leaves
+        // `status_ms` untouched on the repeated word) can never pass — plus output past the
+        // PRE-SEND baseline (a fast CLI's answer can precede the wait's own sampling), then
+        // quiet. Mid-turn progress text printed under a stale `done` does not satisfy it, and
+        // it never weakens reply trust: extraction still isolates THIS turn's reply, so a
+        // stale screen report, half JSON or an echoed prompt template cannot become a false
+        // success. Routing through the atomic close keeps any admitted steer ahead of it.
+        let explore_settle_base = match (ctx.sub_target, ctx.explore_send_base) {
+            (TargetKey::Terminal(tid), Some(base)) => {
+                let st = ctx.core.lock();
+                st.pty_reg
+                    .terminals
+                    .get(&tid)
+                    .is_some_and(|t| {
+                        t.reported
+                            && t.root_reports > base.root_reports
+                            && t.status.as_ref().is_some_and(|s| s.state == "done")
+                    })
+                    .then_some(base.pty_seq)
+            }
+            _ => None,
+        };
+        if let Some(pty_base) = explore_settle_base
+            && cur_mark.pty_printed > pty_base
+            && cur_mark.pty_output_elapsed_ms.is_some_and(|ms| ms >= 2200)
+        {
+            match drain_and_try_close(
+                ctx,
+                &mut seen_steer_gen,
+                &mut current_after_turn,
+                &mut prev_mark,
+                &mut initial_pty_seq,
+                &mut last_progress_at,
+                false,
+            )
+            .await
+            {
+                CloseAttempt::Closed => {
+                    ctx.after_turn = current_after_turn;
+                    return ctx.core.wait_result(ctx.sub_target, true, "status", Some(Some("done".into())));
+                }
+                CloseAttempt::SteerAdopted | CloseAttempt::InboxPending => continue,
+            }
+        }
+
         let pty_recently_printed =
             cur_mark.pty_output_elapsed_ms.is_some_and(|ms| Duration::from_millis(ms) < slice_dur);
         let mark_advanced = cur_mark.transcript_entries != prev_mark.transcript_entries
@@ -529,7 +598,7 @@ async fn completion_evidence_on_screen(ctx: &DispatchFinalizeCtx, tid: u32) -> b
 
 /// Live hooked CLI (claude/codex/agy/dsh, no custom argv); never quiet-settle before hooks fire.
 fn is_hooked_cli(ctx: &DispatchFinalizeCtx, tid: u32) -> bool {
-    use crate::pty_adapters::PtyCliKind::{self, Agy, Claude, Codex, Dsh};
+    use crate::pty_adapters::PtyCliKind::{self, Agy, Claude, Codebuddy, Codex, Dsh};
     !ctx.custom_argv
         && ctx
             .core
@@ -537,7 +606,7 @@ fn is_hooked_cli(ctx: &DispatchFinalizeCtx, tid: u32) -> bool {
             .pty_reg
             .terminals
             .get(&tid)
-            .is_some_and(|t| matches!(PtyCliKind::detect(&t.argv), Claude | Codex | Agy | Dsh))
+            .is_some_and(|t| matches!(PtyCliKind::detect(&t.argv), Claude | Codebuddy | Codex | Agy | Dsh))
 }
 
 /// Post-turn reply / permission-question synthesis / liveness / tokens for a PTY CLI sub-agent (`t*`).

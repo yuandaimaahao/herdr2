@@ -25,7 +25,8 @@ impl PairRuntime {
                 };
                 if !main_exists {
                     inner.state.pending_unbind_notices.remove(&main_addr);
-                    if let Some(removed) = inner.state.bindings.remove(&main_addr) {
+                    if let Some(mut removed) = inner.state.bindings.remove(&main_addr) {
+                        resume::clear_sub_resume(&core.paths.state, &mut removed);
                         self.retire_checkout(&mut inner.state, &removed);
                         delete_binding_patch_files(&removed);
                         for tk in collect_live_pair_sub_targets(&st, &main_addr, removed.sub_addr.as_deref()) {
@@ -50,6 +51,9 @@ impl PairRuntime {
                             && !orphan_targets.contains(&stale_tk)
                         {
                             orphan_targets.push(stale_tk);
+                        }
+                        if let Some(harvested) = resume::harvest_from_binding(&core.paths.state, &st, b) {
+                            b.sub_resume = Some(harvested);
                         }
                         b.sub_addr = None;
                         b.context_synced = false;
@@ -276,8 +280,9 @@ impl PairRuntime {
                     defer_locked_main = Some(local.to_string());
                     unbind_scan_main = Some(local.to_string());
                     bound_sub_addr = inner.state.bindings.get(local).and_then(|b| b.sub_addr.clone());
-                } else if let Some(removed) = inner.state.bindings.remove(local) {
+                } else if let Some(mut removed) = inner.state.bindings.remove(local) {
                     // The closed session was a Pair main: tear down its whole binding and children.
+                    resume::clear_sub_resume(&core.paths.state, &mut removed);
                     delete_binding_patch_files(&removed);
                     self.retire_checkout(&mut inner.state, &removed);
                     self.stage_clear(local);
@@ -331,7 +336,8 @@ impl PairRuntime {
                         let lock = self.dispatch_lock_for(&main_addr);
                         if !holds_dispatch_lock && lock.try_lock().is_err() {
                             defer_locked_main = Some(main_addr);
-                        } else if let Some(removed) = inner.state.bindings.remove(&main_addr) {
+                        } else if let Some(mut removed) = inner.state.bindings.remove(&main_addr) {
+                            resume::clear_sub_resume(&core.paths.state, &mut removed);
                             self.retire_checkout(&mut inner.state, &removed);
                             delete_binding_patch_files(&removed);
                             self.stage_clear(&main_addr);
@@ -346,7 +352,13 @@ impl PairRuntime {
                         }
                     } else if let Some(b) = inner.state.bindings.get_mut(&main_addr) {
                         // Unexpected sub-agent exit/crash: keep the PairBinding intact so the next dispatch
-                        // transparently spawns a fresh sub-agent without losing history or checkpoints.
+                        // can resume the same session instead of opening an empty one.
+                        if let Some(harvested) = {
+                            let st = core.lock();
+                            resume::harvest_from_binding(&core.paths.state, &st, b)
+                        } {
+                            b.sub_resume = Some(harvested);
+                        }
                         b.sub_addr = None;
                         b.context_synced = false;
                         b.last_synced_main_turn = 0;

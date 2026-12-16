@@ -410,9 +410,10 @@ pub(super) fn build_direct_cli_argv(
     fork_session_id: Option<&str>,
 ) -> Vec<String> {
     match kind {
-        PtyCliKind::Claude => {
-            let raw_bin = orig_argv.first().cloned().unwrap_or_else(|| "claude".into());
-            let bin = if raw_bin.replace('\\', "/").to_ascii_lowercase().contains("/claude/versions/") {
+        PtyCliKind::Claude | PtyCliKind::Codebuddy => {
+            let is_cb = kind == PtyCliKind::Codebuddy;
+            let raw_bin = orig_argv.first().cloned().unwrap_or_else(|| kind.as_str().into());
+            let bin = if !is_cb && raw_bin.replace('\\', "/").to_ascii_lowercase().contains("/claude/versions/") {
                 "claude".to_string()
             } else {
                 raw_bin
@@ -436,7 +437,12 @@ pub(super) fn build_direct_cli_argv(
                 out.push(arg.clone());
                 i += 1;
             }
-            if let Ok(settings_path) = ensure_claude_hooks_file(hooks_dir, h2_exe) {
+            let hooks_res = if is_cb {
+                ensure_codebuddy_hooks_file(hooks_dir, h2_exe)
+            } else {
+                ensure_claude_hooks_file(hooks_dir, h2_exe)
+            };
+            if let Ok(settings_path) = hooks_res {
                 out.push("--settings".into());
                 out.push(settings_path.to_string_lossy().to_string());
             }
@@ -672,7 +678,9 @@ pub fn extract_saved_cli_from_argv(
     let sid = session_id
         .filter(|s| !s.trim().is_empty() && (kind != PtyCliKind::Agy || crate::pty_transcript::is_valid_agy_cid(s)))
         .or_else(|| match kind {
-            PtyCliKind::Claude => extract_flag_value(&cli_argv, &["--session-id", "--resume", "-r"]),
+            PtyCliKind::Claude | PtyCliKind::Codebuddy => {
+                extract_flag_value(&cli_argv, &["--session-id", "--resume", "-r"])
+            }
             PtyCliKind::Codex => extract_codex_resume_id(&cli_argv),
             PtyCliKind::Agy => extract_flag_value(&cli_argv, &["--conversation", "--resume", "-r"])
                 .filter(|s| crate::pty_transcript::is_valid_agy_cid(s)),
@@ -756,6 +764,7 @@ pub fn verify_cli_session_exists(
     let sid_str = clean_sid?;
     let found = match kind {
         PtyCliKind::Claude => find_claude_session_file(cwd, sid_str),
+        PtyCliKind::Codebuddy => find_codebuddy_session_file(cwd, sid_str),
         PtyCliKind::Codex => find_codex_rollout_by_sid(cwd, sid_str),
         PtyCliKind::Agy => find_agy_transcript_by_cid(sid_str),
         PtyCliKind::Generic | PtyCliKind::Zcode | PtyCliKind::Dsh => None,
@@ -795,15 +804,13 @@ pub fn build_recovery_argv(
         .to_string();
 
     let (cli_argv, resumed_existing, final_sid) = match kind {
-        PtyCliKind::Claude => {
+        PtyCliKind::Claude | PtyCliKind::Codebuddy => {
             if let Some(sid) = resolved_sid {
-                let built =
-                    build_direct_cli_argv(PtyCliKind::Claude, &saved.cli_argv, hooks_dir, h2_exe, 1, Some(&sid));
+                let built = build_direct_cli_argv(kind, &saved.cli_argv, hooks_dir, h2_exe, 1, Some(&sid));
                 (built, true, Some(sid))
             } else {
                 let fresh_sid = random_uuid_v4();
-                let built =
-                    build_direct_cli_argv(PtyCliKind::Claude, &saved.cli_argv, hooks_dir, h2_exe, 0, Some(&fresh_sid));
+                let built = build_direct_cli_argv(kind, &saved.cli_argv, hooks_dir, h2_exe, 0, Some(&fresh_sid));
                 (built, false, Some(fresh_sid))
             }
         }

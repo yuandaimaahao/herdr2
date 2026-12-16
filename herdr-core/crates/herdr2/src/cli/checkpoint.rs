@@ -66,7 +66,7 @@ pub enum CheckpointSub {
         #[arg(long)]
         lang: Option<String>,
     },
-    /// Internal CLI hook bridge (`claude`, `codex-notify`, `agy`, `zcode`).
+    /// Internal CLI hook bridge (`claude`, `codebuddy`, `codex-notify`, `agy`, `zcode`, `dsh`).
     #[command(hide = true)]
     Hook {
         #[arg(long)]
