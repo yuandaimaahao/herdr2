@@ -141,7 +141,10 @@ fn inspect_uncovered_impl(
     if head != base {
         let is_anc =
             crate::checkpoint::run_git_bytes(dir, &["merge-base", "--is-ancestor", &head, base], env, None).is_ok();
-        if !is_anc {
+        // A task-branch tip that IS the landed candidate is protected by the merge: its commits
+        // are reachable from the target branch, so clearing the worktree loses nothing unique.
+        let landed_tip = landed_candidate.is_some_and(|c| c.branch.is_some() && c.commit == head);
+        if !is_anc && !landed_tip {
             uncovered.push(UncoveredPath { path: "HEAD".into(), reason: format!("unique_head_commit:{head}") });
         }
     }
@@ -396,7 +399,7 @@ fn read_rule_file_bytes(dir: &Path, rel: &str) -> Result<Option<Vec<u8>>, String
 /// file's directory as possibly-exposing. If any ignored entry exists on disk under a
 /// possibly-exposing directory, the switch refuses. Rule contents are never echoed and ignored
 /// file contents are never read (`--directory` folding only).
-fn ignore_exposure_guard(dir: &Path, new_base: &str) -> Result<(), String> {
+pub(crate) fn ignore_exposure_guard(dir: &Path, new_base: &str) -> Result<(), String> {
     let env = &[("GIT_OPTIONAL_LOCKS", "0")];
     let rules = ":(glob)**/.gitignore";
     let mut changed = git_z(dir, &["diff", "--no-renames", "--name-only", "-z", new_base, "--", rules], env)?;

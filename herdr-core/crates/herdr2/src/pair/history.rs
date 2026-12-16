@@ -606,6 +606,50 @@ impl PairRuntime {
                 }
                 return Ok((dry_run.then_some(c.tree), c.changed_files.into_iter().map(|f| f.path).collect()));
             }
+            if iso.task_branch.is_some() {
+                // Commit-mode rollback is NON-DESTRUCTIVE: no forced checkout, no `git clean`,
+                // no WIP clearing. The delivered chain stays on its task branch, the record is
+                // marked rolled back, and the next dispatch switches to a fresh task branch.
+                let Some(cand) = binding.history.last().and_then(|r| r.candidate.clone()) else {
+                    return Err(RpcError::internal("commit-mode rollback needs the pinned candidate"));
+                };
+                if !dry_run {
+                    if (binding.takeover.is_some() || p.expected_tree.is_some())
+                        && p.expected_tree.as_ref() != Some(&cand.commit)
+                    {
+                        return Err(RpcError::new(
+                            "conflict",
+                            "checkout has not been confirmed or changed after preview",
+                            "preview again and pass --id and --expected-tree",
+                        ));
+                    }
+                    // The rolled-back state must be exactly the delivered chain on its task
+                    // branch with a clean worktree; anything else must be resolved by
+                    // committing or moving the work — Core never discards it.
+                    let dir = &iso.worktree_dir;
+                    let branch = cand.branch.clone().unwrap_or_default();
+                    let on_branch =
+                        crate::worktree::branch::head_on_branch(dir, &branch).map_err(RpcError::internal)?;
+                    let head = crate::worktree::git_head_of(dir).map_err(RpcError::internal)?;
+                    if !on_branch || head != cand.commit {
+                        return Err(RpcError::new(
+                            "worktree_protected",
+                            format!("task worktree is not at the delivered HEAD {} on {branch}", cand.commit),
+                            "return it to the task branch HEAD or resolve the task manually, then retry",
+                        ));
+                    }
+                    let dirty = crate::worktree::clean_worktree_reason(dir);
+                    if let Some(reason) = dirty {
+                        return Err(RpcError::new(
+                            "worktree_protected",
+                            format!("task worktree still holds unresolved work: {reason}"),
+                            "commit-mode rollback never discards work-in-progress",
+                        ));
+                    }
+                }
+                let touched: Vec<String> = cand.changed_files.iter().map(|f| f.path.clone()).collect();
+                return Ok::<_, RpcError>((dry_run.then_some(cand.commit), touched));
+            }
             let (tree, files) =
                 crate::worktree::inspect_discard(&iso.worktree_dir, &iso.base_commit).map_err(RpcError::internal)?;
             if !dry_run {
@@ -633,11 +677,19 @@ impl PairRuntime {
                 touched.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
             };
             // Persist state transactionally BEFORE releasing the candidate ref (N5).
+            let keep_branch = rec.candidate.as_ref().and_then(|c| c.branch.clone());
             self.try_update_binding_state(core, main_addr, |b| {
                 if b.sub_addr.is_some() {
-                    b.pending_rollback_notices.push(format!(
-                        "- Dispatch `{did}` (title: {title}) was ROLLED BACK by the main session (discarded candidate: {files_desc}). Your isolated edits were discarded; the next dispatch starts from a fresh snapshot. Do not assume edits from `{did}` are still present."
-                    ));
+                    let notice = if let Some(branch) = &keep_branch {
+                        format!(
+                            "- Dispatch `{did}` (title: {title}) was ROLLED BACK by the main session (NOT integrated: {files_desc}). The delivered commits remain untouched on task branch {branch}; the next dispatch starts a fresh task branch. Nothing was deleted."
+                        )
+                    } else {
+                        format!(
+                            "- Dispatch `{did}` (title: {title}) was ROLLED BACK by the main session (discarded candidate: {files_desc}). Your isolated edits were discarded; the next dispatch starts from a fresh snapshot. Do not assume edits from `{did}` are still present."
+                        )
+                    };
+                    b.pending_rollback_notices.push(notice);
                     if b.pending_rollback_notices.len() > 5 {
                         let excess = b.pending_rollback_notices.len() - 5;
                         b.pending_rollback_notices.drain(..excess);
@@ -662,18 +714,31 @@ impl PairRuntime {
                         .await;
             }
         }
+        let keep_branch = rec.candidate.as_ref().and_then(|c| c.branch.clone());
         Ok(PairRollbackResult {
             expected_tree,
             dispatch_id,
             main_addr: main_addr.to_string(),
             restored_ref: candidate.map(|c| c.base_commit).unwrap_or_default(),
-            restored_files: !p.dry_run,
+            restored_files: !p.dry_run && keep_branch.is_none(),
             surgical: true,
             status: if p.dry_run { "dry_run".into() } else { "rolled_back".into() },
-            mode: if p.dry_run { "v2-discard-preview" } else { "v2-discard" }.into(),
+            mode: match (&keep_branch, p.dry_run) {
+                (Some(_), true) => "v2-branch-keep-preview".into(),
+                (Some(_), false) => "v2-branch-keep".into(),
+                (None, true) => "v2-discard-preview".into(),
+                (None, false) => "v2-discard".into(),
+            },
             affected_files: touched,
             conflicts: Vec::new(),
-            warnings: Vec::new(),
+            warnings: if keep_branch.is_some() && !p.dry_run {
+                vec![
+                    "commit-mode rollback keeps the task branch and its commits; nothing was deleted or integrated"
+                        .into(),
+                ]
+            } else {
+                Vec::new()
+            },
         })
     }
 }

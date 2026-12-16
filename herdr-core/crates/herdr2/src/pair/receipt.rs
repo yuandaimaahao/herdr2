@@ -14,6 +14,9 @@ pub(crate) struct SubResultReceipt {
     pub dispatch_id: Option<String>,
     /// Task-record revision version the worker confirmed (`taskRev`). Absent on legacy receipts.
     pub task_rev: Option<u64>,
+    /// Task-branch delivery: the commit SHA the worker reports as the task-branch HEAD.
+    /// Advisory cross-check only — Core verifies the real HEAD itself; a mismatch is an error.
+    pub head: Option<String>,
     pub changed: bool,
     pub repos: Vec<String>,
     pub targets: Vec<String>,
@@ -38,6 +41,9 @@ pub(crate) fn merge_sub_receipts(base: Option<SubResultReceipt>, extra: SubResul
     merged.changed |= extra.changed;
     if extra.task_rev.is_some() {
         merged.task_rev = extra.task_rev;
+    }
+    if extra.head.is_some() {
+        merged.head = extra.head;
     }
     if extra.worker_check.is_some() || extra.changed {
         merged.worker_check = extra.worker_check;
@@ -225,6 +231,12 @@ fn parse_receipt_json(raw: &str) -> Option<SubResultReceipt> {
     let targets = collect_string_list(&obj, &["targets", "files", "changedFiles", "changed_files"]);
     let changed =
         obj.get("changed").or_else(|| obj.get("modified")).and_then(Value::as_bool).unwrap_or(!targets.is_empty());
+    // Reported task-branch HEAD. A value still containing the prompt's angle-bracket
+    // placeholder (e.g. "<task-branch HEAD sha>") is an echoed instruction, not a report.
+    let head = collect_string_list(&obj, &["head", "commitSha", "commit_sha", "sha"])
+        .into_iter()
+        .next()
+        .filter(|s| s.chars().all(|c| c.is_ascii_hexdigit()) && (s.len() == 40 || s.len() == 64));
     let worker_check = fields
         .worker_check
         .as_ref()
@@ -233,7 +245,7 @@ fn parse_receipt_json(raw: &str) -> Option<SubResultReceipt> {
             check.summary = super::prompts::truncate_utf8(check.summary.trim(), 2048).0;
             check
         });
-    Some(SubResultReceipt { dispatch_id, task_rev, changed, repos, targets, worker_check })
+    Some(SubResultReceipt { dispatch_id, task_rev, head, changed, repos, targets, worker_check })
 }
 
 fn collect_string_list(obj: &Value, keys: &[&str]) -> Vec<String> {

@@ -31,6 +31,18 @@ pub(super) fn checkout(b: &PairBinding) -> Result<IsolationCtx, RpcError> {
     let owner = worktree::normalize_owner(Path::new(&b.cwd)).map_err(RpcError::internal)?;
     let worktree_dir = PathBuf::from(dir);
     worktree::validate_owned_worktree(&owner.repo_root, &worktree_dir).map_err(RpcError::internal)?;
+    // Commit-mode takeover: the task's PERSISTED delivery mode decides (a mid-task repository
+    // config flip must not change the semantics); records without a mode are legacy snapshots.
+    let task_branch = latest
+        .task_id
+        .clone()
+        .or_else(|| Some(latest.id.clone()))
+        .and_then(|task_id| worktree::task_branch_name(&task_id).ok())
+        .filter(|_| latest.delivery.as_deref() == Some("commits"));
+    let prev_candidate = task_branch.as_ref().and_then(|branch| {
+        let task_id = latest.task_id.clone().unwrap_or_else(|| latest.id.clone());
+        isolation::last_delivered_tip(b, &task_id, branch)
+    });
     Ok(IsolationCtx {
         worktree_dir,
         repo_root: owner.repo_root,
@@ -38,6 +50,8 @@ pub(super) fn checkout(b: &PairBinding) -> Result<IsolationCtx, RpcError> {
         target_branch: b.active_worktree_branch.clone().ok_or_else(|| invalid("missing target branch"))?,
         exec_subdir: b.active_worktree_subdir.clone().unwrap_or_default(),
         notice: String::new(),
+        task_branch,
+        prev_candidate,
     })
 }
 
@@ -150,6 +164,23 @@ impl PairRuntime {
         })
         .await
         .map_err(|e| RpcError::internal(e.to_string()))??;
+        // Commit-mode takeover: adopt the task branch at the current HEAD (keeping any
+        // uncommitted edits in place) so Main works and COMMITS on it before `pair finish`;
+        // Core never commits on Main's behalf.
+        if let Some(branch) = iso.task_branch.clone() {
+            let task_id = rec.task_id.clone().unwrap_or_else(|| rec.id.clone());
+            let dir = iso.worktree_dir.clone();
+            tokio::task::spawn_blocking(move || worktree::adopt_task_branch(&dir, &task_id))
+                .await
+                .map_err(|e| RpcError::internal(e.to_string()))?
+                .map_err(|e| {
+                    RpcError::new(
+                        "cannot_isolate",
+                        format!("cannot adopt task branch {branch}: {e}"),
+                        "inspect the isolated worktree before taking over",
+                    )
+                })?;
+        }
         let takeover =
             PairTakeover { task_id: task_id.clone(), dispatch_id: rec.id.clone(), verify_cmd, findings, recovery_ref };
         // Dispatch and steer check takeover. Keep the idle sessions bound so their
@@ -199,6 +230,7 @@ impl PairRuntime {
             .await
             .map_err(|e| RpcError::internal(e.to_string()))??;
         let record = PairDispatchRecord {
+            delivery: prev.delivery.clone(),
             id: crate::drove::crypto::rand_id("dp"),
             task_id: Some(takeover.task_id.clone()),
             by_main: true,
@@ -234,7 +266,9 @@ impl PairRuntime {
         iso: IsolationCtx,
         mut record: PairDispatchRecord,
     ) -> Result<PairMergeResult, RpcError> {
-        let mut scoped = scope::pin(&iso, &scope::Start::base(&iso), &[], false).await?;
+        // Strict pin: Main must have COMMITTED its takeover work on the task branch (Core
+        // never stages or commits for Main); a dirty worktree fails with an actionable error.
+        let mut scoped = scope::pin(&iso, &scope::Start::base(&iso), &[], false, false).await?;
         let candidate = scoped.candidate.as_ref();
         let drift = if candidate.is_none() || provider::managed(&iso.worktree_dir) {
             isolation::check_drift(Some(&iso), candidate).await

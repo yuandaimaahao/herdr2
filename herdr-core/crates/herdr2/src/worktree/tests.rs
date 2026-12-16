@@ -710,5 +710,211 @@ fn live_diff_filters_before_truncation_and_keeps_staging_intact() {
     std::fs::remove_dir(wt.dir.parent().unwrap()).unwrap();
 }
 
+// ---------------------------------------------------------------------------
+// Task-branch (commit-mode) delivery
+// ---------------------------------------------------------------------------
+
+fn branch_fixture(name: &str) -> (PathBuf, String, OwnedWorktree, String) {
+    let (owner, base, wt) = fixture(name);
+    let branch = branch::open_task_branch(&wt.dir, &base, "dp_test1").unwrap();
+    (owner, base, wt, branch)
+}
+
+#[test]
+fn task_branch_pin_accepts_linear_chain_and_blocks_violations() {
+    let (_owner, base, wt, branch) = branch_fixture("pin-branch");
+    // Linear chain round 1.
+    std::fs::remove_file(wt.dir.join("del.txt")).unwrap();
+    write(&wt.dir.join("work.txt"), b"round1\n");
+    commit_all(&wt.dir, "round1");
+    let round1 =
+        branch::pin_branch_candidate(&wt.dir, &base, "main", &branch, None, false).unwrap().expect("linear chain pins");
+    assert_eq!(round1.branch.as_deref(), Some(branch.as_str()));
+    assert_eq!(round1.commit, git(&wt.dir, &["rev-parse", "HEAD"]));
+    assert!(round1.changed_files.iter().any(|f| f.path == "del.txt" && f.change == FileChange::Deleted));
+
+    // Dirty delivery refused (never auto-committed by Core).
+    write(&wt.dir.join("work.txt"), b"uncommitted\n");
+    let err = branch::pin_branch_candidate(&wt.dir, &base, "main", &branch, Some(&round1.commit), false).unwrap_err();
+    assert!(err.contains("dirty delivery"), "{err}");
+    std::fs::write(wt.dir.join("work.txt"), b"round1\n").unwrap();
+
+    // Leaving the task branch refused — even at the SAME commit.
+    git(&wt.dir, &["checkout", "-q", "-b", "lookalike"]);
+    let err = branch::pin_branch_candidate(&wt.dir, &base, "main", &branch, Some(&round1.commit), false).unwrap_err();
+    assert!(err.contains("left the task branch"), "{err}");
+    git(&wt.dir, &["checkout", "-q", &branch]);
+
+    // Merge commits in the chain refused.
+    git(&wt.dir, &["checkout", "-q", "-b", "side", &base]);
+    write(&wt.dir.join("side.txt"), b"s\n");
+    commit_all(&wt.dir, "side");
+    git(&wt.dir, &["checkout", "-q", &branch]);
+    git(&wt.dir, &["merge", "--no-ff", "-m", "merge in chain", "side"]);
+    let err = branch::pin_branch_candidate(&wt.dir, &base, "main", &branch, Some(&round1.commit), false).unwrap_err();
+    assert!(err.contains("merge commit"), "{err}");
+    // Undo the merge: rewind to the pre-merge chain tip (prev stays an ancestor afterwards).
+    git(&wt.dir, &["reset", "--hard", &round1.commit]);
+
+    // Rewriting delivered history (reset to base + divergent commit) refused.
+    git(&wt.dir, &["reset", "--hard", &base]);
+    write(&wt.dir.join("z.txt"), b"z\n");
+    commit_all(&wt.dir, "rewritten");
+    let err = branch::pin_branch_candidate(&wt.dir, &base, "main", &branch, Some(&round1.commit), false).unwrap_err();
+    assert!(err.contains("history was rewritten"), "{err}");
+
+    // Resetting all the way back to the base after a delivery refused as well.
+    git(&wt.dir, &["reset", "--hard", &base]);
+    let err = branch::pin_branch_candidate(&wt.dir, &base, "main", &branch, Some(&round1.commit), false).unwrap_err();
+    assert!(err.contains("reset back to the base"), "{err}");
+
+    // Appending properly after restoring the chain pins a cumulative candidate.
+    git(&wt.dir, &["reset", "--hard", &round1.commit]);
+    write(&wt.dir.join("work2.txt"), b"round2\n");
+    commit_all(&wt.dir, "round2");
+    let round2 = branch::pin_branch_candidate(&wt.dir, &base, "main", &branch, Some(&round1.commit), false)
+        .unwrap()
+        .expect("appended round pins");
+    assert!(round2.changed_files.iter().any(|f| f.path == "work2.txt"));
+    assert!(round2.changed_files.iter().any(|f| f.path == "del.txt"));
+    assert_eq!(round2.commit, git(&wt.dir, &["rev-parse", "HEAD"]));
+}
+
+#[test]
+fn task_branch_chain_merges_ff_and_reverts_cumulatively_restoring_deletions() {
+    let (owner, base, wt, branch) = branch_fixture("merge-branch");
+    std::fs::remove_file(wt.dir.join("del.txt")).unwrap();
+    write(&wt.dir.join("new.txt"), b"n1\n");
+    commit_all(&wt.dir, "r1");
+    write(&wt.dir.join("new2.txt"), b"n2\n");
+    commit_all(&wt.dir, "r2");
+    let cand = branch::pin_branch_candidate(&wt.dir, &base, "main", &branch, None, false).unwrap().expect("chain pins");
+
+    // Even an UNRELATED dirty owner path blocks a task-branch integration.
+    write(&owner.join("unrelated.txt"), b"local\n");
+    match merge_candidate(&owner, &cand).unwrap() {
+        MergeOutcome::ManualRequired { reason, .. } => assert!(reason.contains("fully clean"), "{reason}"),
+        other => panic!("expected ManualRequired, got {other:?}"),
+    }
+    std::fs::remove_file(owner.join("unrelated.txt")).unwrap();
+
+    let MergeOutcome::Merged { landed_commit, target_branch } = merge_candidate(&owner, &cand).unwrap() else {
+        panic!("clean owner fast-forwards");
+    };
+    assert_eq!(landed_commit, cand.commit);
+    assert_eq!(target_branch, "main");
+    assert!(!owner.join("del.txt").exists());
+
+    // Cumulative rollback restores the DELETED file and removes BOTH additions.
+    let record = LandedRecord {
+        base_commit: base.clone(),
+        landed_commit: cand.commit.clone(),
+        target_branch: "main".into(),
+        manual: false,
+        auto_revert_safe: true,
+        candidate: Some(cand.clone()),
+        worktree_applied: false,
+    };
+    let new_head = revert_landed(&owner, &record).unwrap();
+    assert_ne!(new_head, cand.commit);
+    assert!(owner.join("del.txt").exists(), "deleted file must be restored");
+    assert!(!owner.join("new.txt").exists());
+    assert!(!owner.join("new2.txt").exists());
+    assert_eq!(git(&owner, &["status", "--porcelain"]), "", "owner stays clean after revert");
+    let base_tree = git(&owner, &["rev-parse", &format!("{base}^{{tree}}")]);
+    assert_eq!(git(&owner, &["rev-parse", "HEAD^{tree}"]), base_tree, "revert restores the base tree");
+}
+
+#[test]
+fn switch_task_branch_requires_clean_sides_and_keeps_the_old_branch() {
+    let (owner, base, wt, branch) = branch_fixture("switch-branch");
+    std::fs::remove_file(wt.dir.join("del.txt")).unwrap();
+    write(&wt.dir.join("work.txt"), b"r1\n");
+    commit_all(&wt.dir, "r1");
+
+    // A dirty task worktree refuses the switch — nothing is cleared by Core.
+    write(&wt.dir.join("wip.txt"), b"wip\n");
+    let err = branch::switch_task_branch(&owner, &wt.dir, &base, "dp_test2").unwrap_err();
+    assert!(err.contains("uncommitted path"), "{err}");
+    assert!(wt.dir.join("wip.txt").exists(), "refusal keeps the WIP in place");
+    std::fs::remove_file(wt.dir.join("wip.txt")).unwrap();
+
+    // A dirty owner refuses the switch.
+    write(&owner.join("odirty.txt"), b"o\n");
+    let err = branch::switch_task_branch(&owner, &wt.dir, &base, "dp_test2").unwrap_err();
+    assert!(err.contains("dirty path"), "{err}");
+    std::fs::remove_file(owner.join("odirty.txt")).unwrap();
+
+    // Owner advances; the clean switch lands on a NEW branch at the new base, and the previous
+    // task branch (unmerged work) is retained, never deleted.
+    write(&owner.join("a.txt"), b"base a\nnext\n");
+    let new_base = commit_all(&owner, "owner next");
+    let b2 = branch::switch_task_branch(&owner, &wt.dir, &new_base, "dp_test2").unwrap();
+    assert_eq!(b2, "herdr2/task/dp_test2");
+    assert_eq!(git(&wt.dir, &["rev-parse", "HEAD"]), new_base);
+    assert_eq!(git(&wt.dir, &["symbolic-ref", "--short", "HEAD"]), b2);
+    assert!(wt.dir.join("del.txt").exists(), "switch restores the new baseline content");
+    let old = git(&owner, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]);
+    assert_eq!(old, git(&wt.dir, &["rev-parse", &branch]), "old task branch is kept");
+}
+
+#[test]
+fn verify_task_branch_delivery_rejects_moved_head_and_in_progress_ops() {
+    let (_owner, base, wt, branch) = branch_fixture("verify-branch");
+    write(&wt.dir.join("work.txt"), b"r1\n");
+    commit_all(&wt.dir, "r1");
+    let cand = branch::pin_branch_candidate(&wt.dir, &base, "main", &branch, None, false).unwrap().unwrap();
+
+    // A same-content commit under a different SHA (cherry-picked twin) is rejected by identity.
+    git(&wt.dir, &["checkout", "-q", "-b", "twin", &base]);
+    git(&wt.dir, &["cherry-pick", &cand.commit]);
+    let twin_head = git(&wt.dir, &["rev-parse", "HEAD"]);
+    assert_eq!(git(&wt.dir, &["rev-parse", &format!("{twin_head}^{{tree}}")]), cand.tree, "twin has identical content");
+    let err = branch::verify_task_branch_delivery(&wt.dir, &cand).unwrap_err();
+    assert!(err.contains("left the task branch"), "{err}");
+    git(&wt.dir, &["checkout", "-q", &branch]);
+    branch::verify_task_branch_delivery(&wt.dir, &cand).unwrap();
+
+    // An in-progress operation (MERGE_HEAD) in the task worktree blocks integration.
+    let git_dir = git(&wt.dir, &["rev-parse", "--absolute-git-dir"]);
+    std::fs::write(std::path::Path::new(&git_dir).join("MERGE_HEAD"), &cand.commit).unwrap();
+    let err = branch::verify_task_branch_delivery(&wt.dir, &cand).unwrap_err();
+    assert!(err.contains("MERGE_HEAD"), "{err}");
+    std::fs::remove_file(std::path::Path::new(&git_dir).join("MERGE_HEAD")).unwrap();
+    branch::verify_task_branch_delivery(&wt.dir, &cand).unwrap();
+
+    // A moved branch HEAD (post-review commit with identical tree) is rejected.
+    git(&wt.dir, &["commit", "--allow-empty", "-m", "post-review"]);
+    let err = branch::verify_task_branch_delivery(&wt.dir, &cand).unwrap_err();
+    assert!(err.contains("moved to"), "{err}");
+}
+
+#[test]
+fn merged_task_branch_tip_is_not_a_unique_head_for_read_only_refresh() {
+    let (owner, base, wt, branch) = branch_fixture("landed-tip");
+    std::fs::remove_file(wt.dir.join("del.txt")).unwrap();
+    write(&wt.dir.join("work.txt"), b"r1\n");
+    commit_all(&wt.dir, "r1");
+    let cand = branch::pin_branch_candidate(&wt.dir, &base, "main", &branch, None, false).unwrap().unwrap();
+    let MergeOutcome::Merged { landed_commit, .. } = merge_candidate(&owner, &cand).unwrap() else {
+        panic!("merge");
+    };
+    let _ = landed_commit;
+    // Like a real read-only exploration after a merge: detach the settled task branch in place
+    // first, then the legacy refresh must accept the merged tip instead of refusing with
+    // unique_head_commit.
+    assert!(branch::detach_readonly(&wt.dir).unwrap());
+    let (notice, _ref) = refresh_owned_worktree_keep_ignored(
+        &owner,
+        &wt.dir,
+        &base,
+        &git(&owner, &["rev-parse", "HEAD"]),
+        "landed_refresh",
+        Some(&cand),
+    )
+    .expect("landed task tip refreshes without unique_head_commit");
+    assert!(!notice.contains("unique_head_commit"), "{notice}");
+}
+
 #[path = "snapshot_tests.rs"]
 mod snapshot_tests;

@@ -443,12 +443,14 @@ impl PairRuntime {
         let needs_checkout_now =
             binding.active_worktree.is_none() && ((!skip_worker_lock && !p.lazy && !reviewer_only) || p.spawn_reviewer);
         // Non-Git bindings remain idle. Dispatch reports the isolation error.
-        let binding =
-            if needs_checkout_now && let Ok((updated, _)) = self.prepare_checkout(binding.clone(), false).await {
-                updated
-            } else {
-                binding
-            };
+        let binding = if needs_checkout_now
+            && let Ok((updated, _)) =
+                self.prepare_checkout(binding.clone(), false, &crate::drove::crypto::rand_id("bind"), false).await
+        {
+            updated
+        } else {
+            binding
+        };
 
         // Eagerly spawn the paired sub-agent (`a*` or `t*`) on bind (unless `lazy: true` or a
         // reviewer-only toggle on an existing binding, #4) so it immediately receives a dedicated

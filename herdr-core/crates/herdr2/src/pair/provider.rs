@@ -20,6 +20,7 @@ pub(super) fn pin(iso: &IsolationCtx) -> Result<Candidate, String> {
         commit: p.id,
         tree: p.tree,
         target_branch: p.target,
+        branch: None,
         changed_files: p.files,
         provider_repos: p.repos,
     };
@@ -39,6 +40,8 @@ pub(super) fn retained(binding: &PairBinding, worktree_dir: PathBuf) -> Result<I
         target_branch: binding.active_worktree_branch.clone().ok_or_else(|| RpcError::internal("missing target"))?,
         exec_subdir: String::new(),
         notice,
+        task_branch: None,
+        prev_candidate: None,
     })
 }
 
@@ -84,6 +87,8 @@ pub(super) fn prepare(state: &Path, b: &PairBinding, new_task: bool) -> Result<I
             target_branch: p.target,
             exec_subdir: String::new(),
             notice,
+            task_branch: None,
+            prev_candidate: None,
         })
     };
     let ctx = setup()

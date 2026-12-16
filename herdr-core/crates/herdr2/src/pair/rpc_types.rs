@@ -296,7 +296,7 @@ pub struct PairDispatchResult {
     /// Number of consecutive failed dispatches (`verify_failed` / `timeout` / `error`) on this binding.
     #[serde(default)]
     pub consecutive_failures: u32,
-    /// `true` when `consecutive_failures >= 2` (2-round rework circuit-breaker reached: stop delegating and take over in main).
+    /// `true` when `consecutive_failures >= 2` (reassess rework or Main takeover). Reviewer handoff limits still apply.
     #[serde(default)]
     pub circuit_breaker_tripped: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -946,6 +946,10 @@ pub struct PairReceiptBody {
     pub task_rev: u64,
     pub complete: bool,
     pub changed: bool,
+    /// Task-branch delivery: the full commit SHA of the task-branch HEAD after the final
+    /// commit. Required for commit-mode code deliveries; Core verifies the real HEAD itself.
+    #[serde(default)]
+    pub head: Option<String>,
     #[serde(default)]
     pub repos: Vec<String>,
     #[serde(default)]

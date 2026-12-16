@@ -172,11 +172,33 @@ impl PairRuntime {
         if !provider && !worktree_dir.is_empty() {
             let dir = worktree_dir.clone();
             let cand = candidate.clone();
-            let drift = tokio::task::spawn_blocking(move || worktree::check_drift(Path::new(&dir), &cand))
+            // Task-branch deliveries are verified DIRECTLY (branch + HEAD SHA + clean worktree
+            // + no in-progress operation) instead of re-pinning a temp tree: identical trees
+            // under different SHAs are rejected, and no temp-index `git add -A` ever runs.
+            // Legacy candidates keep the original drift report with its changed-path list.
+            let (drift_reason, drift_files): (Option<String>, Vec<String>) = if cand.branch.is_some() {
+                let reason = tokio::task::spawn_blocking(move || {
+                    worktree::branch::verify_task_branch_delivery(Path::new(&dir), &cand).err()
+                })
                 .await
-                .map_err(|e| RpcError::internal(format!("drift check failed: {e}")))?
-                .map_err(|e| RpcError::internal(format!("drift check failed: {e}")))?;
-            if drift.drifted {
+                .map_err(|e| RpcError::internal(format!("delivery verification failed: {e}")))?;
+                (reason, Vec::new())
+            } else {
+                let drift = tokio::task::spawn_blocking(move || worktree::check_drift(Path::new(&dir), &cand))
+                    .await
+                    .map_err(|e| RpcError::internal(format!("drift check failed: {e}")))?
+                    .map_err(|e| RpcError::internal(format!("drift check failed: {e}")))?;
+                let mut files = Vec::new();
+                if drift.drifted {
+                    files.extend(drift.added.iter().cloned());
+                    files.extend(drift.modified.iter().cloned());
+                    files.extend(drift.deleted.iter().cloned());
+                    (Some(format!("worktree changed after pinning ({})", files.join(", "))), files)
+                } else {
+                    (None, Vec::new())
+                }
+            };
+            if let Some(reason) = drift_reason {
                 if record.status != "dispatching" {
                     self.update_binding_state(core, &main_addr, |b| {
                         if let Some(r) = b.history.last_mut() {
@@ -184,10 +206,6 @@ impl PairRuntime {
                         }
                     });
                 }
-                let mut files = Vec::new();
-                files.extend(drift.added.iter().cloned());
-                files.extend(drift.modified.iter().cloned());
-                files.extend(drift.deleted.iter().cloned());
                 return Ok(PairMergeResult {
                     external_repos: record.external_repos,
                     dispatch_id,
@@ -196,8 +214,8 @@ impl PairRuntime {
                     status: "rejected_stale".into(),
                     landed_commit: None,
                     target_branch,
-                    reason: Some(format!("worktree changed after pinning ({})", files.join(", "))),
-                    files,
+                    reason: Some(reason),
+                    files: drift_files,
                     hint: Some(if record.by_main {
                         "run pair finish again in the retained Main checkout".into()
                     } else {

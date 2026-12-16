@@ -24,6 +24,9 @@ fn init_git_repo(dir: &std::path::Path) {
         assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
     };
     run_git(&["init"]);
+    // These legacy suites assert the snapshot delivery semantics (tree-pin candidates,
+    // uncommitted worker edits); the new commit-mode default has its own dedicated suite.
+    run_git(&["config", "herdr2.pairDelivery", "snapshots"]);
     std::fs::write(dir.join("hello.txt"), "initial\n").unwrap();
     run_git(&["add", "."]);
     run_git(&["commit", "-m", "initial"]);

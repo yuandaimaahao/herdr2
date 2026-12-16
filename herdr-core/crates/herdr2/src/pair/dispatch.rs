@@ -89,7 +89,10 @@ impl PairRuntime {
             ));
         }
         let preparing = Instant::now();
-        let (binding, iso) = self.prepare_checkout(binding, p.new_task).await?;
+        // Generated before checkout preparation: the isolated task branch (commit-mode
+        // delivery) is named from this dispatch's task id, which the preparation must agree on.
+        let dispatch_id = crate::drove::crypto::rand_id("dp");
+        let (binding, iso) = self.prepare_checkout(binding, p.new_task, &dispatch_id, true).await?;
         if iso.freshly_created
             && let Some(tk) = binding.reviewer_addr.as_deref().and_then(parse_sub_target)
         {
@@ -97,7 +100,6 @@ impl PairRuntime {
             terminate_sub_targets(core, &[tk], true).await;
         }
         let iso_dir = iso.ctx.worktree_dir.to_string_lossy().into_owned();
-        let dispatch_id = crate::drove::crypto::rand_id("dp");
         let started_at = Instant::now();
         let created_ms = now_ms();
         let task_title = p
@@ -110,13 +112,15 @@ impl PairRuntime {
 
         // A new task uses its first dispatch ID. Old records without taskId can
         // anchor a repair by their last known dispatch without guessing earlier history.
-        let task_id = binding
-            .history
-            .last()
-            .filter(|r| iso.continuing && r.worktree.as_deref() == Some(&iso_dir))
-            .map(|r| r.task_id.clone().unwrap_or_else(|| r.id.clone()))
-            .unwrap_or_else(|| dispatch_id.clone());
+        let task_id = isolation::effective_task_id(&binding, &iso_dir, iso.continuing, &dispatch_id);
         let record = PairDispatchRecord {
+            delivery: if is_provider {
+                None
+            } else if iso.ctx.task_branch.is_some() {
+                Some("commits".into())
+            } else {
+                Some("snapshots".into())
+            },
             verify_cmd: p.verify_cmd.clone(),
             id: dispatch_id.clone(),
             task_id: Some(task_id.clone()),
@@ -270,14 +274,16 @@ impl PairRuntime {
             &context_prefix,
             &p,
             workspace_notice.as_deref(),
-            &inferred_files,
-            inferred_acceptance.as_deref(),
+            InferredHints { files: &inferred_files, acceptance: inferred_acceptance.as_deref() },
             if is_provider { WorkspaceMode::Provider } else { WorkspaceMode::Git },
+            iso.ctx.task_branch.as_deref(),
         );
         if freshly_spawned || binding.receipt_verifier.is_some() {
             let identity = json!({"version":1,"dispatchId":dispatch_id,"taskId":task_id,"bindingEpoch":binding.binding_epoch,"taskRev":task_rev,"complete":true});
+            let head_note =
+                if iso.ctx.task_branch.is_some() { " plus head (the full task-branch HEAD commit SHA)" } else { "" };
             prompt.push_str(&format!(
-                "\nAlternative when local shell use is authorized and H2_PAIR_RECEIPT_KEY is set: send JSON on stdin to \"$H2_BIN\" pair receipt at the end of the work. Use identity {identity} plus changed, repos, targets and workerCheck from the format above. Use the latest delivered taskRev after a steer. Never print or save the environment key. After acknowledgement reply with prose only. Otherwise use the standalone line."
+                "\nAlternative when local shell use is authorized and H2_PAIR_RECEIPT_KEY is set: send JSON on stdin to \"$H2_BIN\" pair receipt at the end of the work. Use identity {identity} plus changed, repos, targets and workerCheck from the format above{head_note}. Use the latest delivered taskRev after a steer. Never print or save the environment key. After acknowledgement reply with prose only. Otherwise use the standalone line."
             ));
         }
         // ACP reply/extraction floor: only transcript entries appended from here on belong to

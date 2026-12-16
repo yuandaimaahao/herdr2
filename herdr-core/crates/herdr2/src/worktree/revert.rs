@@ -38,14 +38,26 @@ fn checked_revert(owner: &Path, record: &LandedRecord) -> Result<(PathBuf, RepoM
     // operation this call started.
     refuse_in_progress(repo)?;
 
-    // Correct base: the landed commit must remain an isolated single child of the recorded
-    // base — a --no-ff merge can never be auto-reverted.
-    let parents = commit_parents(repo, &record.landed_commit)?;
-    if parents.len() != 1 || parents[0] != record.base_commit {
-        return Err(format!(
-            "landed commit {} is not an isolated single child of base {}; refusing to auto-revert",
-            record.landed_commit, record.base_commit
-        ));
+    // Correct base: a legacy landed commit must remain an isolated single child of the recorded
+    // base — a --no-ff merge can never be auto-reverted. A task-branch chain record instead
+    // requires the landed tip to still descend from the recorded base; its cumulative change
+    // set (and any rollback) spans every commit of the task, not just the tip.
+    let chain_branch = record.candidate.as_ref().and_then(|c| c.branch.clone());
+    if let Some(branch) = &chain_branch {
+        if !super::branch::is_ancestor(repo, &record.base_commit, &record.landed_commit)? {
+            return Err(format!(
+                "landed tip {} of task branch {branch} does not descend from base {}; refusing to auto-revert",
+                record.landed_commit, record.base_commit
+            ));
+        }
+    } else {
+        let parents = commit_parents(repo, &record.landed_commit)?;
+        if parents.len() != 1 || parents[0] != record.base_commit {
+            return Err(format!(
+                "landed commit {} is not an isolated single child of base {}; refusing to auto-revert",
+                record.landed_commit, record.base_commit
+            ));
+        }
     }
 
     let head = git(repo, &["rev-parse", "HEAD"], &[])?;
@@ -63,11 +75,23 @@ fn checked_revert(owner: &Path, record: &LandedRecord) -> Result<(PathBuf, RepoM
         ));
     }
 
-    let landed_paths = git_z(
-        repo,
-        &["diff", "--name-only", "--no-renames", "-z", &format!("{}^", record.landed_commit), &record.landed_commit],
-        &[],
-    )?;
+    let landed_paths = if chain_branch.is_some() {
+        // Cumulative task change set: every path the whole chain touched since the base.
+        git_z(repo, &["diff", "--name-only", "--no-renames", "-z", &record.base_commit, &record.landed_commit], &[])?
+    } else {
+        git_z(
+            repo,
+            &[
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                &format!("{}^", record.landed_commit),
+                &record.landed_commit,
+            ],
+            &[],
+        )?
+    };
     // Later unrelated commits are fine, but any later change to the landed paths is a conflict.
     let later_paths = git_z(repo, &["diff", "--name-only", "--no-renames", "-z", &record.landed_commit, "HEAD"], &[])?;
     let conflicting: Vec<String> = {
@@ -130,8 +154,44 @@ pub fn revert_landed(owner: &Path, record: &LandedRecord) -> Result<String, Stri
     let (root, _guard, _) = checked_revert(owner, record)?;
     let repo = &root;
     let mut revert_env = actor_env();
-    let autoedit = ("GIT_MERGE_AUTOEDIT", "no");
-    revert_env.push(autoedit);
+    revert_env.push(("GIT_MERGE_AUTOEDIT", "no"));
+    // Task-branch chains revert as ONE commit covering the whole cumulative delta of the task
+    // (base..landed) instead of per-commit reverts, keeping multi-round rollback complete and
+    // the resulting history minimal. The reverse binary patch is applied with `--index` so
+    // files DELETED by the task are restored AND staged (a plain `commit -a` would miss
+    // restored untracked paths); the commit itself is a normal `git commit -m`. The prechecks
+    // above proved a clean tracked tree, so on failure nothing is reset — the staged scene
+    // stays inspectable and the error says exactly where it stopped.
+    if record.candidate.as_ref().is_some_and(|c| c.branch.is_some()) {
+        let patch = super::snapshot::patch(repo, &record.base_commit, &record.landed_commit)?;
+        let check = crate::checkpoint::run_git_bytes(
+            repo,
+            &["apply", "--check", "--reverse", "--index", "--whitespace=nowarn", "-"],
+            &[],
+            Some(&patch),
+        );
+        if let Err(e) = check {
+            return Err(format!("cumulative revert conflicts with current state (nothing was changed): {e}"));
+        }
+        let applied = crate::checkpoint::run_git_bytes(
+            repo,
+            &["apply", "--reverse", "--index", "--whitespace=nowarn", "-"],
+            &[],
+            Some(&patch),
+        );
+        let message = format!("Revert \"herdr2 pair task chain {}..{}\"", record.base_commit, record.landed_commit);
+        return match applied {
+            Ok(_) => match git(repo, &["commit", "-m", &message], &revert_env) {
+                Ok(_) => git(repo, &["rev-parse", "HEAD"], &[]),
+                Err(e) => Err(format!(
+                    "cumulative revert was applied and staged but the commit failed ({e}); the staged reverse changes (including restored deletions) are kept for inspection — commit or unstage them consciously, then retry"
+                )),
+            },
+            Err(e) => Err(format!(
+                "cumulative reverse apply failed after staging began ({e}); inspect the index and working tree before retrying"
+            )),
+        };
+    }
     match git(repo, &["revert", "--no-edit", &record.landed_commit], &revert_env) {
         Ok(_) => git(repo, &["rev-parse", "HEAD"], &[]),
         Err(e) => {

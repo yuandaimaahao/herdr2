@@ -86,8 +86,16 @@ impl Start {
                 let pin = super::provider::pin(&iso).map_err(RpcError::internal)?;
                 return Ok(Self { before: pin.commit, cleanup: None, provider: true });
             }
-            let (before, _) = worktree::pin_tree(&iso.worktree_dir, &iso.base_commit)
-                .map_err(|e| RpcError::internal(format!("failed pinning attempt start: {e}")))?;
+            // Task-branch mode: commits are the reference — record the chain HEAD directly
+            // instead of pinning a temp tree (no temp-index `git add -A` on this path).
+            let before = if iso.task_branch.is_some() {
+                worktree::git_head_of(&iso.worktree_dir)
+                    .map_err(|e| RpcError::internal(format!("failed reading the task branch HEAD: {e}")))?
+            } else {
+                let (before, _) = worktree::pin_tree(&iso.worktree_dir, &iso.base_commit)
+                    .map_err(|e| RpcError::internal(format!("failed pinning attempt start: {e}")))?;
+                before
+            };
             crate::checkpoint::run_git_bytes(&iso.repo_root, &["update-ref", &reference, &before, ""], &[], None)
                 .map_err(RpcError::internal)?;
             Ok(Self { before, provider: false, cleanup: Some((iso.repo_root, reference)) })
@@ -124,7 +132,13 @@ impl Drop for Scoped {
     }
 }
 
-pub(super) async fn pin(iso: &IsolationCtx, start: &Start, hints: &[String], strict: bool) -> Result<Scoped, RpcError> {
+pub(super) async fn pin(
+    iso: &IsolationCtx,
+    start: &Start,
+    hints: &[String],
+    strict: bool,
+    lenient: bool,
+) -> Result<Scoped, RpcError> {
     let iso = iso.clone();
     let hints = normalized(hints, &iso.exec_subdir);
     let before = start.before.clone();
@@ -157,6 +171,61 @@ pub(super) async fn pin(iso: &IsolationCtx, start: &Start, hints: &[String], str
                 reverted: vec![],
                 candidate: (!c.changed_files.is_empty()).then_some(c),
             });
+        }
+        if let Some(branch) = iso.task_branch.clone() {
+            // Commit-mode delivery: the candidate IS the task-branch HEAD. Core never stages,
+            // commits or reverts anything here — strict scope violations block the delivery and
+            // go back to the worker; plain hints stay advisory exactly like the legacy path.
+            let capture = || {
+                worktree::pin_branch_candidate(
+                    dir,
+                    &iso.base_commit,
+                    &iso.target_branch,
+                    &branch,
+                    iso.prev_candidate.as_deref(),
+                    lenient,
+                )
+                .map_err(|e| RpcError::internal(format!("task-branch delivery rejected: {e}")))
+            };
+            let mut result = Scoped {
+                repo: iso.repo_root.clone(),
+                candidate: capture()?,
+                has_attempt_changes: false,
+                unhinted: vec![],
+                reverted: vec![],
+            };
+            let after = result.candidate.as_ref().map_or(&iso.base_commit, |c| &c.commit);
+            // The worker may undo prior edits, so the attempt delta is measured against the
+            // turn's start reference regardless of whether hints were supplied.
+            let changes = if before == iso.base_commit {
+                result.candidate.as_ref().map(|c| c.changed_files.clone()).unwrap_or_default()
+            } else {
+                worktree::changed_files_between(dir, &before, after).map_err(RpcError::internal)?
+            };
+            result.has_attempt_changes = !changes.is_empty();
+            if hints.is_empty() {
+                return Ok(result);
+            }
+            result.unhinted = if strict {
+                // A refused delivery can leave commits on this branch. Do not let another
+                // attempt silently grandfather those files into the allowed scope.
+                let delivered = iso.prev_candidate.as_ref().unwrap_or(&iso.base_commit);
+                let scope = if delivered == &before {
+                    changes
+                } else {
+                    worktree::changed_files_between(dir, delivered, after).map_err(RpcError::internal)?
+                };
+                scope.into_iter().filter(|f| outside(&f.path, &hints)).map(|f| f.path).collect()
+            } else {
+                compute_unhinted_files(&changed_file_stats(&changes), &hints)
+            };
+            if strict && !result.unhinted.is_empty() {
+                return Err(RpcError::invalid_params(format!(
+                    "task-branch scope exceeded, retained for repair — revert or move the out-of-scope edits on task branch {branch}: {}",
+                    result.unhinted.join(", ")
+                )));
+            }
+            return Ok(result);
         }
         let capture = || {
             worktree::pin_candidate(dir, &iso.base_commit, &iso.target_branch)

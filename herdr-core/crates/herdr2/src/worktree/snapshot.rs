@@ -327,6 +327,7 @@ pub(crate) fn replay(owner: &Path, candidate: &Candidate) -> Result<Option<Candi
         commit,
         tree,
         target_branch: candidate.target_branch.clone(),
+        branch: None,
         changed_files,
     }))
 }

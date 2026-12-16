@@ -480,6 +480,11 @@ pub struct PairMeter {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairDispatchRecord {
+    /// Delivery mode this task runs under: `commits` (task-branch) or `snapshots` (legacy).
+    /// Persisted per task so rework, takeover and rollback keep the task's semantics even if
+    /// the repository config changes mid-task; absent on records from older cores (snapshots).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
     /// Separate worker submission. Acknowledgement does not approve or publish a candidate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submitted_receipt: Option<PairSubmittedReceipt>,

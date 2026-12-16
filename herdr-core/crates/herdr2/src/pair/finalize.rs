@@ -293,7 +293,10 @@ pub(super) async fn finalize_dispatch(
     // the worktree matches its base (no local change this round).
     let mut scoped = scope::Scoped::default();
     if let Some(ref iso) = ctx.isolation {
-        scoped = scope::pin(iso, &start, &ctx.files_hint, ctx.strict_files).await?;
+        // Interrupted turns (blocked/timeout/cancelled/error) keep partial work reviewable:
+        // task-branch pinning then tolerates uncommitted state instead of rejecting it.
+        let lenient = is_blocked || is_timeout || is_cancelled || is_error;
+        scoped = scope::pin(iso, &start, &ctx.files_hint, ctx.strict_files, lenient).await?;
         files = scoped.candidate.as_ref().map(isolation::candidate_file_stats).unwrap_or_default();
         unhinted_files = std::mem::take(&mut scoped.unhinted);
         reverted_unhinted_files = std::mem::take(&mut scoped.reverted);
@@ -347,6 +350,27 @@ pub(super) async fn finalize_dispatch(
     .to_string();
 
     let pinned = &scoped.candidate;
+    // Task-branch delivery: a code delivery is acceptable ONLY with a complete, MATCHING
+    // reported head SHA from the unified receipts (text trailer + RPC channel, combined above).
+    // A missing, degenerate or mismatching report blocks approval — Core never merges on trust.
+    let head_receipt_failed: Option<String> = match (&ctx.isolation, pinned) {
+        (Some(iso), Some(cand))
+            if iso.task_branch.is_some() && !is_blocked && !is_timeout && !is_cancelled && !is_error =>
+        {
+            match sub_receipt.as_ref().and_then(|r| r.head.as_deref()) {
+                Some(reported) if reported == cand.commit => None,
+                Some(reported) => Some(format!(
+                    "reported head SHA {reported} does not match the verified task-branch HEAD {}",
+                    cand.commit
+                )),
+                None => Some(format!(
+                    "completion receipt lacks the task-branch head SHA (expected {}); the worker must resend the <pair-result> line with a matching \"head\"",
+                    cand.commit
+                )),
+            }
+        }
+        _ => None,
+    };
     let patch_slot = patch_file::dispatch_patch_path(&ctx.dispatch_id);
     // A candidate is already retained by Git. Only legacy exports use a file slot.
     let preview = if let (Some(iso), Some(cand)) = (&ctx.isolation, pinned) {
@@ -662,7 +686,7 @@ pub(super) async fn finalize_dispatch(
         "error"
     } else if drift.is_some() {
         "workspace_changed"
-    } else if check_failed {
+    } else if check_failed || head_receipt_failed.is_some() {
         "verify_failed"
     } else if !evidence.issues.is_empty() || review.as_ref().is_some_and(|r| r.verdict != "approved") {
         "changes_requested"
@@ -860,6 +884,10 @@ pub(super) async fn finalize_dispatch(
         if let Some(reason) = &drift {
             final_summary = format!("workspace_changed: {reason}. Clean up or re-dispatch and verify again.");
         }
+        if let Some(reason) = &head_receipt_failed {
+            final_summary =
+                format!("{}\nverify_failed (head receipt): {reason}. The candidate stays pinned for rework; ask the worker to resend a matching receipt.", final_summary);
+        }
         if !external_repos.is_empty() {
             final_summary.push_str(&format!(
                 " Local integration and rollback cover only the managed checkout. Inspect externally: {}.",
@@ -873,6 +901,7 @@ pub(super) async fn finalize_dispatch(
             final_summary.push_str(&format!("\n{note}"));
         }
         let rec = PairDispatchRecord {
+            delivery: b.history.last().and_then(|r| r.delivery.clone()),
             submitted_receipt: posted.clone(),
             async_notice_epoch: b.history.last().and_then(|r| r.async_notice_epoch),
             meter: b.history.last_mut().and_then(|r| r.meter.take()).map(|mut m| {

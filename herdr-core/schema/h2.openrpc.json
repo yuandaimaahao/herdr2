@@ -1809,6 +1809,13 @@
             "description": "Immutable base commit the worker worktree was created from.",
             "type": "string"
           },
+          "branch": {
+            "description": "Task-branch delivery: the `refs/heads/` branch the worker committed on. `None` is the\nlegacy snapshot candidate (single child commit of the base, tree-pinned by Core).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "changedFiles": {
             "description": "Repo-relative changed files relative to the base.",
             "items": {
@@ -1817,7 +1824,7 @@
             "type": "array"
           },
           "commit": {
-            "description": "Candidate commit SHA (exactly one parent: the base).",
+            "description": "Candidate commit SHA (exactly one parent: the base) — unless `branch` is set, in which\ncase the tip of the worker's task branch (a linear chain of worker commits on the base).",
             "type": "string"
           },
           "providerRepos": {
@@ -6650,6 +6657,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "delivery": {
+            "description": "Delivery mode this task runs under: `commits` (task-branch) or `snapshots` (legacy).\nPersisted per task so rework, takeover and rollback keep the task's semantics even if\nthe repository config changes mid-task; absent on records from older cores (snapshots).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "elapsedMs": {
             "format": "uint64",
             "minimum": 0,
@@ -6908,7 +6922,7 @@
           },
           "circuitBreakerTripped": {
             "default": false,
-            "description": "`true` when `consecutive_failures >= 2` (2-round rework circuit-breaker reached: stop delegating and take over in main).",
+            "description": "`true` when `consecutive_failures >= 2` (reassess rework or Main takeover). Reviewer handoff limits still apply.",
             "type": "boolean"
           },
           "consecutiveFailures": {
@@ -7774,6 +7788,14 @@
           },
           "dispatchId": {
             "type": "string"
+          },
+          "head": {
+            "default": null,
+            "description": "Task-branch delivery: the full commit SHA of the task-branch HEAD after the final\ncommit. Required for commit-mode code deliveries; Core verifies the real HEAD itself.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "repos": {
             "default": [],
@@ -11665,7 +11687,7 @@
       "name": "Apache-2.0"
     },
     "title": "herdr2",
-    "version": "2.0.45"
+    "version": "2.0.48"
   },
   "methods": [
     {

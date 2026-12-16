@@ -594,6 +594,7 @@ mod tests {
                     commit: "deadbeef".into(),
                     tree: "tree".into(),
                     target_branch: "main".into(),
+                    branch: None,
                     changed_files: vec![],
                 }),
                 provider_hash: None,

@@ -276,7 +276,7 @@ pub(super) fn format_dispatch(r: &Value) -> String {
     }
     if r["circuitBreakerTripped"].as_bool() == Some(true) {
         lines.push(format!(
-            "Circuit breaker: {} consecutive failed dispatches — use pair takeover, edit and run pair finish.",
+            "Circuit breaker: {} consecutive failed dispatches. Review the cause before retrying or taking over.",
             r["consecutiveFailures"].as_u64().unwrap_or(2)
         ));
     }

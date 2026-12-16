@@ -831,6 +831,9 @@ features:
       Asynchronous results can reach a matching safe hook or the next Main turn once per current dispatch.
       Explicit --wake-main queues at most one ACP turn without answering pending permissions or questions.
       Task records preserve bounded goals, steer revisions, delivery, acknowledgement and ordered progress through rework and takeover.
+      Normal Git dispatch requires a clean Main branch. Workers append commits to one task branch,
+      report the full HEAD and deliver a cumulative candidate for fast-forward integration.
+      Rework, takeover and rollback retain the task mode. Old records retain snapshot semantics.
       Git task switches avoid git clean and preserve ignored artifacts. Collisions and potentially exposing ignore-rule changes block the switch.
       Landed rollback preview leaves the index untouched even after an mtime-only change.
       Pair reads pinned Git diffs without local patch files. Workspace provider v1 requires trust and capability negotiation before preparing isolated checkouts.

@@ -20,6 +20,11 @@ impl PairReceiptBody {
                 .iter()
                 .chain(&self.targets)
                 .any(|s| s.trim().is_empty() || crate::ai::compact::redact_secrets(s) != *s)
+            || self.head.as_deref().is_some_and(|h| {
+                // A reported task-branch HEAD must be a complete, non-degenerate object id.
+                !((h.len() == 40 || h.len() == 64) && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                    || h.bytes().all(|b| b == b'0')
+            })
             || receipt::receipt_is_prompt_template_echo(&self.as_worker_report(), &self.dispatch_id)
         {
             return Err(RpcError::invalid_params(
@@ -33,6 +38,7 @@ impl PairReceiptBody {
         receipt::SubResultReceipt {
             dispatch_id: Some(self.dispatch_id.clone()),
             task_rev: Some(self.task_rev),
+            head: self.head.clone(),
             changed: self.changed,
             repos: self.repos.clone(),
             targets: self.targets.clone(),

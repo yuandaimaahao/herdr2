@@ -64,12 +64,17 @@ pub struct Candidate {
     /// For a workspace snapshot, the actual target HEAD when the baseline was captured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_parent: Option<String>,
-    /// Candidate commit SHA (exactly one parent: the base).
+    /// Candidate commit SHA (exactly one parent: the base) — unless `branch` is set, in which
+    /// case the tip of the worker's task branch (a linear chain of worker commits on the base).
     pub commit: String,
     /// Tree SHA of the candidate commit.
     pub tree: String,
     /// Target branch the candidate is intended to fast-forward (e.g. `main`).
     pub target_branch: String,
+    /// Task-branch delivery: the `refs/heads/` branch the worker committed on. `None` is the
+    /// legacy snapshot candidate (single child commit of the base, tree-pinned by Core).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     /// Repo-relative changed files relative to the base.
     pub changed_files: Vec<ChangedFile>,
 }
@@ -91,7 +96,11 @@ impl Candidate {
         require_hex_sha("base commit", &self.base_commit)?;
         require_hex_sha("candidate commit", &self.commit)?;
         require_hex_sha("candidate tree", &self.tree)?;
-        require_branch_name(&self.target_branch)
+        require_branch_name(&self.target_branch)?;
+        if let Some(branch) = &self.branch {
+            require_branch_name(branch)?;
+        }
+        Ok(())
     }
 }
 
@@ -451,9 +460,20 @@ pub fn pin_candidate(worktree_dir: &Path, base_commit: &str, target_branch: &str
         commit,
         tree,
         target_branch: target_branch.to_string(),
+        branch: None,
         changed_files,
     }))
 }
+
+// ---------------------------------------------------------------------------
+// Task-branch delivery (normal Git, commit-native mode)
+// ---------------------------------------------------------------------------
+
+pub(crate) mod branch;
+pub(crate) use branch::{
+    DeliveryMode, adopt_task_branch, clean_worktree_reason, delivery_mode, detach_readonly, open_task_branch,
+    owner_dirty_reason, pin_branch_candidate, switch_task_branch, task_branch_name,
+};
 
 // ---------------------------------------------------------------------------
 // Drift + review diffs
@@ -753,7 +773,9 @@ pub fn merge_candidate_guarded(
         return Ok(MergeOutcome::ManualRequired { reason: format!("{e}; integrate manually"), files: Vec::new() });
     }
 
-    // Candidate identity: known object, exactly one parent equal to the base, expected tree.
+    // Candidate identity: the commit must exist with the recorded tree, and either be a legacy
+    // single child of the base (tree-pinned) or a task-branch chain tip whose branch ref still
+    // points at the pinned commit and whose chain still descends from the recorded base.
     let commit = git(repo, &["rev-parse", "--verify", &format!("{}^{{commit}}", candidate.commit)], &[])
         .map_err(|e| format!("candidate commit not present in repository: {e}"))?;
     if commit != candidate.commit {
@@ -762,22 +784,45 @@ pub fn merge_candidate_guarded(
             files: Vec::new(),
         });
     }
-    let parents = commit_parents(repo, &candidate.commit)?;
-    if parents.len() != 1 {
-        return Ok(MergeOutcome::ManualRequired {
-            reason: format!(
-                "candidate commit has {} parents; exactly one (the base {}) is required",
-                parents.len(),
-                candidate.base_commit
-            ),
-            files: Vec::new(),
-        });
-    }
-    if parents[0] != candidate.base_commit {
-        return Ok(MergeOutcome::ManualRequired {
-            reason: format!("candidate parent {} is not the recorded base {}", parents[0], candidate.base_commit),
-            files: Vec::new(),
-        });
+    if let Some(branch) = &candidate.branch {
+        let refname = format!("refs/heads/{branch}");
+        let ref_sha = git(repo, &["rev-parse", "--verify", &refname], &[])
+            .map_err(|e| format!("task branch {branch} disappeared before integration: {e}"))?;
+        if ref_sha != candidate.commit {
+            return Ok(MergeOutcome::ManualRequired {
+                reason: format!(
+                    "task branch {branch} moved to {ref_sha} since the candidate was pinned; re-review the new tip or integrate manually"
+                ),
+                files: Vec::new(),
+            });
+        }
+        if !branch::is_ancestor(repo, &candidate.base_commit, &candidate.commit)? {
+            return Ok(MergeOutcome::ManualRequired {
+                reason: format!(
+                    "candidate tip {} no longer descends from the recorded base {}",
+                    candidate.commit, candidate.base_commit
+                ),
+                files: Vec::new(),
+            });
+        }
+    } else {
+        let parents = commit_parents(repo, &candidate.commit)?;
+        if parents.len() != 1 {
+            return Ok(MergeOutcome::ManualRequired {
+                reason: format!(
+                    "candidate commit has {} parents; exactly one (the base {}) is required",
+                    parents.len(),
+                    candidate.base_commit
+                ),
+                files: Vec::new(),
+            });
+        }
+        if parents[0] != candidate.base_commit {
+            return Ok(MergeOutcome::ManualRequired {
+                reason: format!("candidate parent {} is not the recorded base {}", parents[0], candidate.base_commit),
+                files: Vec::new(),
+            });
+        }
     }
     let tree = git(repo, &["rev-parse", &format!("{}^{{tree}}", candidate.commit)], &[])?;
     if tree != candidate.tree {
@@ -788,26 +833,48 @@ pub fn merge_candidate_guarded(
         return snapshot::apply_candidate_delta(repo, candidate);
     }
 
-    // Overlap precheck: never touch paths the owner has dirty work on. The changed-path set is
-    // derived from an authoritative Git diff of the validated commits — the deserialized
-    // `changed_files` list is advisory and must never narrow this check.
-    let changed: Vec<String> =
-        git_z(repo, &["diff", "--name-only", "--no-renames", "-z", &candidate.base_commit, &candidate.commit], &[])?;
+    // Task-branch candidates require a COMPLETELY clean owner before integration — even
+    // unrelated dirty paths would blur the review/landing boundary and break the predictable
+    // fast-forward. Legacy candidates keep the narrower overlap precheck.
     let dirty = dirty_paths(repo)?;
-    let overlap: Vec<String> = {
-        let mut o: Vec<String> = dirty.iter().filter(|d| changed.contains(d)).cloned().collect();
-        o.sort();
-        o.dedup();
-        o
-    };
-    if !overlap.is_empty() {
-        return Ok(MergeOutcome::ManualRequired {
-            reason: format!(
-                "local changes overlap candidate files ({}); commit or move them aside, or integrate manually",
-                overlap.join(", ")
-            ),
-            files: overlap,
-        });
+    if candidate.branch.is_some() {
+        let total = dirty.tracked.len() + dirty.untracked.len();
+        if total > 0 {
+            let sample: Vec<String> = dirty.iter().take(8).cloned().collect();
+            return Ok(MergeOutcome::ManualRequired {
+                reason: format!(
+                    "owner checkout must be fully clean before integrating a task-branch candidate ({} dirty path(s): {}{}); review and commit local work first",
+                    total,
+                    sample.join(", "),
+                    if total > sample.len() { " …" } else { "" }
+                ),
+                files: sample,
+            });
+        }
+    } else {
+        // Overlap precheck: never touch paths the owner has dirty work on. The changed-path set is
+        // derived from an authoritative Git diff of the validated commits — the deserialized
+        // `changed_files` list is advisory and must never narrow this check.
+        let changed: Vec<String> = git_z(
+            repo,
+            &["diff", "--name-only", "--no-renames", "-z", &candidate.base_commit, &candidate.commit],
+            &[],
+        )?;
+        let overlap: Vec<String> = {
+            let mut o: Vec<String> = dirty.iter().filter(|d| changed.contains(d)).cloned().collect();
+            o.sort();
+            o.dedup();
+            o
+        };
+        if !overlap.is_empty() {
+            return Ok(MergeOutcome::ManualRequired {
+                reason: format!(
+                    "local changes overlap candidate files ({}); commit or move them aside, or integrate manually",
+                    overlap.join(", ")
+                ),
+                files: overlap,
+            });
+        }
     }
 
     // Plain fast-forward merge: no stash / reset / clean / autostash, ignored files are never
@@ -893,12 +960,16 @@ pub fn record_manual_merge(
         c.validate()?;
         let parents = commit_parents(repo, landed_commit)?;
         let tree = git(repo, &["rev-parse", &format!("{landed_commit}^{{tree}}")], &[]).ok();
-        // Exactness requires a single-parent commit directly on the base with the candidate's
-        // tree; a --no-ff merge commit (two parents) is always manual and never auto-reverted.
+        // Exactness requires the landed commit to BE the candidate: a legacy single-parent
+        // commit directly on the base, or a task-branch chain tip still descending from the
+        // base, in both cases with the candidate's tree. A --no-ff merge commit (two parents),
+        // a squash or any other mixed content is always manual and never auto-reverted.
+        let chain_exact = c.branch.is_some()
+            && landed_commit == c.commit
+            && branch::is_ancestor(repo, base_commit, landed_commit).unwrap_or(false);
         let exact = parent.is_none()
-            && parents.len() == 1
-            && parents[0] == base_commit
-            && tree.as_deref() == Some(c.tree.as_str());
+            && tree.as_deref() == Some(c.tree.as_str())
+            && (chain_exact || (parents.len() == 1 && parents[0] == base_commit));
         record.manual = !exact;
         record.auto_revert_safe = exact;
     }
@@ -1006,10 +1077,11 @@ pub fn discard_owned_worktree(repo_root: &Path, dir: &Path) -> Result<(), String
     Ok(())
 }
 
-/// Deletes the hidden ref retaining a candidate commit.
+/// Deletes the hidden ref retaining a candidate commit. Task-branch candidates are retained by
+/// their branch ref instead (`drop_task_branch`); provider candidates live outside this repo.
 pub fn drop_candidate_ref(repo_root: &Path, candidate: &Candidate) -> Result<(), String> {
     candidate.validate()?;
-    if !candidate.provider_repos.is_empty() {
+    if !candidate.provider_repos.is_empty() || candidate.branch.is_some() {
         return Ok(());
     }
     let ref_name = candidate.ref_name();

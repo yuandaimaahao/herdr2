@@ -25,6 +25,24 @@ pub(crate) struct IsolationCtx {
     /// the spawned sub-agent cwd.
     pub exec_subdir: String,
     pub notice: String,
+    /// Commit-mode delivery: the Core-owned task branch (`refs/heads/herdr2/task/<task id>`)
+    /// the worker commits on. `None` for provider bindings, legacy snapshot mode and
+    /// read-only explorations.
+    pub task_branch: Option<String>,
+    /// Tip of the previous round's delivered candidate on the same task branch (tamper check).
+    pub prev_candidate: Option<String>,
+}
+
+/// The task id a dispatch operates on: the newest record's task id when continuing in the same
+/// worktree, otherwise the fresh dispatch id. Shared by isolation (task-branch naming) and
+/// dispatch (task records) so both always agree.
+pub(super) fn effective_task_id(binding: &PairBinding, iso_dir: &str, continuing: bool, dispatch_id: &str) -> String {
+    binding
+        .history
+        .last()
+        .filter(|r| continuing && r.worktree.as_deref() == Some(iso_dir))
+        .map(|r| r.task_id.clone().unwrap_or_else(|| r.id.clone()))
+        .unwrap_or_else(|| dispatch_id.to_string())
 }
 
 impl IsolationCtx {
@@ -106,17 +124,25 @@ pub(super) fn needs_resolution(binding: &PairBinding, dir: &str) -> bool {
 impl super::PairRuntime {
     /// The caller holds the per-main lifecycle lock. Keep slow Git I/O off
     /// both the runtime thread and the shared Pair state lock.
+    ///
+    /// `formal` is true for real dispatches (commit-mode task branches allowed) and false for
+    /// binds and read-only explorations, which only ever prepare a detached checkout.
     pub(super) async fn prepare_checkout(
         &self,
         binding: PairBinding,
         new_task: bool,
+        dispatch_id: &str,
+        formal: bool,
     ) -> Result<(PairBinding, IsolationDecision), RpcError> {
         let state = self.state_dir();
         let main = binding.main_addr.clone();
         let bound = binding.bound_ms;
-        let decision = tokio::task::spawn_blocking(move || ensure_dispatch_isolation(&state, &binding, new_task))
-            .await
-            .map_err(|e| RpcError::internal(format!("worktree preparation failed: {e}")))??;
+        let dispatch_id = dispatch_id.to_owned();
+        let decision = tokio::task::spawn_blocking(move || {
+            ensure_dispatch_isolation(&state, &binding, new_task, &dispatch_id, formal)
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("worktree preparation failed: {e}")))??;
         let ctx = &decision.ctx;
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         if decision.freshly_created
@@ -262,6 +288,8 @@ fn explore_retained_worktree(binding: &PairBinding) -> Result<Option<ExploreDeci
             base_commit,
             target_branch,
             exec_subdir: norm.subdir,
+            task_branch: None,
+            prev_candidate: None,
         },
         preserved: true,
     }))
@@ -269,21 +297,27 @@ fn explore_retained_worktree(binding: &PairBinding) -> Result<Option<ExploreDeci
 
 /// Resolves the checkout a worker-mode investigation should use: pending/rework worktrees are
 /// preserved as-is, while idle/concluded bindings reuse the dispatch isolation path so they see
-/// the current owner baseline with the same data-safety gates.
+/// the current owner baseline with the same data-safety gates. Explorations never use
+/// task-branch (commit-mode) isolation — they are read-only.
 fn ensure_explore_isolation(state_dir: &Path, binding: &PairBinding) -> Result<ExploreDecision, RpcError> {
     if let Some(decision) = explore_retained_worktree(binding)? {
         return Ok(decision);
     }
-    let decision = ensure_dispatch_isolation(state_dir, binding, false)?;
+    let decision = ensure_dispatch_isolation(state_dir, binding, false, "explore", false)?;
     Ok(ExploreDecision { ctx: decision.ctx, preserved: false })
 }
 
 /// Resolves or creates the isolated worktree for a new dispatch. Fails closed when the owner
 /// path is not a Git work tree with a HEAD commit on a named branch.
+///
+/// `allow_branch_mode` is false for read-only explorations, which always use the legacy
+/// snapshot semantics; formal dispatches enable the default commit-mode (task-branch) flow.
 pub(crate) fn ensure_dispatch_isolation(
     state_dir: &std::path::Path,
     binding: &PairBinding,
     new_task: bool,
+    dispatch_id: &str,
+    allow_branch_mode: bool,
 ) -> Result<IsolationDecision, RpcError> {
     if super::provider::bound(std::path::Path::new(&binding.cwd))
         || binding.active_worktree.as_ref().is_some_and(|d| super::provider::managed(std::path::Path::new(d)))
@@ -308,6 +342,259 @@ pub(crate) fn ensure_dispatch_isolation(
             "check out the main agent's target branch first",
         ));
     }
+    if allow_branch_mode {
+        // The delivery mode of a CONTINUING task comes from its persisted record (a mid-task
+        // config flip must not change semantics). An explicit `--new-task` and any concluded
+        // worktree start a NEW task, which reads the CURRENT repository config; records from
+        // older cores carry no mode and keep the legacy snapshot flow.
+        let recorded = if new_task { None } else { continuing_task_delivery(binding) };
+        let mode = match recorded {
+            Some(mode) => mode,
+            None => crate::worktree::delivery_mode(&norm.repo_root)
+                .map_err(|e| RpcError::new("cannot_isolate", e, "fix the herdr2.pairDelivery repository config"))?,
+        };
+        if mode == crate::worktree::DeliveryMode::Commits {
+            return ensure_branch_isolation(state_dir, &norm, binding, new_task, dispatch_id);
+        }
+    }
+    // Every path that continues with the legacy snapshot flow (formal snapshot-mode dispatches,
+    // binds, read-only explorations) first detaches a CLEANLY CONCLUDED commit-mode checkout
+    // from its task branch in place, so the legacy refresh never trips over the attached HEAD.
+    // Unsettled tasks (pending, running, repairable) keep their worktree exactly as it is —
+    // they error out before any refresh anyway.
+    if let Some(active) = binding.active_worktree.as_deref() {
+        let settled = newest_record_for(binding, active)
+            .is_none_or(|r| r.status != "pending" && r.status != "dispatching" && !repairable_status(&r.status));
+        if settled {
+            crate::worktree::detach_readonly(std::path::Path::new(active)).map_err(|e| {
+                RpcError::new(
+                    "worktree_protected",
+                    e,
+                    "resolve or commit the task worktree work, then retry the dispatch or exploration",
+                )
+            })?;
+        }
+    }
+    ensure_snapshot_isolation(state_dir, &norm, binding, new_task)
+}
+
+/// The persisted delivery mode of the task that still owns the active worktree (a repairable
+/// record). `None` when no such task exists — the next dispatch then starts a NEW task and the
+/// repository config decides. `pending`/`dispatching` records never reach mode selection.
+fn continuing_task_delivery(binding: &PairBinding) -> Option<crate::worktree::DeliveryMode> {
+    let dir = binding.active_worktree.as_deref()?;
+    let newest = newest_record_for(binding, dir)?;
+    (repairable_status(&newest.status)).then_some(match newest.delivery.as_deref() {
+        Some("commits") => crate::worktree::DeliveryMode::Commits,
+        _ => crate::worktree::DeliveryMode::Snapshots,
+    })
+}
+
+/// Last delivered candidate tip recorded ANYWHERE in this task's history (across failed
+/// rounds): the tamper baseline for rework must survive rounds that pinned no candidate.
+pub(super) fn last_delivered_tip(binding: &PairBinding, task_id: &str, branch: &str) -> Option<String> {
+    binding
+        .history
+        .iter()
+        .rev()
+        .filter(|r| r.task_id.as_deref().unwrap_or(&r.id) == task_id)
+        .find_map(|r| r.candidate.as_ref().filter(|c| c.branch.as_deref() == Some(branch)).map(|c| c.commit.clone()))
+}
+
+/// Commit-mode isolation: the worker commits each round on a Core-owned task branch created
+/// from the current owner HEAD. Core never stages, commits, cleans or snapshots task work.
+fn ensure_branch_isolation(
+    state_dir: &std::path::Path,
+    norm: &crate::worktree::NormalizedOwner,
+    binding: &PairBinding,
+    new_task: bool,
+    dispatch_id: &str,
+) -> Result<IsolationDecision, RpcError> {
+    let repo_root = norm.repo_root.clone();
+    let exec_subdir = norm.subdir.clone();
+    let target_branch = norm.branch.clone().unwrap_or_default();
+    // EVERY commit-mode dispatch (fresh, rework, post-reject, post-merge) requires a clean
+    // owner: the merge target must stay predictable and a dirty main cannot review or land a
+    // fast-forward. Core only blocks — informing the user and committing local work by
+    // authorization is the main agent's job.
+    if let Some(reason) = crate::worktree::owner_dirty_reason(&repo_root) {
+        return Err(RpcError::new(
+            "dirty_owner",
+            reason,
+            "review git status and .gitignore, notify the user and commit only identified work and ignore rules for known build outputs. Resolve unknown or sensitive changes separately",
+        ));
+    }
+    if let Some(active) = binding.active_worktree.clone() {
+        let worktree_dir = PathBuf::from(&active);
+        let newest = newest_record_for(binding, &active);
+        let last_status = newest.map(|r| r.status.clone());
+        match last_status.as_deref() {
+            Some(status) if repairable_status(status) => {
+                if !new_task && binding.review_handoff_turn.is_some() {
+                    return Err(RpcError::new(
+                        "review_handoff",
+                        "review reached its round limit for this task",
+                        "finish the task in main, or pass --new-task for an unrelated assignment",
+                    ));
+                }
+                crate::worktree::validate_owned_worktree(&repo_root, &worktree_dir).map_err(RpcError::internal)?;
+                let base_commit = binding
+                    .active_worktree_base
+                    .clone()
+                    .or_else(|| newest.and_then(|r| r.candidate.as_ref().map(|c| c.base_commit.clone())))
+                    .ok_or_else(|| RpcError::internal(format!("isolated worktree {active} lost its base commit")))?;
+                let persisted_target = binding
+                    .active_worktree_branch
+                    .clone()
+                    .ok_or_else(|| RpcError::internal(format!("isolated worktree {active} lost its target branch")))?;
+                if new_task {
+                    // The abandoned task keeps its branch and commits; nothing is cleared. The
+                    // switch itself refuses unless BOTH owner and worktree are verifiably clean.
+                    let branch = crate::worktree::switch_task_branch(&repo_root, &worktree_dir, &norm.head, dispatch_id)
+                        .map_err(|e| {
+                            RpcError::new(
+                                "worktree_protected",
+                                e,
+                                "resolve or commit the previous task's work (takeover, rollback or manual cleanup), then retry --new-task",
+                            )
+                        })?;
+                    return Ok(IsolationDecision {
+                        freshly_created: false,
+                        continuing: false,
+                        ctx: IsolationCtx {
+                            notice: task_branch_notice(&branch, &norm.head),
+                            worktree_dir,
+                            repo_root,
+                            base_commit: norm.head.clone(),
+                            target_branch,
+                            exec_subdir,
+                            task_branch: Some(branch),
+                            prev_candidate: None,
+                        },
+                    });
+                }
+                // Rework continues on the SAME task branch, appending commits.
+                let task_id = effective_task_id(binding, &active, true, dispatch_id);
+                crate::worktree::adopt_task_branch(&worktree_dir, &task_id).map_err(|e| {
+                    RpcError::new(
+                        "cannot_isolate",
+                        format!("cannot continue the task branch for dispatch {dispatch_id}: {e}"),
+                        "inspect the isolated worktree before re-dispatching",
+                    )
+                })?;
+                let branch = crate::worktree::task_branch_name(&task_id)
+                    .map_err(|e| RpcError::internal(format!("invalid task id {task_id:?}: {e}")))?;
+                // Tamper baseline: the LAST delivered tip of this task, even if the most
+                // recent rounds failed before pinning a new candidate.
+                let prev_candidate = last_delivered_tip(binding, &task_id, &branch);
+                return Ok(IsolationDecision {
+                    freshly_created: false,
+                    continuing: true,
+                    ctx: IsolationCtx {
+                        notice: format!(
+                            "Rework continues on task branch {branch} at base {base_commit}. Prior delivered commits remain — append fixes as new commits, never rewrite them. Re-read current files and address this task only."
+                        ),
+                        worktree_dir,
+                        repo_root,
+                        base_commit,
+                        target_branch: persisted_target,
+                        exec_subdir,
+                        task_branch: Some(branch),
+                        prev_candidate,
+                    },
+                });
+            }
+            Some("pending") => {
+                return Err(RpcError::new(
+                    "pending_candidate",
+                    format!(
+                        "dispatch {} left an approved candidate awaiting owner integration in {}",
+                        newest.map(|r| r.id.clone()).unwrap_or_else(|| "?".into()),
+                        active
+                    ),
+                    "run `h2 pair merge` (or `h2 pair merged --commit <sha>` after a manual integration), or `h2 pair reject` to return it to the worker for edits",
+                ));
+            }
+            Some("dispatching") => {
+                return Err(RpcError::new(
+                    "busy",
+                    format!("a dispatch is still running in the isolated worktree {active}"),
+                    "wait for it to finish",
+                ));
+            }
+            _ => {}
+        }
+        // Concluded task (or no record): switch the retained worktree onto a fresh task branch.
+        let branch =
+            crate::worktree::switch_task_branch(&repo_root, &worktree_dir, &norm.head, dispatch_id).map_err(|e| {
+                RpcError::new(
+                    "worktree_protected",
+                    e,
+                    "commit or remove the blocking paths (Core never clears task worktrees), then re-dispatch",
+                )
+            })?;
+        return Ok(IsolationDecision {
+            freshly_created: false,
+            continuing: false,
+            ctx: IsolationCtx {
+                notice: task_branch_notice(&branch, &norm.head),
+                worktree_dir,
+                repo_root,
+                base_commit: norm.head.clone(),
+                target_branch,
+                exec_subdir,
+                task_branch: Some(branch),
+                prev_candidate: None,
+            },
+        });
+    }
+    // No retained worktree: create the detached checkout and open the task branch on it.
+    let parent = worktrees_root(state_dir);
+    let owned = crate::worktree::create_at(&repo_root, &parent, &norm.head).map_err(|e| {
+        RpcError::new(
+            "cannot_isolate",
+            format!("failed creating isolated worktree under {}: {e}", parent.display()),
+            "check disk space and Git worktree permissions, then re-dispatch",
+        )
+    })?;
+    let branch = crate::worktree::open_task_branch(&owned.dir, &norm.head, dispatch_id).map_err(|e| {
+        let _ = crate::worktree::discard_owned_worktree(&owned.repo_root, &owned.dir);
+        RpcError::new(
+            "cannot_isolate",
+            format!("failed opening task branch: {e}"),
+            "check repository refs, then re-dispatch",
+        )
+    })?;
+    Ok(IsolationDecision {
+        ctx: IsolationCtx {
+            notice: task_branch_notice(&branch, &owned.base_commit),
+            worktree_dir: owned.dir,
+            repo_root: owned.repo_root,
+            base_commit: owned.base_commit,
+            target_branch,
+            exec_subdir,
+            task_branch: Some(branch),
+            prev_candidate: None,
+        },
+        freshly_created: true,
+        continuing: false,
+    })
+}
+
+fn task_branch_notice(branch: &str, base: &str) -> String {
+    format!(
+        "New isolated checkout on task branch {branch} at base {base}. Commit your work there round by round with clear messages; never rewrite delivered commits, never switch branches, never run destructive Git commands. Read current files before editing."
+    )
+}
+
+/// Legacy snapshot-mode isolation (also used by read-only explorations): tree-pin candidates,
+/// snapshot baselines and keep-ignored refreshes — the pre-task-branch behavior, unchanged.
+fn ensure_snapshot_isolation(
+    state_dir: &std::path::Path,
+    norm: &crate::worktree::NormalizedOwner,
+    binding: &PairBinding,
+    new_task: bool,
+) -> Result<IsolationDecision, RpcError> {
     if let Some(active) = binding.active_worktree.clone() {
         let worktree_dir = PathBuf::from(&active);
         let newest = newest_record_for(binding, &active);
@@ -359,11 +646,13 @@ pub(crate) fn ensure_dispatch_isolation(
                         continuing: true,
                         ctx: IsolationCtx {
                             worktree_dir,
-                            repo_root: norm.repo_root,
+                            repo_root: norm.repo_root.clone(),
                             notice: crate::worktree::reuse::continuation(&base_commit),
                             base_commit,
                             target_branch,
-                            exec_subdir: norm.subdir,
+                            exec_subdir: norm.subdir.clone(),
+                            task_branch: None,
+                            prev_candidate: None,
                         },
                         freshly_created: false,
                     });
@@ -391,7 +680,7 @@ pub(crate) fn ensure_dispatch_isolation(
         }
     }
 
-    let base = crate::worktree::snapshot::current(&norm)
+    let base = crate::worktree::snapshot::current(norm)
         .map_err(|e| RpcError::new("cannot_isolate", e, "check the owner workspace and baseline configuration"))?;
     if let Some(active) = &binding.active_worktree {
         let dir = PathBuf::from(active);
@@ -430,10 +719,12 @@ pub(crate) fn ensure_dispatch_isolation(
                 ctx: IsolationCtx {
                     notice,
                     worktree_dir: dir,
-                    repo_root: norm.repo_root,
+                    repo_root: norm.repo_root.clone(),
                     base_commit: base.commit,
-                    target_branch: norm.branch.unwrap_or_default(),
-                    exec_subdir: norm.subdir,
+                    target_branch: norm.branch.clone().unwrap_or_default(),
+                    exec_subdir: norm.subdir.clone(),
+                    task_branch: None,
+                    prev_candidate: None,
                 },
                 freshly_created: false,
                 continuing: false,
@@ -454,8 +745,10 @@ pub(crate) fn ensure_dispatch_isolation(
             worktree_dir: owned.dir,
             repo_root: owned.repo_root,
             base_commit: owned.base_commit,
-            target_branch: norm.branch.unwrap_or_default(),
-            exec_subdir: norm.subdir,
+            target_branch: norm.branch.clone().unwrap_or_default(),
+            exec_subdir: norm.subdir.clone(),
+            task_branch: None,
+            prev_candidate: None,
         },
         freshly_created: true,
         continuing: false,
@@ -559,6 +852,14 @@ pub(super) fn drift(i: &IsolationCtx, candidate: Option<&crate::worktree::Candid
         )
         .err();
     }
+    if i.task_branch.is_some() {
+        // Direct verification — never a temp-index `git add -A` tree pin on this path.
+        return match candidate {
+            Some(c) => crate::worktree::branch::verify_task_branch_delivery(&i.worktree_dir, c).err(),
+            None => crate::worktree::clean_worktree_reason(&i.worktree_dir)
+                .map(|reason| format!("task worktree is not settled before verification: {reason}")),
+        };
+    }
     crate::worktree::check_workspace(&i.worktree_dir, &i.base_commit, candidate).err()
 }
 
@@ -571,6 +872,8 @@ pub(super) fn release_candidates(b: &PairBinding) {
     let release = move || {
         for c in refs {
             let _ = crate::worktree::drop_candidate_ref(&root, &c);
+            // Task branches (commit-mode retention) are intentionally KEPT: reclaiming refs by
+            // name prefix alone is unsafe; `pair refs` inventories them for manual cleanup.
         }
     };
     if let Ok(handle) = tokio::runtime::Handle::try_current() {

@@ -446,7 +446,7 @@ pub(crate) fn build_dispatch_summary(
         parts.push("worker checks not reported".into());
     }
     if breaker_tripped {
-        parts.push("CIRCUIT BREAKER: >=2 consecutive failures — use pair takeover, edit and run pair finish".into());
+        parts.push("CIRCUIT BREAKER: review repeated failures and decide whether to retry or use pair takeover".into());
     }
     if let Some(first) = summary_line.and_then(|s| s.lines().map(str::trim).find(|l| !l.is_empty())) {
         parts.push(first.chars().take(120).collect());

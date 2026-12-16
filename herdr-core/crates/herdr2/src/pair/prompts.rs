@@ -100,8 +100,8 @@ fn full_pair_body(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>)
         "{sub_plane} (`{sub_label}`, {spec_brief}) is bound to your workspace for 1-to-1 Pair Mode (no wall-clock time cap while actively working). Keep all user conversation in YOUR session.\n\
          1. {first}Include the relevant decisions from earlier turns, expected behavior, constraints and acceptance criteria in the task. Let the worker locate the implementation, callers and tests.\n\
          2. DELEGATION GATE: Handle planning and Q&A locally. Delegate code exploration, implementation, tests and repair loops. Use pair explore for a read-only investigation (default reuses the bound worker's process, context and isolated checkout; --mode restricted uses a fresh sandboxed ACP + bwrap). Ask for conclusions, evidence and gaps. Use pair plan for unclear risk and independent review for high risk. Delegate one independently verifiable outcome and let the worker choose, run and report relevant checks. Keep coupled changes together so the workspace compiles. Give file hints only when useful and never paste full implementation code for the worker to transcribe.\n\
-         3. HOW TO DISPATCH: {how_to_call} The sub works in an isolated checkout of your current working files (uncommitted edits included; per-repo `git config herdr2.workspaceBase head|snapshot|auto` overrides). For pending results inspect the candidate, then merge (clean HEAD fast-forwards; snapshot baselines apply only the worker delta to your working tree, leaving HEAD/index untouched), record a manual landing with merged --commit, or reject for rework. For unrelated work use --new-task (MCP new_task=true). Changing files or starting a new turn alone continues the prior repair. You own dirty workspace decisions and conflicts.\n\
-         4. REVIEW & 2-ROUND BREAKER: Check workerCheck and review. Missing or skipped checks are not passes. Fetch result sections verify/review/files/evidence for failures, findings, scope or external changes. Pair inspect tracks changes since the last explicit read. Neither a read nor a summary approves code. Inspect cumulative diff by dispatch ID before merge (large changes by path). After 2 failed dispatches on the same subtask, use pair takeover with the latest dispatch ID, edit in the returned worktree and run pair finish.{reviewer_attr}{last_note}{notice_line}",
+         3. HOW TO DISPATCH: {how_to_call} For ordinary Git tasks, check the target branch, git status and .gitignore before dispatch. Inform the user before committing identifiable local work and adding confirmed build outputs to .gitignore. Stage only reviewed paths. Stop for secrets, unknown ownership, concurrent edits or split staging. Never push. Dispatch requires a clean branch. The worker commits on its task branch and reports HEAD. Check the cumulative diff and exact SHA before merge (clean fast-forward only). Reject to append fixes on the same branch. Record manual integration with merged --commit. New tasks align to your HEAD without git clean. Existing snapshot tasks and repositories using herdr2.pairDelivery=snapshots keep workspaceBase semantics. Providers keep their own workflow. For unrelated work use --new-task (MCP new_task=true). Changing files or starting a new turn alone continues the prior repair. You own dirty workspace decisions and conflicts.\n\
+         4. REVIEW & REWORK: Check workerCheck and review. Missing or skipped checks are not passes. Fetch result sections verify/review/files/evidence for failures, findings, scope or external changes. Pair inspect tracks changes since the last explicit read. Neither a read nor a summary approves code. Inspect cumulative diff by dispatch ID before merge (large changes by path). After two failures reassess whether to retry or take over. Respect reviewer handoff limits. For takeover use pair takeover with the latest dispatch ID, edit in its worktree, commit in Git commit mode and run pair finish.{reviewer_attr}{last_note}{notice_line}",
         first = first_dispatch_hint(b),
     )
 }
@@ -337,6 +337,14 @@ pub(crate) enum WorkspaceMode {
     #[cfg_attr(not(test), allow(dead_code))]
     Legacy,
 }
+
+/// AI-inferred dispatch hints (`files`, `acceptance`) bundled to keep the prompt builder's
+/// argument list within clippy's budget.
+#[derive(Default)]
+pub(crate) struct InferredHints<'a> {
+    pub files: &'a [String],
+    pub acceptance: Option<&'a str>,
+}
 pub(crate) fn build_explore_prompt(question: &str, base: &str, worker: bool, preserved: bool) -> String {
     let scope = if worker {
         if preserved {
@@ -367,8 +375,17 @@ pub(crate) fn receipt_template_payload(dispatch_id: &str) -> String {
     )
 }
 
+/// Task-branch (commit-mode) variant of the receipt example: adds the reported `head` SHA.
+pub(crate) fn receipt_template_payload_branch(dispatch_id: &str) -> String {
+    format!(
+        "{{\"dispatchId\":\"{id}\",\"head\":\"<task-branch HEAD sha>\",\"changed\":true,\"repos\":[],\"targets\":[],\"workerCheck\":{{\"status\":\"skipped\",\"summary\":\"commands and outcomes\"}}}}",
+        id = dispatch_id
+    )
+}
+
 pub(crate) fn is_receipt_template_payload(payload: &str, dispatch_id: &str) -> bool {
     payload.trim() == receipt_template_payload(dispatch_id)
+        || payload.trim() == receipt_template_payload_branch(dispatch_id)
 }
 
 pub(crate) fn build_dispatch_prompt(
@@ -376,9 +393,9 @@ pub(crate) fn build_dispatch_prompt(
     context_prefix: &str,
     p: &PairDispatchParams,
     workspace_notice: Option<&str>,
-    inferred_files: &[String],
-    inferred_acceptance: Option<&str>,
+    inferred: InferredHints,
     mode: WorkspaceMode,
+    task_branch: Option<&str>,
 ) -> String {
     let mut sections = Vec::new();
     if !context_prefix.trim().is_empty() {
@@ -400,16 +417,16 @@ pub(crate) fn build_dispatch_prompt(
                 body.push_str(&format!("- {t}\n"));
             }
         }
-    } else if !inferred_files.is_empty() {
+    } else if !inferred.files.is_empty() {
         body.push_str("\n\nSuggested starting points (inferred from task):\n");
-        for f in inferred_files.iter().take(8) {
+        for f in inferred.files.iter().take(8) {
             body.push_str(&format!("- {}\n", f.trim()));
         }
     }
     if let Some(acc) = p.acceptance.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let (capped, trunc) = truncate_utf8(acc, MAX_SPEC_FIELD_BYTES);
         body.push_str(&format!("\n\nAcceptance criteria:\n{capped}{}", if trunc { "\n…(truncated)" } else { "" }));
-    } else if let Some(acc) = inferred_acceptance.map(str::trim).filter(|s| !s.is_empty()) {
+    } else if let Some(acc) = inferred.acceptance.map(str::trim).filter(|s| !s.is_empty()) {
         body.push_str(&format!("\n\nAcceptance criteria (inferred):\n{acc}"));
     }
     if let Some(cons) = p.constraints.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -431,6 +448,19 @@ pub(crate) fn build_dispatch_prompt(
     let patch_path = super::patch_file::dispatch_patch_path(dispatch_id);
     if matches!(mode, WorkspaceMode::Provider) {
         body.push_str("\n\nWorkspace: edit only the assigned provider checkout, using its scoped tools. Do not commit, export patches, switch branches or edit the owner. Core records Git commits per repository. Report any unavailable build or device checks. Report changed logical paths and validation.");
+    } else if matches!(mode, WorkspaceMode::Git) && task_branch.is_some() {
+        // Commit-mode (default) delivery: the worker commits on the Core-owned task branch and
+        // reports the real HEAD; Core verifies it directly and never stages/commits for the
+        // worker. No `.patch` protocol for this repository.
+        body.push_str(&format!(
+            "\n\nWorkspace: you are executing in an ISOLATED Git worktree of the target repository on task branch {branch}; work only in your assigned cwd. The same directory may have been switched to a new task branch since your previous task. Re-read relevant files before editing. Never edit the owner checkout, never switch or create other branches, never run destructive Git commands (clean, reset --hard, rebase of delivered commits, push).\n\
+             - Deliver by COMMITTING: review and stage only task paths, then commit your changes on {branch} with clear messages, round by round. Keep the chain linear (no merge commits) and NEVER rewrite commits you already delivered in earlier rounds — append fixes as new commits.\n\
+             - Finish the turn with a CLEAN worktree: no staged, unstaged or untracked (non-ignored) files left. Ignored files are fine. Core verifies the real branch HEAD itself; also report it as \"head\" in the receipt below.\n\
+             - Do NOT run `h2 pair patch record/export` for this repository.\n\
+             - For separately isolated remote Git worktrees only, export review evidence: record the pre-edit tree/commit, then transfer the unified diff and import via `h2 pair patch export --id {id} --source <repo> --from-file <local_file>` (or `--stdin`; use the exact receipt repo label and pass `--append` across batches).",
+            branch = task_branch.unwrap_or_default(),
+            id = dispatch_id,
+        ));
     } else if matches!(mode, WorkspaceMode::Git) {
         // v2: the sub-agent executes in a daemon-owned isolated Git worktree. Core pins the
         // full tree as one candidate via real Git — no sub-authored `.patch` export is needed
@@ -453,12 +483,21 @@ pub(crate) fn build_dispatch_prompt(
             patch = patch_path.display(),
         ));
     }
-    body.push_str(&format!(
-        r#"
+    if task_branch.is_some() {
+        body.push_str(&format!(
+            r#"
+
+End with one standalone <pair-result>{tpl}</pair-result> line. Keep the dispatchId exactly as given; receipts naming another dispatch are discarded. Fill in actual values — set "head" to the FULL commit SHA of your task branch (`git rev-parse HEAD`) after your final commit. Use passed, failed or skipped. If no checks ran or a test filter matched zero tests, report skipped and explain why. List remote/external repo roots in repos — NEVER list your assigned isolated checkout or its owner directory: your task-branch commits are the candidate."#,
+            tpl = receipt_template_payload_branch(dispatch_id)
+        ));
+    } else {
+        body.push_str(&format!(
+            r#"
 
 End with one standalone <pair-result>{tpl}</pair-result> line. Keep the dispatchId exactly as given; receipts naming another dispatch are discarded. Fill in actual values. Use passed, failed or skipped. If no checks ran or a test filter matched zero tests, report skipped and explain why. List remote/external repo roots in repos — NEVER list your assigned isolated checkout or its owner directory: local edits are tracked as the candidate."#,
-        tpl = receipt_template_payload(dispatch_id)
-    ));
+            tpl = receipt_template_payload(dispatch_id)
+        ));
+    }
     sections.push(body);
     sections.join("\n\n")
 }
@@ -586,8 +625,9 @@ mod tests {
             ..Default::default()
         };
 
-        // v2 isolated prompt shape; legacy shape is asserted further below.
-        let iso_prompt = build_dispatch_prompt("dp_1", "", &params, None, &[], None, WorkspaceMode::Git);
+        // v2 isolated prompt shape (snapshot mode); legacy shape is asserted further below.
+        let iso_prompt =
+            build_dispatch_prompt("dp_1", "", &params, None, InferredHints::default(), WorkspaceMode::Git, None);
         assert!(iso_prompt.contains("ISOLATED Git worktree"), "{iso_prompt}");
         assert!(
             !iso_prompt.contains("patch export --id dp_1 --files"),
@@ -595,7 +635,29 @@ mod tests {
         );
         assert!(iso_prompt.contains("--from-file"), "{iso_prompt}");
         assert!(iso_prompt.contains("<pair-result>"), "{iso_prompt}");
-        let prompt = build_dispatch_prompt("dp_1", "", &params, None, &[], None, WorkspaceMode::Legacy);
+        // Commit-mode (task-branch) shape: commit delivery + head receipt, still no patch protocol.
+        let branch_prompt = build_dispatch_prompt(
+            "dp_1",
+            "",
+            &params,
+            None,
+            InferredHints::default(),
+            WorkspaceMode::Git,
+            Some("herdr2/task/dp_1"),
+        );
+        assert!(branch_prompt.contains("ISOLATED Git worktree"), "{branch_prompt}");
+        assert!(branch_prompt.contains("on task branch herdr2/task/dp_1"), "{branch_prompt}");
+        assert!(branch_prompt.contains("Deliver by COMMITTING"), "{branch_prompt}");
+        assert!(branch_prompt.contains("NEVER rewrite commits you already delivered"), "{branch_prompt}");
+        assert!(branch_prompt.contains("CLEAN worktree"), "{branch_prompt}");
+        assert!(branch_prompt.contains("set \"head\" to the FULL commit SHA"), "{branch_prompt}");
+        assert!(
+            !branch_prompt.contains("patch export --id dp_1 --files"),
+            "local export protocol must be gone: {branch_prompt}"
+        );
+        assert!(is_receipt_template_payload(&receipt_template_payload_branch("dp_1"), "dp_1"));
+        let prompt =
+            build_dispatch_prompt("dp_1", "", &params, None, InferredHints::default(), WorkspaceMode::Legacy, None);
         assert!(prompt.contains("Reference check: `npx tsc --noEmit`"));
         assert!(prompt.contains("Requested worker check: `npm test`"));
         assert!(prompt.contains("Suggested starting points:"), "{prompt}");
@@ -624,9 +686,9 @@ mod tests {
             "",
             &PairDispatchParams { task: "t".into(), ..Default::default() },
             None,
-            &[],
-            None,
+            InferredHints::default(),
             WorkspaceMode::Git,
+            None,
         );
         assert!(no_verify.contains("Choose and run relevant checks yourself, fix actionable failures and report commands, results or reasons for skipping. Core will not rerun checks"), "{no_verify}");
 
@@ -685,7 +747,15 @@ mod tests {
             ..Default::default()
         };
         let render = |p: &PairDispatchParams, inferred: &[String]| {
-            build_dispatch_prompt("dp_1", "", p, None, inferred, None, WorkspaceMode::Git)
+            build_dispatch_prompt(
+                "dp_1",
+                "",
+                p,
+                None,
+                InferredHints { files: inferred, acceptance: None },
+                WorkspaceMode::Git,
+                None,
+            )
         };
         let plain = render(&params, &[]);
         assert!(plain.contains("Locate the relevant implementation, callers and tests"));
