@@ -163,3 +163,74 @@ fn viewer_input_preserves_manual_status_on_passive_or_draft_and_clears_on_concre
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn viewer_submitted_session_reset_resets_cli_terminal_and_leaves_shells_alone() {
+    let mk_core = |tag: &str, argv: Vec<String>| {
+        let root = crate::test_tmp().join(format!("hc-viewer-reset-{tag}-{}", crate::platform::random_hex()));
+        let paths = crate::paths::Paths {
+            socket: root.join("core.sock"),
+            holder_socket: root.join("holder.sock"),
+            state: root.clone(),
+            config: root.join("config.toml"),
+        };
+        paths.create_dirs().unwrap();
+        let core = Core::start(paths, crate::api::CoreInfo { id: "test".into(), name: "test".into() }).unwrap();
+        let id = {
+            let mut st = core.lock();
+            let id = st
+                .pty_reg
+                .create(crate::terminals::NewTerminal { argv, cols: 80, rows: 24, ..Default::default() }, 0)
+                .unwrap();
+            st.pty_reg.terminals.get_mut(&id).unwrap().turn = 3;
+            st.screens.insert(id, ghostty_vt::Terminal::new(80, 24, 1 << 20));
+            id
+        };
+        let conn = Arc::new(Conn::default());
+        let channel = core
+            .attach(
+                &conn,
+                id,
+                AttachRequest {
+                    observe: false,
+                    resize_notifications: false,
+                    history: 0,
+                    size: (80, 24),
+                    display: Display::default(),
+                    resumed: false,
+                },
+            )
+            .unwrap();
+        (root, core, id, channel, conn)
+    };
+
+    // A CLI terminal whose viewer submits `/clear` gets the same session reset as `h2 send`.
+    let (root, core, id, channel, conn) = mk_core("claude", vec!["claude".into()]);
+    core.viewer_input(&conn, channel, b"/clear\r", false);
+    {
+        let st = core.lock();
+        let reset = st.pty_session_resets.get(&id).expect("viewer-submitted /clear must reset the session");
+        assert_eq!(reset.fg_pid, None);
+        assert_eq!(st.pty_reg.terminals[&id].turn, 0, "turn must reset to 0");
+    }
+    // An ordinary prompt never resets.
+    core.viewer_input(&conn, channel, b"fix the bug\r", false);
+    assert!(core.lock().pty_session_resets.contains_key(&id));
+    let reset_before = core.lock().pty_session_resets.get(&id).map(|r| r.cleared_ms);
+    core.viewer_input(&conn, channel, b"fix the bug\r", false);
+    assert_eq!(
+        core.lock().pty_session_resets.get(&id).map(|r| r.cleared_ms),
+        reset_before,
+        "a normal prompt must not trigger another reset"
+    );
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+
+    // A plain shell has no CLI session to reset: `/clear` just runs `clear`.
+    let (root, core, id, channel, conn) = mk_core("shell", vec!["sh".into()]);
+    core.viewer_input(&conn, channel, b"/clear\r", false);
+    assert!(!core.lock().pty_session_resets.contains_key(&id), "plain shells must not be reset");
+    assert_eq!(core.lock().pty_reg.terminals[&id].turn, 3, "shell terminal is untouched");
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}

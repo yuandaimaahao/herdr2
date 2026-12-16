@@ -769,6 +769,158 @@ pub async fn enhance_briefing_headline(
     }
 }
 
+fn normalize_pair_child_briefing_status(status: String, turn: u64) -> String {
+    match status.as_str() {
+        "working" => "working".into(),
+        "done" => "done".into(),
+        "blocked" | "error" => if turn > 0 { "done" } else { "idle" }.into(),
+        _ => "idle".into(),
+    }
+}
+
+/// Collects local/remote ACP agents and live PTY terminals from Core state for `ai.briefing`.
+/// Pair sub-agents and reviewers are normalized to `idle | working | done` and never expose
+/// user-facing `blocked` / `pending_permission` items.
+pub(crate) fn collect_briefing_inputs(
+    st: &crate::runtime::State,
+    extra_terminals: &[BriefingTerminalInput],
+) -> (Vec<BriefingAgentInput>, Vec<BriefingTerminalInput>) {
+    let mut agents_out: Vec<BriefingAgentInput> = Vec::new();
+    for a in st.reg.agents.values() {
+        if !a.is_live() || a.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()) {
+            continue;
+        }
+        let manual_override = a
+            .labels
+            .get("herdr.status")
+            .and_then(|s| s.split('@').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let is_pair_child = crate::pair::is_pair_child_label(&a.labels);
+        let mut status = manual_override.unwrap_or_else(|| {
+            let raw = a.status.as_ref().map(|s| s.state.as_str()).unwrap_or("idle");
+            let unseen_done = raw == "idle"
+                && a.turn > 0
+                && a.labels.get("herdr.seen").and_then(|s| s.parse::<u64>().ok()).is_some_and(|seen| a.turn > seen);
+            if unseen_done { "done".into() } else { raw.to_string() }
+        });
+        if is_pair_child {
+            status = normalize_pair_child_briefing_status(status, a.turn);
+        }
+        let display_name = a
+            .labels
+            .get("herdr.name")
+            .or_else(|| a.labels.get("drove.display"))
+            .or(a.name.as_ref())
+            .cloned()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                if !a.title.trim().is_empty() {
+                    a.title.clone()
+                } else {
+                    a.agent.clone().unwrap_or_else(|| a.address.clone())
+                }
+            });
+        let has_diff =
+            st.checkpoints.get(&a.address).is_some_and(|tc| tc.checkpoints.iter().any(|c| !c.files.is_empty()));
+        agents_out.push(BriefingAgentInput {
+            address: a.address.clone(),
+            machine: None,
+            display_name,
+            status,
+            status_ms: a.status_ms,
+            turn: a.turn,
+            semantic_title: a.semantic_title.clone(),
+            micro_summary: a.micro_summary.clone(),
+            pending_permission: if is_pair_child { None } else { a.pending_permission.clone() },
+            has_diff,
+        });
+    }
+    for (machine, map) in &st.mirrors {
+        for rec in map.values() {
+            if rec["state"].as_str() != Some("live") {
+                continue;
+            }
+            if rec.pointer("/labels/herdr.trashed").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+                continue;
+            }
+            let Some(addr) = rec["address"].as_str() else { continue };
+            let is_pair_child =
+                crate::pair::is_pair_child_role(rec.pointer("/labels/pair.role").and_then(Value::as_str));
+            let mut status = rec
+                .pointer("/labels/herdr.status")
+                .and_then(Value::as_str)
+                .and_then(|s| s.split('@').next())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| rec.pointer("/status/state").and_then(Value::as_str))
+                .or_else(|| rec["status"].as_str())
+                .unwrap_or("idle")
+                .to_string();
+            let turn = rec["turn"].as_u64().unwrap_or(0);
+            if is_pair_child {
+                status = normalize_pair_child_briefing_status(status, turn);
+            }
+            let display_name = rec
+                .pointer("/labels/herdr.name")
+                .or_else(|| rec.pointer("/labels/drove.display"))
+                .or_else(|| rec.get("name"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| rec["title"].as_str().filter(|s| !s.trim().is_empty()))
+                .or_else(|| rec["agent"].as_str())
+                .unwrap_or(addr)
+                .to_string();
+            let pending_permission: Option<PublicPermission> =
+                if is_pair_child { None } else { serde_json::from_value(rec["pending_permission"].clone()).ok() };
+            agents_out.push(BriefingAgentInput {
+                address: addr.to_string(),
+                machine: Some(machine.clone()),
+                display_name,
+                status,
+                status_ms: rec["status_ms"].as_u64(),
+                turn,
+                semantic_title: rec["semantic_title"].as_str().map(String::from),
+                micro_summary: rec["micro_summary"].as_str().map(String::from),
+                pending_permission,
+                has_diff: false,
+            });
+        }
+    }
+    let mut terms_out: Vec<BriefingTerminalInput> = extra_terminals.to_vec();
+    for t in st.pty_reg.terminals.values() {
+        if !t.is_live() || t.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()) {
+            continue;
+        }
+        let Some(mut status) = t
+            .labels
+            .get("herdr.status")
+            .and_then(|s| s.split('@').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| t.status.as_ref().map(|s| s.state.clone()))
+        else {
+            continue;
+        };
+        if crate::pair::is_pair_child_label(&t.labels) {
+            status = normalize_pair_child_briefing_status(status, t.turn);
+        }
+        terms_out.push(BriefingTerminalInput {
+            address: t.address.clone(),
+            title: t.labels.get("herdr.name").cloned().unwrap_or_else(|| t.title.clone()),
+            status,
+            space_name: t.labels.get("where").cloned(),
+            cwd: Some(t.cwd.clone()),
+            semantic_title: t.semantic_title.clone(),
+            micro_summary: t.micro_summary.clone(),
+            ..Default::default()
+        });
+    }
+    (agents_out, terms_out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

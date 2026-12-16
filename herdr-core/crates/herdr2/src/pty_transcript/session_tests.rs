@@ -166,6 +166,7 @@ fn cleared_pty_session_excludes_old_transcript_and_picks_only_post_clear_session
         pinned_session_id: None,
         excluded_session_ids: HashSet::from([old_sid.to_string()]),
         session_cleared_ms: Some(clear_ms),
+        ..Default::default()
     };
     let (entries_after_clear, meta_after_clear) = extract_transcript_with_home(&cleared_snap, &root, Some(&root), None);
     assert!(
@@ -206,5 +207,293 @@ fn cleared_pty_session_excludes_old_transcript_and_picks_only_post_clear_session
     assert_eq!(entries_new.len(), 2);
     assert!(matches!(&entries_new[0], Entry::User { turn: 1, text, .. } if text == "Fresh prompt after clear"));
     assert!(matches!(&entries_new[1], Entry::Assistant { turn: 1, text, .. } if text == "Fresh reply"));
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn clear_filters_preclear_entries_from_a_reused_pinned_session() {
+    let root = tmp_dir("claude-clear-reuse");
+    let project = "/tmp/my/clear-reuse-repo";
+    let proj_dir = root.join("projects").join(claude_slug(project));
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    // A CLI that keeps appending to the SAME session file across `/clear` (or a file still
+    // pinned by the pre-clear checkpoint): pre-clear entries must never resurface, and the
+    // surviving post-clear conversation renumbers from turn 1.
+    let sid = "cccccccc-dddd-eeee-ffff-000000000001";
+    let path = proj_dir.join(format!("{sid}.jsonl"));
+    let pre_ms = parse_ts_ms("2026-11-17T10:00:00.000Z");
+    let post_user_ms = parse_ts_ms("2026-11-17T10:05:02.000Z");
+    let post_reply_ms = parse_ts_ms("2026-11-17T10:05:04.000Z");
+    let lines = [
+        serde_json::json!({
+            "type": "user",
+            "cwd": project,
+            "sessionId": sid,
+            "timestamp": pre_ms.to_string(),
+            "message": { "role": "user", "content": "Pre-clear prompt" }
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "cwd": project,
+            "sessionId": sid,
+            "timestamp": (pre_ms + 1000).to_string(),
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": "Pre-clear reply" }] }
+        }),
+        serde_json::json!({
+            "type": "user",
+            "cwd": project,
+            "sessionId": sid,
+            "timestamp": post_user_ms.to_string(),
+            "message": { "role": "user", "content": "Post-clear prompt" }
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "cwd": project,
+            "sessionId": sid,
+            "timestamp": post_reply_ms.to_string(),
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": "Post-clear reply" }] }
+        }),
+    ];
+    fs::write(&path, lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+
+    let snap = PtySnapshot {
+        cwd: project.into(),
+        started_ms: pre_ms,
+        agent_hint: Some("claude".into()),
+        turn: 1,
+        resumed: false,
+        fg_pid: None,
+        pinned_session_id: Some(sid.to_string()),
+        session_cleared_ms: Some(post_user_ms),
+        ..Default::default()
+    };
+    let entries = extract_entries_with_home(&snap, &root, Some(&root), None);
+    assert_eq!(entries.len(), 2, "pre-clear entries must be dropped: {entries:?}");
+    assert!(matches!(&entries[0], Entry::User { turn: 1, text, .. } if text == "Post-clear prompt"));
+    assert!(matches!(&entries[1], Entry::Assistant { turn: 1, text, .. } if text == "Post-clear reply"));
+
+    // A pinned file with ONLY pre-clear entries yields nothing at all.
+    let pre_only = proj_dir.join("dddddddd-dddd-eeee-ffff-000000000002.jsonl");
+    fs::write(
+        &pre_only,
+        serde_json::json!({
+            "type": "user",
+            "cwd": project,
+            "sessionId": "dddddddd-dddd-eeee-ffff-000000000002",
+            "timestamp": pre_ms.to_string(),
+            "message": { "role": "user", "content": "Only the past" }
+        })
+        .to_string()
+            + "\n",
+    )
+    .unwrap();
+    let pre_snap = PtySnapshot { pinned_session_id: Some("dddddddd-dddd-eeee-ffff-000000000002".into()), ..snap };
+    assert!(
+        extract_entries_with_home(&pre_snap, &root, Some(&root), None).is_empty(),
+        "all-pre-clear pinned transcript must read empty"
+    );
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn affinity_rejects_stale_checkpoint_pid_on_fresh_non_resumed_cli() {
+    let root = tmp_dir("affinity-stale-pid");
+    let paths = crate::paths::Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core =
+        crate::runtime::Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let id = {
+        let mut st = core.lock();
+        let id = st
+            .pty_reg
+            .create(
+                crate::terminals::NewTerminal {
+                    argv: vec!["/usr/bin/zsh".into()],
+                    cwd: "/repo/stale-pid".into(),
+                    cols: 120,
+                    rows: 40,
+                    ..Default::default()
+                },
+                300,
+            )
+            .unwrap();
+        st.checkpoints.insert(
+            crate::terminals::address(id),
+            crate::checkpoint::TargetCheckpoints {
+                addr: crate::terminals::address(id),
+                cli_kind: Some("codex".into()),
+                cli_session_id: Some("stale-session-id".into()),
+                cli_fg_pid: Some(700),
+                ..Default::default()
+            },
+        );
+        id
+    };
+    let addr = crate::terminals::address(id);
+
+    // A fresh codex process (pid 900, no resume flag): the checkpoint session pinned by the
+    // previous pid 700 process must NOT be pinned onto it. A resumed process still keeps the
+    // resumed session pinned over the stale checkpoint.
+    let snapshot = |resume: bool| {
+        let mut argv = vec!["codex".into(), "--no-daemon".into()];
+        if resume {
+            argv = vec!["codex".into(), "resume".into(), "resumed-session-id".into()];
+        }
+        let mut st = core.lock();
+        if let Some(t) = st.pty_reg.terminals.get_mut(&id) {
+            t.foreground = Some(crate::foreground::Foreground {
+                pid: 900,
+                name: "codex".into(),
+                argv,
+                cwd: "/repo/stale-pid".into(),
+            });
+        }
+        let t = st.pty_reg.terminals.get(&id).unwrap().clone();
+        snapshot_from_terminal(&t, None)
+    };
+
+    let mut snap = snapshot(false);
+    {
+        let mut st = core.lock();
+        populate_session_affinity(&mut snap, &addr, &core, &mut st);
+    }
+    assert!(
+        snap.pinned_session_id.is_none(),
+        "stale checkpoint session must not pin a fresh non-resumed CLI: {:?}",
+        snap.pinned_session_id
+    );
+
+    let mut snap = snapshot(true);
+    {
+        let mut st = core.lock();
+        populate_session_affinity(&mut snap, &addr, &core, &mut st);
+    }
+    assert_eq!(snap.pinned_session_id.as_deref(), Some("resumed-session-id"));
+    drop(core);
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn stale_pinned_codex_rollout_self_heals_from_sent_prompts_and_screen() {
+    let root = tmp_dir("codex-pin-heal");
+    let project = "/tmp/my/herdr2-t62";
+    let old_dir = root.join("sessions/2026/12/13");
+    let new_dir = root.join("sessions/2026/12/16");
+    fs::create_dir_all(&old_dir).unwrap();
+    fs::create_dir_all(&new_dir).unwrap();
+
+    let old_sid = "01a26f14-9798-7ac3-8ed4-50bce0a2c4b3";
+    let new_sid = "01a27d64-24e6-7fb3-9214-c099f8fa4e7b";
+    let old_path = old_dir.join(format!("rollout-2026-12-13T19-05-50-{old_sid}.jsonl"));
+    let new_path = new_dir.join(format!("rollout-2026-12-16T13-47-24-{new_sid}.jsonl"));
+
+    let old_lines = [
+        serde_json::json!({
+            "timestamp": "2026-12-13T19:05:50.000Z",
+            "type": "session_meta",
+            "payload": { "id": old_sid, "cwd": project }
+        }),
+        serde_json::json!({
+            "timestamp": "2026-12-14T10:00:00.000Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{ "type": "input_text", "text": "Old Dec 14 conversation" }]
+            }
+        }),
+        serde_json::json!({
+            "timestamp": "2026-12-14T10:00:05.000Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{ "type": "output_text", "text": "Old Dec 14 answer" }]
+            }
+        }),
+    ];
+    fs::write(&old_path, old_lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+    // Backdate the old rollout's mtime by 2 days so it clearly predates today's flash-note prompt.
+    let old_mtime = SystemTime::now().checked_sub(std::time::Duration::from_secs(172_800)).unwrap();
+    fs::File::options().write(true).open(&old_path).unwrap().set_modified(old_mtime).unwrap();
+
+    let new_lines = [
+        serde_json::json!({
+            "timestamp": "2026-12-16T12:08:27.000Z",
+            "type": "session_meta",
+            "payload": { "id": new_sid, "cwd": project }
+        }),
+        serde_json::json!({
+            "timestamp": "2026-12-16T13:22:50.000Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{ "type": "input_text", "text": "plan 辅助判断，是固定代码判断吗？" }]
+            }
+        }),
+        serde_json::json!({
+            "timestamp": "2026-12-16T13:23:10.000Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{ "type": "output_text", "text": "当前代码已经实现了这个设计，无需修改。" }]
+            }
+        }),
+    ];
+    fs::write(&new_path, new_lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+
+    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+
+    // 1. Signal A: Flash Note / `h2 send` prompt newer than pinned file's mtime heals to new_sid.
+    let snap_prompt = PtySnapshot {
+        cwd: project.into(),
+        started_ms: now_ms.saturating_sub(200_000),
+        agent_hint: Some("codex".into()),
+        sent_prompts: vec![(1, now_ms.saturating_sub(500), "plan 辅助判断，是固定代码判断吗？".into())],
+        turn: 1,
+        resumed: true,
+        pinned_session_id: Some(old_sid.into()),
+        ..Default::default()
+    };
+    let (entries, meta) = extract_transcript_with_home(&snap_prompt, &root, None, Some(&root));
+    assert_eq!(meta.as_ref().and_then(|m| m.session_id.as_deref()), Some(new_sid));
+    assert!(
+        entries.iter().any(|e| matches!(e, Entry::Assistant { text, .. } if text.contains("无需修改"))),
+        "healed transcript must include the agent's reply from the new rollout: {entries:?}"
+    );
+    assert!(
+        !entries.iter().any(|e| matches!(e, Entry::User { text, .. } if text.contains("Old Dec 14"))),
+        "healed transcript must not retain old conversation: {entries:?}"
+    );
+
+    // 2. Signal B: No sent_prompts, but live screen matches new_sid while pinned is stale.
+    let snap_screen = PtySnapshot {
+        cwd: project.into(),
+        started_ms: now_ms.saturating_sub(200_000),
+        agent_hint: Some("codex".into()),
+        turn: 1,
+        resumed: true,
+        pinned_session_id: Some(old_sid.into()),
+        last_activity_ms: Some(now_ms),
+        screen_lines: vec!["当前代码已经实现了这个设计，无需修改。".into()],
+        ..Default::default()
+    };
+    let (entries_s, meta_s) = extract_transcript_with_home(&snap_screen, &root, None, Some(&root));
+    assert_eq!(meta_s.as_ref().and_then(|m| m.session_id.as_deref()), Some(new_sid));
+    assert!(entries_s.iter().any(|e| matches!(e, Entry::Assistant { text, .. } if text.contains("无需修改"))));
+
+    // 3. If new_sid is excluded (owned by another live terminal), never hijack it.
+    let snap_owned = PtySnapshot { excluded_session_ids: HashSet::from([new_sid.to_string()]), ..snap_prompt };
+    let (_, meta_o) = extract_transcript_with_home(&snap_owned, &root, None, Some(&root));
+    assert_eq!(meta_o.as_ref().and_then(|m| m.session_id.as_deref()), Some(old_sid));
+
     fs::remove_dir_all(root).ok();
 }

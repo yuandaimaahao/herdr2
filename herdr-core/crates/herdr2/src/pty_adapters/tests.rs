@@ -403,6 +403,211 @@ fn reset_if_new_cli_session_syncs_saved_cli_to_hook_reported_session() {
 }
 
 #[test]
+fn reset_if_new_cli_session_catches_transitions_when_checkpoints_were_detached() {
+    use crate::paths::Paths;
+    use crate::terminals::NewTerminal;
+
+    let root =
+        crate::test_tmp().join(format!("h2-prevsid-reset-{}-{}", std::process::id(), crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let id = {
+        let mut st = core.lock();
+        st.pty_reg
+            .create(
+                NewTerminal {
+                    argv: vec!["zsh".into()],
+                    cwd: root.to_string_lossy().to_string(),
+                    cols: 80,
+                    rows: 24,
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap()
+    };
+    let addr = crate::terminals::address(id);
+    let cwd = root.to_string_lossy().to_string();
+
+    // No checkpoints (already detached by a process change), but the last read discovered
+    // `sess-old`: a hook reporting `sess-new` must still exclude `sess-old` and reset.
+    {
+        let mut st = core.lock();
+        st.pty_reg.terminals.get_mut(&id).unwrap().turn = 2;
+        st.pty_last_session_id.insert(id, "sess-old".into());
+        reset_if_new_cli_session(&core, &mut st, id, &addr, &cwd, "claude", Some("sess-new"));
+        let reset = st.pty_session_resets.get(&id).expect("prev sid from pty_last_session_id must reset");
+        assert!(reset.excluded_sids.contains("sess-old"), "{:?}", reset.excluded_sids);
+        assert!(!reset.excluded_sids.contains("sess-new"));
+        assert_eq!(st.pty_reg.terminals[&id].turn, 0);
+        assert_eq!(st.pty_last_session_id.get(&id).map(String::as_str), Some("sess-new"));
+    }
+    // The same session again is a no-op: no second reset, exclusions unchanged.
+    {
+        let mut st = core.lock();
+        let before = st.pty_session_resets.get(&id).map(|r| (r.cleared_ms, r.excluded_sids.clone()));
+        reset_if_new_cli_session(&core, &mut st, id, &addr, &cwd, "claude", Some("sess-new"));
+        let after = st.pty_session_resets.get(&id).map(|r| (r.cleared_ms, r.excluded_sids.clone()));
+        assert_eq!(before, after, "same session must not reset again");
+        assert_eq!(st.pty_reg.terminals[&id].turn, 0);
+    }
+    // With no state at all, the hook's own session pins cleanly without any reset.
+    {
+        let mut st = core.lock();
+        st.pty_session_resets.remove(&id);
+        st.pty_last_session_id.remove(&id);
+        st.pty_reg.terminals.get_mut(&id).unwrap().turn = 5;
+        reset_if_new_cli_session(&core, &mut st, id, &addr, &cwd, "claude", Some("fresh-sid"));
+        assert!(!st.pty_session_resets.contains_key(&id), "no previous session: no reset");
+        assert_eq!(st.pty_last_session_id.get(&id).map(String::as_str), Some("fresh-sid"));
+    }
+    // A previous `saved_cli.session_id` is caught the same way (pty_last_session_id cleared so
+    // the saved resume target is the previous session on record).
+    {
+        let mut st = core.lock();
+        use crate::terminals::SavedCliResume;
+        let t = st.pty_reg.terminals.get_mut(&id).unwrap();
+        t.saved_cli = Some(SavedCliResume {
+            kind: "claude".into(),
+            session_id: Some("saved-old".into()),
+            transcript_path: None,
+            cli_argv: vec!["claude".into()],
+            wrapper_shell: None,
+        });
+        st.pty_last_session_id.remove(&id);
+        reset_if_new_cli_session(&core, &mut st, id, &addr, &cwd, "claude", Some("saved-new"));
+        let reset = st.pty_session_resets.get(&id).expect("prev sid from saved_cli must reset");
+        assert!(reset.excluded_sids.contains("saved-old"), "{:?}", reset.excluded_sids);
+        assert_eq!(st.pty_reg.terminals[&id].saved_cli.as_ref().unwrap().session_id.as_deref(), Some("saved-new"));
+    }
+
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn codex_prompt_and_posttool_hooks_pin_sessions_and_clear_immediately() {
+    use crate::paths::Paths;
+    use crate::terminals::NewTerminal;
+
+    let root = crate::test_tmp().join(format!("h2-codex-pin-{}-{}", std::process::id(), crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Arc::new(Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap());
+    let id = {
+        let mut st = core.lock();
+        st.pty_reg
+            .create(
+                NewTerminal {
+                    argv: vec!["codex".into()],
+                    cwd: root.to_string_lossy().to_string(),
+                    cols: 80,
+                    rows: 24,
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap()
+    };
+    let addr = crate::terminals::address(id);
+    {
+        let mut st = core.lock();
+        st.pty_reg.terminals.get_mut(&id).unwrap().turn = 1;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let pre = |core: &Arc<Core>, session_id: &str, prompt: &str| {
+        rt.block_on(handle_checkpoint_hook(
+            core,
+            id,
+            "codex",
+            Some("pre"),
+            None,
+            &json!({ "hook_event_name": "UserPromptSubmit", "session_id": session_id, "prompt": prompt }),
+        ))
+    };
+
+    // The first submit pins the session immediately at UserPromptSubmit time.
+    pre(&core, "sess-a", "hello world");
+    {
+        let mut st = core.lock();
+        let tc = core.target_checkpoints(&mut st, &addr);
+        assert_eq!(tc.cli_session_id.as_deref(), Some("sess-a"));
+        assert_eq!(tc.cli_kind.as_deref(), Some("codex"));
+        assert_eq!(st.pty_last_session_id.get(&id).map(String::as_str), Some("sess-a"));
+        assert!(!st.pty_session_resets.contains_key(&id), "first session must not reset");
+        assert_eq!(st.pty_reg.terminals[&id].turn, 1, "first session must not reset the turn");
+    }
+
+    // A session switch (in-process `/new` -> new session id) resets at the next submit.
+    {
+        let mut st = core.lock();
+        st.pty_reg.terminals.get_mut(&id).unwrap().turn = 2;
+    }
+    pre(&core, "sess-b", "next task");
+    {
+        let mut st = core.lock();
+        let reset = st.pty_session_resets.get(&id).expect("session switch must reset");
+        assert!(reset.excluded_sids.contains("sess-a"), "{:?}", reset.excluded_sids);
+        assert_eq!(st.pty_reg.terminals[&id].turn, 0, "turn must reset");
+        let tc = core.target_checkpoints(&mut st, &addr);
+        assert_eq!(tc.cli_session_id.as_deref(), Some("sess-b"), "new session pinned");
+    }
+
+    // `/clear` typed as the prompt itself clears at submit time.
+    pre(&core, "sess-b", "/clear");
+    {
+        let st = core.lock();
+        let reset = st.pty_session_resets.get(&id).expect("/clear prompt must reset");
+        assert!(reset.excluded_sids.contains("sess-b"), "{:?}", reset.excluded_sids);
+        assert_eq!(st.pty_reg.terminals[&id].turn, 0);
+    }
+
+    // PostToolUse pins a fresh session right away instead of waiting for codex-notify.
+    rt.block_on(handle_checkpoint_hook(
+        &core,
+        id,
+        "codex",
+        Some("posttool"),
+        None,
+        &json!({ "hook_event_name": "PostToolUse", "session_id": "sess-c" }),
+    ));
+    {
+        let mut st = core.lock();
+        let tc = core.target_checkpoints(&mut st, &addr);
+        assert_eq!(tc.cli_session_id.as_deref(), Some("sess-c"), "posttool must pin the new session");
+        assert_eq!(st.pty_last_session_id.get(&id).map(String::as_str), Some("sess-c"));
+        let reset = st.pty_session_resets.get(&id).expect("sess-b -> sess-c must have reset");
+        assert!(reset.excluded_sids.contains("sess-b"), "{:?}", reset.excluded_sids);
+    }
+
+    // Helper title prompts never touch sessions.
+    pre(
+        &core,
+        "sess-c",
+        "Generate a concise, single-line task title of at most 36 characters. Do not answer the request.\n\nUser prompt:\nfix",
+    );
+    {
+        let mut st = core.lock();
+        let tc = core.target_checkpoints(&mut st, &addr);
+        assert_eq!(tc.cli_session_id.as_deref(), Some("sess-c"), "helper prompt must not bind");
+    }
+
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn build_rollback_argv_for_terminal_reenters_cli_across_shells_wrappers_and_generic_agents() {
     let dir = crate::test_tmp().join(format!("h2-rb-argv-{}", crate::platform::random_hex()));
     std::fs::create_dir_all(&dir).unwrap();

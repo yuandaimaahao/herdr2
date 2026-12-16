@@ -908,7 +908,7 @@ async fn agent_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcError
                 let spec = WaitSpec { output: None, timeout: Some(timeout), after_turn: None };
                 let _ = watched(core, p.caller.clone(), TargetKey::Terminal(id), spec).await;
             }
-            let (snap, term_cmd_ctx) = if (!p.last && p.lines.is_none()) || range_requested {
+            let (snap, term_cmd_ctx, old_pinned_sid) = if (!p.last && p.lines.is_none()) || range_requested {
                 let mut st = core.lock();
                 let term_cmd_ctx = (!range_requested)
                     .then(|| {
@@ -928,9 +928,10 @@ async fn agent_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcError
                     let addr = crate::terminals::address(id);
                     crate::pty_transcript::populate_session_affinity(s, &addr, core, &mut st);
                 }
-                (snap, term_cmd_ctx)
+                let old_pinned_sid = snap.as_ref().and_then(|s| s.pinned_session_id.clone());
+                (snap, term_cmd_ctx, old_pinned_sid)
             } else {
-                (None, None)
+                (None, None, None)
             };
             let (entries, session_meta, available_commands) = if snap.is_some() || term_cmd_ctx.is_some() {
                 blocking(move || {
@@ -953,6 +954,14 @@ async fn agent_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcError
                 session_meta.as_ref().and_then(|m| m.session_id.as_deref()).map(str::trim).filter(|s| !s.is_empty())
             {
                 let mut st = core.lock();
+                crate::pty_transcript::record_healed_session(
+                    core,
+                    &mut st,
+                    id,
+                    &term_addr,
+                    old_pinned_sid.as_deref(),
+                    sid,
+                );
                 let still_valid = st.pty_session_resets.get(&id).is_none_or(|r| !r.excluded_sids.contains(sid));
                 if still_valid {
                     st.pty_last_session_id.insert(id, sid.to_string());
@@ -974,12 +983,16 @@ async fn agent_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcError
             let lines = match p.lines {
                 Some(n) => n,
                 None if !entries.is_empty() => 0,
+                // After an in-process `/clear` there is no post-clear transcript yet: reading
+                // scrollback history would resurface the pre-clear conversation as the fallback
+                // snapshot, so limit the read to the current screen only.
                 None => {
-                    if core.lock().screens.get(&id).is_some_and(|s| s.alt_screen()) {
-                        0
-                    } else {
-                        160
-                    }
+                    let after_clear = {
+                        let st = core.lock();
+                        crate::pty_input::pty_session_reset_active(&st, id)
+                            || st.screens.get(&id).is_some_and(|s| s.alt_screen())
+                    };
+                    if after_clear { 0 } else { 160 }
                 }
             };
             let r = terminal_read(core, TerminalReadParams { terminal: term_addr, caller: p.caller, lines }).await?;
@@ -1746,133 +1759,7 @@ async fn ai_briefing(core: Ctx<'_>, p: crate::ai::BriefingParams) -> Result<crat
     let is_zh = p.language.as_deref().is_some_and(|l| l.to_ascii_lowercase().starts_with("zh"));
     let (agent_inputs, core_terminals) = {
         let st = core.lock();
-        let mut agents_out: Vec<crate::ai::BriefingAgentInput> = Vec::new();
-        for a in st.reg.agents.values() {
-            if !a.is_live() || a.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()) {
-                continue;
-            }
-            let manual_override = a
-                .labels
-                .get("herdr.status")
-                .and_then(|s| s.split('@').next())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            let status = manual_override.unwrap_or_else(|| {
-                let raw = a.status.as_ref().map(|s| s.state.as_str()).unwrap_or("idle");
-                let unseen_done = raw == "idle"
-                    && a.turn > 0
-                    && a.labels.get("herdr.seen").and_then(|s| s.parse::<u64>().ok()).is_some_and(|seen| a.turn > seen);
-                if unseen_done { "done".into() } else { raw.to_string() }
-            });
-            let display_name = a
-                .labels
-                .get("herdr.name")
-                .or_else(|| a.labels.get("drove.display"))
-                .or(a.name.as_ref())
-                .cloned()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| {
-                    if !a.title.trim().is_empty() {
-                        a.title.clone()
-                    } else {
-                        a.agent.clone().unwrap_or_else(|| a.address.clone())
-                    }
-                });
-            let has_diff =
-                st.checkpoints.get(&a.address).is_some_and(|tc| tc.checkpoints.iter().any(|c| !c.files.is_empty()));
-            agents_out.push(crate::ai::BriefingAgentInput {
-                address: a.address.clone(),
-                machine: None,
-                display_name,
-                status,
-                status_ms: a.status_ms,
-                turn: a.turn,
-                semantic_title: a.semantic_title.clone(),
-                micro_summary: a.micro_summary.clone(),
-                pending_permission: a.pending_permission.clone(),
-                has_diff,
-            });
-        }
-        // Include mirrored remote ACP agents.
-        for (machine, map) in &st.mirrors {
-            for rec in map.values() {
-                if rec["state"].as_str() != Some("live") {
-                    continue;
-                }
-                if rec
-                    .pointer("/labels/herdr.trashed")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|s| !s.is_empty())
-                {
-                    continue;
-                }
-                let Some(addr) = rec["address"].as_str() else { continue };
-                let status = rec
-                    .pointer("/labels/herdr.status")
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(|s| s.split('@').next())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| rec.pointer("/status/state").and_then(serde_json::Value::as_str))
-                    .or_else(|| rec["status"].as_str())
-                    .unwrap_or("idle")
-                    .to_string();
-                let display_name = rec
-                    .pointer("/labels/herdr.name")
-                    .or_else(|| rec.pointer("/labels/drove.display"))
-                    .or_else(|| rec.get("name"))
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| rec["title"].as_str().filter(|s| !s.trim().is_empty()))
-                    .or_else(|| rec["agent"].as_str())
-                    .unwrap_or(addr)
-                    .to_string();
-                let pending_permission: Option<crate::permissions::PublicPermission> =
-                    serde_json::from_value(rec["pending_permission"].clone()).ok();
-                agents_out.push(crate::ai::BriefingAgentInput {
-                    address: addr.to_string(),
-                    machine: Some(machine.clone()),
-                    display_name,
-                    status,
-                    status_ms: rec["status_ms"].as_u64(),
-                    turn: rec["turn"].as_u64().unwrap_or(0),
-                    semantic_title: rec["semantic_title"].as_str().map(String::from),
-                    micro_summary: rec["micro_summary"].as_str().map(String::from),
-                    pending_permission,
-                    has_diff: false,
-                });
-            }
-        }
-        // Collect live core PTY terminals carrying a status as fallback for CLI callers.
-        let mut terms_out: Vec<crate::ai::BriefingTerminalInput> = p.terminals.clone();
-        for t in st.pty_reg.terminals.values() {
-            if !t.is_live() || t.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()) {
-                continue;
-            }
-            let Some(status) = t
-                .labels
-                .get("herdr.status")
-                .and_then(|s| s.split('@').next())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| t.status.as_ref().map(|s| s.state.clone()))
-            else {
-                continue;
-            };
-            terms_out.push(crate::ai::BriefingTerminalInput {
-                address: t.address.clone(),
-                title: t.labels.get("herdr.name").cloned().unwrap_or_else(|| t.title.clone()),
-                status,
-                space_name: t.labels.get("where").cloned(),
-                cwd: Some(t.cwd.clone()),
-                semantic_title: t.semantic_title.clone(),
-                micro_summary: t.micro_summary.clone(),
-                ..Default::default()
-            });
-        }
-        (agents_out, terms_out)
+        crate::ai::collect_briefing_inputs(&st, &p.terminals)
     };
 
     let mut drove_inputs: Vec<crate::ai::BriefingDroveInput> = Vec::new();

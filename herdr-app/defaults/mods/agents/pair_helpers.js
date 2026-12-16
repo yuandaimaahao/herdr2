@@ -21,6 +21,20 @@ export function isPairChild(k) {
   return role === "sub" || role === "reviewer";
 }
 
+/**
+ * Pair sub-agents and reviewers only expose `idle`, `working`, or `done` — never `blocked`
+ * ("待确认") or `starting`, since users normally don't interact with them directly.
+ */
+export function normalizePairChildStatus(raw, rec = null) {
+  const s = typeof raw === "string" ? raw : raw?.state;
+  if (s === "working") return "working";
+  if (s === "done") return "done";
+  if (s === "blocked" || s === "error") {
+    return Number(rec?.turn ?? 0) > 0 ? "done" : "idle";
+  }
+  return "idle";
+}
+
 export function lineageBadgeInfo(rec) {
   if (rec?.labels?.["pair.role"] === "reviewer") {
     return { label: tr("Review", "审查"), color: "#06b6d4", bg: "#06b6d422", border: "#06b6d455" };
@@ -79,7 +93,7 @@ export function synthesizePairPendingKids(all, addr, kids = []) {
         parent: addr,
         acp: pairKind !== "cli",
         state: "live",
-        status: parentPairStatus === "error" ? "error" : "idle",
+        status: "idle",
         status_reason: parentPairStatus === "error" ? tr("Paired sub-agent failed to start", "副手启动失败") : null,
         program: programForPreset(all, pairAgent),
         labels: {

@@ -59,6 +59,8 @@ import {
   resolveEffectiveModel,
   buildSentToLabel,
   buildTaskDraftFromFlashNote,
+  draftSnapshotSignature,
+  autoSaveDraftNotes,
 } from "./model.js";
 import { renderTrashMenuView } from "./trash_ui.js";
 import {
@@ -218,10 +220,12 @@ export default class FlashNote extends View {
     });
     this.titleInput.on("blur", (_e, cx) => {
       this.titleFocused = false;
+      this.autoSaveDraft(cx);
       cx.notify();
     });
     this.titleInput.on("change", (_e, cx) => {
       this.error = null;
+      this.scheduleAutoSave();
       cx.notify();
     });
     this.titleInput.on("submit", () => {
@@ -235,11 +239,20 @@ export default class FlashNote extends View {
     this.polishUndoText = null;
     this.polishSummary = null;
     this.lastPolishedEntryId = null;
+    this._lastSavedSignature = "";
+    this._autoSavePending = false;
+    this._autoSaveDueAt = 0;
     this.loadNoteIntoComposer(existingNote, false);
 
     this.handle = cx.focus_handle();
     if (!checking()) {
       this.input?.focus?.();
+      cx.timer.every(250, (tcx) => {
+        if (this._autoSavePending && !this.busy && Date.now() >= this._autoSaveDueAt) {
+          this._autoSavePending = false;
+          this.autoSaveDraft(tcx);
+        }
+      });
       if (typeof nextCommand === "function") {
         cx.spawn(async (cmdCx) => {
           for (;;) {
@@ -294,10 +307,12 @@ export default class FlashNote extends View {
     ta.on("blur", (_e, cx) => {
       entry.focused = false;
       this.inputFocused = this.entryStates.some((e) => e.focused);
+      this.autoSaveDraft(cx);
       cx.notify();
     });
     ta.on("change", (_e, cx) => {
       this.error = null;
+      this.scheduleAutoSave();
       cx.notify();
     });
     ta.on("paste_other", (_e, cx) => {
@@ -314,7 +329,10 @@ export default class FlashNote extends View {
 
   applyImageUpdate(res, cx) {
     if (res?.error) this.error = res.error;
-    else if (res?.added > 0) this.error = null;
+    else if (res?.added > 0) {
+      this.error = null;
+      this.autoSaveDraft(cx);
+    }
     if (res?.added > 0 || res?.error) (cx ?? this.cx)?.notify?.();
     return Boolean(res?.added > 0);
   }
@@ -340,6 +358,7 @@ export default class FlashNote extends View {
     if (this.busy || !Array.isArray(entry?.images) || imgIdx < 0 || imgIdx >= entry.images.length) return;
     entry.images.splice(imgIdx, 1);
     this.error = null;
+    this.autoSaveDraft(cx);
     (cx ?? this.cx)?.notify?.();
   }
 
@@ -381,18 +400,51 @@ export default class FlashNote extends View {
     this.lastPolishedEntryId = null;
     this.polishing = false;
     this.error = null;
+    this._autoSavePending = false;
+    this._autoSaveDueAt = 0;
+    this._lastSavedSignature = this.editingNoteId
+      ? draftSnapshotSignature(note?.title ?? "", this.collectNonEmptyEntries())
+      : "";
     if (shouldFocus && !checking()) {
       this.entryStates[0]?.input?.focus?.();
     }
   }
 
+  scheduleAutoSave() {
+    if (this.busy || checking()) return;
+    this._autoSavePending = true;
+    this._autoSaveDueAt = Date.now() + 350;
+  }
+
+  autoSaveDraft(cx = null) {
+    if (this.busy || checking()) return false;
+    this._autoSavePending = false;
+    const nonEmpty = this.collectNonEmptyEntries();
+    const title = String(this.titleInput?.value?.() ?? "").trim();
+    const res = autoSaveDraftNotes(shared(FLASH_NOTES_KEY), {
+      id: this.editingNoteId,
+      title,
+      entries: nonEmpty,
+      lastSignature: this._lastSavedSignature,
+      now: Date.now(),
+    });
+    if (!res.saved || !res.list) return false;
+    setShared(FLASH_NOTES_KEY, res.list);
+    this.editingNoteId = res.id;
+    this._lastSavedSignature = res.signature;
+    (cx ?? this.cx)?.notify?.();
+    return true;
+  }
+
   addEntry(cx, initialText = "") {
     if (this.busy) return null;
+    this.autoSaveDraft(cx);
     const idx = this.entryStates.length;
     const entry = this.createEntryState({ text: initialText, selected: true }, idx);
     this.entryStates.push(entry);
     this.activeEntryIndex = idx;
     this.error = null;
+    if (String(initialText ?? "").trim()) this.autoSaveDraft(cx);
     if (!checking()) entry.input.focus();
     cx?.notify?.();
     return entry;
@@ -410,6 +462,7 @@ export default class FlashNote extends View {
     this.polishUndoText = active?.polishUndoText ?? null;
     this.polishSummary = active?.polishSummary ?? null;
     this.error = null;
+    this.autoSaveDraft(cx);
     cx?.notify?.();
   }
 
@@ -574,6 +627,7 @@ export default class FlashNote extends View {
       this.input?.set_value?.(orig);
       this.input?.focus?.();
     }
+    this.autoSaveDraft(cx);
     const active = this.activeEntry();
     this.polishUndoText = active?.polishUndoText ?? null;
     this.polishSummary = active?.polishSummary ?? null;
@@ -653,6 +707,7 @@ export default class FlashNote extends View {
           }
           this.polishUndoText = raw;
           this.polishSummary = summary;
+          this.autoSaveDraft(cx);
         } else {
           const reason = String(parsed?.fallbackReason ?? "");
           this.error = reason === "ai_not_configured"
@@ -772,6 +827,7 @@ export default class FlashNote extends View {
     const nonEmpty = this.collectNonEmptyEntries();
     const title = String(this.titleInput?.value?.() ?? "").trim();
     if (nonEmpty.length === 0 || this.busy) return;
+    this._autoSavePending = false;
     const { list, note } = upsertNote(shared(FLASH_NOTES_KEY), {
       id: this.editingNoteId,
       title,
@@ -780,6 +836,7 @@ export default class FlashNote extends View {
     });
     setShared(FLASH_NOTES_KEY, list);
     this.editingNoteId = note?.id ?? this.editingNoteId;
+    this._lastSavedSignature = draftSnapshotSignature(title, nonEmpty);
     notify({
       title: nonEmpty.length > 1
         ? tr(`Saved flash note group (${nonEmpty.length})`, `已保存闪念组（${nonEmpty.length} 条）`)
@@ -824,7 +881,7 @@ export default class FlashNote extends View {
     const isPartialGroupSend = allNonEmpty.length > 1 && remainingUnsent.length > 0;
     const title = String(this.titleInput?.value?.() ?? "").trim();
 
-    if (this.editingNoteId || isPartialGroupSend) {
+    if (this.editingNoteId || isPartialGroupSend || allNonEmpty.length > 0) {
       const upserted = upsertNote(shared(FLASH_NOTES_KEY), {
         id: this.editingNoteId,
         title,
@@ -833,6 +890,8 @@ export default class FlashNote extends View {
       });
       setShared(FLASH_NOTES_KEY, upserted.list);
       if (upserted.note?.id) this.editingNoteId = upserted.note.id;
+      this._lastSavedSignature = draftSnapshotSignature(title, allNonEmpty);
+      this._autoSavePending = false;
     }
 
     if (isPartialGroupSend) {
@@ -898,6 +957,7 @@ export default class FlashNote extends View {
 
   convertComposerToTask(cx, overrideEntryIds = null) {
     if (this.busy) return false;
+    this.autoSaveDraft(cx);
     const title = String(this.titleInput?.value?.() ?? "").trim();
     const targetEntries = this.collectTargetEntries(overrideEntryIds);
     if (targetEntries.length === 0) {
@@ -2132,7 +2192,8 @@ export default class FlashNote extends View {
               .cursor_pointer()
               .hover((s) => s.bg(t.hover).text_color(t.foreground))
               .on_mouse_down("left", stop)
-              .on_click(() => {
+              .on_click((_e, cx) => {
+                this.autoSaveDraft(cx);
                 if (props()?.overlay) closeOverlay(props().overlay);
               })
               .child(svg("mods/workspace-chrome/x.svg").size(13)),
@@ -3206,8 +3267,10 @@ export default class FlashNote extends View {
               .child(svg("mods/cron/cron.svg").size(11.5).text_color(canConvert ? accent : t.dim))
               .child(tr("To Task", "转为任务"));
           })())
-          .child(
-            h_flex()
+          .child((() => {
+            const curSig = hasText ? draftSnapshotSignature(this.titleInput?.value?.() ?? "", nonEmptyEntries) : "";
+            const isAutoSaved = Boolean(hasText && this.editingNoteId && !this._autoSavePending && curSig && curSig === this._lastSavedSignature);
+            return h_flex()
               .id("fn-save")
               .h(28)
               .px(10)
@@ -3220,14 +3283,16 @@ export default class FlashNote extends View {
               .bg(t.background)
               .text_size(12)
               .font_medium()
-              .text_color(hasText ? t.foreground : t.dim)
+              .text_color(isAutoSaved ? t.muted : (hasText ? t.foreground : t.dim))
               .when(hasText && !this.busy, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.saveIdea(cx)))
               .child(
-                hasMultiNonEmpty
-                  ? (this.editingNoteId ? tr(`Update Group (${nonEmptyCount})`, `保存闪念组 (${nonEmptyCount})`) : tr(`Save Group (${nonEmptyCount})`, `保存闪念组 (${nonEmptyCount})`))
-                  : (this.editingNoteId ? tr("Update", "保存修改") : tr("Save", "保存到清单")),
-              ),
-          )
+                isAutoSaved
+                  ? tr("Auto-saved", "已自动保存")
+                  : hasMultiNonEmpty
+                    ? (this.editingNoteId ? tr(`Update Group (${nonEmptyCount})`, `保存闪念组 (${nonEmptyCount})`) : tr(`Save Group (${nonEmptyCount})`, `保存闪念组 (${nonEmptyCount})`))
+                    : (this.editingNoteId ? tr("Update", "保存修改") : tr("Save", "保存到清单")),
+              );
+          })())
           .child(
             h_flex()
               .id("fn-send")

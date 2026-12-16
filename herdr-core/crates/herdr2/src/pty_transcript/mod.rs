@@ -6,6 +6,7 @@ mod codebuddy;
 mod discovery;
 mod parsers;
 mod parsers_ext;
+mod pin_heal;
 mod question;
 #[cfg(test)]
 mod session_tests;
@@ -27,6 +28,7 @@ pub(crate) use parsers_ext::{
     clean_cursor_user_text, clean_grok_user_text, parse_agy_jsonl, parse_cursor_jsonl, parse_gemini_json,
     parse_grok_jsonl, parse_pi_jsonl, strip_user_request_wrapper,
 };
+pub(crate) use pin_heal::record_healed_session;
 
 #[allow(unused_imports)]
 use self::{codebuddy::*, discovery::*, parsers::*, parsers_ext::*, question::*};
@@ -67,6 +69,10 @@ pub struct PtySnapshot {
     /// Epoch ms of the most recent in-process `/clear` (or `/new` / `/reset`) on this terminal;
     /// when set, discovery rejects older transcripts and never falls back to older sessions.
     pub session_cleared_ms: Option<u64>,
+    /// Epoch ms of the terminal's most recent status/activity update (used for stale-pin self-healing).
+    pub last_activity_ms: Option<u64>,
+    /// Recent visible non-empty lines from the live terminal screen (used for stale-pin self-healing).
+    pub screen_lines: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +245,8 @@ pub fn snapshot_from_terminal(t: &Terminal, sent_prompts: Option<&Vec<(u64, u64,
         pinned_session_id: None,
         excluded_session_ids: HashSet::new(),
         session_cleared_ms: None,
+        last_activity_ms: t.status_ms,
+        screen_lines: Vec::new(),
     }
 }
 
@@ -439,8 +447,10 @@ pub fn populate_session_affinity(
             blocked_pin_sids.insert(sid.clone());
         }
         snap.resumed = false;
-        snap.started_ms = snap.started_ms.max(reset.cleared_ms);
-        snap.session_cleared_ms = Some(reset.cleared_ms);
+        if reset.cleared_ms > 0 {
+            snap.started_ms = snap.started_ms.max(reset.cleared_ms);
+            snap.session_cleared_ms = Some(reset.cleared_ms);
+        }
     }
     let agy_probe = if is_agy {
         target.as_ref().and_then(|t| t.foreground.as_ref()).and_then(|f| u32::try_from(f.pid).ok()).map(probe_agy_proc)
@@ -482,11 +492,16 @@ pub fn populate_session_affinity(
     let own_ckpt_sid = own_tc.cli_session_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let ckpt_collides = own_ckpt_sid.is_some_and(|sid| other_live_sids.contains(sid))
         && known_sid.as_deref().is_some_and(|ks| !other_live_sids.contains(ks) && Some(ks) != own_ckpt_sid);
-    let ckpt_pid_stale = snap.fg_pid.is_some()
-        && own_tc.cli_fg_pid != snap.fg_pid
-        && live_explicit_argv_sid
-            .as_deref()
-            .is_some_and(|es| !blocked_pin_sids.contains(es) && Some(es) != own_ckpt_sid);
+    // A checkpoint session pinned by a previous CLI process must never be pinned onto a fresh,
+    // non-resumed process: without this, the old conversation keeps being served after restart.
+    let stale_pid_mismatch =
+        own_tc.cli_fg_pid.is_some() && snap.fg_pid.is_some() && own_tc.cli_fg_pid != snap.fg_pid && !snap.resumed;
+    let ckpt_pid_stale = stale_pid_mismatch
+        || (snap.fg_pid.is_some()
+            && own_tc.cli_fg_pid != snap.fg_pid
+            && live_explicit_argv_sid
+                .as_deref()
+                .is_some_and(|es| !blocked_pin_sids.contains(es) && Some(es) != own_ckpt_sid));
     let effective_ckpt_sid = if ckpt_collides || ckpt_pid_stale { None } else { own_ckpt_sid };
     snap.pinned_session_id = resolve_pinned_session_id(
         is_agy,
@@ -517,6 +532,7 @@ pub fn populate_session_affinity(
             snap.excluded_session_ids.insert(sid);
         }
     }
+    pin_heal::populate_screen_lines_if_pinned(snap, target.as_ref(), st);
 }
 
 pub fn extract_entries(snap: &PtySnapshot) -> Vec<Entry> {
@@ -657,28 +673,31 @@ pub(super) fn extract_transcript_with_home(
                 .position(|c| candidate_session_id(c).as_deref() == Some(wanted))
                 .map(|idx| candidates.remove(idx))
         });
-        let picked = if snap.pinned_session_id.is_some() {
-            pinned_hit
+        let (picked, preparsed) = if snap.pinned_session_id.is_some() {
+            match pinned_hit {
+                Some(pinned) => {
+                    let (chosen, parsed) = pin_heal::resolve_pinned_or_heal(snap, pinned, candidates);
+                    (Some(chosen), parsed)
+                }
+                None => (None, None),
+            }
         } else {
-            pick_best_candidate(candidates, effective_start, fg_started_ms, allow_older_fallback, start_slack_ms)
+            (
+                pick_best_candidate(candidates, effective_start, fg_started_ms, allow_older_fallback, start_slack_ms),
+                None,
+            )
         };
         if let Some(best) = picked {
-            let (entries, mut meta) = match best.provider {
-                Provider::Claude | Provider::Qoder | Provider::QoderCn => parse_claude_jsonl(&best.path),
-                Provider::Codex => parse_codex_jsonl(&best.path),
-                Provider::Cursor => parse_cursor_jsonl(&best.path),
-                Provider::Grok => parse_grok_jsonl(&best.path),
-                Provider::Qwen => {
-                    if best.path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
-                        parse_claude_jsonl(&best.path)
-                    } else {
-                        parse_gemini_json(&best.path)
-                    }
+            let (mut entries, mut meta) = preparsed.unwrap_or_else(|| pin_heal::parse_candidate(&best));
+            // A CLI that reuses the same session file across an in-process `/clear` (or a file
+            // still pinned by the pre-clear checkpoint) would otherwise resurface pre-clear
+            // entries: drop everything recorded before the clear and renumber cleanly.
+            if let Some(cleared_ms) = snap.session_cleared_ms {
+                filter_preclear_entries(&mut entries, cleared_ms);
+                if entries.is_empty() {
+                    meta.session_id = None;
                 }
-                Provider::Pi => parse_pi_jsonl(&best.path),
-                Provider::Agy => parse_agy_jsonl(&best.path),
-                Provider::Codebuddy => parse_codebuddy_jsonl(&best.path),
-            };
+            }
             if !entries.is_empty() || !meta.is_empty() {
                 let prov = best.provider.as_str();
                 meta.provider = Some(prov.to_string());
@@ -807,6 +826,54 @@ pub(crate) fn hint_from_words<'a>(words: impl Iterator<Item = &'a str>) -> Optio
         }
     }
     None
+}
+
+/// Drops entries recorded before an in-process `/clear` (floor = `cleared_ms - CLEAR_SLACK_MS`)
+/// from a transcript file the CLI kept writing across the clear (same session id / pinned file):
+/// timestamp-less entries before the first post-clear timestamped entry are dropped too, and if
+/// no timestamped entry survives the whole transcript predates the clear and is dropped. Surviving
+/// turn numbers are renumbered from 1 so pre-clear messages can never resurface.
+pub(super) fn filter_preclear_entries(entries: &mut Vec<Entry>, cleared_ms: u64) {
+    let floor = cleared_ms.saturating_sub(CLEAR_SLACK_MS);
+    entries.retain(|e| e.ts_ms() == 0 || e.ts_ms() >= floor);
+    let has_post_clear_ts = entries.iter().any(|e| e.ts_ms() > 0);
+    if !has_post_clear_ts {
+        entries.clear();
+        return;
+    }
+    let cut = entries.iter().position(|e| e.ts_ms() > 0).unwrap_or(0);
+    entries.drain(..cut);
+    renumber_entry_turns(entries);
+}
+
+/// Renumbers surviving entries' turns to consecutive numbers starting at 1, in first-appearance
+/// order, so a filtered transcript presents a clean post-clear conversation.
+fn renumber_entry_turns(entries: &mut [Entry]) {
+    let mut map: HashMap<u64, u64> = HashMap::new();
+    let mut next = 1u64;
+    for entry in entries.iter_mut() {
+        let turn = match entry {
+            Entry::User { turn, .. }
+            | Entry::Thought { turn, .. }
+            | Entry::Assistant { turn, .. }
+            | Entry::ToolCall { turn, .. }
+            | Entry::Plan { turn, .. }
+            | Entry::Permission { turn, .. }
+            | Entry::Error { turn, .. }
+            | Entry::Checkpoint { turn, .. }
+            | Entry::Handoff { turn, .. } => turn,
+            Entry::Stderr { .. } | Entry::Rewind { .. } => continue,
+        };
+        let renumbered = if let Some(&n) = map.get(turn) {
+            n
+        } else {
+            let n = next;
+            next += 1;
+            map.insert(*turn, n);
+            n
+        };
+        *turn = renumbered;
+    }
 }
 
 pub(crate) fn merge_sent_prompts(entries: &mut Vec<Entry>, sent_prompts: &[(u64, u64, String)]) {

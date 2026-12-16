@@ -358,6 +358,20 @@ function isPlainShellTerminal(rec) {
  * - Normalizes nested non-pinned sub-agents' non-manual `"done"` to `"idle"` (matching `kidStatus`),
  *   and `"starting"` to `"idle"`.
  */
+/**
+ * Pair sub-agents and reviewers only expose `idle`, `working`, or `done` — never `blocked`
+ * ("待确认") or `starting`, since users normally don't interact with them directly.
+ */
+export function normalizePairChildStatus(raw, rec = null) {
+  const s = typeof raw === "string" ? raw : raw?.state;
+  if (s === "working") return "working";
+  if (s === "done") return "done";
+  if (s === "blocked" || s === "error") {
+    return Number(rec?.turn ?? 0) > 0 ? "done" : "idle";
+  }
+  return "idle";
+}
+
 export function collectLiveAgentStates({ agents = [], terminals = [] } = {}) {
   const termByAddr = new Map();
   const liveAddrs = new Set();
@@ -383,6 +397,17 @@ export function collectLiveAgentStates({ agents = [], terminals = [] } = {}) {
 
     const manualStatus = a?.manual_status || rec?.manual_status || null;
     let status = manualStatus || rawStatus || "idle";
+    const pairRole = rec?.labels?.["pair.role"] ?? a?.labels?.["pair.role"];
+    const isPairWorker = pairRole === "sub" || pairRole === "reviewer";
+    if (isPairWorker) {
+      if (status === "blocked" || status === "error") {
+        status = Number(rec?.turn ?? a?.turn ?? 0) > 0 ? "done" : "idle";
+      } else if (status !== "working" && status !== "done") {
+        status = "idle";
+      }
+      out.push({ addr, status, manualStatus: manualStatus === "blocked" ? null : manualStatus, agent: a, rec });
+      return;
+    }
     const hasLiveParent = Boolean(
       rec?.parent && liveAddrs.has(rec.parent) && !isStandaloneLineage(rec),
     );

@@ -1120,6 +1120,7 @@ fn cleared_pty_session_excludes_old_transcript_and_picks_only_post_clear_session
         pinned_session_id: None,
         excluded_session_ids: HashSet::from([old_sid.to_string()]),
         session_cleared_ms: Some(clear_ms),
+        ..Default::default()
     };
     let (entries_after_clear, meta_after_clear) = extract_transcript_with_home(&cleared_snap, &root, Some(&root), None);
     assert!(

@@ -2035,13 +2035,15 @@ fn finish_turn(
             let cancelled = turn_cancelled || parsed.stop_reason.eq_ignore_ascii_case("cancelled");
             turn_was_cancelled = cancelled;
             let is_drove_worker = st.reg.agents.get(&id).is_some_and(|a| a.labels.contains_key("drove.worker"));
+            let is_pair_child = st.reg.agents.get(&id).is_some_and(|a| is_pair_child_label(&a.labels));
+            let suppress_user_blocked = is_drove_worker || is_pair_child;
             let has_queued_inbox = st.inboxes.get(&id).is_some_and(|q| !q.is_empty());
             let (pending_q_tool, question_summary) = {
                 let entries = st.transcripts.get(&id).map(|t| t.entries()).unwrap_or(&[]);
                 let pq = !cancelled
-                    && !is_drove_worker
+                    && !suppress_user_blocked
                     && crate::status::acp_turn_has_pending_question_tool(entries, turn_num);
-                let qs = if cancelled || is_drove_worker {
+                let qs = if cancelled || suppress_user_blocked {
                     None
                 } else {
                     crate::status::detect_acp_turn_needs_user_input(entries, turn_num)
@@ -2068,7 +2070,7 @@ fn finish_turn(
                         ai_digest = Some((verdict.semantic_title, verdict.micro_summary));
                     }
                     match verdict.state.as_deref() {
-                        Some("blocked") => {
+                        Some("blocked") if !is_pair_child => {
                             let kind = match verdict.kind.as_deref() {
                                 Some("permission") => Some("permission"),
                                 Some("auth") => Some("auth"),

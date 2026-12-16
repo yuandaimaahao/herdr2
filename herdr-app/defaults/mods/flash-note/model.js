@@ -886,3 +886,45 @@ export function buildTaskDraftFromFlashNote({
     createdAt: now,
   };
 }
+
+/** Deterministic content signature for deduplicating silent Flash Note auto-saves. */
+export function draftSnapshotSignature(title = "", entries = []) {
+  const cleanTitle = String(title ?? "").trim();
+  const cleanEntries = (Array.isArray(entries) ? entries : [])
+    .map((e) => ({
+      id: String(e?.id ?? ""),
+      text: String(e?.text ?? "").trim(),
+      images: normalizeImages(e?.images).map((img) => img.path),
+      sentTo: e?.sentTo || null,
+      sentAt: e?.sentAt || null,
+    }))
+    .filter((e) => e.text || e.images.length > 0);
+  if (cleanEntries.length === 0) return "";
+  return JSON.stringify({ title: cleanTitle, entries: cleanEntries });
+}
+
+/**
+ * Silently persists a non-empty Flash Note composer draft into `rawList` when its content
+ * changed since `lastSignature`, preserving `id` so repeated edits update the same note.
+ */
+export function autoSaveDraftNotes(rawList, { id = null, title = "", entries = [], lastSignature = "", now = Date.now() } = {}) {
+  const cleanTitle = String(title ?? "").trim();
+  const nonEmpty = (Array.isArray(entries) ? entries : [])
+    .map((e) => ({
+      id: e?.id,
+      text: String(e?.text ?? "").trim(),
+      images: normalizeImages(e?.images),
+      sentTo: e?.sentTo || null,
+      sentAt: e?.sentAt || null,
+    }))
+    .filter((e) => e.text || e.images.length > 0);
+  if (nonEmpty.length === 0) {
+    return { saved: false, id, list: null, note: null, signature: lastSignature };
+  }
+  const signature = draftSnapshotSignature(cleanTitle, nonEmpty);
+  if (id && signature === lastSignature) {
+    return { saved: false, id, list: null, note: null, signature };
+  }
+  const { list, note } = upsertNote(rawList, { id, title: cleanTitle, entries: nonEmpty, now });
+  return { saved: true, id: note?.id ?? id, list, note, signature };
+}
