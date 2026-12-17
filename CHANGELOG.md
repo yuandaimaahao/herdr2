@@ -1,5 +1,29 @@
 # Changelog
 
+## v2.0.51
+
+### 中文
+
+#### 新增功能
+
+- **会话级 Worktree 无感自动隔离与一键合回**：`agent.run` / `terminal.run` 及桌面端新建菜单（`tab.new`）支持 `worktree: auto | always | off` 与仓库级 `git config herdr2.sessionWorktree`。`auto` 在主目录空闲干净时零开销直连主目录，存在并发活跃会话或未提交改动时自动分配独立 `herdr2/session/<tag>` worktree；新增 `worktree.preflight` / `worktree.merge` RPC 与 `h2 worktree preflight|merge` CLI、桌面端「合回主分支」入口及安全 GC（仅回收干净且已合入的 worktree，绝不误删未合入改动）。
+- **无副作用合并预检与 Pair 隔离变基**：新增基于 `git merge-tree --write-tree` 的纯内存预检诊断与隔离 worktree 变基引擎；新增 `pair.rebase` RPC / `h2 pair rebase [--delegate]` / MCP `action: "rebase"` 与桌面端变基入口，当 `pair merge` 命中 stale base 时支持一键在隔离 worktree 内变基或将冲突直接交回原副手解决。
+
+#### 问题修复
+
+- **RPC 递归调度栈溢出修复**：在 `rpc.rs` 为 `methods!` 宏按分支装箱（`dispatch_box`），消除递归 `api::dispatch` 在 debug 模式下的栈帧溢出风险。
+
+### English
+
+#### New Features
+
+- **Seamless Session Worktree Auto-Isolation & Merge-Back**: `agent.run`, `terminal.run`, and the desktop new menu (`tab.new`) now support `worktree: auto | always | off` and repo-level `git config herdr2.sessionWorktree`. `auto` uses the main directory directly when idle and clean, or automatically isolates into a `herdr2/session/<tag>` worktree when concurrent sessions or uncommitted changes are present. Added `worktree.preflight` / `worktree.merge` RPCs, `h2 worktree preflight|merge` CLI, desktop merge-back action, and safe GC that only cleans up merged and clean worktrees.
+- **Side-Effect-Free Merge Preflight & Isolated Pair Rebase**: Added in-memory `git merge-tree --write-tree` preflight diagnostics and an isolated worktree rebase engine; added `pair.rebase` RPC, `h2 pair rebase [--delegate]`, MCP `action: "rebase"`, and desktop rebase controls so stale-base `pair merge` blocks can be cleanly rebased or delegated back to the sub-agent on conflict.
+
+#### Bug Fixes
+
+- **RPC Dispatch Stack Overflow Fix**: Boxed per-arm `methods!` dispatch (`dispatch_box`) in `rpc.rs` to prevent recursive `api::dispatch` stack overflow in debug builds.
+
 ## v2.0.50
 
 ### 中文
