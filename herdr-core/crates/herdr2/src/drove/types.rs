@@ -78,6 +78,9 @@ pub enum FailureKind {
     QuotaExhausted,
     VerificationFailed,
     ReviewRejected,
+    /// Reviewer role or agent could not run. The author delivery is unchanged.
+    #[serde(rename = "reviewer_unavailable")]
+    ReviewerUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

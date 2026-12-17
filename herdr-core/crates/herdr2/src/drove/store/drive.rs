@@ -35,7 +35,7 @@ fn decide(
     use FailureKind::*;
     // A bad test filter is not a code defect. Opt-in recovery must not requeue it.
     if !rule.idempotent
-        || matches!(kind, Cancelled | MergeConflict | QuotaExhausted | ReviewRejected)
+        || matches!(kind, Cancelled | MergeConflict | QuotaExhausted | ReviewRejected | ReviewerUnavailable)
         || (kind == WorkerReported && task.retry_on_worker_reported != Some(true))
         || crate::verify_quality::failure_is_bad_filter(message)
     {

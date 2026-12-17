@@ -30,9 +30,14 @@ fn drift(phase: &str, why: impl std::fmt::Display) -> ApiErr {
 pub(super) fn reserved(task: &Task) -> bool {
     // A coordinator takeover hold (idle or mid-verification) keeps the checkout reserved:
     // no warm worker reuse, no reset, no cleanup while the coordinator owns it.
+    // Reviewer infrastructure failure parks the task in Review. Retry leaves that
+    // phase in place until the next attempt starts, so the pinned checkout survives.
+    let reviewer_hold = task.exec_phase == Some(TaskPhase::Review)
+        && matches!(task.status, TaskStatus::Blocked | TaskStatus::Ready | TaskStatus::Pending);
     task.takeover.is_some()
         || task.status == TaskStatus::AwaitingApproval
         || task.exec_phase == Some(TaskPhase::Rework)
+        || reviewer_hold
         || (!matches!(task.status, TaskStatus::Cancelled | TaskStatus::Succeeded | TaskStatus::Skipped)
             && task.review_circuit.as_ref().is_some_and(|c| c.handoff_to_coordinator))
 }

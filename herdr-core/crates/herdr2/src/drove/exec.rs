@@ -260,6 +260,7 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
                             "review_changes_requested" | "review_circuit_open" | "review_handoff_to_coordinator" => {
                                 FailureKind::ReviewRejected
                             }
+                            "reviewer_unavailable" => FailureKind::ReviewerUnavailable,
                             _ => FailureKind::AgentError,
                         };
                         let msg = if error.code == "verify_zero_tests" {
@@ -267,6 +268,21 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
                         } else {
                             format!("{}: {}", error.code, error.message)
                         };
+                        if kind == FailureKind::ReviewerUnavailable
+                            && super::reviewer_outage::block_task_for_reviewer_outage(
+                                &core,
+                                &task,
+                                &attempt_id,
+                                Some(&delivery),
+                                &msg,
+                            )
+                            .is_ok()
+                        {
+                            // Pinned candidate and checkout stay. Do not charge the author
+                            // or advance the review circuit for a missing reviewer.
+                            core.drove.wake_scheduler();
+                            return;
+                        }
                         if let Some(c) = delivery.candidate.take() {
                             let _ = crate::worktree::drop_candidate_ref(std::path::Path::new(&run.cwd), &c);
                         }

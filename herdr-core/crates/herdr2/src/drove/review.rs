@@ -1097,30 +1097,12 @@ pub(super) async fn run_adversarial_review_gate(
     }
     let Some((rev_worker_id, rev_att_id, parsed_opt, assistant_text)) = chosen_eval else {
         let msg = format!("All reviewer candidates failed: {last_agent_err}");
-        if author_worker.is_none() {
-            return Err(ApiErr::new(502, "reviewer_unavailable", msg));
+        if let Some(worker) = author_worker {
+            return super::reviewer_outage::block_author_reviewer_outage(
+                core, run, task, attempt, delivery, &worker.id, &msg,
+            )
+            .await;
         }
-        let _ = core.drove.store.update_attempt(&attempt.id, |a| {
-            a.outcome = Some(Outcome::Failed);
-            a.ended_at = Some(now_iso());
-            a.failure = Some(AttemptFailure { kind: FailureKind::AgentError, message: msg.clone() });
-        });
-        if let Some(w) = author_worker {
-            mark_worker_idle(core, &w.id);
-        }
-        super::fail_or_retry_task(core, &run.id, &task.id, &attempt.id, FailureKind::AgentError, &msg, 0).await;
-        notify_coordinator(
-            core,
-            run,
-            "reviewer_failed",
-            &format!("Reviewer unavailable for `{}`", task.key),
-            &format!("[drove] Reviewer unavailable for `{}`: {last_agent_err}", task.key),
-            Some(&task.id),
-            Some(&attempt.id),
-            author_worker.map(|w| w.id.as_str()),
-            None,
-        )
-        .await;
         return Err(ApiErr::new(502, "reviewer_unavailable", msg));
     };
 

@@ -42,6 +42,8 @@ export function failureLabelKey(kind: FailureKind, attemptKind?: Attempt["kind"]
       return "fail.class.quota";
     case "cancelled":
       return "fail.class.cancelled";
+    case "reviewer_unavailable":
+      return "fail.reviewer_unavailable";
     case "agent_error":
     case "no_done":
     case "timeout":

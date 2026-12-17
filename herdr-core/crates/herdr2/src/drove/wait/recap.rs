@@ -33,6 +33,10 @@ fn decision(
     }
     match kind {
         QuotaExhausted => ("replan", "Check the budget or select a different available role or model."),
+        ReviewerUnavailable => (
+            "retry",
+            "Retry review after checking the reviewer role and agent availability. This is not an implementation defect.",
+        ),
         WorkerReported => ("replan", "Read the worker's blockers. Resolve missing inputs or split the task."),
         Schema | VerificationFailed | ReviewRejected => {
             ("repair", "Inspect the gate output. Correct the task or supply a targeted repair hint.")
@@ -235,6 +239,9 @@ mod tests {
         assert_eq!(decision(MergeConflict, "", true, false, false).0, "inspect");
         assert_eq!(decision(VerificationFailed, "verify_failed: 1 failed", false, false, false).0, "repair");
         assert_eq!(decision(QuotaExhausted, "", false, false, false).0, "replan");
+        let (choice, reason) = decision(ReviewerUnavailable, "reviewer down", false, false, false);
+        assert_eq!(choice, "retry");
+        assert!(reason.contains("reviewer") && reason.contains("not an implementation"), "{reason}");
         assert_eq!(clip("你好世界", 2), "你好…");
     }
 

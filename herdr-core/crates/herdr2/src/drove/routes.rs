@@ -791,7 +791,7 @@ pub(super) async fn worker_done_http(
     let refreshed_task = core.drove.store.get_task(&task.id).unwrap_or(task);
 
     // M3 Gate 2: Adversarial read-only Review loop (round boundaries watch the cancel signal).
-    super::review::run_adversarial_review_gate(
+    if let Err(error) = super::review::run_adversarial_review_gate(
         core,
         &run,
         &refreshed_task,
@@ -801,7 +801,13 @@ pub(super) async fn worker_done_http(
         delivery.as_ref(),
         cancel_rx.clone(),
     )
-    .await?;
+    .await
+    {
+        if error.code == "reviewer_unavailable" {
+            super::reviewer_outage::preserve_pinned_ref(&mut candidate_guard.0);
+        }
+        return Err(error);
+    }
     if core.drove.is_task_cancel_fired(&refreshed_task.id) {
         return Err(ApiErr::new(409, "task_cancelled", "task was cancelled during review"));
     }
@@ -1315,9 +1321,7 @@ pub(super) async fn retry_task_http(
                 t.result = None;
             }
             t.failures = 0;
-            if t.exec_phase != Some(TaskPhase::Rework) {
-                t.exec_phase = None;
-            }
+            t.exec_phase = super::reviewer_outage::exec_phase_after_retry(&task);
             t.review_state = None;
             if no_review_req {
                 t.review = None;

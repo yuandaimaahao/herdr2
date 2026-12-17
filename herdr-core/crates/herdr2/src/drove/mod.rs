@@ -32,6 +32,7 @@ pub mod review;
 pub mod review_patch;
 mod review_reuse;
 pub(crate) mod reviewer_access;
+mod reviewer_outage;
 pub mod roles;
 mod round_revert;
 mod rounds;
