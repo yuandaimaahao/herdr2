@@ -301,14 +301,14 @@ fn codex_is_interactive(cli_argv: &[String]) -> bool {
         "features",
         "help",
     ];
+    if option_prefix(cli_argv).iter().skip(1).any(|a| matches!(a.as_str(), "--help" | "-h" | "--version" | "-V")) {
+        return false;
+    }
     let mut skip_value = false;
     for arg in cli_argv.iter().skip(1) {
         if skip_value {
             skip_value = false;
             continue;
-        }
-        if matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V") {
-            return false;
         }
         if arg == "--" {
             return true;
@@ -468,6 +468,13 @@ pub fn prepare_pty_launch(
             argv.push(rendered);
         }
         return PreparedPtyLaunch { kind, session_id };
+    }
+    match kind {
+        PtyCliKind::Agy => {
+            let _ = ensure_agy_plugin_installed(&h2_exe);
+        }
+        PtyCliKind::Zcode => register_zcode_hooks(&h2_exe),
+        _ => {}
     }
     let session_id = pty_command_offset(argv)
         .map(|cmd_idx| extract_flag_value(&argv[cmd_idx..], &["--session-id", "--resume", "-r"]))
