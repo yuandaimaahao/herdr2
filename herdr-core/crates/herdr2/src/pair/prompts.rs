@@ -765,7 +765,7 @@ mod tests {
         assert!(full.contains("Do simple edits directly when cheaper"), "{full}");
         assert!(!full.contains("0 dispatches so far"), "{full}");
 
-        let mut with_history = fresh.clone();
+        let mut with_history = fresh;
         with_history.history.push(PairDispatchRecord {
             id: "dp_1".into(),
             task_title: "t".into(),
