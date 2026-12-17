@@ -120,6 +120,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("pair merge", "pair.merge"),
     ("pair merged", "pair.merged"),
     ("pair reject", "pair.reject"),
+    ("pair rebase", "pair.rebase"),
     ("pair rollback", "pair.rollback"),
     ("pair reset", "pair.reset"),
     ("pair worktrees", "pair.worktrees"),
