@@ -68,7 +68,33 @@ pub(super) fn block_task_for_reviewer_outage(
         return Err(ApiErr::new(409, "task_cancelled", "Task changed during review"));
     }
     let _ = core.drove.store.update_attempt(attempt_id, |attempt| stamp_reviewer_outage(attempt, message));
+    core.drove.cleanup_attempt(attempt_id);
+    core.ai.evict_session(&format!("drove:loop:{attempt_id}"));
     Ok(())
+}
+
+/// Wake the coordinator and the scheduler after a reviewer outage parks a task.
+pub(super) async fn announce_reviewer_outage(
+    core: &Arc<Core>,
+    run: &Run,
+    task: &Task,
+    attempt_id: &str,
+    worker_id: Option<&str>,
+    message: &str,
+) {
+    notify_coordinator(
+        core,
+        run,
+        "reviewer_failed",
+        &format!("Reviewer unavailable for `{}`", task.key),
+        &format!("[drove] Reviewer unavailable for `{}`: {message}", task.key),
+        Some(&task.id),
+        Some(attempt_id),
+        worker_id,
+        None,
+    )
+    .await;
+    core.drove.wake_scheduler();
 }
 
 pub(super) async fn block_author_reviewer_outage(
@@ -82,18 +108,7 @@ pub(super) async fn block_author_reviewer_outage(
 ) -> Result<(), ApiErr> {
     block_task_for_reviewer_outage(core, task, &attempt.id, delivery, message)?;
     mark_worker_idle(core, worker_id);
-    notify_coordinator(
-        core,
-        run,
-        "reviewer_failed",
-        &format!("Reviewer unavailable for `{}`", task.key),
-        &format!("[drove] Reviewer unavailable for `{}`: {message}", task.key),
-        Some(&task.id),
-        Some(&attempt.id),
-        Some(worker_id),
-        None,
-    )
-    .await;
+    announce_reviewer_outage(core, run, task, &attempt.id, Some(worker_id), message).await;
     Err(ApiErr::new(502, "reviewer_unavailable", message))
 }
 

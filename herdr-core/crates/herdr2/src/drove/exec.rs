@@ -280,7 +280,15 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
                         {
                             // Pinned candidate and checkout stay. Do not charge the author
                             // or advance the review circuit for a missing reviewer.
-                            core.drove.wake_scheduler();
+                            super::reviewer_outage::announce_reviewer_outage(
+                                &core,
+                                &run,
+                                &task,
+                                &attempt_id,
+                                None,
+                                &msg,
+                            )
+                            .await;
                             return;
                         }
                         if let Some(c) = delivery.candidate.take() {

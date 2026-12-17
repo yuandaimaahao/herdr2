@@ -36,15 +36,30 @@ fn exec_review_checks_candidate_and_output_before_publishing() {
             "outputSchema":{"type":"object","required":["proof"]}},
             {"key":"consumer","kind":"exec","exec":{"cmd":"true"},"deps":["emit"]}]}),
         );
-        let result = wait(&s, &id);
+        let unavailable = verdict == "unavailable";
+        let result = if unavailable {
+            wait_until("exec reviewer outage blocks the task", || {
+                s.json(&["drove", "show", &id])["tasks"][0]["status"] == "blocked"
+            });
+            s.json(&["drove", "show", &id])
+        } else {
+            wait(&s, &id)
+        };
         let t = &result["tasks"][0];
         let approval = verdict == "approved";
-        assert_eq!(t["status"], if approval { "awaiting_approval" } else { "failed" }, "{verdict}: {result}");
+        let expect = if approval {
+            "awaiting_approval"
+        } else if unavailable {
+            "blocked"
+        } else {
+            "failed"
+        };
+        assert_eq!(t["status"], expect, "{verdict}: {result}");
         assert_eq!(std::fs::read_to_string(repo.join("input")).unwrap(), "original");
         let snapshot = s.json(&["drove", "show", &id]);
         let a = snapshot["attempts"].as_array().unwrap().iter().find(|a| a["kind"] == "exec").unwrap();
         assert!(a["verifyLogArtifactId"].is_string(), "{a}");
-        if verdict != "unavailable" {
+        if !unavailable {
             let prompts = read_review_prompt_log(&reviews);
             assert_eq!(prompts.len(), 1);
             assert!(prompts[0].contains("NEW_CONTENT") && prompts[0].contains("TEST_PROOF"), "{}", prompts[0]);
@@ -55,6 +70,14 @@ fn exec_review_checks_candidate_and_output_before_publishing() {
             assert_eq!(result["tasks"][1]["status"], "pending");
             s.json(&["drove", "merge", "emit", "--run", &id, "--candidate", delivery::candidate(t)]);
             assert_eq!(wait(&s, &id)["tasks"][1]["status"], "succeeded");
+        } else if unavailable {
+            assert_eq!(t["execPhase"], "review", "{t}");
+            assert_eq!(t["failures"], 0, "{t}");
+            assert!(t["delivery"]["candidate"]["commit"].is_string(), "{t}");
+            assert_eq!(result["tasks"][1]["status"], "pending", "{result}");
+            assert_eq!(a["outcome"], "failed");
+            assert_eq!(a["failure"]["kind"], "reviewer_unavailable", "{a}");
+            assert!(!delivery::git(&repo, &["for-each-ref", "refs/herdr2/candidates/"]).is_empty());
         } else {
             // A failure wakes the coordinator immediately, before propagation can finish.
             assert!(matches!(result["tasks"][1]["status"].as_str(), Some("pending" | "skipped")), "{result}");

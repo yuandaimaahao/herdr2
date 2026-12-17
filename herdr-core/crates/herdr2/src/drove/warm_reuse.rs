@@ -15,9 +15,12 @@ fn same_checkout(a: &str, b: &str) -> bool {
     }
 }
 
-/// Candidate already landed as a branch commit. Manual and working-tree landings
-/// still need a recovery snapshot, so they return `None`.
+/// Candidate already landed as a branch commit. Manual landings, working-tree
+/// landings, and rollbacks still need a recovery snapshot, so they return `None`.
 pub(super) fn clean_landed_candidate(delivery: &Delivery) -> Option<Candidate> {
+    if delivery.reverted.is_some() {
+        return None;
+    }
     let landed = delivery.landed.as_ref().filter(|record| !record.manual && !record.worktree_applied)?;
     delivery.candidate.clone().or_else(|| landed.candidate.clone())
 }
@@ -133,7 +136,10 @@ mod tests {
             clean_landed_candidate(&delivery("/wt/a", Some(landed(false, true, &sha('2'))), Some(pin.clone())))
                 .is_none()
         );
-        assert!(clean_landed_candidate(&delivery("/wt/a", None, Some(pin))).is_none());
+        assert!(clean_landed_candidate(&delivery("/wt/a", None, Some(pin.clone()))).is_none());
+        let mut rolled_back = delivery("/wt/a", Some(landed(false, false, &sha('2'))), Some(pin));
+        rolled_back.reverted = Some("rev_1".into());
+        assert!(clean_landed_candidate(&rolled_back).is_none());
 
         let older = delivery("/wt/a", Some(landed(false, false, &sha('3'))), Some(candidate(&sha('3'))));
         let other = delivery("/wt/b", Some(landed(false, false, &sha('5'))), Some(candidate(&sha('5'))));
