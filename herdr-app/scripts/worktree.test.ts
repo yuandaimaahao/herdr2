@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveWorktreeAgents } from "../defaults/mods/worktree/merge_model.js";
+import { normalizePath, resolveWorktreeAgents, samePath } from "../defaults/mods/worktree/merge_model.js";
 
 const source = (await readFile(new URL("../defaults/mods/worktree/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Worktree", "class Worktree");
@@ -71,7 +71,9 @@ function harness(focusedMachine: string | null = null, raw: string | null = null
     panes: () => { reads.panes++; return structuredClone(paneList); },
     agents: () => structuredClone(opts.agents ?? []),
     terminals: () => structuredClone(opts.terminals ?? []),
+    normalizePath,
     resolveWorktreeAgents,
+    samePath,
     h2: async (args: string[], options?: any) => {
       h2Calls.push(args);
       if (opts.h2) return opts.h2(args, options);
@@ -554,4 +556,175 @@ test("Remove worktree dialog permanently removes corresponding agents, worktree,
   expect(h.writes).toContainEqual(["agent.purge", { terminal: "a9", confirmed: true }]);
   expect(gitCalls.some((a) => a[0] === "worktree" && a[1] === "remove" && a.includes("--force") && a.includes(wtDir))).toBe(true);
   expect(gitCalls.some((a) => a[0] === "branch" && a[1] === "-D" && a.includes("bad-try"))).toBe(true);
+});
+
+test("Remove worktree kills agents before git worktree remove and runs h2 rm after so session worktree cleanup does not race", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "herdr-wt-session-rm-")));
+  try {
+    const repo = join(dir, "repo");
+    mkdirSync(repo);
+    runGitSync(repo, "init", "-b", "main");
+    runGitSync(repo, "commit", "--allow-empty", "-m", "base");
+
+    const wtDir = join(dir, "herdr2-9d57deaadcefc06d5260dc4c9034ef15");
+    const branch = "herdr2/session/herdr2-9d57deaadcefc06d5260dc4c9034ef15";
+    runGitSync(repo, "worktree", "add", "-b", branch, wtDir);
+
+    const events: string[] = [];
+    const h = harness(null, null, {
+      language: "zh-CN",
+      props: { action: "remove", folder: wtDir, deleteBranch: true, removeAgents: true },
+      agents: [{ address: "a9", space: "sp-wt", acp: true, title: "Session" }],
+      terminals: [{ address: "a9", state: "live", acp: true, cwd: wtDir, lineage: { worktree_path: wtDir }, labels: {} }],
+      h2: async (args) => {
+        events.push(`h2:${args[0]}`);
+        // Simulate herdr-core's cleanup_session_worktree_safe: if the worktree still exists
+        // when `h2 rm` runs, core removes both the worktree and the merged branch.
+        if (args[0] === "rm" && existsSync(wtDir)) {
+          runGitSync(repo, "worktree", "remove", wtDir);
+          runGitSync(repo, "branch", "-d", branch);
+        }
+        return { code: 0, stdout: "{}", stderr: "" };
+      },
+      exec: async (cmd, args, options) => {
+        if (args[0] === "worktree" && args[1] === "remove") events.push("git:worktree-remove");
+        if (args[0] === "branch") events.push(`git:branch:${args[1]}`);
+        const proc = Bun.spawnSync([cmd, ...args], { cwd: options.cwd, stdout: "pipe", stderr: "pipe" });
+        return {
+          code: proc.exitCode,
+          stdout: Buffer.from(proc.stdout).toString("utf8"),
+          stderr: Buffer.from(proc.stderr).toString("utf8"),
+        };
+      },
+    });
+    const tasks: Promise<unknown>[] = [];
+    const cx = {
+      focus_handle: () => ({ focus() {} }),
+      notify() {},
+      timer: { after() {} },
+      spawn(fn: (acx: any) => Promise<unknown>) { tasks.push(fn(cx)); },
+    };
+    h.worktree.init({}, cx);
+    await Promise.all(tasks);
+
+    expect(await h.worktree.remove()).toBe("");
+    expect(existsSync(wtDir)).toBe(false);
+    expect(runGitSync(repo, "branch", "--list", branch)).toBe("");
+    expect(events).toEqual(["h2:kill", "git:worktree-remove", "h2:rm", "git:branch:-d"]);
+    expect(h.writes).toContainEqual(["agent.purge", { terminal: "a9", confirmed: true }]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Remove worktree preserves local branch when deleteBranch is unchecked on a merged session worktree", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "herdr-wt-session-keep-")));
+  try {
+    const repo = join(dir, "repo");
+    mkdirSync(repo);
+    runGitSync(repo, "init", "-b", "main");
+    runGitSync(repo, "commit", "--allow-empty", "-m", "base");
+
+    const wtDir = join(dir, "herdr2-keep-branch");
+    const branch = "herdr2/session/herdr2-keep-branch";
+    runGitSync(repo, "worktree", "add", "-b", branch, wtDir);
+
+    const h = harness(null, null, {
+      language: "zh-CN",
+      props: { action: "remove", folder: wtDir, deleteBranch: false, removeAgents: true },
+      agents: [{ address: "a10", space: "sp-wt", acp: true, title: "Session" }],
+      terminals: [{ address: "a10", state: "live", acp: true, cwd: wtDir, lineage: { worktree_path: wtDir }, labels: {} }],
+      h2: async (args) => {
+        if (args[0] === "rm" && existsSync(wtDir)) {
+          runGitSync(repo, "worktree", "remove", wtDir);
+          runGitSync(repo, "branch", "-d", branch);
+        }
+        return { code: 0, stdout: "{}", stderr: "" };
+      },
+      exec: async (cmd, args, options) => {
+        const proc = Bun.spawnSync([cmd, ...args], { cwd: options.cwd, stdout: "pipe", stderr: "pipe" });
+        return {
+          code: proc.exitCode,
+          stdout: Buffer.from(proc.stdout).toString("utf8"),
+          stderr: Buffer.from(proc.stderr).toString("utf8"),
+        };
+      },
+    });
+    const tasks: Promise<unknown>[] = [];
+    const cx = {
+      focus_handle: () => ({ focus() {} }),
+      notify() {},
+      timer: { after() {} },
+      spawn(fn: (acx: any) => Promise<unknown>) { tasks.push(fn(cx)); },
+    };
+    h.worktree.init({}, cx);
+    await Promise.all(tasks);
+
+    expect(await h.worktree.remove()).toBe("");
+    expect(existsSync(wtDir)).toBe(false);
+    expect(runGitSync(repo, "branch", "--list", branch)).toContain(branch);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Remove worktree succeeds cleanly when worktree or branch is already gone (even with localized git errors)", async () => {
+  const wtDir = "/home/user/.local/state/herdr2/default/worktrees/sessions/herdr2-gone";
+  const branch = "herdr2/session/herdr2-gone";
+  let removed = false;
+  const h = await initRemoveDialog(wtDir, {
+    language: "zh-CN",
+    props: { action: "remove", folder: wtDir, deleteBranch: true, removeAgents: true },
+    exec: async (_cmd, args) => {
+      if (args.includes("--show-toplevel")) return { code: 0, stdout: `${wtDir}\n`, stderr: "" };
+      if (args.includes("--git-common-dir")) return { code: 0, stdout: "/repo/.git\n", stderr: "" };
+      if (args.includes("--absolute-git-dir")) return { code: 0, stdout: "/repo/.git/worktrees/herdr2-gone\n", stderr: "" };
+      if (args[0] === "symbolic-ref") return { code: 0, stdout: `${branch}\n`, stderr: "" };
+      if (args[0] === "show-ref") return removed ? { code: 1, stdout: "", stderr: "" } : { code: 0, stdout: "", stderr: "" };
+      if (args[0] === "merge-base") return { code: 0, stdout: "", stderr: "" };
+      if (args[0] === "worktree" && args[1] === "remove") {
+        removed = true;
+        return { code: 128, stdout: "", stderr: `fatal: '${wtDir}' 不是一个工作区` };
+      }
+      if (args[0] === "worktree" && args[1] === "list") {
+        return { code: 0, stdout: "worktree /repo\nHEAD 1111111\nbranch refs/heads/main\n", stderr: "" };
+      }
+      if (args[0] === "branch" && args[1] === "-d") {
+        return { code: 1, stdout: "", stderr: `error: 未找到分支 '${branch}'。` };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    },
+  });
+
+  expect(await h.worktree.remove()).toBe("");
+  expect(h.worktree.worktreeRemoved).toBe(true);
+});
+
+test("Remove worktree handles localized Chinese unmerged branch error on branch -d", async () => {
+  const wtDir = "/repo-wt-zh";
+  let unmerged = false;
+  const h = await initRemoveDialog(wtDir, {
+    language: "zh-CN",
+    exec: async (_cmd, args) => {
+      if (args.includes("--show-toplevel")) return { code: 0, stdout: `${wtDir}\n`, stderr: "" };
+      if (args.includes("--git-common-dir")) return { code: 0, stdout: "/repo/.git\n", stderr: "" };
+      if (args.includes("--absolute-git-dir")) return { code: 0, stdout: "/repo/.git/worktrees/wt\n", stderr: "" };
+      if (args[0] === "symbolic-ref") return { code: 0, stdout: "feat/zh\n", stderr: "" };
+      if (args[0] === "show-ref") return { code: 0, stdout: "", stderr: "" };
+      if (args[0] === "merge-base") return { code: unmerged ? 1 : 0, stdout: "", stderr: "" };
+      if (args[0] === "rev-parse" && args.some((a) => a.includes("@{upstream}"))) return { code: 1, stdout: "", stderr: "" };
+      if (args[0] === "branch" && args[1] === "-d") {
+        unmerged = true;
+        return { code: 1, stdout: "", stderr: "error: 分支 'feat/zh' 没有完全合并。" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    },
+  });
+  h.worktree.toggleDeleteBranch(h.cx);
+
+  const err = await h.worktree.remove();
+  expect(err).toContain("尚未完全合并");
+  expect(h.worktree.worktreeRemoved).toBe(true);
+  expect(h.worktree.branchUnmerged).toBe(true);
+  expect(await h.worktree.remove()).toBe("");
 });

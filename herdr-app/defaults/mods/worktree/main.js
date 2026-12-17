@@ -6,7 +6,7 @@ import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
 import { run, props, closeOverlay, theme, spaces, panes, agents, terminals, focused, exec, h2, home, appHome, readTextFile, settings } from "herdr";
 import { WorktreeMergeController } from "./merge_dialog.js";
 import { WorktreeCloseController } from "./close_dialog.js";
-import { resolveWorktreeAgents } from "./merge_model.js";
+import { normalizePath, resolveWorktreeAgents, samePath } from "./merge_model.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -135,7 +135,31 @@ function spaceOf(path, all, on, spaceList, paneList) {
 
 async function git(cwd, args, on, timeout) {
   const r = await exec("git", args, { cwd, on, ...(timeout === undefined ? {} : { timeout }) });
-  return { ok: r.code === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? r.stdout ?? "").trim() };
+  return { ok: r.code === 0, code: r.code, out: (r.stdout ?? "").trim(), err: (r.stderr ?? r.stdout ?? "").trim() };
+}
+
+// Locale-independent check for whether a linked worktree has already been removed
+// (for example, by daemon-side close-time cleanup or concurrently outside this dialog).
+async function isWorktreeAlreadyRemoved(repoMain, wtTop, on) {
+  const list = await git(repoMain, ["worktree", "list", "--porcelain"], on);
+  if (!list.ok || !list.out) return false;
+  const target = normalizePath(wtTop);
+  if (!target) return false;
+  let listedCount = 0;
+  for (const block of list.out.split(/\r?\n\r?\n+/)) {
+    const lines = block.split(/\r?\n/);
+    const raw = lines.find((l) => l.startsWith("worktree "))?.slice(9);
+    if (!raw) continue;
+    listedCount += 1;
+    if (samePath(raw, target)) {
+      if (lines.some((l) => l.startsWith("prunable"))) {
+        const pruned = await git(repoMain, ["worktree", "prune"], on);
+        return pruned.ok;
+      }
+      return false;
+    }
+  }
+  return listedCount > 0;
 }
 
 // The submodule repos git keeps for a checkout (nested ones too, checked out
@@ -389,61 +413,92 @@ export default class Worktree extends View {
     }
     const s = this.space();
     if (!this.worktreeRemoved) {
+      let alreadyRemoved = false;
+      let mods = [];
       const status = await git(this.repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.on);
-      if (!status.ok) return status.err || tr("git status failed.", "git status 执行失败。");
-      // git refuses a worktree with submodules unless forced, because their
-      // history goes with it. The popup already showed what's at risk; only
-      // risk that appeared since it opened gets one more warning.
-      const { mods, unpushed } = await submodules(this.repo.top, this.on);
-      let changed = (status.out && !this.dirty) || unpushed.some((name) => !this.unpushed.includes(name));
-      this.dirty ||= status.out !== "";
-      this.unpushed = [...new Set([...this.unpushed, ...unpushed])];
-      const liveBranch = await currentBranch(this.repo, this.on);
-      if (liveBranch !== this.branch) {
-        const hadDelete = this.deleteBranch;
-        this.branch = liveBranch;
-        if (!this.branch) {
-          this.deleteBranch = false;
-          this.branchUnmerged = false;
+      if (!status.ok) {
+        if (await isWorktreeAlreadyRemoved(this.repo.main, this.repo.top, this.on)) {
+          alreadyRemoved = true;
         } else {
-          this.branchUnmerged = await isBranchUnmerged(this.repo.main, this.branch, this.on);
-        }
-        if (hadDelete || liveBranch) changed = true;
-      } else if (this.deleteBranch && this.branch) {
-        const unmergedNow = await isBranchUnmerged(this.repo.main, this.branch, this.on);
-        if (unmergedNow && !this.branchUnmerged) {
-          this.branchUnmerged = true;
-          changed = true;
+          return status.err || tr("git status failed.", "git status 执行失败。");
         }
       }
-      if (changed) {
-        return tr(
-          "It changed since this opened. Confirm again to remove it anyway.",
-          "打开后工作树状态已变化，请再次确认以继续移除。",
-        );
+      if (!alreadyRemoved) {
+        // git refuses a worktree with submodules unless forced, because their
+        // history goes with it. The popup already showed what's at risk; only
+        // risk that appeared since it opened gets one more warning.
+        const sub = await submodules(this.repo.top, this.on);
+        mods = sub.mods;
+        const { unpushed } = sub;
+        let changed = (status.out && !this.dirty) || unpushed.some((name) => !this.unpushed.includes(name));
+        this.dirty ||= status.out !== "";
+        this.unpushed = [...new Set([...this.unpushed, ...unpushed])];
+        const liveBranch = await currentBranch(this.repo, this.on);
+        if (liveBranch !== this.branch) {
+          const hadDelete = this.deleteBranch;
+          this.branch = liveBranch;
+          if (!this.branch) {
+            this.deleteBranch = false;
+            this.branchUnmerged = false;
+          } else {
+            this.branchUnmerged = await isBranchUnmerged(this.repo.main, this.branch, this.on);
+          }
+          if (hadDelete || liveBranch) changed = true;
+        } else if (this.deleteBranch && this.branch) {
+          const unmergedNow = await isBranchUnmerged(this.repo.main, this.branch, this.on);
+          if (unmergedNow && !this.branchUnmerged) {
+            this.branchUnmerged = true;
+            changed = true;
+          }
+        }
+        if (changed) {
+          return tr(
+            "It changed since this opened. Confirm again to remove it anyway.",
+            "打开后工作树状态已变化，请再次确认以继续移除。",
+          );
+        }
       }
-      // Permanently remove corresponding agents first so processes release the worktree directory
-      // and no stale agents linger in the sidebar or recycle bin.
+      // Kill corresponding agents first so processes release the worktree directory before
+      // `git worktree remove`, without running `h2 rm` yet: `h2 rm` runs close-time session/fork
+      // worktree cleanup that would remove the worktree and branch prematurely.
       const wtAgents = this.removeTargetAgents();
+      if (!this._pendingPurgeAgents) this._pendingPurgeAgents = [];
       for (const ag of wtAgents) {
+        if (ag?.address && !this._pendingPurgeAgents.includes(ag.address)) {
+          this._pendingPurgeAgents.push(ag.address);
+        }
         if (typeof h2 === "function") {
           try { await h2(["kill", ag.address], { timeout: 10000 }); } catch {}
-          try { await h2(["rm", ag.address], { timeout: 10000 }); } catch {}
         }
-        run("agent.purge", { terminal: ag.address, confirmed: true });
       }
       // Terminals first: a shell sitting in the folder keeps it busy on Windows.
       if (s?.id) run("space.close", { id: s.id, confirmed: true });
-      const force = this.dirty || mods.length > 0;
-      const r = await git(this.repo.main, ["worktree", "remove", ...(force ? ["--force"] : []), this.repo.top], this.on, 600_000);
-      if (!r.ok) return r.err || tr("git worktree remove failed.", "git worktree remove 执行失败。");
+      if (!alreadyRemoved) {
+        const force = this.dirty || mods.length > 0;
+        const r = await git(this.repo.main, ["worktree", "remove", ...(force ? ["--force"] : []), this.repo.top], this.on, 600_000);
+        if (!r.ok && !(await isWorktreeAlreadyRemoved(this.repo.main, this.repo.top, this.on))) {
+          return r.err || tr("git worktree remove failed.", "git worktree remove 执行失败。");
+        }
+      }
       this.worktreeRemoved = true;
+      // Permanently remove the corresponding agents after the worktree is gone so no stale
+      // agents linger in the sidebar or recycle bin, and session cleanup cannot delete a
+      // local branch the user chose to keep.
+      for (const addr of this._pendingPurgeAgents) {
+        if (typeof h2 === "function") {
+          try { await h2(["rm", addr], { timeout: 10000 }); } catch {}
+        }
+        run("agent.purge", { terminal: addr, confirmed: true });
+      }
+      this._pendingPurgeAgents = [];
     }
     if (this.deleteBranch && this.branch) {
       const flag = this.branchUnmerged ? "-D" : "-d";
       const del = await git(this.repo.main, ["branch", flag, "--", this.branch], this.on);
       if (!del.ok) {
-        if (!this.branchUnmerged && /not fully merged/i.test(del.err)) {
+        const ref = await git(this.repo.main, ["show-ref", "--verify", "--quiet", `refs/heads/${this.branch}`], this.on);
+        if (!ref.ok && ref.code === 1 && !ref.err) return "";
+        if (!this.branchUnmerged && (/not fully merged/i.test(del.err) || await isBranchUnmerged(this.repo.main, this.branch, this.on))) {
           this.branchUnmerged = true;
           return tr(
             `Worktree removed, but branch "${this.branch}" is not fully merged. Confirm again to force-delete it, or press Esc to keep it.`,
