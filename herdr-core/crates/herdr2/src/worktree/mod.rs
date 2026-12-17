@@ -612,7 +612,7 @@ fn checked_out_branch(repo_root: &Path) -> Option<String> {
 
 /// Refuses when a Git merge/sequencer operation is already in progress, so this module never
 /// attempts (and its error paths never abort) someone else's operation.
-fn refuse_in_progress(repo_root: &Path) -> Result<(), String> {
+pub(crate) fn refuse_in_progress(repo_root: &Path) -> Result<(), String> {
     let git_dir = git(repo_root, &["rev-parse", "--absolute-git-dir"], &[])?;
     let gd = PathBuf::from(git_dir);
     for name in [

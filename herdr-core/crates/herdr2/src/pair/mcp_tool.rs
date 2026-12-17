@@ -110,6 +110,7 @@ pub(crate) fn route_with_role(
         ("idle_ttl_sec", "idleTtlSec"),
         ("system_prompt", "systemPrompt"),
         ("new_task", "newTask"),
+        ("from_dirty", "fromDirty"),
         ("review_mode", "reviewMode"),
         ("reviewer_enabled", "reviewerEnabled"),
         ("reviewer_access", "reviewerAccess"),
@@ -242,6 +243,10 @@ pub(crate) fn pair_tool_definition() -> Value {
         "dry_run": { "type": "boolean", "description": "Preview rollback mode/affectedFiles/conflicts/warnings without side effects" },
         "kill_sub": { "type": "boolean" }
     });
+    props["from_dirty"] = json!({
+        "type": "boolean",
+        "description": "Dispatch from a temporary working-tree snapshot when the main worktree has uncommitted edits, without touching HEAD, branch or index. Merging applies the worker delta to the working tree and stays reversible via rollback."
+    });
     props["delegate_conflicts"] = json!({
         "type": "boolean",
         "description": "rebase only. On conflicts keep the rebase paused in the isolated worktree and let the bound worker resolve it"
@@ -350,6 +355,16 @@ mod tests {
                 assert!(route_with_role(None, &args, Some(role)).is_err());
             }
         }
+    }
+
+    #[test]
+    fn from_dirty_is_aliased_and_advertised() {
+        let (method, params) =
+            route_with_role(Some("a7"), &json!({"action":"dispatch","task":"t","from_dirty":true}), None).unwrap();
+        assert_eq!(method, "pair.dispatch");
+        assert_eq!(params["fromDirty"], true);
+        let def = pair_tool_definition();
+        assert_eq!(def["inputSchema"]["properties"]["from_dirty"]["type"], "boolean");
     }
 
     #[test]
