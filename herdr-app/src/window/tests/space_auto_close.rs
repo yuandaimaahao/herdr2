@@ -156,6 +156,14 @@ fn closing_last_agent_closes_workspace_and_cleans_up_shells_impl(cx: &mut gpui::
         let out = this.run_as("agent.purge", json!({ "terminal": "a-old", "confirmed": true }), true, window, cx);
         assert!(out.get("error").is_none(), "{out}");
         assert!(this.model.space("sp-pure").is_some(), "purging an already-trashed agent never closes an unrelated shell workspace");
+
+        // Confirmed purge on an already-removed agent is idempotent (no spurious toast),
+        // while unconfirmed purge on an unknown address still reports an error.
+        let already = this.run_as("agent.purge", json!({ "terminal": "a-already-gone", "confirmed": true }), true, window, cx);
+        assert!(already.get("error").is_none(), "{already}");
+        assert_eq!(already.get("already_gone"), Some(&json!(true)));
+        let bogus = this.run_as("agent.purge", json!({ "terminal": "a-never-existed" }), false, window, cx);
+        assert!(bogus.get("error").is_some(), "{bogus}");
     });
 }
 

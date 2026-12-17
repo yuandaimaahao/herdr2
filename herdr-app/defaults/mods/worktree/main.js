@@ -3,7 +3,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { run, props, closeOverlay, theme, spaces, panes, agents, terminals, focused, exec, h2, home, appHome, readTextFile, settings } from "herdr";
+import { run, props, closeOverlay, theme, spaces, panes, agents, terminals, focused, exec, h2, home, appHome, readTextFile, settings, shared } from "herdr";
 import { WorktreeMergeController } from "./merge_dialog.js";
 import { WorktreeCloseController } from "./close_dialog.js";
 import { normalizePath, resolveWorktreeAgents, samePath } from "./merge_model.js";
@@ -202,6 +202,17 @@ function withAlpha(color, alphaHex) {
   if (typeof color !== "string") return null;
   const c = color.trim();
   return /^#[0-9a-fA-F]{6}$/.test(c) ? `${c}${alphaHex}` : null;
+}
+
+function isAgentPresentInUi(addr) {
+  if (!addr) return false;
+  const aList = typeof agents === "function" ? agents() : null;
+  if (Array.isArray(aList) && aList.some((a) => a?.address === addr)) return true;
+  const tList = typeof terminals === "function" ? terminals() : null;
+  if (Array.isArray(tList) && tList.some((t) => t?.address === addr)) return true;
+  const trList = typeof shared === "function" ? shared("agents.trash") : null;
+  if (Array.isArray(trList) && trList.some((it) => it?.address === addr)) return true;
+  return false;
 }
 
 // The repo a folder belongs to: its main checkout and name, and whether
@@ -458,21 +469,26 @@ export default class Worktree extends View {
           );
         }
       }
-      // Kill corresponding agents first so processes release the worktree directory before
-      // `git worktree remove`, without running `h2 rm` yet: `h2 rm` runs close-time session/fork
-      // worktree cleanup that would remove the worktree and branch prematurely.
+      // Close the worktree space first (while it still exists and before killing agents can
+      // trigger space auto-close) so shells sitting in the folder release handles on Windows.
       const wtAgents = this.removeTargetAgents();
       if (!this._pendingPurgeAgents) this._pendingPurgeAgents = [];
       for (const ag of wtAgents) {
         if (ag?.address && !this._pendingPurgeAgents.includes(ag.address)) {
           this._pendingPurgeAgents.push(ag.address);
         }
+      }
+      if (s?.id && spaces().some((sp) => sp.id === s.id)) {
+        run("space.close", { id: s.id, confirmed: true });
+      }
+      // Kill corresponding agents before `git worktree remove` so processes release directory
+      // handles, without running `h2 rm` yet (`h2 rm` runs close-time session/fork worktree
+      // cleanup that would remove the worktree and branch prematurely).
+      for (const ag of wtAgents) {
         if (typeof h2 === "function") {
           try { await h2(["kill", ag.address], { timeout: 10000 }); } catch {}
         }
       }
-      // Terminals first: a shell sitting in the folder keeps it busy on Windows.
-      if (s?.id) run("space.close", { id: s.id, confirmed: true });
       if (!alreadyRemoved) {
         const force = this.dirty || mods.length > 0;
         const r = await git(this.repo.main, ["worktree", "remove", ...(force ? ["--force"] : []), this.repo.top], this.on, 600_000);
@@ -483,12 +499,15 @@ export default class Worktree extends View {
       this.worktreeRemoved = true;
       // Permanently remove the corresponding agents after the worktree is gone so no stale
       // agents linger in the sidebar or recycle bin, and session cleanup cannot delete a
-      // local branch the user chose to keep.
+      // local branch the user chose to keep. Run `agent.purge` only while the app still
+      // tracks the agent and BEFORE `h2 rm` evicts it, avoiding `no trashed agent` toasts.
       for (const addr of this._pendingPurgeAgents) {
+        if (isAgentPresentInUi(addr)) {
+          run("agent.purge", { terminal: addr, confirmed: true });
+        }
         if (typeof h2 === "function") {
           try { await h2(["rm", addr], { timeout: 10000 }); } catch {}
         }
-        run("agent.purge", { terminal: addr, confirmed: true });
       }
       this._pendingPurgeAgents = [];
     }

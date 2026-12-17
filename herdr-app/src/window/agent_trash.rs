@@ -534,8 +534,10 @@ impl AppWindow {
         let sub_addrs = self.collect_descendant_sub_agents(&[t.to_owned()]);
         let mut exclude = vec![t.to_owned()];
         exclude.extend(sub_addrs);
+        let mut removed_ui = false;
         if self.peeked_agent.as_deref() == Some(t) {
             self.close_overlay("terminal-peek", window, cx);
+            removed_ui = true;
         }
         if let Some(pane) = self.model.any_pane_of(t) {
             let keep_space_alive = self
@@ -551,8 +553,13 @@ impl AppWindow {
                 let _ = self.new_tab(Some(space_id), "", None, None, None, None, worktrees::TabWorktree::default(), true, window);
             }
             self.model.remove_pane(&pane);
+            removed_ui = true;
         }
-        let r = self.purge_trashed_agent(t, cx).map(|()| json!({ "purged": t }));
+        let r = match self.purge_trashed_agent(t, cx) {
+            Ok(()) => Ok(json!({ "purged": t })),
+            Err(_) if confirmed || removed_ui => Ok(json!({ "purged": t, "already_gone": true })),
+            Err(e) => Err(e),
+        };
         if r.is_ok()
             && let Some(sp_id) = owner_space
         {
