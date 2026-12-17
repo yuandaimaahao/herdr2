@@ -16,7 +16,7 @@ pub(crate) fn probe_dirty_commit_owner(cwd: &str, is_acp: bool) -> Option<String
     let reason = crate::worktree::owner_dirty_reason(&norm.repo_root)?;
     let from_dirty_hint = if is_acp { "`from_dirty=true`" } else { "`--from-dirty`" };
     Some(format!(
-        "The main worktree has uncommitted edits ({reason}); default commit-mode dispatch requires a clean branch. Pause and ask the user whether to stage/commit a checkpoint first or dispatch with {from_dirty_hint} (`--from-dirty` / MCP `from_dirty=true`) to start from a temporary working-tree snapshot without touching `HEAD`."
+        "The main worktree has uncommitted edits ({reason}); default commit-mode dispatch requires a clean branch. Pause and ask the user whether to stage/commit a checkpoint first or dispatch with {from_dirty_hint} to start from a temporary working-tree snapshot without touching `HEAD`. Never silently bypass the newly bound worker."
     ))
 }
 

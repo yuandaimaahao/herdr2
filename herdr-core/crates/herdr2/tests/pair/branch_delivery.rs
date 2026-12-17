@@ -379,6 +379,7 @@ fn from_dirty_dispatches_snapshot_baseline_preserves_owner_edits_and_returns_to_
     assert!(ctx.contains("<h2-pair event=\"bound\""), "{ctx}");
     assert!(ctx.contains("uncommitted"), "dirty-owner warning expected: {ctx}");
     assert!(ctx.contains("--from-dirty") && ctx.contains("from_dirty=true"), "{ctx}");
+    assert!(ctx.contains("Never silently bypass"), "{ctx}");
     assert!(!ctx.contains("Do simple edits directly when cheaper"), "{ctx}");
 
     // 2. Normal dispatch still fails dirty_owner, and the hint advertises --from-dirty.
@@ -431,22 +432,69 @@ fn from_dirty_dispatches_snapshot_baseline_preserves_owner_edits_and_returns_to_
     assert_eq!(std::fs::read_to_string(repo_dir.join("worker.txt")).unwrap(), "worker delta\n");
     assert_eq!(std::fs::read_to_string(repo_dir.join("dirty-extra.txt")).unwrap(), "dirty untracked\n");
 
-    // Rollback reverts only the applied worker delta and keeps M0-M3 intact.
+    // A consecutive --from-dirty dispatch after M4/M5 owner edits while the owner is still dirty
+    // must see both the original dirty files and the first applied delta.
+    std::fs::write(repo_dir.join("m4-dirty.txt"), "M4 dirty\n").unwrap();
+    std::fs::write(repo_dir.join("m5-dirty.txt"), "M5 dirty\n").unwrap();
+    let script2 = s.root.join("from_dirty2.sh");
+    std::fs::write(
+        &script2,
+        "#!/bin/sh\n\
+         set -eu\n\
+         DID=$(printf '%s\\n' \"$H2_TEST_PROMPT\" | sed -n 's/.*\\[Pair Dispatch \\(dp_[^]]*\\)\\].*/\\1/p' | head -n1)\n\
+         grep -q 'dirty untracked' dirty-extra.txt\n\
+         grep -q 'M4 dirty' m4-dirty.txt\n\
+         grep -q 'M5 dirty' m5-dirty.txt\n\
+         grep -q 'hello from dirty baseline' hello.txt\n\
+         grep -q 'worker delta' worker.txt\n\
+         printf 'second worker delta\\n' > worker2.txt\n\
+         printf 'hello after second\\n' > hello.txt\n\
+         printf '<pair-result>{\"dispatchId\":\"%s\",\"changed\":true,\"repos\":[],\"targets\":[\"worker2.txt\",\"hello.txt\"],\"workerCheck\":{\"status\":\"passed\",\"summary\":\"from dirty 2\"}}</pair-result>\\n' \"$DID\"\n",
+    )
+    .unwrap();
+    make_exec(&script2);
+    let d2 = s.json(&["pair", "dispatch", "--main", &main_t, "--from-dirty", &format!("SH:{}", script2.display())]);
+    assert_eq!(d2["status"], "pending", "{d2}");
+    assert!(d2["candidate"]["branch"].is_null(), "second from-dirty pins a snapshot candidate: {d2}");
+    let did2 = d2["dispatchId"].as_str().unwrap().to_owned();
+    let cand2 = d2["candidate"]["commit"].as_str().unwrap().to_owned();
+    assert_eq!(git_at(&repo_dir, &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(git_at(&repo_dir, &["write-tree"]), index_before);
+    let merged2 = s.json(&["pair", "merge", "--main", &main_t, "--id", &did2, "--candidate", &cand2]);
+    assert_eq!(merged2["status"], "applied", "{merged2}");
+    assert_eq!(git_at(&repo_dir, &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(git_at(&repo_dir, &["write-tree"]), index_before);
+    assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "hello after second\n");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("worker2.txt")).unwrap(), "second worker delta\n");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("worker.txt")).unwrap(), "worker delta\n");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("m4-dirty.txt")).unwrap(), "M4 dirty\n");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("m5-dirty.txt")).unwrap(), "M5 dirty\n");
+
+    // Rollback of the second delta reverts only that delta, keeping M0-M5 and the first delta.
+    let rb2 = s.json(&["pair", "rollback", "--main", &main_t, "--id", &did2]);
+    assert_eq!(rb2["status"], "rolled_back", "{rb2}");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "hello from dirty baseline\n");
+    assert!(!repo_dir.join("worker2.txt").exists());
+    assert_eq!(std::fs::read_to_string(repo_dir.join("worker.txt")).unwrap(), "worker delta\n");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("dirty-extra.txt")).unwrap(), "dirty untracked\n");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("m4-dirty.txt")).unwrap(), "M4 dirty\n");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("m5-dirty.txt")).unwrap(), "M5 dirty\n");
+
+    // Rollback of the first delta reverts only that delta and keeps M0-M5 intact.
     let rb = s.json(&["pair", "rollback", "--main", &main_t, "--id", &did]);
     assert_eq!(rb["status"], "rolled_back", "{rb}");
     assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "dirty tracked\n");
     assert!(!repo_dir.join("worker.txt").exists());
     assert_eq!(std::fs::read_to_string(repo_dir.join("dirty-extra.txt")).unwrap(), "dirty untracked\n");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("m4-dirty.txt")).unwrap(), "M4 dirty\n");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("m5-dirty.txt")).unwrap(), "M5 dirty\n");
     assert_eq!(git_at(&repo_dir, &["rev-parse", "HEAD"]), head_before);
     assert_eq!(git_at(&repo_dir, &["write-tree"]), index_before);
 
-    // 4. Clean the owner checkout and retained worktree: the next normal --new-task returns to
-    //    commits delivery (task branch at Main HEAD).
+    // 4. Clean only the owner checkout (never the daemon worktree): the next normal --new-task
+    //    automatically refreshes the snapshot-mode worktree and returns to commits delivery.
     git_at(&repo_dir, &["add", "-A"]);
     git_at(&repo_dir, &["commit", "-qm", "checkpoint dirty baseline"]);
-    let wt = std::path::Path::new(d["worktree"].as_str().unwrap());
-    git_at(wt, &["reset", "--hard", "HEAD"]);
-    git_at(wt, &["clean", "-fd"]);
     let next_script = write_commit_script(&s, "next.sh", "printf 'next\\n' > work.txt", "next");
     let next = s.json(&["pair", "dispatch", "--main", &main_t, "--new-task", &format!("SH:{}", next_script.display())]);
     assert_eq!(next["status"], "pending", "{next}");

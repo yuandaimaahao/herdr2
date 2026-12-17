@@ -420,6 +420,40 @@ pub(super) fn last_delivered_tip(binding: &PairBinding, task_id: &str, branch: &
         .find_map(|r| r.candidate.as_ref().filter(|c| c.branch.as_deref() == Some(branch)).map(|c| c.commit.clone()))
 }
 
+/// Refreshes a detached snapshot-mode worktree onto a normal commit baseline before switching it
+/// onto a fresh task branch. Commit-mode worktrees never take this path: they keep the strict
+/// clean-worktree guard in `switch_task_branch`.
+fn refresh_snapshot_worktree_for_branch(
+    repo_root: &Path,
+    worktree_dir: &Path,
+    new_base: &str,
+    prev_base: &str,
+    newest: Option<&super::types::PairDispatchRecord>,
+) -> Result<(), RpcError> {
+    let landed_candidate = newest
+        .filter(|r| r.status == "merged" && r.landed.as_ref().is_some_and(|l| !l.manual))
+        .and_then(|r| r.candidate.as_ref());
+    let recovery_id = newest
+        .map(|r| format!("pre_refresh_{}", r.id))
+        .unwrap_or_else(|| format!("pre_refresh_{}", crate::drove::crypto::rand_id("wt")));
+    crate::worktree::refresh_owned_worktree_keep_ignored(
+        repo_root,
+        worktree_dir,
+        prev_base,
+        new_base,
+        &recovery_id,
+        landed_candidate,
+    )
+    .map(|_| ())
+    .map_err(|e| {
+        RpcError::new(
+            "worktree_protected",
+            e,
+            "resolve the blocking worktree paths or recover prior edits, then re-dispatch",
+        )
+    })
+}
+
 /// Commit-mode isolation: the worker commits each round on a Core-owned task branch created
 /// from the current owner HEAD. Core never stages, commits, cleans or snapshots task work.
 fn ensure_branch_isolation(
@@ -467,8 +501,18 @@ fn ensure_branch_isolation(
                     .clone()
                     .ok_or_else(|| RpcError::internal(format!("isolated worktree {active} lost its target branch")))?;
                 if new_task {
-                    // The abandoned task keeps its branch and commits; nothing is cleared. The
-                    // switch itself refuses unless BOTH owner and worktree are verifiably clean.
+                    // The abandoned task keeps its branch and commits; nothing is cleared. A
+                    // prior snapshot-mode task is refreshed non-destructively onto the current
+                    // owner baseline first; commit-mode worktrees keep the strict clean guard.
+                    if newest.is_some_and(|r| r.delivery.as_deref() != Some("commits")) {
+                        refresh_snapshot_worktree_for_branch(
+                            &repo_root,
+                            &worktree_dir,
+                            &norm.head,
+                            &base_commit,
+                            newest,
+                        )?;
+                    }
                     let branch = crate::worktree::switch_task_branch(&repo_root, &worktree_dir, &norm.head, dispatch_id)
                         .map_err(|e| {
                             RpcError::new(
@@ -544,6 +588,16 @@ fn ensure_branch_isolation(
             _ => {}
         }
         // Concluded task (or no record): switch the retained worktree onto a fresh task branch.
+        // A concluded snapshot-mode task (e.g. `--from-dirty`) leaves pinned edits uncommitted
+        // in the worktree; refresh it non-destructively onto the current owner baseline first.
+        if newest.is_some_and(|r| r.delivery.as_deref() != Some("commits")) {
+            let prev_base = binding
+                .active_worktree_base
+                .as_deref()
+                .or_else(|| newest.and_then(|r| r.candidate.as_ref().map(|c| c.base_commit.as_str())))
+                .unwrap_or(&norm.head);
+            refresh_snapshot_worktree_for_branch(&repo_root, &worktree_dir, &norm.head, prev_base, newest)?;
+        }
         let branch =
             crate::worktree::switch_task_branch(&repo_root, &worktree_dir, &norm.head, dispatch_id).map_err(|e| {
                 RpcError::new(
