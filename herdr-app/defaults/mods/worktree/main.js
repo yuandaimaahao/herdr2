@@ -1,10 +1,12 @@
-// Worktree dialog: { space, action: "new" | "open" | "remove" | "merge" } or
+// Worktree dialog: { space, action: "new" | "open" | "remove" | "merge" | "close" } or
 // { folder, machine } for a repo without a space; optional { branch, tab, argv }.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { run, props, closeOverlay, theme, spaces, panes, agents, focused, exec, h2, home, appHome, readTextFile, settings } from "herdr";
+import { run, props, closeOverlay, theme, spaces, panes, agents, terminals, focused, exec, h2, home, appHome, readTextFile, settings } from "herdr";
 import { WorktreeMergeController } from "./merge_dialog.js";
+import { WorktreeCloseController } from "./close_dialog.js";
+import { resolveWorktreeAgents } from "./merge_model.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -216,6 +218,10 @@ export default class Worktree extends View {
       this.mergeCtrl = new WorktreeMergeController(props() ?? {}, cx);
       return;
     }
+    if (props()?.action === "close") {
+      this.closeCtrl = new WorktreeCloseController(props() ?? {}, cx);
+      return;
+    }
     this.on = this.space()?.machine;
     this.userHome = this.on ? null : home();
     this.opening = props()?.action === "open";
@@ -239,6 +245,7 @@ export default class Worktree extends View {
     this.unpushed = [];
     this.branch = null;
     this.deleteBranch = Boolean(props()?.deleteBranch);
+    this.removeAgents = Boolean(props()?.removeAgents);
     this.branchUnmerged = false;
     this.worktreeRemoved = false;
     cx.spawn(async (cx) => {
@@ -359,6 +366,20 @@ export default class Worktree extends View {
     else run("space.new", { folder: c.path, machine: this.on ?? "" });
   }
 
+  removeTargetAgents() {
+    if (!this.repo?.top || typeof resolveWorktreeAgents !== "function") return [];
+    const s = this.space();
+    return resolveWorktreeAgents({
+      worktreeSpaceId: s?.id ?? null,
+      worktreeFolder: this.repo.top,
+      machine: this.on ?? null,
+      agentsList: typeof agents === "function" ? agents() : [],
+      terminalsList: typeof terminals === "function" ? terminals() : [],
+      panesList: typeof panes === "function" ? panes() : [],
+      spacesList: typeof spaces === "function" ? spaces() : [],
+    });
+  }
+
   async remove() {
     if (this.repo?.top && isManagedWorkerWorktreePath(this.repo.top)) {
       return tr(
@@ -400,6 +421,16 @@ export default class Worktree extends View {
           "It changed since this opened. Confirm again to remove it anyway.",
           "打开后工作树状态已变化，请再次确认以继续移除。",
         );
+      }
+      // Permanently remove corresponding agents first so processes release the worktree directory
+      // and no stale agents linger in the sidebar or recycle bin.
+      const wtAgents = this.removeTargetAgents();
+      for (const ag of wtAgents) {
+        if (typeof h2 === "function") {
+          try { await h2(["kill", ag.address], { timeout: 10000 }); } catch {}
+          try { await h2(["rm", ag.address], { timeout: 10000 }); } catch {}
+        }
+        run("agent.purge", { terminal: ag.address, confirmed: true });
       }
       // Terminals first: a shell sitting in the folder keeps it busy on Windows.
       if (s?.id) run("space.close", { id: s.id, confirmed: true });
@@ -559,6 +590,9 @@ export default class Worktree extends View {
                     `关闭工作区并删除 ${tilde(r.top, userHome)}（当前处于游离 HEAD，无关联本地分支）。`,
                   );
 
+    const wtAgents = !blocked && !this.worktreeRemoved ? this.removeTargetAgents() : [];
+    const agentPreview = wtAgents.slice(0, 4).map((a) => a.shortId || a.address).join(tr(", ", "、"));
+    const agentMore = wtAgents.length > 4 ? ` +${wtAgents.length - 4}` : "";
     const confirmLabel = this.worktreeRemoved
       ? this.deleteBranch && this.branch
         ? this.branchUnmerged
@@ -566,8 +600,12 @@ export default class Worktree extends View {
           : tr("Delete branch", "删除分支")
         : tr("Done", "完成")
       : this.deleteBranch && this.branch
-        ? tr("Remove & delete branch", "移除并删除分支")
-        : tr("Remove worktree", "移除工作树");
+        ? (wtAgents.length > 0 || this.removeAgents
+            ? tr("Remove worktree, branch & agents", "移除工作树、分支及智能体")
+            : tr("Remove & delete branch", "移除并删除分支"))
+        : (wtAgents.length > 0 || this.removeAgents
+            ? tr("Remove worktree & agents", "移除工作树及智能体")
+            : tr("Remove worktree", "移除工作树"));
 
     const cancelLabel = blocked || (this.worktreeRemoved && !this.deleteBranch)
       ? tr("Close", "关闭")
@@ -612,6 +650,27 @@ export default class Worktree extends View {
           .child(div().flex_none().text_size(11).text_color(t.dim).child("Esc")),
       )
       .child(div().w_full().min_w(0).whitespace_normal().line_height("20px").text_color(t.muted).child(detail))
+      .when(wtAgents.length > 0, (el) =>
+        el.child(
+          div()
+            .id("wt-remove-agents-notice")
+            .w_full()
+            .min_w(0)
+            .px(10)
+            .py(7)
+            .rounded(7)
+            .bg(t.raised)
+            .border_1()
+            .border_color(t.border)
+            .whitespace_normal()
+            .text_size(11.5)
+            .text_color(t.foreground)
+            .child(tr(
+              `Will also permanently remove ${wtAgents.length} corresponding agent(s) (${agentPreview}${agentMore}, bypassing recycle bin).`,
+              `将同步彻底移除 ${wtAgents.length} 个对应智能体（${agentPreview}${agentMore}，不进回收站）。`,
+            )),
+        ),
+      )
       .when(!this.worktreeRemoved && this.dirty, (el) =>
         el.child(
           div()
@@ -789,6 +848,7 @@ export default class Worktree extends View {
 
   render(cx) {
     if (props()?.action === "merge") return this.mergeCtrl?.render(cx) ?? div();
+    if (props()?.action === "close") return this.closeCtrl?.render(cx) ?? div();
     const t = theme();
     if (this.opening) return this.renderOpen(t);
     if (props()?.action === "remove") return this.renderRemove(t);

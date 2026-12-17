@@ -502,7 +502,7 @@ impl AppWindow {
                 });
             if keep_space_alive {
                 let space_id = self.model.space_of(&pane).map(|s| s.id.clone()).unwrap_or_default();
-                let _ = self.new_tab(Some(space_id), "", None, None, None, None, None, true, window);
+                let _ = self.new_tab(Some(space_id), "", None, None, None, None, worktrees::TabWorktree::default(), true, window);
             }
             self.model.remove_pane(&pane);
         }
@@ -548,7 +548,7 @@ impl AppWindow {
                 });
             if keep_space_alive {
                 let space_id = self.model.space_of(&pane).map(|s| s.id.clone()).unwrap_or_default();
-                let _ = self.new_tab(Some(space_id), "", None, None, None, None, None, true, window);
+                let _ = self.new_tab(Some(space_id), "", None, None, None, None, worktrees::TabWorktree::default(), true, window);
             }
             self.model.remove_pane(&pane);
         }
@@ -607,7 +607,7 @@ impl AppWindow {
                 // Closing a tab NEVER kills or trashes any agent (ACP or CLI, including worktree
                 // forks): agents are parked cleanly in the background; only plain shells end with
                 // their tab. Closing the last tab keeps its space alive with a fresh tab.
-                let _ = self.new_tab(Some(space_id.clone()), "", None, None, None, None, None, true, window);
+                let _ = self.new_tab(Some(space_id.clone()), "", None, None, None, None, worktrees::TabWorktree::default(), true, window);
                 let _ = self.model.remove_tab(id);
                 if !shell_ptys.is_empty() {
                     self.kill(&shell_ptys, cx);

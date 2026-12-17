@@ -256,7 +256,9 @@ function items(p, git) {
         [tr(`Open in ${ed}`, `在 ${ed} 中打开`), "space.open_vscode", { id: tg.id }],
         ...(git ? [[tr("New worktree", "新建工作树"), "worktree", { space: tg.id, action: "new" }], [tr("Open worktree", "打开工作树"), "worktree", { space: tg.id, action: "open" }]] : []),
         ...(git === "linked" ? [[tr("Remove worktree", "移除工作树"), "worktree", { space: tg.id, action: "remove" }]] : []),
-        [tr("Close", "关闭"), "space.close", { id: tg.id }],
+        git === "linked"
+          ? [tr("Close", "关闭"), "worktree", { space: tg.id, worktreeSpaceId: tg.id, action: "close" }]
+          : [tr("Close", "关闭"), "space.close", { id: tg.id }],
       ];
     }
     case "file": {
@@ -429,7 +431,7 @@ function menuIcon(command, args) {
   if (command === "terminal.view") {
     return "mods/workspace-chrome/layers.svg";
   }
-  const name = command.endsWith(".close") || command === "terminal.kill" ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" || command === "app.language" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" || command === "pane.detach" ? "square" : "terminal";
+  const name = command.endsWith(".close") || command === "terminal.kill" || (command === "worktree" && args?.action === "close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" || command === "app.language" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" || command === "pane.detach" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -474,7 +476,7 @@ export default class Menu extends View {
     const it = items(props(), this.git)[i];
     if (!it) return;
     closeOverlay(props()?.overlay);
-    if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : it[2].action === "remove" ? { width: 460 } : { width: 440, height: 260 }), props: it[2] });
+    if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : it[2].action === "remove" ? { width: 460 } : it[2].action === "close" ? { width: 580, height: 540 } : { width: 440, height: 260 }), props: it[2] });
     else if (it[1] === "pair.dialog") openOverlay({ mod: "pair", kind: "dialog", width: 540, props: it[2] });
     else if (it[1] === "session.resume") run("tab.new", it[2]);
     else if (it[1] === "acp.config") Promise.resolve(h2(["config", "--json", it[2].terminal, "--id", it[2].id, "--value", String(it[2].value)])).catch(() => {});
@@ -517,6 +519,7 @@ export default class Menu extends View {
             .when(
               i > 0 && (
                 it[1].endsWith(".close")
+                || (it[1] === "worktree" && it[2]?.action === "close")
                 || (it[1] === "terminal.keep" && list[i - 1][1] === "agent.rename")
                 || (it[1] === "acp.config" && list[i - 1][1] !== "acp.config")
                 || ((it[1] === "files.open_vscode" || it[1] === "files.open_external" || it[1] === "files.reveal") && (list[i - 1][1] === "files.new_file" || list[i - 1][1] === "files.new_folder"))

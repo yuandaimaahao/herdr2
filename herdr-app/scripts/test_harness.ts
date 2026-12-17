@@ -45,6 +45,20 @@ export function findById(node: any, id: string): any {
 /** Loads a mod file whose imports were stripped, injecting `deps` stubs and returning `exports`. */
 export async function loadStrippedMod(rel: string, deps: string[], stubs: unknown[], exports: string[]) {
   const src = (await readFile(new URL(rel, import.meta.url), "utf8"))
-    .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+    .replace(/^import[\s\S]*?from\s+["'][^"']+["'];?\s*\n/gm, "").replace(/^export /gm, "");
   return new Function(...deps, `${src}; return { ${exports.join(", ")} };`)(...stubs);
+}
+
+/** Loads `mods/agents/space_headers.js` with injected `run` / `openOverlay` and worktree helpers. */
+export async function loadSpaceHeaders(
+  { formatWorktreeMergeStatus, summarizeGroupWorktreeMerge }: { formatWorktreeMergeStatus: unknown; summarizeGroupWorktreeMerge: unknown },
+  run: unknown = () => {},
+  openOverlay: unknown = () => {},
+) {
+  return loadStrippedMod(
+    "../defaults/mods/agents/space_headers.js",
+    ["div", "svg", "h_flex", "run", "openOverlay", "formatWorktreeMergeStatus", "summarizeGroupWorktreeMerge"],
+    [element, element, element, run, openOverlay, formatWorktreeMergeStatus, summarizeGroupWorktreeMerge],
+    ["renderSpaceGroupHeader", "renderWorktreeSubHeader"],
+  );
 }

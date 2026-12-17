@@ -326,24 +326,268 @@ export function resolveMainWorkspaceAgents({
 }
 
 /**
- * Generates the merge prompt delivered to the main-workspace agent.
+ * Resolves live/ended agents belonging to one or more child worktrees so cleanup can
+ * remove them directly (without sending them to the recycle bin).
+ */
+export function resolveWorktreeAgents({
+  worktreeSpaceId = null,
+  worktreeFolder = "",
+  worktrees = null,
+  machine = null,
+  agentsList = [],
+  terminalsList = [],
+  panesList = [],
+  spacesList = [],
+  excludeAddresses = [],
+} = {}) {
+  const targets = Array.isArray(worktrees) && worktrees.length > 0
+    ? worktrees.map((w) => ({
+        spaceId: w?.worktreeSpaceId ?? w?.spaceId ?? null,
+        folder: normalizePath(w?.worktreeFolder || w?.folder || ""),
+      }))
+    : [{ spaceId: worktreeSpaceId ?? null, folder: normalizePath(worktreeFolder) }];
+  const validTargets = targets.filter((t) => Boolean(t.spaceId || t.folder));
+  if (validTargets.length === 0) return [];
+
+  const wantMachine = typeof machine === "string" && machine.trim() ? machine.trim() : null;
+  const excluded = new Set(Array.isArray(excludeAddresses) ? excludeAddresses.filter(Boolean) : []);
+  const termByAddr = new Map();
+  for (const t of Array.isArray(terminalsList) ? terminalsList : []) {
+    if (t?.address) termByAddr.set(t.address, t);
+  }
+  const paneByAddr = new Map();
+  const paneSpaceByAddr = new Map();
+  const spaceByTab = new Map();
+  const spaceById = new Map();
+  for (const s of Array.isArray(spacesList) ? spacesList : []) {
+    if (!s?.id) continue;
+    spaceById.set(s.id, s);
+    for (const tb of s.tabs ?? []) {
+      if (tb?.id) spaceByTab.set(tb.id, s.id);
+    }
+  }
+  for (const p of Array.isArray(panesList) ? panesList : []) {
+    if (!p?.terminal) continue;
+    paneByAddr.set(p.terminal, p);
+    const sid = spaceByTab.get(p.tab);
+    if (sid) paneSpaceByAddr.set(p.terminal, sid);
+  }
+
+  const matchesTarget = (spaceId, agentCwd, recWtPath) => {
+    for (const tgt of validTargets) {
+      if (tgt.spaceId && spaceId && spaceId === tgt.spaceId) return tgt;
+      if (tgt.folder && (
+        samePath(recWtPath, tgt.folder)
+        || samePath(agentCwd, tgt.folder)
+        || (agentCwd && agentCwd.startsWith(`${tgt.folder}/`))
+      )) {
+        return tgt;
+      }
+    }
+    return null;
+  };
+
+  const out = [];
+  const seen = new Set();
+  const consider = (addr, agentRec, termRec) => {
+    if (!addr || seen.has(addr) || excluded.has(addr)) return;
+    if (termRec?.labels?.["herdr.trashed"]) return;
+    if (isSubOrWorkerRecord(termRec)) return;
+
+    const pInfo = paneByAddr.get(addr) ?? null;
+    const spaceId = agentRec?.space ?? paneSpaceByAddr.get(addr) ?? null;
+    const sp = spaceId ? spaceById.get(spaceId) : null;
+    const aMachine = (typeof sp?.machine === "string" && sp.machine.trim())
+      ? sp.machine.trim()
+      : machineOfAddress(addr);
+    if (aMachine !== wantMachine) return;
+
+    const agentCwd = normalizePath(termRec?.foreground?.cwd || pInfo?.cwd || termRec?.cwd || agentRec?.cwd || "");
+    const recWtPath = normalizePath(termRec?.lineage?.worktree_path);
+    const matched = matchesTarget(spaceId, agentCwd, recWtPath);
+    if (!matched) return;
+
+    seen.add(addr);
+    const isAcp = Boolean(agentRec?.acp || termRec?.acp || /(^|\/)a[0-9a-z]+$/i.test(addr));
+    const custom = agentRec?.custom_name || termRec?.labels?.["herdr.name"] || pInfo?.custom_name || "";
+    const semantic = agentRec?.semantic_title || termRec?.semantic_title || "";
+    const progName = agentRec?.program?.name || termRec?.program?.name || agentRec?.app || termRec?.agent || "";
+    const rawTitle = agentRec?.title || termRec?.title || "";
+    const displayName = String(custom || semantic || (rawTitle && rawTitle !== addr ? rawTitle : "") || progName || addr).trim();
+    const shortId = shortAgentId(addr);
+    out.push({
+      address: addr,
+      shortId,
+      displayName,
+      kind: isAcp ? "acp" : "cli",
+      live: termRec ? termRec.state !== "finished" : true,
+      spaceId,
+      worktreeFolder: recWtPath || matched.folder || agentCwd,
+    });
+  };
+
+  for (const a of Array.isArray(agentsList) ? agentsList : []) {
+    if (a?.address) consider(a.address, a, termByAddr.get(a.address) ?? null);
+  }
+  for (const t of Array.isArray(terminalsList) ? terminalsList : []) {
+    if (!t?.address || seen.has(t.address)) continue;
+    const isAgent = Boolean(t.acp || /(^|\/)a[0-9a-z]+$/i.test(t.address) || t.program?.agent || t.lineage?.worktree_path);
+    if (isAgent) consider(t.address, null, t);
+  }
+
+  out.sort((x, y) => (x.address < y.address ? -1 : x.address > y.address ? 1 : 0));
+  return out;
+}
+
+/** Formats the CLI command to permanently terminate and remove a worktree agent (bypassing recycle bin). */
+export function formatRemoveAgentCommand(addr) {
+  const target = String(addr ?? "").trim();
+  if (!target) return "";
+  return `h2 kill "${target}" 2>/dev/null; h2 rm "${target}"`;
+}
+
+function buildCleanupLines({
+  items,
+  cleanupAgents = [],
+  isZh = false,
+}) {
+  const uniqueAgents = [];
+  const seenAddr = new Set();
+  for (const ag of Array.isArray(cleanupAgents) ? cleanupAgents : []) {
+    const addr = String(ag?.address ?? ag ?? "").trim();
+    if (!addr || seenAddr.has(addr)) continue;
+    seenAddr.add(addr);
+    uniqueAgents.push(typeof ag === "string" ? { address: addr, displayName: addr } : { ...ag, address: addr });
+  }
+  const cmds = uniqueAgents.map((ag) => formatRemoveAgentCommand(ag.address)).filter(Boolean);
+  const spaceIds = [...new Set(items.map((it) => it.worktreeSpaceId).filter(Boolean))];
+
+  if (isZh) {
+    const parts = [];
+    if (uniqueAgents.length > 0) {
+      const idList = uniqueAgents.map((ag) => ag.address).join("、");
+      parts.push(`先彻底移除对应的智能体（${idList}，直接删除不进回收站）：依次执行 ${cmds.map((c) => `\`${c}\``).join("；")}`);
+    }
+    if (spaceIds.length > 0) {
+      parts.push(`如对应子工作区仍有残留壳终端未关闭，可执行 ${spaceIds.map((id) => `\`herdr2 do space.close --id "${id}" --confirmed true\``).join("、")}`);
+    }
+    if (items.length === 1) {
+      const it = items[0];
+      parts.push(`再移除该子 Worktree（${it.wtPath ? `git worktree remove "${it.wtPath}"` : "git worktree remove"}）并删除已合入的本地分支（${it.wtBranch ? `git branch -d "${it.wtBranch}"` : "git branch -d"}）`);
+    } else {
+      const rmList = items.map((it) => `${it.wtPath ? `git worktree remove "${it.wtPath}"` : "git worktree remove"}${it.wtBranch ? ` && git branch -d "${it.wtBranch}"` : ""}`);
+      parts.push(`再依次移除每个已合入的子 Worktree 并删除对应本地分支：${rmList.map((c) => `\`${c}\``).join("；")}`);
+    }
+    return `4. 确认合入已提交且验证通过后，${parts.join("；")}。`;
+  }
+
+  const parts = [];
+  if (uniqueAgents.length > 0) {
+    const idList = uniqueAgents.map((ag) => ag.address).join(", ");
+    parts.push(`first permanently remove the corresponding agent(s) (${idList}, bypassing the recycle bin) by running ${cmds.map((c) => `\`${c}\``).join("; ")}`);
+  }
+  if (spaceIds.length > 0) {
+    parts.push(`if any child workspace still has lingering shell tabs, close it via ${spaceIds.map((id) => `\`herdr2 do space.close --id "${id}" --confirmed true\``).join(", ")}`);
+  }
+  if (items.length === 1) {
+    const it = items[0];
+    parts.push(`then clean up the child worktree (${it.wtPath ? `git worktree remove "${it.wtPath}"` : "git worktree remove"}) and delete the merged branch (${it.wtBranch ? `git branch -d "${it.wtBranch}"` : "git branch -d"})`);
+  } else {
+    const rmList = items.map((it) => `${it.wtPath ? `git worktree remove "${it.wtPath}"` : "git worktree remove"}${it.wtBranch ? ` && git branch -d "${it.wtBranch}"` : ""}`);
+    parts.push(`then remove each merged child worktree and delete its local branch: ${rmList.map((c) => `\`${c}\``).join("; ")}`);
+  }
+  return `4. Once the merge is committed and verified, ${parts.join("; ")}.`;
+}
+
+/**
+ * Generates the merge prompt delivered to the main-workspace agent (single or batch worktrees).
  */
 export function buildWorktreeMergePrompt({
   worktreeBranch = "",
   worktreeFolder = "",
   worktreeName = "",
+  worktreeSpaceId = null,
+  worktrees = null,
+  cleanupAgents = [],
   mainFolder = "",
   mainBranch = "",
   cleanupAfterMerge = false,
   extraNote = "",
   isZh = false,
 } = {}) {
-  const wtBranch = String(worktreeBranch || "").trim();
-  const wtPath = normalizePath(worktreeFolder);
   const mainPath = normalizePath(mainFolder);
   const targetBranch = String(mainBranch || "").trim();
   const note = String(extraNote || "").trim();
-  const wtLabel = wtBranch || String(worktreeName || "").trim() || folderBaseName(wtPath) || "worktree";
+
+  const rawItems = Array.isArray(worktrees) && worktrees.length > 0
+    ? worktrees
+    : [{ worktreeBranch, worktreeFolder, worktreeName, worktreeSpaceId }];
+  const items = rawItems.map((w) => {
+    const wtBranch = String(w?.worktreeBranch || w?.branch || "").trim();
+    const wtPath = normalizePath(w?.worktreeFolder || w?.folder || "");
+    const wtLabel = wtBranch || String(w?.worktreeName || w?.label || "").trim() || folderBaseName(wtPath) || "worktree";
+    return {
+      wtBranch,
+      wtPath,
+      wtLabel,
+      worktreeSpaceId: w?.worktreeSpaceId ?? w?.spaceId ?? null,
+    };
+  });
+
+  if (items.length > 1) {
+    const cleanupStep = cleanupAfterMerge
+      ? buildCleanupLines({ items, cleanupAgents, isZh })
+      : isZh
+        ? `4. 合入完成后请保留这些子 Worktree 目录、原分支及对应智能体，不要自动删除。`
+        : `4. Keep all child worktree directories, branches, and agents intact after merging (do not delete them).`;
+
+    if (isZh) {
+      const listLines = items.map((it, idx) =>
+        `  ${idx + 1}. ${it.wtLabel}${it.wtBranch && it.wtBranch !== it.wtLabel ? `（分支：${it.wtBranch}）` : ""}${it.wtPath ? ` — 目录：${it.wtPath}` : ""}`,
+      );
+      const lines = [
+        `请在当前主工作区依次完成以下 ${items.length} 个子 Worktree 的代码合入任务：`,
+        ...listLines,
+        ...(mainPath ? [`- 主工作区目录：${mainPath}`] : []),
+        ...(targetBranch ? [`- 主工作区当前分支：${targetBranch}`] : []),
+        ``,
+        `执行步骤与要求：`,
+        `1. 依次检查每个子 Worktree 和主工作区的 git status。若某个子 Worktree 有未提交改动，请先审查并在其对应分支上整理提交；主工作区若有未提交改动，不要贸然丢弃。`,
+        `2. 确认主工作区位于目标分支${targetBranch ? `（${targetBranch}）` : ""}后，按顺序将上述子 Worktree 分支逐个合入主工作区当前分支。若出现合并冲突，请结合各方意图谨慎解决并确保逻辑完整。`,
+        `3. 全部合入完成后检查 git diff / git log，并按需运行相关构建或测试进行统一验证。`,
+        cleanupStep,
+        `5. 最后逐项汇报每个子 Worktree 的合入提交摘要、解决的冲突（如有）、验证结果以及清理情况。`,
+      ];
+      if (note) lines.push(``, `附加说明：`, note);
+      return lines.join("\n");
+    }
+
+    const listLines = items.map((it, idx) =>
+      `  ${idx + 1}. ${it.wtLabel}${it.wtBranch && it.wtBranch !== it.wtLabel ? ` (branch: ${it.wtBranch})` : ""}${it.wtPath ? ` — path: ${it.wtPath}` : ""}`,
+    );
+    const lines = [
+      `Please merge the following ${items.length} child Git worktrees into this main workspace:`,
+      ...listLines,
+      ...(mainPath ? [`- Main workspace path: ${mainPath}`] : []),
+      ...(targetBranch ? [`- Main workspace branch: ${targetBranch}`] : []),
+      ``,
+      `Steps & requirements:`,
+      `1. Inspect \`git status\` in each child worktree and the main workspace. If any child worktree has uncommitted changes, review and commit them cleanly on that worktree branch first; do not discard uncommitted work in the main workspace.`,
+      `2. Verify the main workspace is on the intended target branch${targetBranch ? ` (${targetBranch})` : ""} and merge each child worktree branch in order. Carefully resolve any merge conflicts while preserving all intended changes.`,
+      `3. After all merges land, review \`git diff\` / \`git log\` and run relevant build or test checks to verify everything together.`,
+      cleanupStep,
+      `5. Summarize the merged commits, resolved conflicts (if any), verification results, and cleanup status for each worktree.`,
+    ];
+    if (note) lines.push(``, `Additional instructions:`, note);
+    return lines.join("\n");
+  }
+
+  const { wtBranch, wtPath, wtLabel } = items[0];
+  const cleanupStep = cleanupAfterMerge
+    ? buildCleanupLines({ items, cleanupAgents, isZh })
+    : isZh
+      ? `4. 合入完成后请保留该子 Worktree 目录、原分支及对应智能体，不要自动删除。`
+      : `4. Keep the child worktree directory, branch, and agent(s) intact after merging (do not delete them).`;
 
   if (isZh) {
     const lines = [
@@ -357,9 +601,7 @@ export function buildWorktreeMergePrompt({
       `1. 先检查子 Worktree（${wtPath ? `git -C "${wtPath}" status --short` : "git status"}）和主工作区的 git status。若子 Worktree 中有未提交改动，请先审查并在子 Worktree 分支上整理提交；主工作区若有未提交改动，不要贸然丢弃。`,
       `2. 确认主工作区位于目标分支${targetBranch ? `（${targetBranch}）` : ""}后，将子 Worktree 分支（${wtBranch || wtLabel}）合入主工作区当前分支。若出现合并冲突，请结合两边意图谨慎解决并确保逻辑完整。`,
       `3. 合入完成后检查 git diff / git log，并按需运行相关构建或测试进行验证。`,
-      cleanupAfterMerge
-        ? `4. 确认合入已提交且验证通过后，清理该子 Worktree（${wtPath ? `git worktree remove "${wtPath}"` : "git worktree remove"}）并删除已合入的分支（${wtBranch ? `git branch -d "${wtBranch}"` : "git branch -d"}）。`
-        : `4. 合入完成后请保留该子 Worktree 目录和原分支，不要自动删除。`,
+      cleanupStep,
       `5. 最后汇报合入的提交摘要、解决的冲突（如有）以及验证结果。`,
     ];
     if (note) {
@@ -379,9 +621,7 @@ export function buildWorktreeMergePrompt({
     `1. Inspect \`git status\` in both the child worktree (${wtPath ? `git -C "${wtPath}" status --short` : "child worktree"}) and the main workspace. If the child worktree has uncommitted changes, review and commit them cleanly on the worktree branch first; do not discard uncommitted work in the main workspace.`,
     `2. Verify the main workspace is on the intended target branch${targetBranch ? ` (${targetBranch})` : ""} and merge branch \`${wtBranch || wtLabel}\` into it. Carefully resolve any merge conflicts while preserving both sides' intent.`,
     `3. Review the merged \`git diff\` / \`git log\` and run relevant build or test checks to verify the merge.`,
-    cleanupAfterMerge
-      ? `4. Once the merge is committed and verified, clean up the child worktree (${wtPath ? `git worktree remove "${wtPath}"` : "git worktree remove"}) and delete the merged branch (${wtBranch ? `git branch -d "${wtBranch}"` : "git branch -d"}).`
-      : `4. Keep the child worktree directory and branch intact after merging (do not delete them).`,
+    cleanupStep,
     `5. Summarize the merged commits, any resolved conflicts, and verification results.`,
   ];
   if (note) {
@@ -406,6 +646,7 @@ export function buildNewAgentTabArgs({
   prompt = "",
   worktreeName = "",
   worktreeBranch = "",
+  batchCount = 0,
   isZh = false,
 } = {}) {
   if (!preset?.key) return null;
@@ -413,7 +654,9 @@ export function buildNewAgentTabArgs({
   const effectiveModel = resolveEffectiveModel(agentCatalog, preset.key, model, effort);
   const effectiveEffort = String(effort ?? "").trim();
   const shortTarget = String(worktreeBranch || worktreeName || "worktree").trim();
-  const tabName = isZh ? `合入: ${shortTarget}` : `Merge: ${shortTarget}`;
+  const tabName = batchCount > 1
+    ? (isZh ? `合入全部 (${batchCount})` : `Merge all (${batchCount})`)
+    : (isZh ? `合入: ${shortTarget}` : `Merge: ${shortTarget}`);
   const folder = normalizePath(mainFolder);
 
   if (acpMode) {

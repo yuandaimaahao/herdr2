@@ -417,3 +417,107 @@ export function buildWorktreeMergeOverlaySpec(wt) {
     },
   };
 }
+
+/** Builds the `openOverlay` spec for closing a child worktree workspace with parent diff preview. */
+export function buildWorktreeCloseOverlaySpec(wt) {
+  if (!wt) return null;
+  const key = wt.spaceId || wt.worktreeSpaceId || wt.worktreeFolder || wt.id || "default";
+  return {
+    mod: "worktree",
+    kind: "dialog",
+    key: `wt-close-${key}`,
+    width: 580,
+    height: 540,
+    props: {
+      action: "close",
+      space: wt.spaceId ?? wt.worktreeSpaceId ?? null,
+      worktreeSpaceId: wt.spaceId ?? wt.worktreeSpaceId ?? null,
+      worktreeName: wt.label || wt.worktreeName || "",
+      worktreeFolder: wt.worktreeFolder || "",
+      worktreeBranch: wt.branch || wt.worktreeBranch || "",
+      mainSpaceId: wt.parentSpaceId ?? wt.mainSpaceId ?? null,
+      mainSpaceName: wt.mainName || wt.mainSpaceName || "",
+      mainFolder: wt.mainFolder || "",
+      machine: wt.machine ?? null,
+      isSessionWorktree: Boolean(wt.isSessionWorktree),
+    },
+  };
+}
+
+/** Builds the `openOverlay` spec for removing a child worktree, its local branch, and its agents. */
+export function buildWorktreeRemoveOverlaySpec(wt) {
+  if (!wt) return null;
+  const key = wt.spaceId || wt.worktreeSpaceId || wt.worktreeFolder || wt.id || "default";
+  return {
+    mod: "worktree",
+    kind: "dialog",
+    key: `wt-remove-${key}`,
+    width: 480,
+    props: {
+      action: "remove",
+      space: wt.spaceId ?? wt.worktreeSpaceId ?? null,
+      folder: normalizePath(wt.worktreeFolder || ""),
+      machine: wt.machine ?? null,
+      deleteBranch: true,
+      removeAgents: true,
+    },
+  };
+}
+
+/** Summarizes a main workspace group's child worktrees for the "Merge all" action button. */
+export function summarizeGroupWorktreeMerge(group, tr = (en) => en) {
+  const list = Array.isArray(group?.worktrees) ? group.worktrees : [];
+  if (list.length === 0) return null;
+  const unmerged = list.filter((wt) => wt?.mergeStatus?.state !== "merged").length;
+  const mainName = group.label || list[0]?.mainName || tr("main workspace", "主工作区");
+  return {
+    total: list.length,
+    unmerged,
+    needsMerge: unmerged > 0,
+    label: tr("Merge all", "合入全部"),
+    tooltip: unmerged > 0
+      ? tr(
+          `Merge all ${list.length} worktree(s) (${unmerged} unmerged) into ${mainName}`,
+          `一键合入「${mainName}」下全部 ${list.length} 个子 Worktree（${unmerged} 个未合入）`,
+        )
+      : tr(
+          `Merge all ${list.length} worktree(s) into ${mainName}`,
+          `一键合入「${mainName}」下全部 ${list.length} 个子 Worktree`,
+        ),
+  };
+}
+
+/** Builds the `openOverlay` spec for batch-merging all child worktrees under a main workspace. */
+export function buildWorktreeBatchMergeOverlaySpec(group, { spaceById } = {}) {
+  const list = Array.isArray(group?.worktrees) ? group.worktrees : [];
+  if (list.length === 0) return null;
+  const first = list[0];
+  const mainSpaceId = group.spaceId ?? first.parentSpaceId ?? null;
+  const mainSp = mainSpaceId ? (spaceById?.get?.(mainSpaceId) ?? null) : null;
+  const mainFolder = normalizePath(mainSp?.folder || first.mainFolder || "");
+  const mainSpaceName = mainSp?.name || group.label || first.mainName || folderBaseName(mainFolder) || "";
+  const machine = group.machine ?? first.machine ?? null;
+  const key = mainSpaceId || mainFolder || group.id || "default";
+  return {
+    mod: "worktree",
+    kind: "dialog",
+    key: `wt-merge-all-${key}`,
+    width: 580,
+    height: 640,
+    props: {
+      action: "merge",
+      mainSpaceId,
+      mainSpaceName,
+      mainFolder,
+      machine,
+      worktrees: list.map((wt) => ({
+        worktreeSpaceId: wt.spaceId ?? wt.worktreeSpaceId ?? null,
+        worktreeName: wt.label || wt.worktreeName || "",
+        worktreeFolder: normalizePath(wt.worktreeFolder || ""),
+        worktreeBranch: String(wt.branch || wt.worktreeBranch || "").trim(),
+        isSessionWorktree: Boolean(wt.isSessionWorktree),
+        mergeStatus: wt.mergeStatus ?? null,
+      })),
+    },
+  };
+}

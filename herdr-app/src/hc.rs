@@ -260,13 +260,15 @@ impl Core {
     /// Starts a program in a new core terminal and returns its address (`tN`).
     /// Starts a terminal, here or on another machine (`on`: its name in `h2 machine ls`).
     pub fn run(&self, argv: Vec<String>, cwd: Option<String>, labels: Value, on: Option<&str>, size: Option<(u16, u16)>, display: Value) -> Result<String> {
-        self.run_ext(argv, cwd, labels, on, size, display, None).map(|(address, _)| address)
+        self.run_ext(argv, cwd, labels, on, size, display, None, None).map(|(address, _)| address)
     }
 
     /// Like [`Self::run`], optionally requesting session-worktree isolation (`worktree`:
-    /// `auto` | `always` | `off`) and returning the terminal's actual launch/working folder
-    /// (`r["cwd"]`, which Core sets to the isolated worktree directory when one was created).
-    pub fn run_ext(&self, argv: Vec<String>, cwd: Option<String>, labels: Value, on: Option<&str>, size: Option<(u16, u16)>, display: Value, worktree: Option<&str>) -> Result<(String, Option<String>)> {
+    /// `auto` | `always` | `off`, plus optional custom `worktree_name`) and returning the
+    /// terminal's actual launch/working folder (`r["cwd"]`, which Core sets to the isolated
+    /// worktree directory when one was created).
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_ext(&self, argv: Vec<String>, cwd: Option<String>, labels: Value, on: Option<&str>, size: Option<(u16, u16)>, display: Value, worktree: Option<&str>, worktree_name: Option<&str>) -> Result<(String, Option<String>)> {
         let mut env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"});
         // A split's launch token, for its wrapper (`remote_shell::cannot_start`).
         if let Some(token) = labels.get("herdr.launch") {
@@ -279,6 +281,9 @@ impl Core {
         }
         if let Some(mode) = worktree {
             params["worktree"] = json!(mode);
+        }
+        if let Some(name) = worktree_name.map(str::trim).filter(|s| !s.is_empty()) {
+            params["worktree_name"] = json!(name);
         }
         let r = self.call("terminal.run", params)?;
         let address = r
@@ -635,10 +640,11 @@ mod tests {
             let request: Value = serde_json::from_slice(&frame[herdr_proto::wire::HEADER..]).unwrap();
             assert_eq!(request["method"], "terminal.run");
             assert_eq!(request["params"]["worktree"], json!("always"));
+            assert_eq!(request["params"]["worktree_name"], json!("feat/custom"));
             routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()).unwrap()
                 .send(Ok(json!({"address": "t1", "cwd": "/state/worktrees/sessions/repo-abc"}))).unwrap();
         });
-        let (address, cwd) = core.run_ext(vec![], None, json!({}), None, None, json!({}), Some("always")).unwrap();
+        let (address, cwd) = core.run_ext(vec![], None, json!({}), None, None, json!({}), Some("always"), Some("feat/custom")).unwrap();
         peer.join().unwrap();
         assert_eq!(address, "t1");
         assert_eq!(cwd.as_deref(), Some("/state/worktrees/sessions/repo-abc"));

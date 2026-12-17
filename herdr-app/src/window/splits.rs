@@ -127,7 +127,7 @@ impl AppWindow {
                 focus,
                 one_shot,
                 keep_open,
-                None,
+                worktrees::TabWorktree::default(),
                 window,
             )
         } else {
@@ -163,7 +163,7 @@ impl AppWindow {
         focus: bool,
         one_shot: bool,
         keep_open: bool,
-        worktree: Option<String>,
+        worktree: worktrees::TabWorktree,
         window: &Window,
     ) -> Result<Value, String> {
         let space = space
@@ -175,7 +175,7 @@ impl AppWindow {
         let follow = folder.is_none();
         let on = self.machine_of(&space);
         let folder = normalize_requested_folder(folder, on.as_deref())
-            .or_else(|| worktree.as_ref().and_then(|_| self.worktree_base_folder(Some(&space), on.as_deref())))
+            .or_else(|| worktree.mode.as_ref().and_then(|_| self.worktree_base_folder(Some(&space), on.as_deref())))
             .unwrap_or_else(|| self.folder_for(&space));
         let (ctx, pane) = (
             self.model.fresh_id_on("tb", on.as_deref()),
@@ -202,7 +202,8 @@ impl AppWindow {
             &ctx,
             on.as_deref(),
             size,
-            worktree.as_deref(),
+            worktree.mode.as_deref(),
+            worktree.name.as_deref(),
             window,
         )?;
         self.add_new_tab(&space, Tab::new(&ctx, name.trim(), &pane, &addr), focus);
@@ -285,6 +286,7 @@ impl AppWindow {
             &ctx,
             on.as_deref(),
             size,
+            None,
             None,
             window,
         )?;

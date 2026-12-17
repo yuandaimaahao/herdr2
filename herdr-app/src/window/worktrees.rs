@@ -516,6 +516,13 @@ impl AppWindow {
     }
 }
 
+/// Parsed `tab.new` session-worktree options (`worktree` mode + optional `worktree_name`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct TabWorktree {
+    pub mode: Option<String>,
+    pub name: Option<String>,
+}
+
 /// Parses `tab.new {worktree}`: `auto`, `always`, `off`, or omitted/empty.
 pub(super) fn parse_tab_worktree_mode(args: &Value) -> Result<Option<String>, String> {
     match args.get("worktree") {
@@ -532,6 +539,21 @@ pub(super) fn parse_tab_worktree_mode(args: &Value) -> Result<Option<String>, St
         }
         Some(_) => Err("tab.new worktree must be a string: \"auto\", \"always\" or \"off\"".into()),
     }
+}
+
+/// Parses `tab.new {worktree, worktree_name}` (also accepting camelCase `worktreeName`).
+pub(super) fn parse_tab_worktree(args: &Value) -> Result<TabWorktree, String> {
+    let mode = parse_tab_worktree_mode(args)?;
+    let raw_name = args.get("worktree_name").or_else(|| args.get("worktreeName"));
+    let name = match raw_name {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_owned())
+        }
+        Some(_) => return Err("tab.new worktree_name must be a string".into()),
+    };
+    Ok(TabWorktree { mode, name })
 }
 
 impl AppWindow {

@@ -5,7 +5,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "../defaults/mods/agents/briefing_model.js";
-import { buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec, formatWorktreeMergeStatus } from "../defaults/mods/agents/worktree_tree.js";
+import { buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec, buildWorktreeCloseOverlaySpec, buildWorktreeRemoveOverlaySpec, buildWorktreeBatchMergeOverlaySpec, formatWorktreeMergeStatus, summarizeGroupWorktreeMerge } from "../defaults/mods/agents/worktree_tree.js";
 import { DEFAULT_ACP_ALIAS, filterCatalogModels, normalizeCatalogMap, extractLiveAcpCatalog, mergeAgentCatalogs, needsCatalogFullProbe } from "../defaults/shared/agent_catalog.js";
 
 // pair/main.js imports these from @herdr/shared/agent_catalog.js (stripped by the harness),
@@ -15,7 +15,7 @@ const agentCatalogGlobals: Record<string, unknown> = {
   checking: () => false,
 };
 import { parsePairSlashCommand, supportsPairMain as supportsPairMainPeek } from "../defaults/mods/peek/acp_model.js";
-import { element, findById, textOf, loadStrippedMod } from "./test_harness.ts";
+import { element, findById, textOf, loadStrippedMod, loadSpaceHeaders } from "./test_harness.ts";
 
 const loadStripped = loadStrippedMod;
 
@@ -336,7 +336,8 @@ test("agents tree nests live reviewer under main and launches reviewer conversat
   const globals: Record<string, unknown> = {
     resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing,
     mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle,
-    buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec, formatWorktreeMergeStatus,
+    buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec, buildWorktreeCloseOverlaySpec, buildWorktreeRemoveOverlaySpec, buildWorktreeBatchMergeOverlaySpec,
+    ...(await loadSpaceHeaders({ formatWorktreeMergeStatus, summarizeGroupWorktreeMerge }, (cmd: string, args: any) => { ran.push([cmd, args]); }, (o: any) => { treeOverlays.push(o); return `ov-${treeOverlays.length}`; })),
     ...pairHelpers,
     checking: () => true,
     agents: () => curAgents,

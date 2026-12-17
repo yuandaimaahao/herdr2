@@ -52,6 +52,26 @@ function makeNewMenuHarness(mode = "acp", settingsValue: any = { language: "en" 
   const closed: any[] = [];
   const sharedStore: Record<string, any> = { "new-menu.agent-mode": mode };
   const theme = () => new Proxy({}, { get: () => "#111111" });
+  const inputStates: any[] = [];
+  const InputState = {
+    new: (opts: any = {}) => {
+      let current = String(opts.value ?? "");
+      const listeners: Record<string, ((e: any, cx: any) => void)[]> = {};
+      const state = {
+        placeholder: opts.placeholder ?? "",
+        value: () => current,
+        set_value: (next: string) => { current = String(next ?? ""); },
+        on: (ev: string, fn: (e: any, cx: any) => void) => { (listeners[ev] ??= []).push(fn); },
+        emit: (ev: string, e: any = {}, cx: any = { notify() {} }) => {
+          for (const fn of listeners[ev] ?? []) fn(e, cx);
+        },
+        focus: () => {},
+      };
+      inputStates.push(state);
+      return state;
+    },
+  };
+  const Input = { new: () => makeNewMenuElement() };
   const NewMenu = new Function(
     "View",
     "div",
@@ -59,6 +79,8 @@ function makeNewMenuHarness(mode = "acp", settingsValue: any = { language: "en" 
     "image",
     "h_flex",
     "v_flex",
+    "InputState",
+    "Input",
     "theme",
     "spaces",
     "panes",
@@ -81,6 +103,8 @@ function makeNewMenuHarness(mode = "acp", settingsValue: any = { language: "en" 
     () => makeNewMenuElement(),
     () => makeNewMenuElement(),
     () => makeNewMenuElement(),
+    InputState,
+    Input,
     theme,
     () => [{ id: "sp1", active: true, folder: "/repo/app", tabs: [] }],
     () => [],
@@ -96,7 +120,7 @@ function makeNewMenuHarness(mode = "acp", settingsValue: any = { language: "en" 
     (k: string, v: any) => { sharedStore[k] = v; },
     () => settingsValue,
   );
-  return { NewMenu, runs, closed, sharedStore };
+  return { NewMenu, runs, closed, sharedStore, inputStates };
 }
 
 function makePromptHarness(lang = "en") {
@@ -156,8 +180,8 @@ test("new-menu supports built-in TRAE CLI in both ACP and CLI modes", () => {
   view.launchAgent(trae, { id: "sp1", folder: "/repo/app", tabs: [] }, false);
 
   expect(h.runs).toEqual([
-    { name: "tab.new", args: { space: "sp1", acp: true, agent: "trae", worktree: "auto", folder: "/repo/app" } },
-    { name: "tab.new", args: { name: "TRAE CLI", space: "sp1", argv: ["traex"], worktree: "auto", folder: "/repo/app" } },
+    { name: "tab.new", args: { space: "sp1", acp: true, agent: "trae", worktree: "off", folder: "/repo/app" } },
+    { name: "tab.new", args: { name: "TRAE CLI", space: "sp1", argv: ["traex"], worktree: "off", folder: "/repo/app" } },
   ]);
 });
 
@@ -177,8 +201,8 @@ test("new-menu supports built-in Qoder CN in both ACP and CLI modes", () => {
   view.launchAgent(qodercn, { id: "sp1", folder: "/repo/app", tabs: [] }, false);
 
   expect(h.runs).toEqual([
-    { name: "tab.new", args: { space: "sp1", acp: true, agent: "qodercn", worktree: "auto", folder: "/repo/app" } },
-    { name: "tab.new", args: { name: "Qoder CN", space: "sp1", argv: ["qoderclicn", "--dangerously-skip-permissions"], worktree: "auto", folder: "/repo/app" } },
+    { name: "tab.new", args: { space: "sp1", acp: true, agent: "qodercn", worktree: "off", folder: "/repo/app" } },
+    { name: "tab.new", args: { name: "Qoder CN", space: "sp1", argv: ["qoderclicn", "--dangerously-skip-permissions"], worktree: "off", folder: "/repo/app" } },
   ]);
 });
 
@@ -198,12 +222,12 @@ test("new-menu supports built-in CodeBuddy in both ACP and CLI modes", () => {
   view.launchAgent(codebuddy, { id: "sp1", folder: "/repo/app", tabs: [] }, false);
 
   expect(h.runs).toEqual([
-    { name: "tab.new", args: { space: "sp1", acp: true, agent: "codebuddy", worktree: "auto", folder: "/repo/app" } },
-    { name: "tab.new", args: { name: "CodeBuddy", space: "sp1", argv: ["codebuddy", "--dangerously-skip-permissions"], worktree: "auto", folder: "/repo/app" } },
+    { name: "tab.new", args: { space: "sp1", acp: true, agent: "codebuddy", worktree: "off", folder: "/repo/app" } },
+    { name: "tab.new", args: { name: "CodeBuddy", space: "sp1", argv: ["codebuddy", "--dangerously-skip-permissions"], worktree: "off", folder: "/repo/app" } },
   ]);
 });
 
-test("new-menu worktree mode defaults to auto, honors settings, and switches modes", () => {
+test("new-menu worktree options only keep New worktree & Current dir and pass custom worktree_name", () => {
   const agent = { key: "claude", name: "Claude Code", icon: "icons/claude.svg", tint: true, run: ["claude"], installed: true };
   const space = { id: "sp1", folder: "/repo/app", tabs: [] };
 
@@ -211,32 +235,55 @@ test("new-menu worktree mode defaults to auto, honors settings, and switches mod
   const fallbackView = new fallback.NewMenu();
   fallbackView.launchAgent(agent, space, true);
   fallbackView.launchAgent(agent, space, false);
-  expect(fallback.runs.map((r) => [r.args.worktree, r.args.folder])).toEqual([
-    ["auto", "/repo/app"],
-    ["auto", "/repo/app"],
+  expect(fallback.runs.map((r) => [r.args.worktree, r.args.folder, r.args.worktree_name])).toEqual([
+    ["off", "/repo/app", undefined],
+    ["off", "/repo/app", undefined],
   ]);
 
-  const configured = makeNewMenuHarness("acp", { language: "en", worktrees: { agentMode: "always" } });
+  const configured = makeNewMenuHarness("acp", { language: "zh-CN", worktrees: { agentMode: "always" } });
   const configuredView = new configured.NewMenu();
+  configuredView.init({}, { focus_handle: () => ({ focus() {} }), spawn() {} });
+  const zhTree = configuredView.render()?.node;
+  expect(findNode(zhTree, "nm-wt-auto")).toBeNull();
+  expect(findNode(zhTree, "nm-wt-always")?.children).toContain("新建 Worktree");
+  expect(findNode(zhTree, "nm-wt-off")?.children).toContain("当前目录");
+  expect(findNode(zhTree, "nm-wt-name")).not.toBeNull();
+
+  configuredView.wtNameInput.set_value("  feat/custom-wt  ");
   configuredView.launchAgent(agent, space, true);
   configuredView.launchAgent(agent, space, false);
-  expect(configured.runs.map((r) => r.args.worktree)).toEqual(["always", "always"]);
+  expect(configured.runs.map((r) => [r.args.worktree, r.args.worktree_name])).toEqual([
+    ["always", "feat/custom-wt"],
+    ["always", "feat/custom-wt"],
+  ]);
 
   const h = makeNewMenuHarness("acp", { language: "en", worktrees: { agentMode: "always" } });
   const view = new h.NewMenu();
+  view.init({}, { focus_handle: () => ({ focus() {} }), spawn() {} });
   view.agents = [];
   const cx = { stop_propagation() {}, notify() {} };
   const tree = view.render();
-  findNode(tree?.node, "nm-wt-always").click({}, cx);
-  expect(h.sharedStore["new-menu.worktree-mode"]).toBe("always");
-  view.launchAgent(agent, space, true);
-  expect(h.runs.at(-1).args.worktree).toBe("always");
-  findNode(view.render()?.node, "nm-wt-off").click({}, cx);
+  expect(findNode(tree?.node, "nm-wt-auto")).toBeNull();
+  expect(findNode(tree?.node, "nm-wt-always")?.children).toContain("New worktree");
+  expect(findNode(tree?.node, "nm-wt-off")?.children).toContain("Current dir");
+  expect(findNode(tree?.node, "nm-wt-name")).not.toBeNull();
+
+  findNode(tree?.node, "nm-wt-off").click({}, cx);
   expect(h.sharedStore["new-menu.worktree-mode"]).toBe("off");
+  const offTree = view.render()?.node;
+  expect(findNode(offTree, "nm-wt-name")).toBeNull();
+  view.wtNameInput.set_value("ignored-in-off-mode");
   view.launchAgent(agent, space, false);
   expect(h.runs.at(-1).args.worktree).toBe("off");
-  findNode(view.render()?.node, "nm-wt-auto").click({}, cx);
-  expect(h.sharedStore["new-menu.worktree-mode"]).toBe("auto");
+  expect(h.runs.at(-1).args.worktree_name).toBeUndefined();
+
+  findNode(offTree, "nm-wt-always").click({}, cx);
+  expect(h.sharedStore["new-menu.worktree-mode"]).toBe("always");
+  expect(findNode(view.render()?.node, "nm-wt-name")).not.toBeNull();
+  view.wtNameInput.set_value("fix-123");
+  view.launchAgent(agent, space, true);
+  expect(h.runs.at(-1).args.worktree).toBe("always");
+  expect(h.runs.at(-1).args.worktree_name).toBe("fix-123");
 });
 
 test("new-menu launches agents from the space origin folder and leaves plain terminals unchanged", () => {
@@ -248,7 +295,7 @@ test("new-menu launches agents from the space origin folder and leaves plain ter
   view.launchAgent(agent, space, true);
   expect(h.runs.at(-1)).toEqual({
     name: "tab.new",
-    args: { space: "sp1", acp: true, agent: "claude", worktree: "auto", folder: "/repo/app" },
+    args: { space: "sp1", acp: true, agent: "claude", worktree: "off", folder: "/repo/app" },
   });
   const cx = { stop_propagation() {}, notify() {} };
   const terminal = findNode(view.render()?.node, "terminal");

@@ -306,7 +306,7 @@ impl AppWindow {
             .filter(|a| !a.is_empty());
         let run_argv = preset_argv.or(raw_argv);
         let created = if let Some(sp) = target_space {
-            self.new_tab(Some(sp), &tab_name, cwd, run_argv, None, None, None, true, window)?
+            self.new_tab(Some(sp), &tab_name, cwd, run_argv, None, None, worktrees::TabWorktree::default(), true, window)?
         } else {
             let folder = restore_folder.clone().or_else(|| cwd.clone());
             let raw_label = entry.get("space_name").and_then(Value::as_str).unwrap_or("");
@@ -329,7 +329,7 @@ impl AppWindow {
                 None,
                 machine,
                 None,
-                None,
+                worktrees::TabWorktree::default(),
                 true,
                 window,
             )?

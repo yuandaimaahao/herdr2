@@ -89,8 +89,9 @@ pub const COMMANDS: &[Command] = &[
             opt("shell"),
             opt("focus"),
             opt("worktree"),
+            opt("worktree_name"),
         ],
-        "Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv), model, reasoning effort, its first message (task), and attached image file paths (images); or with a mod as its only pane (`mod`, its `props`: a file, a board); or an ACP agent (`acp: true`, `agent`, optional `model`, `effort`, `task`, and `images`). `worktree` (`\"auto\"`, `\"always\"` or `\"off\"`) isolates an agent session in a Core-owned Git worktree; without folder it launches from the space's origin checkout instead of another session worktree. It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).",
+        "Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv), model, reasoning effort, its first message (task), and attached image file paths (images); or with a mod as its only pane (`mod`, its `props`: a file, a board); or an ACP agent (`acp: true`, `agent`, optional `model`, `effort`, `task`, and `images`). `worktree` (`\"auto\"`, `\"always\"` or `\"off\"`) isolates an agent session in a Core-owned Git worktree (optional `worktree_name` customizes the branch/worktree name); without folder it launches from the space's origin checkout instead of another session worktree. It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).",
     ),
     cmd(
         "tab.close",

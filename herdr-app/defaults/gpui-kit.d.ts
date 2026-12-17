@@ -22411,7 +22411,7 @@ declare module "herdr" {
    * "" gives the space or tab Herdr's automatic name again. The main ones:
    * Spaces: space.new {name?, folder?, tab?, argv?, task?, model?, effort?, machine?, focus?}, space.close {id?}, space.rename {id?, name},
    *   space.move {id, index}, space.select {index | id}, space.next, space.prev.
-   * Tabs: tab.new {name?, space?, folder?, argv?, task?, model?, effort?, focus?} (argv: an agent, task: its first message)
+   * Tabs: tab.new {name?, space?, folder?, argv?, task?, model?, effort?, focus?, worktree?, worktree_name?} (argv: an agent, task: its first message)
    *   or {name?, space?, folder?, acp: true, agent, task?, model?, effort?, focus?} (an ACP agent tab)
    *   or {name?, space?, mod, props?, focus?} (a tab whose only pane is a mod),
    *   tab.close {id?}, tab.rename {id?, name}, tab.move {id?, index | by} (by: -1 left, 1 right, wrapping), tab.select {index | id},

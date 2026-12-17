@@ -6,6 +6,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, settings, keys } from "herdr";
+import { closeSpaceEntry } from "./close_helper.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -173,6 +174,8 @@ export default class Spaces extends View {
     this.born = {};
     this.pressed = null;
     this.over = null;
+    this.hoveredSpace = null;
+    this.mainByRepo = new Map();
     this.drag = null;
     this.settling = null;
     this.settleTask = null;
@@ -466,6 +469,7 @@ export default class Spaces extends View {
     for (const r of list) {
       if (r.g && !r.g.linked && !mainByRepo.has(r.g.repo)) mainByRepo.set(r.g.repo, r.w);
     }
+    this.mainByRepo = mainByRepo;
     const mains = new Set(mainByRepo.keys());
     const nested = (r) => r.g?.linked && mains.has(r.g.repo);
     if (typeof setShared === "function") {
@@ -932,6 +936,14 @@ export default class Spaces extends View {
         if (isFloating || isHiddenSource) return;
         this.menu(w);
       })
+      .when(!isFloating && !isHiddenSource, (n) => n.on_hover((over, cx) => {
+        if (this.drag?.moving) return;
+        const next = over ? w.id : (this.hoveredSpace === w.id ? null : this.hoveredSpace);
+        if (next !== this.hoveredSpace) {
+          this.hoveredSpace = next;
+          cx.notify();
+        }
+      }))
       .child(
         h_flex()
           .gap(9)
@@ -939,7 +951,20 @@ export default class Spaces extends View {
           .when(Boolean(tree), n => n.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
           .when(!tree, n => n.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
-          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
+          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
+          .when(!isFloating && !this.drag?.moving && this.hoveredSpace === w.id, (n) => n.child(
+            div().id(`space-close-${w.id}`).flex_none().p(2).rounded(4).text_color(t.dim).cursor_pointer()
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .tooltip(g?.linked ? tr("Close child workspace", "关闭子工作区") : tr("Close workspace", "关闭工作区"))
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                this.hoveredSpace = null;
+                closeSpaceEntry(w, g, this.mainByRepo, { openOverlay, run });
+                cx.notify();
+              })
+              .child(svg("mods/pane/close.svg").size(11)),
+          )),
       );
     return el;
   }

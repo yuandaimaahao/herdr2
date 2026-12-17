@@ -16,8 +16,9 @@ import { formatModelCountBadge, renderModelDropdownPanel } from "@herdr/shared/m
 import {
   ACP_ALIAS, effortLabels, normalizePath, samePath, folderBaseName,
   availablePresets, catalogForPreset, presetSupportsAcp,
-  resolveMainWorkspaceAgents, buildWorktreeMergePrompt, buildNewAgentTabArgs,
+  resolveMainWorkspaceAgents, resolveWorktreeAgents, buildWorktreeMergePrompt, buildNewAgentTabArgs,
 } from "./merge_model.js";
+import { renderMergeSummaryCard, renderMergeCleanupToggle } from "./merge_summary_ui.js";
 
 const CATALOG_CACHE_KEY = "handoff.agentCatalogByMachine";
 const KNOWN_CACHE_KEY = "new-menu.agents";
@@ -67,6 +68,27 @@ export class WorktreeMergeController {
     this.mainSpaceName = String(this.props.mainSpaceName ?? "").trim();
     this.mainFolder = normalizePath(this.props.mainFolder);
 
+    const rawBatch = Array.isArray(this.props.worktrees) ? this.props.worktrees : [];
+    this.batchItems = rawBatch.map((w, idx) => {
+      const folder = normalizePath(w?.worktreeFolder || w?.folder || "");
+      const branch = String(w?.worktreeBranch || w?.branch || "").trim();
+      const spaceId = w?.worktreeSpaceId ?? w?.spaceId ?? null;
+      const name = String(w?.worktreeName || w?.label || branch || folderBaseName(folder) || `wt-${idx + 1}`).trim();
+      const key = String(spaceId || folder || branch || `wt-${idx}`);
+      return {
+        key,
+        worktreeSpaceId: spaceId,
+        worktreeName: name,
+        worktreeFolder: folder,
+        worktreeBranch: branch,
+        isSessionWorktree: Boolean(w?.isSessionWorktree),
+        mergeStatus: w?.mergeStatus ?? null,
+      };
+    });
+    this.isBatch = this.batchItems.length > 0;
+    const unmergedKeys = this.batchItems.filter((it) => it.mergeStatus?.state !== "merged").map((it) => it.key);
+    this.selectedBatchKeys = new Set(unmergedKeys.length > 0 ? unmergedKeys : this.batchItems.map((it) => it.key));
+
     this.handle = cx.focus_handle?.();
     this.handle?.focus?.();
 
@@ -80,7 +102,7 @@ export class WorktreeMergeController {
     this.probingModels = false;
     this.selectedExisting = "";
     this.steerMode = false;
-    this.cleanupAfterMerge = false;
+    this.cleanupAfterMerge = Boolean(this.props.cleanupAfterMerge);
     this.busy = false;
     this.error = "";
 
@@ -335,8 +357,27 @@ export class WorktreeMergeController {
     });
   }
 
+  selectedBatchItems() {
+    return this.batchItems.filter((it) => this.selectedBatchKeys.has(it.key));
+  }
+
+  worktreeCleanupAgents(excludeAddresses = []) {
+    return resolveWorktreeAgents({
+      worktreeSpaceId: this.isBatch ? null : this.worktreeSpaceId,
+      worktreeFolder: this.isBatch ? "" : this.worktreeFolder,
+      worktrees: this.isBatch ? this.selectedBatchItems() : null,
+      machine: this.machine,
+      agentsList: typeof agents === "function" ? agents() : [],
+      terminalsList: typeof terminals === "function" ? terminals() : [],
+      panesList: typeof panes === "function" ? panes() : [],
+      spacesList: typeof spaces === "function" ? spaces() : [],
+      excludeAddresses,
+    });
+  }
+
   canSubmit() {
     if (this.busy) return false;
+    if (this.isBatch && this.selectedBatchItems().length === 0) return false;
     if (this.targetMode === "existing") {
       const list = this.mainWorkspaceAgents();
       return Boolean(this.selectedExisting && list.some((a) => a.address === this.selectedExisting));
@@ -349,15 +390,23 @@ export class WorktreeMergeController {
     this.error = "";
     const wtBranch = this.worktreeBranch || this.gitInfo.wtBranch || "";
     const mainBranch = this.gitInfo.mainBranch || "";
-    const wtLabel = this.worktreeName || wtBranch || folderBaseName(this.worktreeFolder) || "worktree";
+    const selectedBatch = this.isBatch ? this.selectedBatchItems() : [];
+    const wtLabel = this.isBatch
+      ? tr(`${selectedBatch.length} worktrees`, `${selectedBatch.length} 个子 Worktree`)
+      : (this.worktreeName || wtBranch || folderBaseName(this.worktreeFolder) || "worktree");
     const mainSp = this.resolveMainSpace();
     const mainFolder = this.mainFolder || normalizePath(mainSp?.folder);
     const mainLabel = mainSp?.name || this.mainSpaceName || folderBaseName(mainFolder) || tr("Main workspace", "主工作区");
+    const excludeAddrs = this.targetMode === "existing" && this.selectedExisting ? [this.selectedExisting] : [];
+    const cleanupAgents = this.worktreeCleanupAgents(excludeAddrs);
 
     const prompt = buildWorktreeMergePrompt({
       worktreeBranch: wtBranch,
       worktreeFolder: this.worktreeFolder,
       worktreeName: wtLabel,
+      worktreeSpaceId: this.worktreeSpaceId,
+      worktrees: this.isBatch ? selectedBatch : null,
+      cleanupAgents,
       mainFolder,
       mainBranch,
       cleanupAfterMerge: this.cleanupAfterMerge,
@@ -431,6 +480,7 @@ export class WorktreeMergeController {
         prompt,
         worktreeName: wtLabel,
         worktreeBranch: wtBranch,
+        batchCount: this.isBatch ? selectedBatch.length : 0,
         isZh: isZh(),
       });
       if (!built) {
@@ -547,82 +597,51 @@ export class WorktreeMergeController {
       tr,
     });
 
+    const excludeAddrs = this.targetMode === "existing" && this.selectedExisting ? [this.selectedExisting] : [];
+    const cleanupAgents = this.worktreeCleanupAgents(excludeAddrs);
+    const batchItemsWithCounts = this.isBatch
+      ? this.batchItems.map((it) => ({
+          ...it,
+          agentCount: resolveWorktreeAgents({
+            worktreeSpaceId: it.worktreeSpaceId,
+            worktreeFolder: it.worktreeFolder,
+            machine: this.machine,
+            agentsList: typeof agents === "function" ? agents() : [],
+            terminalsList: typeof terminals === "function" ? terminals() : [],
+            panesList: typeof panes === "function" ? panes() : [],
+            spacesList: typeof spaces === "function" ? spaces() : [],
+            excludeAddresses: excludeAddrs,
+          }).length,
+        }))
+      : [];
+
     const bodyContent = v_flex()
       .w_full()
       .min_w(0)
       .gap(12)
-      // 1. Source worktree -> Target main workspace summary card
-      .child(
-        v_flex()
-          .id("wt-merge-summary")
-          .w_full()
-          .min_w(0)
-          .px(11)
-          .py(9)
-          .gap(6)
-          .rounded(8)
-          .bg(t.raised)
-          .border_1()
-          .border_color(t.border)
-          .child(
-            h_flex()
-              .w_full()
-              .min_w(0)
-              .gap(8)
-              .items_center()
-              .child(
-                h_flex()
-                  .flex_1()
-                  .min_w(0)
-                  .gap(5)
-                  .items_center()
-                  .child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(accent))
-                  .child(div().min_w(0).truncate().text_size(12.5).font_semibold().text_color(t.foreground).child(wtLabel)),
-              )
-              .child(div().flex_none().text_size(12).text_color(t.dim).child("→"))
-              .child(
-                h_flex()
-                  .flex_1()
-                  .min_w(0)
-                  .gap(5)
-                  .items_center()
-                  .child(svg("mods/workspace-chrome/folder.svg").size(12.5).flex_none().text_color(t.muted))
-                  .child(div().min_w(0).truncate().text_size(12.5).font_semibold().text_color(t.foreground).child(mainLabel))
-                  .when(Boolean(mainBranch), (el) => el.child(
-                    div().flex_none().px(5).py(1).rounded(4).bg(t.background).border_1().border_color(t.border)
-                      .text_size(10).text_color(t.muted).child(mainBranch),
-                  )),
-              ),
-          )
-          .when(Boolean(this.worktreeFolder || mainFolder), (el) => el.child(
-            div().w_full().min_w(0).truncate().text_size(10.5).text_color(t.dim)
-              .tooltip(`${this.worktreeFolder} → ${mainFolder}`)
-              .child(`${this.worktreeFolder || wtLabel} → ${mainFolder || mainLabel}`),
-          ))
-          .child(
-            h_flex()
-              .gap(6)
-              .flex_wrap()
-              .items_center()
-              .when(this.gitInfo.loading, (el) => el.child(div().text_size(10.5).text_color(t.dim).child(tr("Checking git status…", "正在检查 Git 状态…"))))
-              .when(!this.gitInfo.loading && typeof this.gitInfo.aheadCount === "number", (el) => el.child(
-                div().px(5).py(1).rounded(4).bg(withAlpha(accent, "1a") ?? t.background).text_size(10).font_medium().text_color(accent)
-                  .child(
-                    this.gitInfo.aheadCount > 0
-                      ? tr(`${this.gitInfo.aheadCount} commit(s) ahead of ${mainBranch || "main"}`, `领先 ${mainBranch || "主分支"} ${this.gitInfo.aheadCount} 个提交`)
-                      : tr(`Up to date with ${mainBranch || "main"}`, `与 ${mainBranch || "主分支"} 提交同步`),
-                  ),
-              ))
-              .when(!this.gitInfo.loading && (this.gitInfo.wtDirtyCount ?? 0) > 0, (el) => el.child(
-                div().px(5).py(1).rounded(4).bg("#f59e0b22").text_size(10).font_medium().text_color("#f59e0b")
-                  .child(tr(`${this.gitInfo.wtDirtyCount} uncommitted in worktree`, `子 Worktree 有 ${this.gitInfo.wtDirtyCount} 处未提交改动`)),
-              ))
-              .when(!this.gitInfo.loading && (this.gitInfo.mainDirtyCount ?? 0) > 0, (el) => el.child(
-                div().px(5).py(1).rounded(4).bg("#f59e0b22").text_size(10).font_medium().text_color("#f59e0b")
-                  .child(tr(`${this.gitInfo.mainDirtyCount} uncommitted in main`, `主工作区有 ${this.gitInfo.mainDirtyCount} 处未提交改动`)),
-              )),
-          ),
-      )
+      // 1. Source worktree(s) -> Target main workspace summary card
+      .child(renderMergeSummaryCard(t, {
+        isBatch: this.isBatch,
+        batchItems: batchItemsWithCounts,
+        selectedKeys: this.selectedBatchKeys,
+        onToggleBatchItem: (key) => {
+          if (this.selectedBatchKeys.has(key)) this.selectedBatchKeys.delete(key);
+          else this.selectedBatchKeys.add(key);
+        },
+        onSelectAllBatch: (selectAll) => {
+          if (selectAll) this.selectedBatchKeys = new Set(this.batchItems.map((it) => it.key));
+          else this.selectedBatchKeys = new Set();
+        },
+        wtLabel,
+        worktreeFolder: this.worktreeFolder,
+        mainLabel,
+        mainFolder,
+        mainBranch,
+        gitInfo: this.gitInfo,
+        accent,
+        tr,
+        withAlpha,
+      }))
       // 2. Execution target switcher: New Agent in Main vs Existing Main Agent
       .child(
         v_flex()
@@ -1006,40 +1025,13 @@ export class WorktreeMergeController {
         ),
       )
       // 4. Cleanup option + Extra instructions
-      .child(
-        h_flex()
-          .id("wt-merge-cleanup-toggle")
-          .w_full()
-          .px(10)
-          .py(7)
-          .gap(9)
-          .items_center()
-          .rounded(7)
-          .bg(t.raised)
-          .border_1()
-          .border_color(this.cleanupAfterMerge ? accent : t.border)
-          .cursor_pointer()
-          .hover((s) => s.bg(t.hover))
-          .on_mouse_down("left", (_e, evCx) => evCx.stop_propagation())
-          .on_click((_e, evCx) => {
-            evCx.stop_propagation();
-            this.cleanupAfterMerge = !this.cleanupAfterMerge;
-            evCx.notify();
-          })
-          .child(
-            div().size(14).flex_none().rounded(4).border_1().border_color(this.cleanupAfterMerge ? accent : t.input)
-              .bg(this.cleanupAfterMerge ? accent : t.background).flex().items_center().justify_center()
-              .text_size(9.5).font_bold().text_color("#ffffff").child(this.cleanupAfterMerge ? "✓" : ""),
-          )
-          .child(
-            v_flex()
-              .flex_1()
-              .min_w(0)
-              .gap(1)
-              .child(div().text_size(11.8).font_medium().text_color(t.foreground).child(tr("Clean up worktree & branch after merge", "合入完成后清理 Worktree 目录及分支")))
-              .child(div().text_size(10.5).text_color(t.dim).child(tr("Off by default — keeps the worktree safe until you confirm.", "默认关闭，合入后保留子 Worktree 与分支，更安全。"))),
-          ),
-      )
+      .child(renderMergeCleanupToggle(t, {
+        cleanupAfterMerge: this.cleanupAfterMerge,
+        cleanupAgents,
+        onToggle: () => { this.cleanupAfterMerge = !this.cleanupAfterMerge; },
+        accent,
+        tr,
+      }))
       .child(
         v_flex()
           .w_full()
@@ -1116,7 +1108,11 @@ export class WorktreeMergeController {
               .gap(8)
               .items_center()
               .child(svg("mods/workspace-chrome/branch.svg").size(15).flex_none().text_color(accent))
-              .child(div().text_size(14.5).font_semibold().text_color(t.foreground).child(tr("Merge Worktree", "合入 Worktree"))),
+              .child(div().text_size(14.5).font_semibold().text_color(t.foreground).child(
+                this.isBatch
+                  ? tr("Merge All Worktrees", "合入全部 Worktree")
+                  : tr("Merge Worktree", "合入 Worktree"),
+              )),
           )
           .child(
             div()

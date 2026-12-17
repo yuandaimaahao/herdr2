@@ -7,13 +7,18 @@ import {
   buildGroupedSpaceTree,
   worktreeMetaForAgent,
   buildWorktreeMergeOverlaySpec,
+  buildWorktreeCloseOverlaySpec,
+  buildWorktreeRemoveOverlaySpec,
+  buildWorktreeBatchMergeOverlaySpec,
   formatWorktreeMergeStatus,
+  summarizeGroupWorktreeMerge,
 } from "../defaults/mods/agents/worktree_tree.js";
 import {
   availablePresets,
   catalogForPreset,
   resolveEffectiveModel,
   resolveMainWorkspaceAgents,
+  resolveWorktreeAgents,
   buildWorktreeMergePrompt,
   buildNewAgentTabArgs,
 } from "../defaults/mods/worktree/merge_model.js";
@@ -35,7 +40,14 @@ import {
   mergeAgentCatalogs,
   needsCatalogFullProbe,
 } from "@herdr/shared/agent_catalog.js";
-import { element, findById, textOf, loadStrippedMod } from "./test_harness.ts";
+import { element, findById, textOf, loadStrippedMod, loadSpaceHeaders } from "./test_harness.ts";
+
+const { renderMergeSummaryCard, renderMergeCleanupToggle } = await loadStrippedMod(
+  "../defaults/mods/worktree/merge_summary_ui.js",
+  ["div", "svg", "v_flex", "h_flex"],
+  [element, element, element, element],
+  ["renderMergeSummaryCard", "renderMergeCleanupToggle"],
+);
 
 const { formatModelCountBadge, renderModelDropdownPanel } = await loadStrippedMod(
   "../defaults/shared/model_picker.js",
@@ -142,7 +154,7 @@ test("buildGroupedSpaceTree still shows parent main workspace header when only c
   expect(orderedAgents.map((a) => a.address)).toEqual(["t7h"]);
 });
 
-test("agents sidebar nests child worktree under main workspace and opens merge dialog on click", () => {
+test("agents sidebar nests child worktree under main workspace and opens merge dialog on click", async () => {
   const claude = { key: "claude", name: "Claude Code", agent: true };
   const overlays: any[] = [];
   const allSpaces = [
@@ -181,7 +193,10 @@ test("agents sidebar nests child worktree under main workspace and opens merge d
     buildGroupedSpaceTree,
     worktreeMetaForAgent,
     buildWorktreeMergeOverlaySpec,
-    formatWorktreeMergeStatus,
+    buildWorktreeCloseOverlaySpec,
+    buildWorktreeRemoveOverlaySpec,
+    buildWorktreeBatchMergeOverlaySpec,
+    ...(await loadSpaceHeaders({ formatWorktreeMergeStatus, summarizeGroupWorktreeMerge }, () => {}, (spec: any) => { overlays.push(spec); return "ov-1"; })),
     ...pairHelpers,
     checking: () => true,
     agents: () => [
@@ -340,7 +355,7 @@ test("buildNewAgentTabArgs forces worktree=off and resolves agy model+effort suf
   });
   expect(prompt).toContain("feat-wt");
   expect(prompt).toContain("/home/u/.herdr/worktrees/herdr2/feat-wt");
-  expect(prompt).toContain("保留该子 Worktree 目录和原分支");
+  expect(prompt).toContain("保留该子 Worktree 目录、原分支及对应智能体");
   expect(prompt).toContain("Run bun test after merge");
 
   const built = buildNewAgentTabArgs({
@@ -455,6 +470,9 @@ test("WorktreeMergeController launches new agent in main workspace or sends to e
     catalogForPreset,
     presetSupportsAcp: (k: string) => k === "claude" || k === "codex",
     resolveMainWorkspaceAgents,
+    resolveWorktreeAgents,
+    renderMergeSummaryCard,
+    renderMergeCleanupToggle,
     buildWorktreeMergePrompt,
     buildNewAgentTabArgs,
   };

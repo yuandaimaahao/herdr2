@@ -1,5 +1,5 @@
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, spaces, panes, knownAgents, run, h2, openOverlay, closeOverlay, props, window, keys, shared, setShared, settings } from "herdr";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
@@ -13,15 +13,14 @@ const WORKTREE_KEY = "new-menu.worktree-mode";
 function normalizeWorktreeMode(raw) {
   const v = String(raw ?? "").trim().toLowerCase();
   if (v === "always" || v === "worktree" || v === "isolate" || v === "isolated") return "always";
-  if (v === "off" || v === "main" || v === "none") return "off";
-  return "auto";
+  return "off";
 }
 
 function worktreeMode() {
   const saved = shared(WORKTREE_KEY);
   if (saved !== undefined && saved !== null && String(saved).trim()) return normalizeWorktreeMode(saved);
-  let configured = "auto";
-  try { configured = settings()?.worktrees?.agentMode ?? "auto"; } catch { configured = "auto"; }
+  let configured = "off";
+  try { configured = settings()?.worktrees?.agentMode ?? "off"; } catch { configured = "off"; }
   return normalizeWorktreeMode(configured);
 }
 const ACP_PRESETS = new Set(["claude", "codex", "antigravity", "agy", "opencode", "copilot", "cursor", "grok", "kimi", "qwen", "pi", "hermes", "glm", "zcode", "trae", "qodercn", "codebuddy", "dsh-tui", "dsh"]);
@@ -61,6 +60,24 @@ export default class NewMenu extends View {
     const machine = spaces().find(s => s.active)?.machine;
     const where = machine ?? "";
     this.agents = shared(KNOWN)?.[where] ?? [];
+    this.wtName = "";
+    this.wtNameFocused = false;
+    this.wtNameInput = InputState.new({
+      value: "",
+      placeholder: tr("Custom worktree / branch name (optional)", "自定义 Worktree / 分支名（留空自动生成）"),
+    });
+    this.wtNameInput.on("change", (_e, icx) => {
+      this.wtName = String(this.wtNameInput?.value?.() ?? "");
+      icx?.notify?.();
+    });
+    this.wtNameInput.on("focus", (_e, icx) => {
+      this.wtNameFocused = true;
+      icx?.notify?.();
+    });
+    this.wtNameInput.on("blur", (_e, icx) => {
+      this.wtNameFocused = false;
+      icx?.notify?.();
+    });
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async cx => {
@@ -79,14 +96,20 @@ export default class NewMenu extends View {
       .on_click(() => { if (enabled) { closeOverlay(props().overlay); action(); } })
       .child(icon).child(div().flex_1().child(name)).child(div().text_size(11).text_color(t.dim).child(hint));
   }
+  customWorktreeName() {
+    const raw = typeof this.wtNameInput?.value === "function" ? this.wtNameInput.value() : this.wtName;
+    return String(raw ?? "").trim();
+  }
   launchAgent(a, space, acpMode) {
     closeOverlay(props().overlay);
     const worktree = worktreeMode();
+    const worktreeName = worktree === "always" ? this.customWorktreeName() : "";
     const mainFolder = space?.folder || null;
     if (acpMode && ACP_PRESETS.has(a.key)) {
       const cwd = mainFolder || activeFolder(space);
       const preset = ACP_AGENT_KEY[a.key] ?? a.key;
       const args = { space: space?.id, acp: true, agent: preset, worktree };
+      if (worktreeName) args.worktree_name = worktreeName;
       if (cwd) args.folder = cwd;
       run("tab.new", args);
       return;
@@ -95,6 +118,7 @@ export default class NewMenu extends View {
       ? ["cursor-agent", ...a.run.slice(1)]
       : a.run;
     const args = { name: a.name, space: space?.id, argv: runArgv, worktree };
+    if (worktreeName) args.worktree_name = worktreeName;
     if (mainFolder) args.folder = mainFolder;
     run("tab.new", args);
   }
@@ -139,12 +163,17 @@ export default class NewMenu extends View {
       .on_click((_e, cx) => {
         cx.stop_propagation();
         setShared(key, id);
+        if (key === WORKTREE_KEY && id !== "always") {
+          this.wtNameFocused = false;
+        }
         cx.notify();
       })
       .child(label);
-    return v_flex().min_h(0).w_full().h(Math.min(520, 202 + (showWinShells ? 28 : 0) + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
+    const showWtNameInput = worktreeModeId === "always";
+    return v_flex().min_h(0).w_full().h(Math.min(560, 202 + (showWinShells ? 28 : 0) + (showWtNameInput ? 34 : 0) + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
       .id("new-menu").track_focus(this.handle)
       .on_key_down((e) => {
+        if (this.wtNameFocused) return;
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
         const agent = /^[1-9]$/.test(e.key) ? installed[Number(e.key) - 1] : null;
         if (!agent) return;
@@ -210,10 +239,31 @@ export default class NewMenu extends View {
           .justify_between()
           .child(div().text_size(11).text_color(t.dim).child(tr("Worktree", "工作树")))
           .child(h_flex().gap(4).items_center()
-            .child(modeChip("auto", tr("Auto", "自动"), worktreeModeId === "auto", WORKTREE_KEY, "nm-wt"))
-            .child(modeChip("always", tr("Worktree", "隔离"), worktreeModeId === "always", WORKTREE_KEY, "nm-wt"))
-            .child(modeChip("off", tr("Main", "主目录"), worktreeModeId === "off", WORKTREE_KEY, "nm-wt"))),
+            .child(modeChip("always", tr("New worktree", "新建 Worktree"), worktreeModeId === "always", WORKTREE_KEY, "nm-wt"))
+            .child(modeChip("off", tr("Current dir", "当前目录"), worktreeModeId === "off", WORKTREE_KEY, "nm-wt"))),
       )
+      .when(showWtNameInput && Boolean(this.wtNameInput), (el) => el.child(
+        h_flex()
+          .id("nm-wt-name-row")
+          .px(9)
+          .pb(6)
+          .items_center()
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .child(
+            Input.new(this.wtNameInput)
+              .id("nm-wt-name")
+              .flex_1()
+              .h(26)
+              .px(8)
+              .items_center()
+              .rounded(6)
+              .border_1()
+              .border_color(this.wtNameFocused ? (t.accent ?? t.border) : (t.input ?? t.border))
+              .bg(t.background)
+              .text_size(11.5)
+              .text_color(t.foreground),
+          ),
+      ))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
         .children(choices.map((a, i) => {
           const canAcp = ACP_PRESETS.has(a.key);

@@ -962,7 +962,7 @@ impl AppWindow {
                     None,
                     None,
                     None,
-                    None,
+                    worktrees::TabWorktree::default(),
                     false,
                     window,
                 );

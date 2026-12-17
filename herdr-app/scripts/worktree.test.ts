@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { resolveWorktreeAgents } from "../defaults/mods/worktree/merge_model.js";
 
 const source = (await readFile(new URL("../defaults/mods/worktree/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Worktree", "class Worktree");
@@ -42,6 +43,9 @@ function rowsOf(node: any): any[] {
 type HarnessOpts = {
   props?: Record<string, any>;
   exec?: (command: string, args: string[], options: any) => Promise<any>;
+  h2?: (args: string[], options?: any) => Promise<any>;
+  agents?: any[];
+  terminals?: any[];
   language?: string;
 };
 
@@ -50,6 +54,7 @@ function harness(focusedMachine: string | null = null, raw: string | null = null
   let paneList: any[] = [];
   const reads = { spaces: 0, panes: 0 };
   const writes: unknown[] = [];
+  const h2Calls: string[][] = [];
   const destinations: (string | null)[] = [];
   const executions: any[] = [];
   let closed = 0;
@@ -64,6 +69,14 @@ function harness(focusedMachine: string | null = null, raw: string | null = null
     settings: () => ({ language: opts.language ?? "en" }),
     spaces: () => { reads.spaces++; return structuredClone(spaceList); },
     panes: () => { reads.panes++; return structuredClone(paneList); },
+    agents: () => structuredClone(opts.agents ?? []),
+    terminals: () => structuredClone(opts.terminals ?? []),
+    resolveWorktreeAgents,
+    h2: async (args: string[], options?: any) => {
+      h2Calls.push(args);
+      if (opts.h2) return opts.h2(args, options);
+      return { code: 0, stdout: "{}", stderr: "" };
+    },
     props: () => propsObj, closeOverlay: () => { closed++; },
     run: (command: string, args: any) => {
       writes.push([command, args]);
@@ -79,7 +92,7 @@ function harness(focusedMachine: string | null = null, raw: string | null = null
   const worktree = new Worktree();
   Object.assign(worktree, { opening: true, text: "", at: 0, repo: { name: "repo" }, userHome: "/home/user", root: "/home/user/.herdr/worktrees" });
   return {
-    worktree, root, reads, writes, destinations, executions,
+    worktree, root, reads, writes, h2Calls, destinations, executions,
     closed: () => closed,
     snapshot: (spaces: unknown[], panes: unknown[]) => { spaceList = spaces; paneList = panes; },
   };
@@ -492,4 +505,53 @@ test("Remove worktree dialog refuses removing daemon-owned Pair/Drove worktrees"
   const err = await h.worktree.remove();
   expect(err).toContain("Managed Pair/Drove worktrees cannot be removed");
   expect(calls.filter((a) => a[0] === "worktree" && a[1] === "remove")).toHaveLength(0);
+});
+
+test("Remove worktree dialog permanently removes corresponding agents, worktree, and unmerged branch when requested", async () => {
+  const wtDir = "/home/user/.herdr/worktrees/repo/bad-try";
+  const gitCalls: string[][] = [];
+  const h = harness(null, null, {
+    language: "zh-CN",
+    props: { action: "remove", folder: wtDir, deleteBranch: true, removeAgents: true },
+    agents: [
+      { address: "a1", space: "sp-main", acp: true, title: "Main" },
+      { address: "a9", space: "sp-main", acp: true, title: "Bad Try" },
+    ],
+    terminals: [
+      { address: "a1", state: "live", acp: true, cwd: "/repo", labels: {} },
+      { address: "a9", state: "live", acp: true, cwd: wtDir, lineage: { worktree_path: wtDir }, labels: {} },
+    ],
+    exec: async (_cmd, args) => {
+      gitCalls.push(args);
+      if (args.includes("--show-toplevel")) return { code: 0, stdout: `${wtDir}\n`, stderr: "" };
+      if (args.includes("--git-common-dir")) return { code: 0, stdout: "/repo/.git\n", stderr: "" };
+      if (args.includes("--absolute-git-dir")) return { code: 0, stdout: "/repo/.git/worktrees/bad-try\n", stderr: "" };
+      if (args.includes("symbolic-ref")) return { code: 0, stdout: "bad-try\n", stderr: "" };
+      if (args.includes("show-ref")) return { code: 0, stdout: "", stderr: "" };
+      if (args.includes("merge-base")) return { code: 1, stdout: "", stderr: "" };
+      if (args.includes("rev-parse") && args.some((a) => a.includes("@{upstream}"))) return { code: 1, stdout: "", stderr: "" };
+      if (args.includes("status")) return { code: 0, stdout: " M file.ts\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    },
+  });
+  const tasks: Promise<unknown>[] = [];
+  const cx = {
+    focus_handle: () => ({ focus() {} }),
+    notify() {},
+    timer: { after() {} },
+    spawn(fn: (acx: any) => Promise<unknown>) { tasks.push(fn(cx)); },
+  };
+  h.worktree.init({}, cx);
+  await Promise.all(tasks);
+
+  const tree = h.worktree.render({}).node;
+  expect(textOf(findById(tree, "wt-remove-agents-notice"))).toContain("1 个对应智能体（a9，不进回收站）");
+  expect(textOf(findById(tree, "wt-confirm"))).toContain("移除工作树、分支及智能体");
+
+  const err = await h.worktree.remove();
+  expect(err).toBe("");
+  expect(h.h2Calls).toEqual([["kill", "a9"], ["rm", "a9"]]);
+  expect(h.writes).toContainEqual(["agent.purge", { terminal: "a9", confirmed: true }]);
+  expect(gitCalls.some((a) => a[0] === "worktree" && a[1] === "remove" && a.includes("--force") && a.includes(wtDir))).toBe(true);
+  expect(gitCalls.some((a) => a[0] === "branch" && a[1] === "-D" && a.includes("bad-try"))).toBe(true);
 });

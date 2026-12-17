@@ -1,8 +1,8 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "../defaults/mods/agents/briefing_model.js";
-import { buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec, formatWorktreeMergeStatus } from "../defaults/mods/agents/worktree_tree.js";
-import { element, findById, textOf } from "./test_harness.ts";
+import { buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec, buildWorktreeCloseOverlaySpec, buildWorktreeRemoveOverlaySpec, buildWorktreeBatchMergeOverlaySpec, formatWorktreeMergeStatus, summarizeGroupWorktreeMerge } from "../defaults/mods/agents/worktree_tree.js";
+import { element, findById, textOf, loadSpaceHeaders } from "./test_harness.ts";
 
 const source = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Agents", "class Agents");
@@ -21,6 +21,8 @@ const pairHelpers = new Function("run", "h2", "exec", "notify", "openOverlay", "
   () => pairSettings(),
 );
 
+const spaceHeaders = await loadSpaceHeaders({ formatWorktreeMergeStatus, summarizeGroupWorktreeMerge });
+
 function harness(pins: string[], globals: Record<string, unknown> = {}) {
   pairSettings = (globals.settings as (() => unknown) | undefined) ?? (() => ({ language: "en" }));
   const data = new Map([["pins", JSON.stringify(pins)]]);
@@ -38,7 +40,10 @@ function harness(pins: string[], globals: Record<string, unknown> = {}) {
     buildGroupedSpaceTree,
     worktreeMetaForAgent,
     buildWorktreeMergeOverlaySpec,
-    formatWorktreeMergeStatus,
+    buildWorktreeCloseOverlaySpec,
+    buildWorktreeRemoveOverlaySpec,
+    buildWorktreeBatchMergeOverlaySpec,
+    ...spaceHeaders,
     ...pairHelpers,
     checking: () => true,
     ...globals,
@@ -146,6 +151,7 @@ test("a failed agent check keeps cached launchable agents and shows an error ins
       knownAgents: async () => { throw Error("shell failed"); },
       theme: () => ({}), props: () => ({}), keys: () => [], settings: () => ({}), window: () => ({ platform: "macos" }), panes: () => [],
       div: element, svg: element, image: element, h_flex: element, v_flex: element,
+      InputState: { new: () => ({ on() {}, value: () => "", set_value() {} }) }, Input: { new: () => element() },
     };
     const NewMenu = new Function(...Object.keys(globals), `${menuSource}; return NewMenu;`)(...Object.values(globals));
     const menu = new NewMenu();
@@ -170,6 +176,7 @@ test("new-menu on Windows only shows locally installed shells reported by window
       knownAgents: async () => [],
       theme: () => ({}), props: () => ({}), keys: () => [], settings: () => ({ shell: shellSetting }), window: () => winInfo, panes: () => [],
       div: element, svg: element, image: element, h_flex: element, v_flex: element,
+      InputState: { new: () => ({ on() {}, value: () => "", set_value() {} }) }, Input: { new: () => element() },
     };
     const NewMenu = new Function(...Object.keys(globals), `${menuSource}; return NewMenu;`)(...Object.values(globals));
     const menu = new NewMenu();
