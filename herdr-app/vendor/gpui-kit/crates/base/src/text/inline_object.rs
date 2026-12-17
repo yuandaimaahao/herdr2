@@ -15,8 +15,8 @@ use super::{
     InlineElement, TextViewMultiClickKind,
     inline::{
         active_object_tooltip_view, clear_hovered_object_tooltip_if_owned,
-        hovered_object_tooltip_matches, point_in_text_selection, set_hovered_object_tooltip,
-        should_suppress_link_click,
+        hovered_object_tooltip_matches, point_in_cell_selection, point_in_text_selection,
+        set_hovered_object_tooltip, should_suppress_link_click,
     },
     state::LineSpan,
 };
@@ -337,15 +337,23 @@ impl Element for InlineObject {
                             |row| row.contains(&bounds.center()),
                         )
                     })
-                    || state.selection_points(cx).is_some_and(|(start, end)| {
-                        point_in_text_selection(
+                    || match GlobalState::global(cx).cell_selection() {
+                        Some(cell_selection) => point_in_cell_selection(
                             self.selection_bounds.origin,
                             self.selection_bounds.size.width,
-                            start,
-                            end,
+                            cell_selection,
                             self.selection_bounds.size.height,
-                        )
-                    }))
+                        ),
+                        None => state.selection_points(cx).is_some_and(|(start, end)| {
+                            point_in_text_selection(
+                                self.selection_bounds.origin,
+                                self.selection_bounds.size.width,
+                                start,
+                                end,
+                                self.selection_bounds.size.height,
+                            )
+                        }),
+                    })
         });
         if let Ok(mut value) = self.selected.lock() {
             *value = selected;
