@@ -132,6 +132,21 @@ impl PairRuntime {
         raw_user_prompt: Option<&str>,
         real_user_message: bool,
     ) -> Option<String> {
+        self.take_turn_context_with_steps(core, main_addr, session_id, is_acp, raw_user_prompt, real_user_message, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn take_turn_context_with_steps(
+        &self,
+        core: &Arc<Core>,
+        main_addr: &str,
+        session_id: Option<&str>,
+        is_acp: bool,
+        raw_user_prompt: Option<&str>,
+        real_user_message: bool,
+        agy_steps: Option<u64>,
+    ) -> Option<String> {
         use crate::worktree::visibility;
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
         let dirty_cwd = {
@@ -149,8 +164,16 @@ impl PairRuntime {
             }
             None => None,
         };
-        let protocol =
-            self.pair_turn_context(core, main_addr, session_id, is_acp, raw_user_prompt, dirty_notice.as_deref());
+        let protocol = self.pair_turn_context_inner(
+            core,
+            main_addr,
+            session_id,
+            is_acp,
+            raw_user_prompt,
+            dirty_notice.as_deref(),
+            real_user_message,
+            agy_steps,
+        );
         let drove = if real_user_message {
             core.drove.take_coordinator_context(local, session_id, raw_user_prompt)
         } else {
@@ -198,6 +221,7 @@ impl PairRuntime {
     /// - Every subsequent turn while bound: compact per-turn micro-anchor so long conversations
     ///   and background compactions never lose awareness of the paired sub-agent.
     /// - First turn after `unbind`: one-shot unbind notice so the main agent stops calling `pair.dispatch`.
+    #[cfg(test)]
     pub(super) fn pair_turn_context(
         &self,
         core: &Arc<Core>,
@@ -206,6 +230,21 @@ impl PairRuntime {
         is_acp: bool,
         raw_user_prompt: Option<&str>,
         dirty_notice: Option<&str>,
+    ) -> Option<String> {
+        self.pair_turn_context_inner(core, main_addr, session_id, is_acp, raw_user_prompt, dirty_notice, true, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn pair_turn_context_inner(
+        &self,
+        core: &Arc<Core>,
+        main_addr: &str,
+        session_id: Option<&str>,
+        is_acp: bool,
+        raw_user_prompt: Option<&str>,
+        dirty_notice: Option<&str>,
+        real_user_message: bool,
+        agy_steps: Option<u64>,
     ) -> Option<String> {
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
         let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
@@ -234,6 +273,7 @@ impl PairRuntime {
                 let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(b) = inner.state.bindings.get_mut(local) {
                     b.renew_notice();
+                    self.reset_guard_state(local);
                     if cmd_kind == SessionSlashKind::Reset {
                         b.forget_completion();
                         b.injected_session_id = None;
@@ -286,6 +326,7 @@ impl PairRuntime {
                 // Main CLI/ACP started a brand-new conversation (`/clear` or fresh session):
                 // reset stale sub-agent context so old task state does not bleed across topics.
                 b.renew_notice();
+                self.reset_guard_state(local);
                 b.context_synced = false;
                 b.last_synced_main_turn = 0;
                 b.pending_rollback_notices.clear();
@@ -301,13 +342,30 @@ impl PairRuntime {
 
             let current = b.current_notice(core, clean_sid);
             let completion = b.take_completion();
-            let text = if b.full_spec_injected_epoch < b.binding_epoch {
-                b.record_delivery(&current);
+            let acp_ctx_used = if is_acp && let Some(TargetKey::Agent(aid)) = TargetKey::parse(local) {
+                core.lock().reg.agents.get(&aid).and_then(|a| a.context_usage).map(|c| c.used)
+            } else {
+                None
+            };
+            let signals = if real_user_message {
+                self.begin_real_user_turn(local, b, agy_steps, acp_ctx_used)
+            } else {
+                guard::TurnSignals::default()
+            };
+            let drift_warning = signals.drift_files.map(|files| guard::build_drift_warning_message(b, files, is_acp));
+            let needs_initial_full = b.full_spec_injected_epoch < b.binding_epoch;
+            let text = if needs_initial_full || signals.refresh_full {
+                if needs_initial_full {
+                    b.record_delivery(&current);
+                }
+                self.note_full_spec_injected(local);
                 if let Some(sid) = clean_sid {
                     b.injected_session_id = Some(sid.to_string());
                 }
                 let snap = b.clone();
-                self.persist_state_locked(&inner.state);
+                if needs_initial_full || sid_changed || completion.is_some() {
+                    self.persist_state_locked(&inner.state);
+                }
                 build_full_pair_context(&snap, is_acp, workspace_notice.as_deref())
             } else {
                 let mut need_persist = sid_changed || completion.is_some();
@@ -317,13 +375,22 @@ impl PairRuntime {
                     b.injected_session_id = Some(sid.to_string());
                     need_persist = true;
                 }
-                let anchor = build_micro_pair_anchor(b, is_acp, workspace_notice.as_deref());
+                let anchor = build_micro_pair_anchor(
+                    b,
+                    is_acp,
+                    workspace_notice.as_deref(),
+                    signals.turns_since_worker_activity,
+                );
                 if need_persist {
                     self.persist_state_locked(&inner.state);
                 }
                 anchor
             };
-            let text = acknowledge::remind(text, &current, is_acp);
+            let mut text = acknowledge::remind(text, &current, is_acp);
+            if let Some(warning) = drift_warning {
+                text.push('\n');
+                text.push_str(&warning);
+            }
             Some(match completion {
                 Some(note) => format!("{text}\n{note}"),
                 None => text,
@@ -364,7 +431,9 @@ impl PairRuntime {
     /// Pair context for `PreInvocation` hooks that fire on every tool step / background wakeup inside
     /// one user turn (Antigravity `agy`): deduplicates per session/turn/prompt so `<h2-pair>` is
     /// injected once per real turn advance, while `invocationNum == 0` (explicit new turn start),
-    /// slash commands, pending unbinds, binding changes or urgent state always inject immediately.
+    /// slash commands, pending unbinds, binding changes, queued intra-turn guard/explore nudges, or
+    /// urgent state always inject immediately.
+    #[allow(clippy::too_many_arguments)]
     pub async fn take_pre_invocation_context(
         &self,
         core: &Arc<Core>,
@@ -372,6 +441,7 @@ impl PairRuntime {
         session_id: Option<&str>,
         session_turn: Option<u64>,
         invocation_num: Option<u64>,
+        initial_num_steps: Option<u64>,
         user_prompt: Option<&str>,
     ) -> Option<String> {
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
@@ -393,7 +463,17 @@ impl PairRuntime {
         };
         if slash_or_unbind {
             self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
-            return self.take_turn_context(core, main_addr, session_id, false, user_prompt, real_user_message).await;
+            return self
+                .take_turn_context_with_steps(
+                    core,
+                    main_addr,
+                    session_id,
+                    false,
+                    user_prompt,
+                    real_user_message,
+                    initial_num_steps,
+                )
+                .await;
         }
         let (cur_epoch, urgent, needs_full) = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -419,11 +499,21 @@ impl PairRuntime {
                 _ => false,
             };
             if !turn_advanced && (clean_prompt.is_none() || prev.prompt.as_deref() == clean_prompt) {
-                return None;
+                return self.take_intra_turn_reminder(local);
             }
         }
         let prev_prompt = prev.clone().and_then(|p| p.prompt);
-        let out = self.take_turn_context(core, main_addr, session_id, false, user_prompt, real_user_message).await;
+        let out = self
+            .take_turn_context_with_steps(
+                core,
+                main_addr,
+                session_id,
+                false,
+                user_prompt,
+                real_user_message,
+                initial_num_steps,
+            )
+            .await;
         if out.is_some() {
             let mut map = self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner());
             map.insert(
@@ -440,22 +530,14 @@ impl PairRuntime {
         out
     }
 
-    /// Lightweight non-blocking PreToolUse reminder when a main CLI agent attempts to directly
-    /// edit code files while a healthy paired sub-agent is bound with zero dispatches so far.
+    /// Lightweight PreToolUse reminder helper retained for compatibility with direct unit tests;
+    /// live hooks call [`Self::evaluate_pre_tool_guard`] for full path-aware lifecycle enforcement.
+    #[cfg(test)]
     pub fn pre_tool_edit_reminder(&self, core: &Core, main_addr: &str) -> Option<String> {
-        let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
-        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let b = inner.state.bindings.get(local)?;
-        if eligibility::check_worker_access(core, local).is_err() || !is_fresh_binding(b) {
-            return None;
+        match self.evaluate_pre_tool_guard(core, main_addr, "Edit", None, &[], false) {
+            guard::GuardDecision::Deny(msg) | guard::GuardDecision::Nudge(msg) => Some(msg),
+            guard::GuardDecision::Allow => None,
         }
-        let sub = b.sub_addr.as_deref().unwrap_or("lazy");
-        let spec = format_sub_spec_brief(&b.spec);
-        Some(format!(
-            "<h2-pair event=\"delegation-reminder\" sub=\"{sub}\" spec=\"{spec}\">\n\
-             The user bound this paired sub-agent (`{sub}`, {spec}) and it is ready (0 dispatches so far). Unless the user explicitly told you not to use it, substantive implementation should be delegated to the worker rather than edited locally. To delegate, use `h2 pair dispatch --stdin --compact --acceptance '...' <<'EOF'`. If the main worktree is dirty, pause to ask about a checkpoint commit or pass `--from-dirty`.\n\
-             </h2-pair>"
-        ))
     }
 
     /// Opens the one-shot mid-turn binding notice window for a newly bound/rebound terminal.
@@ -540,6 +622,7 @@ impl PairRuntime {
             }
             self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
             b.record_delivery(&current);
+            self.note_full_spec_injected(local);
             if let Some(sid) = clean_sid.or(entry.expected_session_id.as_deref()) {
                 b.injected_session_id = Some(sid.to_string());
             }

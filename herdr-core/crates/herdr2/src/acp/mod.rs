@@ -1397,7 +1397,7 @@ async fn run_actor(
                 let is_pair_sub = core.lock().reg.agents.get(&id).is_some_and(|a| is_pair_child_label(&a.labels));
                 if !is_pair_sub && session_is_current(&core, id, token) {
                     if acp_turn_may_mutate_files(&core, id, turn_num) {
-                        let _ = crate::checkpoint::capture_target_checkpoint(
+                        if let Ok(Some(meta)) = crate::checkpoint::capture_target_checkpoint(
                             &core,
                             crate::runtime::TargetKey::Agent(id),
                             Some(turn_num),
@@ -1406,7 +1406,12 @@ async fn run_actor(
                             true,
                             true,
                         )
-                        .await;
+                        .await
+                            && meta.turn > 0
+                        {
+                            let addr = crate::agents::address(id);
+                            core.pair.observe_main_turn_files(&core, &addr, meta.files.len() as u32);
+                        }
                     } else {
                         let _ = crate::checkpoint::capture_noop_target_checkpoint(
                             &core,
@@ -1417,6 +1422,8 @@ async fn run_actor(
                             true,
                         )
                         .await;
+                        let addr = crate::agents::address(id);
+                        core.pair.observe_main_turn_files(&core, &addr, 0);
                     }
                 }
                 let is_cancelled_result = turn_cancelled

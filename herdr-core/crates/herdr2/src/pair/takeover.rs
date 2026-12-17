@@ -119,6 +119,7 @@ impl PairRuntime {
 
     pub async fn takeover(&self, core: &Arc<Core>, p: PairTakeoverParams) -> Result<PairTakeoverResult, RpcError> {
         let (b, _guard) = self.owner_binding(core, p.main.as_deref(), p.caller.as_deref())?;
+        self.note_turn_pair_activity(core, &b.main_addr);
         let rec = b
             .history
             .last()
@@ -210,6 +211,7 @@ impl PairRuntime {
 
     pub async fn finish_takeover(&self, core: &Arc<Core>, p: PairFinishParams) -> Result<PairMergeResult, RpcError> {
         let (b, guard) = self.owner_binding(core, p.main.as_deref(), p.caller.as_deref())?;
+        self.note_turn_pair_activity(core, &b.main_addr);
         let takeover = b
             .takeover
             .as_ref()

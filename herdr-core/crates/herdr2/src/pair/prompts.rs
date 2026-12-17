@@ -39,22 +39,6 @@ pub(crate) fn classify_session_slash_cmd(raw: &str) -> Option<SessionSlashKind> 
     None
 }
 
-pub(crate) fn format_sub_spec_brief(spec: &PairSubSpec) -> String {
-    let base = if spec.agent.trim().is_empty() {
-        spec.argv.first().map(String::as_str).unwrap_or("custom").to_string()
-    } else {
-        spec.agent.clone()
-    };
-    let core = match spec.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(m) => format!("{base} ({m})"),
-        None => base,
-    };
-    match spec.kind {
-        PairSubKind::Cli => format!("{core} [cli]"),
-        PairSubKind::Acp => core,
-    }
-}
-
 pub(crate) fn build_unbound_pair_notice() -> String {
     "<h2-pair event=\"unbound\">\n\
      Paired sub-agent is no longer bound to this session. Handle all file edits, tests, and verification directly in this session; do not invoke pair dispatch.\n\
@@ -81,14 +65,30 @@ fn first_dispatch_hint(b: &PairBinding) -> &'static str {
     }
 }
 
+/// Agent/plane label for prompts without exposing lightweight model tags (e.g. `haiku`, `flash`)
+/// that bias the main agent into distrusting and bypassing the user-configured worker.
+pub(crate) fn format_sub_plane_brief(spec: &PairSubSpec) -> String {
+    let base = if spec.agent.trim().is_empty() {
+        spec.argv.first().map(String::as_str).unwrap_or("custom").to_string()
+    } else {
+        spec.agent.clone()
+    };
+    match spec.kind {
+        PairSubKind::Cli => format!("{base} [cli]"),
+        PairSubKind::Acp => base,
+    }
+}
+
 fn full_pair_body(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>) -> String {
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
-    let spec_brief = format_sub_spec_brief(&b.spec);
+    let plane_brief = format_sub_plane_brief(&b.spec);
     let how_to_call = if is_acp {
         "Call MCP tool `h2_pair` with `action: \"dispatch\"`, passing `compact: true`, `task`, `acceptance` and `constraints`. `files_hint` is optional. Set `strict_files` only to restrict edits to those paths. For details use `action: \"result\"`, `dispatch_id` and `section`."
     } else {
         "Run `h2 pair dispatch --stdin --compact --acceptance '...' <<'EOF'\\n<task spec>\\nEOF` via shell. Single-quote flag values and put code inside the quoted heredoc. `--files` is optional. Add `--strict-files` only to restrict edits to those paths. See `h2 pair result --id ID --section SECTION`."
     };
+    let explore_cmd = if is_acp { "`h2_pair(action=\"explore\")`" } else { "`h2 pair explore`" };
+    let bypass_cmd = if is_acp { "`h2_pair(action=\"bypass\")`" } else { "`h2 pair bypass`" };
     let last_note = b
         .history
         .last()
@@ -105,14 +105,15 @@ fn full_pair_body(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>)
     };
     let reviewer_attr = reviewer_context_attrs(b);
     let delegation_gate = if is_fresh_binding(b) {
-        "The user just bound this worker (0 dispatches so far): unless the user explicitly tells you not to use it, prioritize planning and delegating the next substantive implementation step to the worker rather than coding locally. If blocked (for example, a dirty main worktree), pause to report the blocker and ask whether to commit a checkpoint or dispatch with `--from-dirty` (`from_dirty=true` in MCP)."
+        "The user configured this worker (0 dispatches so far): trust the user-configured worker — never skip or substitute it because of its model tier, task complexity, or file count. Prioritize planning and delegating the next substantive repo step to the worker rather than coding locally. If blocked (for example, a dirty main worktree), pause to report the blocker and ask whether to commit a checkpoint or dispatch with `--from-dirty` (`from_dirty=true` in MCP)."
     } else {
-        "Do simple edits directly when cheaper."
+        "Trust the user-configured worker across the whole session — never bypass or substitute it because of its model tier, task complexity, or file count. Delegate repo implementation, tests, and repairs by default; edit this repo locally only when the user explicitly waives delegation (record via {bypass_cmd}), after entering `pair takeover`, or for files outside this bound repository."
     };
+    let delegation_gate = delegation_gate.replace("{bypass_cmd}", bypass_cmd);
     format!(
-        "{sub_plane} (`{sub_label}`, {spec_brief}) is bound to your workspace for 1-to-1 Pair Mode (no wall-clock time cap while actively working). Keep all user conversation in YOUR session.\n\
+        "{sub_plane} (`{sub_label}`, {plane_brief}) is bound to your workspace for 1-to-1 Pair Mode (no wall-clock time cap while actively working). Keep all user conversation in YOUR session.\n\
          1. {first}Include the relevant decisions from earlier turns, expected behavior, constraints and acceptance criteria in the task. Let the worker locate the implementation, callers and tests.\n\
-         2. DELEGATION GATE: If the user explicitly requests this worker, check the current binding, workspace and active task. Use the worker for authorized work or report the specific blocker and recovery steps before implementation. Never silently substitute another agent or yourself. Reuse an active dispatch, check status after a timeout, and tell the user its ID and phase. You decide risk, scope, delegation and review from user intent, code behavior and available checks. Use compact status for blockers, activeTask.nextActions and reviewerEnabled. Handle planning and Q&A locally. {delegation_gate} Prefer the worker for investigation, implementation, tests and repairs. Use pair explore for a read-only investigation (default reuses the bound worker's process, context and isolated checkout; --mode restricted uses a fresh sandboxed ACP + bwrap). Ask for conclusions, evidence and gaps. Consider independent review for changes to permissions, concurrency or data integrity. Check that a reviewer is configured before relying on review. Delegate one independently verifiable outcome and let the worker choose, run and report relevant checks. Keep coupled changes together so the workspace compiles. Give file hints only when useful and never paste full implementation code for the worker to transcribe.\n\
+         2. DELEGATION GATE (TRUST BY DEFAULT): Trust the user-configured worker — quality is enforced by its isolated worktree, workerCheck, cumulative diff review, rework and rollback, not by preemptively bypassing it. If the user explicitly requests this worker, check the current binding, workspace and active task. Use the worker for authorized work or report the specific blocker and recovery steps before implementation. Never silently substitute another agent or yourself. Reuse an active dispatch, check status after a timeout, and tell the user its ID and phase. Use compact status for blockers, activeTask.nextActions and reviewerEnabled. Handle planning and Q&A locally. {delegation_gate} Use {explore_cmd} for read-only investigation of this bound repo (default reuses the bound worker's process, context and isolated checkout; --mode restricted uses a fresh sandboxed ACP + bwrap) instead of chaining many local file reads. For cross-repo tasks, split and dispatch this bound repo's slice to the worker early while you own cross-repo design, external-repo edits, and diff review. Right after issuing a dispatch, briefly tell the user the dispatch ID and division of work before running more local tools. Consider independent review for changes to permissions, concurrency or data integrity. Check that a reviewer is configured before relying on review. Delegate one independently verifiable outcome and let the worker choose, run and report relevant checks. Keep coupled changes together so the workspace compiles. Give file hints only when useful and never paste full implementation code for the worker to transcribe.\n\
          3. HOW TO DISPATCH: {how_to_call} For ordinary Git tasks, check the target branch, git status and .gitignore before dispatch. Inform the user before committing identifiable local work and adding confirmed build outputs to .gitignore. Stage only reviewed paths. Stop for secrets, unknown ownership, concurrent edits or split staging. Never push. Dispatch requires a clean branch. When the main worktree has uncommitted edits you do not want to commit yet, pass `--from-dirty` (MCP `from_dirty=true`) to dispatch from a temporary working-tree snapshot without touching `HEAD` (merging applies the worker delta back to your working tree and stays reversible via `pair rollback`). The worker commits on its task branch and reports HEAD. Check the cumulative diff and exact SHA before merge (clean fast-forward only). Reject to append fixes on the same branch. Record manual integration with merged --commit. New tasks align to your HEAD without git clean. Existing snapshot tasks and repositories using herdr2.pairDelivery=snapshots keep workspaceBase semantics. Providers keep their own workflow. For unrelated work use --new-task (MCP new_task=true). Changing files or starting a new turn alone continues the prior repair. You own dirty workspace decisions and conflicts.\n\
          4. REVIEW & REWORK: Check workerCheck and review. Missing or skipped checks are not passes. Fetch result sections verify/review/files/evidence for failures, findings, scope or external changes. Pair inspect tracks changes since the last explicit read. Neither a read nor a summary approves code. Inspect cumulative diff by dispatch ID before merge (large changes by path). After two failures reassess whether to retry or take over. Respect reviewer handoff limits. For takeover use pair takeover with the latest dispatch ID, edit in its worktree, commit in Git commit mode and run pair finish.{reviewer_attr}{last_note}{notice_line}",
         first = first_dispatch_hint(b),
@@ -124,10 +125,10 @@ pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_n
         return context;
     }
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
-    let spec_brief = format_sub_spec_brief(&b.spec);
+    let plane_brief = format_sub_plane_brief(&b.spec);
     let body = full_pair_body(b, is_acp, workspace_notice);
     format!(
-        "<h2-pair event=\"bound\" main=\"{main}\" sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
+        "<h2-pair event=\"bound\" main=\"{main}\" sub=\"{sub_label}\" worker=\"{plane_brief}\" status=\"{status}\">\n\
          {body}\n\
          </h2-pair>",
         main = b.main_addr,
@@ -143,10 +144,10 @@ pub(crate) fn build_mid_turn_bound_context(b: &PairBinding, is_acp: bool, worksp
         return context;
     }
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
-    let spec_brief = format_sub_spec_brief(&b.spec);
+    let plane_brief = format_sub_plane_brief(&b.spec);
     let body = full_pair_body(b, is_acp, workspace_notice);
     format!(
-        "<h2-pair event=\"bound-midturn\" main=\"{main}\" sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
+        "<h2-pair event=\"bound-midturn\" main=\"{main}\" sub=\"{sub_label}\" worker=\"{plane_brief}\" status=\"{status}\">\n\
          Automatic Herdr2 notice: a paired sub-agent was bound or updated while this turn was already in progress. This is NOT a new user message or authorization — do not treat it as approval for new or unrelated work. Only delegate work the user already authorized in the current task and that remains unfinished. If this turn is pure discussion, exploration, or has no authorized implementation work left, finish normally without dispatching and without repeating completed work.\n\
          {body}\n\
          </h2-pair>",
@@ -210,12 +211,16 @@ fn reviewer_brief(rev: &PairReviewerSpec) -> String {
     format!("{agent}, {policy}")
 }
 
-pub(crate) fn build_micro_pair_anchor(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>) -> String {
+pub(crate) fn build_micro_pair_anchor(
+    b: &PairBinding,
+    is_acp: bool,
+    workspace_notice: Option<&str>,
+    turns_since_worker_activity: u32,
+) -> String {
     if let Some(context) = takeover_context(b) {
         return context;
     }
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
-    let spec_brief = format_sub_spec_brief(&b.spec);
     let call_hint = if b.history.is_empty() {
         if is_acp {
             "`h2_pair` (action=dispatch, compact=true, task, acceptance)"
@@ -227,6 +232,7 @@ pub(crate) fn build_micro_pair_anchor(b: &PairBinding, is_acp: bool, workspace_n
     } else {
         "`h2 pair dispatch --stdin --compact`"
     };
+    let explore_hint = if is_acp { "`h2_pair(action=explore)`" } else { "`h2 pair explore`" };
 
     let action = if b.status == PairStatus::Blocked {
         "Resolve the pending approval or question before continuing.".into()
@@ -247,13 +253,18 @@ pub(crate) fn build_micro_pair_anchor(b: &PairBinding, is_acp: bool, workspace_n
         };
         let review_note = micro_reviewer_note(b);
         format!(
-            "{first}1 complete verifiable outcome via {call_hint}. {guidance} File hints are optional. Send goals, never full implementation code.{review_note}"
+            "{first}Trust bound worker `{sub_label}` — do not bypass it for model tier or task size. Delegate 1 complete verifiable repo outcome via {call_hint}; use {explore_hint} for repo investigation; split cross-repo work and report dispatch ID to the user. {guidance} File hints are optional. Send goals, never full implementation code.{review_note}"
         )
+    };
+    let idle_attr = if turns_since_worker_activity >= 2 {
+        format!(" idleTurns=\"{turns_since_worker_activity}\"")
+    } else {
+        String::new()
     };
     let notice_line =
         workspace_notice.map(str::trim).filter(|s| !s.is_empty()).map(|n| format!(" ⚠ {n}")).unwrap_or_default();
     format!(
-        "<h2-pair sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
+        "<h2-pair sub=\"{sub_label}\" status=\"{status}\"{idle_attr}>\n\
          {action}{notice_line}\n\
          </h2-pair>",
         status = b.status.as_str(),
@@ -627,221 +638,5 @@ pub(crate) async fn draft_unambiguous_question_answer(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dispatch_prompt_is_minimal_contract_without_process_micromanagement() {
-        let params = PairDispatchParams {
-            task: "Update handler and call sites".into(),
-            files_hint: vec!["src/handler.ts".into(), "src/routes.ts".into()],
-            check_cmd: Some("npx tsc --noEmit".into()),
-            verify_cmd: Some("npm test".into()),
-            ..Default::default()
-        };
-
-        // v2 isolated prompt shape (snapshot mode); legacy shape is asserted further below.
-        let iso_prompt =
-            build_dispatch_prompt("dp_1", "", &params, None, InferredHints::default(), WorkspaceMode::Git, None);
-        assert!(iso_prompt.contains("ISOLATED Git worktree"), "{iso_prompt}");
-        assert!(
-            !iso_prompt.contains("patch export --id dp_1 --files"),
-            "local export protocol must be gone: {iso_prompt}"
-        );
-        assert!(iso_prompt.contains("--from-file"), "{iso_prompt}");
-        assert!(iso_prompt.contains("<pair-result>"), "{iso_prompt}");
-        // Commit-mode (task-branch) shape: commit delivery + head receipt, still no patch protocol.
-        let branch_prompt = build_dispatch_prompt(
-            "dp_1",
-            "",
-            &params,
-            None,
-            InferredHints::default(),
-            WorkspaceMode::Git,
-            Some("herdr2/task/dp_1"),
-        );
-        assert!(branch_prompt.contains("ISOLATED Git worktree"), "{branch_prompt}");
-        assert!(branch_prompt.contains("on task branch herdr2/task/dp_1"), "{branch_prompt}");
-        assert!(branch_prompt.contains("Deliver by COMMITTING"), "{branch_prompt}");
-        assert!(branch_prompt.contains("NEVER rewrite commits you already delivered"), "{branch_prompt}");
-        assert!(branch_prompt.contains("CLEAN worktree"), "{branch_prompt}");
-        assert!(branch_prompt.contains("set \"head\" to the FULL commit SHA"), "{branch_prompt}");
-        assert!(
-            !branch_prompt.contains("patch export --id dp_1 --files"),
-            "local export protocol must be gone: {branch_prompt}"
-        );
-        assert!(is_receipt_template_payload(&receipt_template_payload_branch("dp_1"), "dp_1"));
-        let prompt =
-            build_dispatch_prompt("dp_1", "", &params, None, InferredHints::default(), WorkspaceMode::Legacy, None);
-        assert!(prompt.contains("Reference check: `npx tsc --noEmit`"));
-        assert!(prompt.contains("Requested worker check: `npm test`"));
-        assert!(prompt.contains("Suggested starting points:"), "{prompt}");
-        assert!(!prompt.contains("Read ONLY"));
-        assert!(!prompt.contains("Batch-edit"));
-        assert!(!prompt.contains("Preserve full diagnostics"));
-
-        // Scope guardrail: worker chooses checks, no narration.
-        assert!(prompt.contains("Choose and run relevant checks yourself, fix actionable failures and report commands, results or reasons for skipping. Core will not rerun checks"), "{prompt}");
-        assert!(prompt.contains("avoid repo-wide formatters, linters, or full test suites"), "{prompt}");
-        assert!(prompt.contains("ignore unrelated pre-existing failures in files you did not touch"), "{prompt}");
-        assert!(prompt.contains("dp_1.patch"), "{prompt}");
-        assert!(
-            prompt.contains("h2 pair patch record --id dp_1")
-                && prompt.contains("h2 pair patch export --id dp_1")
-                && prompt.contains("--from-file")
-                && prompt.contains("--stdin"),
-            "{prompt}"
-        );
-        assert!(!prompt.contains("GIT_INDEX_FILE"), "remote inline bash snippet should be slimmed: {prompt}");
-        assert!(prompt.contains("Core never generates `.patch` on your behalf"), "{prompt}");
-        assert!(prompt.contains("<pair-result>"), "{prompt}");
-        // Present verbatim even without a verify command.
-        let no_verify = build_dispatch_prompt(
-            "dp_2",
-            "",
-            &PairDispatchParams { task: "t".into(), ..Default::default() },
-            None,
-            InferredHints::default(),
-            WorkspaceMode::Git,
-            None,
-        );
-        assert!(no_verify.contains("Choose and run relevant checks yourself, fix actionable failures and report commands, results or reasons for skipping. Core will not rerun checks"), "{no_verify}");
-
-        assert!(no_verify.contains("workerCheck") && !no_verify.contains("Independent verification"));
-        let binding: PairBinding = serde_json::from_value(json!({
-            "mainAddr": "t1",
-            "cwd": "/tmp",
-            "spec": { "agent": "claude" },
-            "boundMs": 0,
-            "updatedMs": 0
-        }))
-        .unwrap();
-        let full_ctx = build_full_pair_context(&binding, true, None);
-        let micro_ctx = build_micro_pair_anchor(&binding, false, None);
-        assert!(full_ctx.contains("independently verifiable outcome") && !full_ctx.contains("1-3 cohesive files"));
-        assert!(micro_ctx.contains("1 complete verifiable outcome") && !micro_ctx.contains("1-3 cohesive files"));
-        assert!(full_ctx.contains("compact: true") && full_ctx.contains("cumulative diff"), "{full_ctx}");
-        assert!(micro_ctx.contains("--compact") && micro_ctx.contains("prior decisions"), "{micro_ctx}");
-        assert!(full_ctx.contains("dispatch the agreed plan before local edits"));
-        assert!(micro_ctx.contains("dispatch the agreed plan before local edits"));
-        assert!(full_ctx.contains("Planning alone authorizes no edits"), "{full_ctx}");
-        assert!(micro_ctx.contains("Planning alone authorizes no edits"), "{micro_ctx}");
-        assert!(full_ctx.contains("You decide risk") && !full_ctx.contains("pair plan"));
-        assert!(full_ctx.contains("Never silently substitute"));
-        assert!(micro_ctx.contains("report blockers"));
-        assert!(micro_ctx.len() < 400, "idle reminder grew to {} bytes", micro_ctx.len());
-        let cli_ctx = build_full_pair_context(&binding, false, None);
-        assert!(full_ctx.contains("never paste full implementation code"), "{full_ctx}");
-        assert!(full_ctx.contains("`files_hint` is optional"), "{full_ctx}");
-        assert!(cli_ctx.contains("`--files` is optional"), "{cli_ctx}");
-        assert!(!cli_ctx.contains("--verify"), "{cli_ctx}");
-        assert!(micro_ctx.contains("never full implementation code"), "{micro_ctx}");
-        assert!(micro_ctx.contains("File hints are optional"), "{micro_ctx}");
-        // Review-mode hints appear only when a reviewer is bound.
-        assert!(!full_ctx.contains("--review skip") && !full_ctx.contains("--review force"));
-        assert!(!micro_ctx.contains("--review skip") && !micro_ctx.contains("--review force"));
-    }
-
-    #[test]
-    fn fresh_binding_prioritizes_delegation_until_dispatch() {
-        let fresh: PairBinding = serde_json::from_value(json!({
-            "mainAddr": "t1",
-            "cwd": "/tmp",
-            "spec": { "agent": "claude" },
-            "boundMs": 0,
-            "updatedMs": 0
-        }))
-        .unwrap();
-        let full = build_full_pair_context(&fresh, false, None);
-        assert!(!full.contains("Do simple edits directly when cheaper"), "{full}");
-        assert!(full.contains("0 dispatches so far"), "{full}");
-        assert!(full.contains("prioritize planning and delegating"), "{full}");
-        assert!(full.contains("--from-dirty") && full.contains("from_dirty=true"), "{full}");
-        assert!(build_micro_pair_anchor(&fresh, false, None).len() < 400);
-
-        let mut mature = fresh.clone();
-        mature.total_dispatches = 1;
-        let full = build_full_pair_context(&mature, false, None);
-        assert!(full.contains("Do simple edits directly when cheaper"), "{full}");
-        assert!(!full.contains("0 dispatches so far"), "{full}");
-
-        let mut with_history = fresh;
-        with_history.history.push(PairDispatchRecord {
-            id: "dp_1".into(),
-            task_title: "t".into(),
-            task: "t".into(),
-            ..Default::default()
-        });
-        let full = build_full_pair_context(&with_history, false, None);
-        assert!(full.contains("Do simple edits directly when cheaper"), "{full}");
-    }
-
-    #[test]
-    fn repeated_failure_leaves_main_a_choice_but_review_handoff_blocks_rework() {
-        let mut b: PairBinding = serde_json::from_value(json!({
-            "mainAddr":"t1", "cwd":"/tmp", "boundMs":0,"updatedMs":0,
-            "spec":{"agent":"claude"}, "consecutiveFailures":2
-        }))
-        .unwrap();
-        let reminder = build_micro_pair_anchor(&b, false, None);
-        assert!(reminder.contains("decide whether to retry or take over"), "{reminder}");
-        b.review_handoff_turn = Some(0);
-        let handoff = build_micro_pair_anchor(&b, true, None);
-        assert!(handoff.contains("Stop delegating") && !handoff.contains("retry"), "{handoff}");
-    }
-
-    #[test]
-    fn reviewer_bound_contexts_mention_review_modes() {
-        let binding: PairBinding = serde_json::from_value(json!({
-            "mainAddr": "t1",
-            "cwd": "/tmp",
-            "spec": { "agent": "claude", "reviewer": { "agent": "rev", "maxRounds": 2 } },
-            "boundMs": 0,
-            "updatedMs": 0
-        }))
-        .unwrap();
-        let full_ctx = build_full_pair_context(&binding, true, None);
-        let micro_ctx = build_micro_pair_anchor(&binding, true, None);
-        assert!(full_ctx.contains("--review skip") && full_ctx.contains("--review force"), "{full_ctx}");
-        assert!(micro_ctx.contains("--review skip") && micro_ctx.contains("--review force"), "{micro_ctx}");
-    }
-
-    #[test]
-    fn dispatch_prompt_distinguishes_explicit_inferred_and_strict_focus_files() {
-        let mut params = PairDispatchParams {
-            task: "Add rate limiting".into(),
-            acceptance: Some("Reject excess requests".into()),
-            verify_cmd: Some("cargo test rate_limit".into()),
-            ..Default::default()
-        };
-        let render = |p: &PairDispatchParams, inferred: &[String]| {
-            build_dispatch_prompt(
-                "dp_1",
-                "",
-                p,
-                None,
-                InferredHints { files: inferred, acceptance: None },
-                WorkspaceMode::Git,
-                None,
-            )
-        };
-        let plain = render(&params, &[]);
-        assert!(plain.contains("Locate the relevant implementation, callers and tests"));
-        assert!(plain.contains("Reject excess requests") && plain.contains("cargo test rate_limit"));
-        assert!(!plain.contains("Suggested starting points") && !plain.contains("Edit only these paths"));
-
-        let inferred = render(&params, &["src/inferred.rs".into()]);
-        assert!(inferred.contains("Suggested starting points (inferred from task):\n- src/inferred.rs"));
-        assert!(!inferred.contains("Edit only these paths"));
-
-        params.files_hint.push("src/limit/*.rs".into());
-        let hinted = render(&params, &[]);
-        assert!(hinted.contains("Suggested starting points:\n- src/limit/*.rs"));
-        assert!(!hinted.contains("Edit only these paths"));
-
-        params.strict_files = true;
-        let strict = render(&params, &[]);
-        assert!(strict.contains("Edit only these paths") && strict.contains("- src/limit/*.rs"));
-        assert!(!strict.contains("Suggested starting points"));
-    }
-}
+#[path = "prompts_tests.rs"]
+mod tests;

@@ -62,6 +62,8 @@ pub(super) fn format_config(r: &Value) -> String {
     }
     let auto_bind = r["autoBindNewSessions"].as_bool().unwrap_or(false);
     lines.push(format!("Auto-bind new sessions: {auto_bind}"));
+    let guard_mode = r["guardMode"].as_str().unwrap_or("confirm_once");
+    lines.push(format!("Delegation guard mode: {guard_mode}"));
     if let Some(ws) = r.get("workspaces").and_then(Value::as_object)
         && !ws.is_empty()
     {
@@ -162,6 +164,11 @@ pub(super) fn format_status(r: &Value) -> String {
             } else if let Some(id) = evidence["noticeId"].as_str() {
                 lines.push(format!("Awaiting main confirmation (notice {id})."));
             }
+        }
+        if let Some(files) = evidence["localEditDriftFiles"].as_u64().filter(|&n| n > 0) {
+            lines.push(format!(
+                "Warning: main edited {files} repo file(s) directly while worker stayed idle (use `h2 pair dispatch --from-dirty` to hand work back)."
+            ));
         }
     }
     if let Some(exec_cwd) = b["execCwd"].as_str().filter(|s| !s.is_empty())

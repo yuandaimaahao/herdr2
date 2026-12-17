@@ -14,6 +14,18 @@ pub enum PairSub {
         #[arg(long)]
         notice_id: String,
     },
+    /// Allow the bound main session to edit the paired repository directly for the current turn only.
+    Bypass {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Short reason why direct local editing is needed for this turn (e.g. user explicitly waived delegation).
+        #[arg(long)]
+        reason: Option<String>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
     /// Read global and per-workspace default Pair Mode configuration.
     Config {
         /// Target remote machine (`h2 machine ls`).
@@ -67,6 +79,9 @@ pub enum PairSub {
         /// Auto-bind newly opened main sessions with the default sub-agent.
         #[arg(long)]
         auto_bind: Option<bool>,
+        /// Delegation guardrail for direct local edits inside the bound repo (`confirm-once`, `strict`, `nudge`).
+        #[arg(long, value_enum)]
+        guard_mode: Option<crate::pair::types::PairGuardMode>,
         /// Reviewer access. Restricted requires ACP and Linux bwrap on the target.
         #[arg(long, value_enum)]
         reviewer_access: Option<crate::pair::types::PairReviewerAccess>,

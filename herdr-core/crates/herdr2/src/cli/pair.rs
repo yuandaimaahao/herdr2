@@ -177,6 +177,28 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             let caller = caller.ok_or_else(|| RpcError::invalid_params("run inside the bound main session"))?;
             Ok(report_output(rpc_call(paths, "pair.acknowledge", json!({"caller":caller, "noticeId":notice_id}))?))
         }
+        PairSub::Bypass { main, reason, on } => {
+            if crate::pair::is_pair_child_role(std::env::var("H2_PAIR_ROLE").ok().as_deref()) {
+                return Err(RpcError::invalid_params("only the main session can request a Pair turn bypass"));
+            }
+            let mut params = json!({});
+            if let Some(c) = caller {
+                params["caller"] = json!(c);
+            }
+            if let Some(m) = main {
+                params["main"] = json!(m);
+            }
+            if let Some(r) = reason {
+                params["reason"] = json!(r);
+            }
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = rpc_call(paths, "pair.bypass", params)?;
+            let target = r["mainAddr"].as_str().unwrap_or("main");
+            let why = r["reason"].as_str().map(|s| format!(" ({s})")).unwrap_or_default();
+            Ok(Out { human: format!("bypassed Pair local-edit guard for {target} until next turn{why}"), json: r })
+        }
         PairSub::Receipt => {
             use std::io::{IsTerminal, Read};
             if std::io::stdin().is_terminal() {
@@ -235,6 +257,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             timeout,
             idle_ttl,
             auto_bind,
+            guard_mode,
             reviewer,
             reviewer_enabled,
             no_reviewer,
@@ -271,6 +294,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             if let Some(ab) = auto_bind {
                 params["autoBindNewSessions"] = json!(ab);
+            }
+            if let Some(gm) = guard_mode {
+                params["guardMode"] = json!(gm);
             }
             if let Some(cw) = clear_workspace {
                 params["clearWorkspace"] = json!(cw);

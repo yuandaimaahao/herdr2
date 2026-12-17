@@ -20,10 +20,12 @@ If a sub-agent is bound or rebound while a CLI or ACP main turn is already in pr
 Fallback check for a Herdr2 main session: only when `H2_TERMINAL_ID` is set and you have no child role (`H2_PAIR_ROLE` unset or not `sub`/`reviewer`/`explorer`), proactively run `h2 pair status --compact` before starting work and when a binding may have happened mid-session if hook delivery may have been missed. If `manualCliMain` is true, this shell-launched main cannot bind or start a worker even with an existing binding. For Pair, direct the user to click **+ (New agent or terminal)** in Herdr2, select an agent and add a worker in the new session. Verify the binding, any existing task state and `cwd`; read the full `h2 pair status` when the compact view is not enough. If unbound, unavailable or the command fails, continue working normally. Never bind automatically, auto-authorize work or duplicate a dispatch.
 
 - **Keep in Main Agent (you)**:
-  - Requirement clarification, architecture and interface decisions. Delegate code investigation by default and use the findings to decide next steps.
-  - Tiny 1–2 line edits where writing a delegation spec would cost more than editing directly (once at least one dispatch has happened; a freshly bound worker should receive substantive implementation unless the user opts out).
-  - Diff review, edge-case auditing, and final acceptance reporting to the user.
-- **Delegate to Paired Sub-Agent**:
+  - Requirement clarification, architecture and interface decisions. Delegate bound-repo code investigation via `h2 pair explore` by default and use the findings to decide next steps.
+  - Cross-repo coordination and edits to files outside the paired repository (split and dispatch the paired repo's slice early so the worker runs in parallel).
+  - Diff review, edge-case auditing, and final acceptance reporting to the user (briefly tell the user the dispatch ID and division of work right after dispatching).
+- **Trust & Delegate to Paired Sub-Agent**:
+  - **Trust the user-configured worker across the entire session**: never skip or silently substitute it because of its model tier (e.g. Haiku/Flash/mini), task complexity, or file count. Quality is enforced through its isolated worktree, `workerCheck`, cumulative diff review, rework and rollback.
+  - Edit the paired repository locally only when the user explicitly waives delegation for the current turn (`h2 pair bypass --reason '...'` / MCP `action=bypass`), or after entering `h2 pair takeover`.
   - Feature implementation once the outcome and acceptance criteria are clear. The worker locates the implementation, callers and tests.
   - Multi-file mechanical refactors and boilerplate generation.
   - Unit/integration test authoring and compile/test fix loops.
@@ -41,7 +43,7 @@ Examples of main-session updates
 
 ### Choosing a workflow
 
-Main chooses direct work, exploration, delegation and independent review from the user’s goal, code behavior and available checks. A freshly bound worker (0 dispatches) should handle the next substantive implementation step unless the user explicitly opts out. Later, a small edit may be cheaper to do directly. Investigate unclear behavior. Consider independent review when a change affects permissions, data consistency or concurrency. After repeated failures, inspect the cause before choosing rework or takeover. A reviewer handoff blocks further delegation of the same task.
+Trust the configured worker by default for bound-repo investigation (`h2 pair explore`), implementation, tests and repairs throughout the session. Only bypass delegation for the current turn when the user explicitly asks you to edit the bound repo directly (`h2 pair bypass --reason '...'`, MCP `action=bypass`; configurable guard policy via `h2 pair config-set --guard-mode confirm-once|strict|nudge`). Consider independent review when a change affects permissions, data consistency or concurrency. After repeated failures, inspect the cause before choosing rework or takeover. A reviewer handoff blocks further delegation of the same task.
 
 Use `h2 pair status --compact` or MCP `action=status, compact=true` to check the live state. Read `binding.activeTask.phase` and `nextActions` for task operations, `binding.reviewerEnabled` for reviewer configuration, `binding.takeover` for Main ownership, and `binding.bindingEpoch`/`binding.fullSpecInjectedEpoch` with `binding.bindNotice` for whether Core returned the Pair instructions yet. `binding.activeDispatchId` and `binding.totalDispatches` come from actual dispatch records: returned instructions never mean the model read them or dispatched work. Legacy bindings omit these fields instead of reporting false or zero. Resolve pending permissions, questions and candidates before sending work. Use `--new-task` only for unrelated dispatches. Legacy `plan` returns the same compact status and ignores planning hints.
 

@@ -6432,6 +6432,17 @@
               "null"
             ]
           },
+          "guardStats": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairGuardStats"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Lightweight guardrail and anti-amnesia counters for this live daemon process."
+          },
           "hookIssue": {
             "type": [
               "string",
@@ -6462,6 +6473,15 @@
           },
           "launchSource": {
             "type": "string"
+          },
+          "localEditDriftFiles": {
+            "description": "Files modified directly in the bound repo during the most recent main turn without\ndelegating to the worker (cleared once the worker is used or a clean turn completes).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "noticeId": {
             "type": "string"
@@ -6842,6 +6862,32 @@
         ],
         "type": "object"
       },
+      "PairBypassResult": {
+        "properties": {
+          "bypassed": {
+            "type": "boolean"
+          },
+          "expires": {
+            "description": "`\"next_turn\"` — automatically cleared on the next real user turn or Pair activity.",
+            "type": "string"
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "mainAddr",
+          "bypassed",
+          "expires"
+        ],
+        "type": "object"
+      },
       "PairCheckStatus": {
         "enum": [
           "passed",
@@ -6889,6 +6935,10 @@
               }
             ],
             "description": "Global default paired ACP sub-agent configuration."
+          },
+          "guardMode": {
+            "$ref": "#/components/schemas/PairGuardMode",
+            "description": "Delegation guardrail policy for direct local edits inside the paired repo."
           },
           "workspaces": {
             "additionalProperties": {
@@ -7728,6 +7778,62 @@
           "mainAddr",
           "bound"
         ],
+        "type": "object"
+      },
+      "PairGuardMode": {
+        "description": "Policy enforced when a bound main agent directly edits files inside the paired repository\nwithout an active takeover or explicit turn bypass.",
+        "oneOf": [
+          {
+            "const": "confirm_once",
+            "description": "Block the first direct local edit to the bound repo per turn so the main agent delegates\ninstead; a second attempt or explicit `h2 pair bypass` allows the turn to proceed (default).",
+            "type": "string"
+          },
+          {
+            "const": "strict",
+            "description": "Always block direct local edits to the bound repo until `h2 pair bypass` or `h2 pair takeover`.",
+            "type": "string"
+          },
+          {
+            "const": "nudge",
+            "description": "Never block; inject a non-blocking delegation reminder on direct local edits.",
+            "type": "string"
+          }
+        ]
+      },
+      "PairGuardStats": {
+        "description": "Runtime-only delegation guardrail & anti-amnesia counters (no prompts or paths retained).",
+        "properties": {
+          "exploreNudges": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "guardBlocks": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "guardConversions": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "localEditDriftTurns": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "periodicRefreshes": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
         "type": "object"
       },
       "PairInspectResult": {
@@ -12426,7 +12532,7 @@
       "name": "Apache-2.0"
     },
     "title": "herdr2",
-    "version": "2.0.53"
+    "version": "2.0.54"
   },
   "methods": [
     {
@@ -24424,6 +24530,20 @@
           }
         },
         {
+          "name": "guardMode",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairGuardMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
           "name": "on",
           "required": false,
           "schema": {
@@ -24935,6 +25055,20 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/PairSubSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
+          "name": "guardMode",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairGuardMode"
               },
               {
                 "type": "null"
@@ -25643,6 +25777,98 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PairAcknowledgement"
+        }
+      }
+    },
+    {
+      "description": "Allow the bound main session to directly edit the paired repository for the current turn only.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "manual_cli_main"
+          },
+          "message": "manual_cli_main"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.bypass",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Short explanation of why direct local editing is needed for this turn (e.g. user explicitly requested it).",
+          "name": "reason",
+          "required": false,
+          "schema": {
+            "description": "Short explanation of why direct local editing is needed for this turn (e.g. user explicitly requested it).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairBypassResult"
         }
       }
     },

@@ -1,0 +1,214 @@
+use super::*;
+
+#[test]
+fn dispatch_prompt_is_minimal_contract_without_process_micromanagement() {
+    let params = PairDispatchParams {
+        task: "Update handler and call sites".into(),
+        files_hint: vec!["src/handler.ts".into(), "src/routes.ts".into()],
+        check_cmd: Some("npx tsc --noEmit".into()),
+        verify_cmd: Some("npm test".into()),
+        ..Default::default()
+    };
+
+    // v2 isolated prompt shape (snapshot mode); legacy shape is asserted further below.
+    let iso_prompt =
+        build_dispatch_prompt("dp_1", "", &params, None, InferredHints::default(), WorkspaceMode::Git, None);
+    assert!(iso_prompt.contains("ISOLATED Git worktree"), "{iso_prompt}");
+    assert!(!iso_prompt.contains("patch export --id dp_1 --files"), "local export protocol must be gone: {iso_prompt}");
+    assert!(iso_prompt.contains("--from-file"), "{iso_prompt}");
+    assert!(iso_prompt.contains("<pair-result>"), "{iso_prompt}");
+    // Commit-mode (task-branch) shape: commit delivery + head receipt, still no patch protocol.
+    let branch_prompt = build_dispatch_prompt(
+        "dp_1",
+        "",
+        &params,
+        None,
+        InferredHints::default(),
+        WorkspaceMode::Git,
+        Some("herdr2/task/dp_1"),
+    );
+    assert!(branch_prompt.contains("ISOLATED Git worktree"), "{branch_prompt}");
+    assert!(branch_prompt.contains("on task branch herdr2/task/dp_1"), "{branch_prompt}");
+    assert!(branch_prompt.contains("Deliver by COMMITTING"), "{branch_prompt}");
+    assert!(branch_prompt.contains("NEVER rewrite commits you already delivered"), "{branch_prompt}");
+    assert!(branch_prompt.contains("CLEAN worktree"), "{branch_prompt}");
+    assert!(branch_prompt.contains("set \"head\" to the FULL commit SHA"), "{branch_prompt}");
+    assert!(
+        !branch_prompt.contains("patch export --id dp_1 --files"),
+        "local export protocol must be gone: {branch_prompt}"
+    );
+    assert!(is_receipt_template_payload(&receipt_template_payload_branch("dp_1"), "dp_1"));
+    let prompt =
+        build_dispatch_prompt("dp_1", "", &params, None, InferredHints::default(), WorkspaceMode::Legacy, None);
+    assert!(prompt.contains("Reference check: `npx tsc --noEmit`"));
+    assert!(prompt.contains("Requested worker check: `npm test`"));
+    assert!(prompt.contains("Suggested starting points:"), "{prompt}");
+    assert!(!prompt.contains("Read ONLY"));
+    assert!(!prompt.contains("Batch-edit"));
+    assert!(!prompt.contains("Preserve full diagnostics"));
+
+    // Scope guardrail: worker chooses checks, no narration.
+    assert!(prompt.contains("Choose and run relevant checks yourself, fix actionable failures and report commands, results or reasons for skipping. Core will not rerun checks"), "{prompt}");
+    assert!(prompt.contains("avoid repo-wide formatters, linters, or full test suites"), "{prompt}");
+    assert!(prompt.contains("ignore unrelated pre-existing failures in files you did not touch"), "{prompt}");
+    assert!(prompt.contains("dp_1.patch"), "{prompt}");
+    assert!(
+        prompt.contains("h2 pair patch record --id dp_1")
+            && prompt.contains("h2 pair patch export --id dp_1")
+            && prompt.contains("--from-file")
+            && prompt.contains("--stdin"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("GIT_INDEX_FILE"), "remote inline bash snippet should be slimmed: {prompt}");
+    assert!(prompt.contains("Core never generates `.patch` on your behalf"), "{prompt}");
+    assert!(prompt.contains("<pair-result>"), "{prompt}");
+    // Present verbatim even without a verify command.
+    let no_verify = build_dispatch_prompt(
+        "dp_2",
+        "",
+        &PairDispatchParams { task: "t".into(), ..Default::default() },
+        None,
+        InferredHints::default(),
+        WorkspaceMode::Git,
+        None,
+    );
+    assert!(no_verify.contains("Choose and run relevant checks yourself, fix actionable failures and report commands, results or reasons for skipping. Core will not rerun checks"), "{no_verify}");
+
+    assert!(no_verify.contains("workerCheck") && !no_verify.contains("Independent verification"));
+    let binding: PairBinding = serde_json::from_value(json!({
+        "mainAddr": "t1",
+        "cwd": "/tmp",
+        "spec": { "agent": "claude", "model": "haiku" },
+        "boundMs": 0,
+        "updatedMs": 0
+    }))
+    .unwrap();
+    let full_ctx = build_full_pair_context(&binding, true, None);
+    let micro_ctx = build_micro_pair_anchor(&binding, false, None, 0);
+    assert!(full_ctx.contains("independently verifiable outcome") && !full_ctx.contains("1-3 cohesive files"));
+    assert!(micro_ctx.contains("1 complete verifiable repo outcome") && !micro_ctx.contains("1-3 cohesive files"));
+    assert!(full_ctx.contains("compact: true") && full_ctx.contains("cumulative diff"), "{full_ctx}");
+    assert!(micro_ctx.contains("--compact") && micro_ctx.contains("prior decisions"), "{micro_ctx}");
+    assert!(full_ctx.contains("dispatch the agreed plan before local edits"));
+    assert!(micro_ctx.contains("dispatch the agreed plan before local edits"));
+    assert!(full_ctx.contains("Planning alone authorizes no edits"), "{full_ctx}");
+    assert!(micro_ctx.contains("Planning alone authorizes no edits"), "{micro_ctx}");
+    assert!(full_ctx.contains("Never silently substitute"));
+    assert!(micro_ctx.contains("report blockers"));
+    assert!(micro_ctx.contains("pair explore"), "{micro_ctx}");
+    assert!(!micro_ctx.contains("haiku"), "micro-anchor must not highlight lightweight model bias: {micro_ctx}");
+    assert!(!full_ctx.contains("haiku"), "full prompt must not highlight lightweight model bias: {full_ctx}");
+    assert!(micro_ctx.len() < 640, "idle reminder grew to {} bytes", micro_ctx.len());
+    let cli_ctx = build_full_pair_context(&binding, false, None);
+    assert!(full_ctx.contains("never paste full implementation code"), "{full_ctx}");
+    assert!(full_ctx.contains("`files_hint` is optional"), "{full_ctx}");
+    assert!(cli_ctx.contains("`--files` is optional"), "{cli_ctx}");
+    assert!(!cli_ctx.contains("--verify"), "{cli_ctx}");
+    assert!(micro_ctx.contains("never full implementation code"), "{micro_ctx}");
+    assert!(micro_ctx.contains("File hints are optional"), "{micro_ctx}");
+    // Review-mode hints appear only when a reviewer is bound.
+    assert!(!full_ctx.contains("--review skip") && !full_ctx.contains("--review force"));
+    assert!(!micro_ctx.contains("--review skip") && !micro_ctx.contains("--review force"));
+}
+
+#[test]
+fn trust_by_default_applies_to_fresh_and_mature_bindings_without_cheap_edit_loophole() {
+    let fresh: PairBinding = serde_json::from_value(json!({
+        "mainAddr": "t1",
+        "cwd": "/tmp",
+        "spec": { "agent": "claude", "model": "haiku" },
+        "boundMs": 0,
+        "updatedMs": 0
+    }))
+    .unwrap();
+    let full = build_full_pair_context(&fresh, false, None);
+    assert!(!full.contains("Do simple edits directly when cheaper"), "{full}");
+    assert!(full.contains("0 dispatches so far"), "{full}");
+    assert!(full.contains("Trust the user-configured worker"), "{full}");
+    assert!(full.contains("cross-repo"), "{full}");
+    assert!(full.contains("h2 pair explore"), "{full}");
+    assert!(full.contains("--from-dirty") && full.contains("from_dirty=true"), "{full}");
+    assert!(build_micro_pair_anchor(&fresh, false, None, 0).len() < 640);
+
+    let mut mature = fresh;
+    mature.total_dispatches = 3;
+    let full = build_full_pair_context(&mature, false, None);
+    assert!(!full.contains("Do simple edits directly when cheaper"), "{full}");
+    assert!(!full.contains("0 dispatches so far"), "{full}");
+    assert!(full.contains("Trust the user-configured worker"), "{full}");
+    assert!(full.contains("h2 pair bypass"), "{full}");
+
+    let idle_micro = build_micro_pair_anchor(&mature, false, None, 5);
+    assert!(idle_micro.contains("idleTurns=\"5\""), "{idle_micro}");
+    assert!(idle_micro.contains("Trust bound worker"), "{idle_micro}");
+    assert!(idle_micro.contains("pair explore"), "{idle_micro}");
+}
+
+#[test]
+fn repeated_failure_leaves_main_a_choice_but_review_handoff_blocks_rework() {
+    let mut b: PairBinding = serde_json::from_value(json!({
+        "mainAddr":"t1", "cwd":"/tmp", "boundMs":0,"updatedMs":0,
+        "spec":{"agent":"claude"}, "consecutiveFailures":2
+    }))
+    .unwrap();
+    let reminder = build_micro_pair_anchor(&b, false, None, 0);
+    assert!(reminder.contains("decide whether to retry or take over"), "{reminder}");
+    b.review_handoff_turn = Some(0);
+    let handoff = build_micro_pair_anchor(&b, true, None, 0);
+    assert!(handoff.contains("Stop delegating") && !handoff.contains("retry"), "{handoff}");
+}
+
+#[test]
+fn reviewer_bound_contexts_mention_review_modes() {
+    let binding: PairBinding = serde_json::from_value(json!({
+        "mainAddr": "t1",
+        "cwd": "/tmp",
+        "spec": { "agent": "claude", "reviewer": { "agent": "rev", "maxRounds": 2 } },
+        "boundMs": 0,
+        "updatedMs": 0
+    }))
+    .unwrap();
+    let full_ctx = build_full_pair_context(&binding, true, None);
+    let micro_ctx = build_micro_pair_anchor(&binding, true, None, 0);
+    assert!(full_ctx.contains("--review skip") && full_ctx.contains("--review force"), "{full_ctx}");
+    assert!(micro_ctx.contains("--review skip") && micro_ctx.contains("--review force"), "{micro_ctx}");
+}
+
+#[test]
+fn dispatch_prompt_distinguishes_explicit_inferred_and_strict_focus_files() {
+    let mut params = PairDispatchParams {
+        task: "Add rate limiting".into(),
+        acceptance: Some("Reject excess requests".into()),
+        verify_cmd: Some("cargo test rate_limit".into()),
+        ..Default::default()
+    };
+    let render = |p: &PairDispatchParams, inferred: &[String]| {
+        build_dispatch_prompt(
+            "dp_1",
+            "",
+            p,
+            None,
+            InferredHints { files: inferred, acceptance: None },
+            WorkspaceMode::Git,
+            None,
+        )
+    };
+    let plain = render(&params, &[]);
+    assert!(plain.contains("Locate the relevant implementation, callers and tests"));
+    assert!(plain.contains("Reject excess requests") && plain.contains("cargo test rate_limit"));
+    assert!(!plain.contains("Suggested starting points") && !plain.contains("Edit only these paths"));
+
+    let inferred = render(&params, &["src/inferred.rs".into()]);
+    assert!(inferred.contains("Suggested starting points (inferred from task):\n- src/inferred.rs"));
+    assert!(!inferred.contains("Edit only these paths"));
+
+    params.files_hint.push("src/limit/*.rs".into());
+    let hinted = render(&params, &[]);
+    assert!(hinted.contains("Suggested starting points:\n- src/limit/*.rs"));
+    assert!(!hinted.contains("Edit only these paths"));
+
+    params.strict_files = true;
+    let strict = render(&params, &[]);
+    assert!(strict.contains("Edit only these paths") && strict.contains("- src/limit/*.rs"));
+    assert!(!strict.contains("Suggested starting points"));
+}

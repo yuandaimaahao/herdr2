@@ -112,6 +112,15 @@ pub(super) async fn pair_acknowledge(core: Ctx<'_>, p: PairAcknowledgeParams) ->
     core.pair.acknowledge(core.core, p)
 }
 
+pub(super) async fn pair_bypass(core: Ctx<'_>, p: PairBypassParams) -> Result<PairBypassResult, RpcError> {
+    if let Some(r) =
+        forward_if_remote(core, p.on.as_deref(), "pair.bypass", serde_json::to_value(&p).unwrap_or_default()).await?
+    {
+        return Ok(r);
+    }
+    core.pair.bypass(core.core, p)
+}
+
 pub(super) async fn pair_get(core: Ctx<'_>, p: PairGetParams) -> Result<PairGetResult, RpcError> {
     if let Some(r) =
         forward_if_remote(core, p.on.as_deref(), "pair.get", serde_json::to_value(&p).unwrap_or_default()).await?

@@ -901,6 +901,7 @@ features:
         - pair.unbind
         - pair.unbind.keep
         - pair.acknowledge
+        - pair.bypass
         - pair.get
         - pair.list
         - pair.explore

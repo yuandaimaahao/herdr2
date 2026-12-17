@@ -131,6 +131,7 @@ impl PairRuntime {
         let _guard = lock_pair(self, &main_addr)?;
 
         let (cwd, record) = resolve_v2_record(self, &main_addr, p.dispatch_id.as_deref(), true)?;
+        self.note_turn_pair_activity(core, &main_addr);
         self.integrate_locked(core, main_addr, cwd, record, p.candidate).await
     }
 
@@ -341,6 +342,7 @@ impl PairRuntime {
         let _guard = lock_pair(self, &main_addr)?;
 
         let (cwd, record) = resolve_v2_record(self, &main_addr, p.dispatch_id.as_deref(), true)?;
+        self.note_turn_pair_activity(core, &main_addr);
         self.check_external(core, &main_addr, &record).await?;
         let dispatch_id = record.id;
         let candidate = record.candidate.expect("validated candidate");
