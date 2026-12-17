@@ -9,8 +9,9 @@ fn full_access_resume_commands_carry_permission_bypass_flags_for_all_cli_agents(
     );
     assert_eq!(
         build_full_access_resume_command("codex", "01a190c3-06dc-71f3-a3bb-09e1e6faafe8"),
-        "codex resume --dangerously-bypass-approvals-and-sandbox 01a190c3-06dc-71f3-a3bb-09e1e6faafe8"
+        "codex resume --no-daemon --dangerously-bypass-approvals-and-sandbox 01a190c3-06dc-71f3-a3bb-09e1e6faafe8"
     );
+    assert_eq!(build_full_access_resume_command("dsh", "dsh-sid-1"), "dsh-tui --resume dsh-sid-1");
     assert_eq!(
         build_full_access_resume_command("antigravity", "72a963a2-5709-4cfe-b7a8-4b6fa74396ed"),
         "agy --dangerously-skip-permissions --conversation 72a963a2-5709-4cfe-b7a8-4b6fa74396ed"
@@ -137,7 +138,7 @@ fn discovers_and_reads_workspace_scoped_claude_codex_and_grok_sessions() {
     assert_eq!(listed_codex.sessions[0].title, "Refactor DAG scheduler");
     assert_eq!(
         listed_codex.sessions[0].resume_command,
-        "codex resume --dangerously-bypass-approvals-and-sandbox codex-sid-a"
+        "codex resume --no-daemon --dangerously-bypass-approvals-and-sandbox codex-sid-a"
     );
     let read_codex = read_cli_session_in(&home, &state, Some(&cwd_a), "codex", "codex-sid-a", None).unwrap();
     assert_eq!(read_codex.entries.len(), 2);

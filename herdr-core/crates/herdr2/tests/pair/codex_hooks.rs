@@ -496,3 +496,81 @@ fn claude_guard_checks_worktree_before_delivering_a_mid_turn_notice() {
         s.json(&["pair", "unbind", "--main", &main]);
     }
 }
+
+#[test]
+fn resumed_claude_and_codex_sessions_receive_pair_hooks_and_bind_workers() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let mut s = Session::new();
+    let bin_dir = s.root.join("mock-resume-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    for name in ["claude", "codex"] {
+        let path = bin_dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\nsleep 60\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let base_path = std::env::var("PATH").unwrap_or_default();
+    s.env.push(("PATH".into(), format!("{}:{base_path}", bin_dir.display())));
+    configure_fake_preset(&s);
+
+    for (agent, sid) in [("claude", "claude-resume-sid-1"), ("codex", "codex-resume-sid-2")] {
+        let repo = s.root.join(format!("repo-resume-{agent}"));
+        init_git_repo(&repo);
+        let resume = herdr2::cli_sessions::build_full_access_resume_command(agent, sid);
+        let cli: Vec<String> = resume.split_whitespace().map(str::to_owned).collect();
+        let mut argv =
+            vec!["/bin/sh".to_string(), "-c".to_string(), "\"$@\"; exec \"$0\" -i".to_string(), "/bin/sh".to_string()];
+        argv.extend(cli);
+        let term = rpc_ok(&s, "terminal.run", serde_json::json!({ "cwd": repo.to_str().unwrap(), "argv": argv }));
+        let main_t = term["address"]
+            .as_str()
+            .or_else(|| term["terminal"]["address"].as_str())
+            .unwrap_or_else(|| panic!("no address in {term}"))
+            .to_owned();
+        let info = rpc_ok(&s, "terminal.get", serde_json::json!({ "terminal": &main_t }));
+        let actual: Vec<String> =
+            info["argv"].as_array().unwrap().iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+        let joined = actual.join(" ");
+        if agent == "claude" {
+            assert!(actual.iter().any(|a| a == "--settings"), "{info}");
+            assert!(joined.contains("claude-hooks.json"), "{info}");
+        } else {
+            assert_eq!(actual.iter().filter(|a| *a == "--no-daemon").count(), 1, "{info}");
+            assert!(joined.contains("hooks.UserPromptSubmit"), "{info}");
+            assert!(joined.contains("hooks.PostCompact"), "{info}");
+            assert!(joined.contains("hooks.PostToolUse"), "{info}");
+        }
+
+        let status = s.json(&["pair", "status", "--main", &main_t, "--compact"]);
+        assert!(status.get("manualCliMain").is_none(), "resumed {agent} must be managed: {status}");
+        let bound = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+        assert!(bound["subAddr"].is_string(), "{agent}: {bound}");
+
+        let mut cmd = s.cmd();
+        cmd.env("H2_TERMINAL_ID", &main_t)
+            .args(["checkpoint", "hook", "--source", agent, "--phase", "pre"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        let payload = serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": sid,
+            "prompt": "continue the resumed session"
+        });
+        child.stdin.as_mut().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{agent} hook failed: {}", String::from_utf8_lossy(&out.stderr));
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let context = reply["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default();
+        assert!(context.contains("<h2-pair event=\"bound\""), "{agent}: {reply}");
+        let after = s.json(&["pair", "status", "--main", &main_t, "--compact"]);
+        assert_eq!(after["binding"]["awareness"]["lastHook"], "UserPromptSubmit", "{agent}: {after}");
+        s.json(&["pair", "unbind", "--main", &main_t]);
+    }
+}

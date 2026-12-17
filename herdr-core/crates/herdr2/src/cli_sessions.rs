@@ -165,7 +165,7 @@ pub fn build_full_access_resume_command(agent: &str, session_id: &str) -> String
     let sid = quote_cli_arg(session_id);
     match key {
         "claude" => format!("claude --dangerously-skip-permissions --resume {sid}"),
-        "codex" => format!("codex resume --dangerously-bypass-approvals-and-sandbox {sid}"),
+        "codex" => format!("codex resume --no-daemon --dangerously-bypass-approvals-and-sandbox {sid}"),
         "agy" => format!("agy --dangerously-skip-permissions --conversation {sid}"),
         "cursor" => format!("cursor-agent --yolo --trust --resume {sid}"),
         "grok" => format!("grok --always-approve --resume {sid}"),
@@ -181,6 +181,7 @@ pub fn build_full_access_resume_command(agent: &str, session_id: &str) -> String
         "qoder" => format!("qodercli --dangerously-skip-permissions --resume {sid}"),
         "qodercn" => format!("qoderclicn --dangerously-skip-permissions --resume {sid}"),
         "codebuddy" => format!("codebuddy --dangerously-skip-permissions --resume {sid}"),
+        "dsh" => format!("dsh-tui --resume {sid}"),
         "amp" => format!("amp --dangerously-allow-all threads continue {sid}"),
         "kiro" => "kiro-cli chat --trust-all-tools --resume".to_string(),
         "crush" => "crush --yolo".to_string(),

@@ -261,6 +261,176 @@ pub struct PreparedPtyLaunch {
     pub session_id: Option<String>,
 }
 
+fn option_prefix(argv: &[String]) -> &[String] {
+    let end = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
+    &argv[..end]
+}
+
+fn insert_cli_args(cli_argv: &mut Vec<String>, args: Vec<String>) {
+    if args.is_empty() {
+        return;
+    }
+    let at = cli_argv.iter().position(|a| a == "--").unwrap_or(cli_argv.len());
+    cli_argv.splice(at..at, args);
+}
+
+fn codex_is_interactive(cli_argv: &[String]) -> bool {
+    const NON_INTERACTIVE: &[&str] = &[
+        "login",
+        "logout",
+        "mcp",
+        "plugin",
+        "exec",
+        "e",
+        "review",
+        "app-server",
+        "remote-control",
+        "completion",
+        "update",
+        "doctor",
+        "sandbox",
+        "debug",
+        "agents",
+        "queue",
+        "archive",
+        "delete",
+        "migrate-rollouts",
+        "migrate-nfs-db",
+        "unarchive",
+        "exec-server",
+        "features",
+        "help",
+    ];
+    if option_prefix(cli_argv).iter().skip(1).any(|a| matches!(a.as_str(), "--help" | "-h" | "--version" | "-V")) {
+        return false;
+    }
+    let mut skip_value = false;
+    for arg in cli_argv.iter().skip(1) {
+        if skip_value {
+            skip_value = false;
+            continue;
+        }
+        if arg == "--" {
+            return true;
+        }
+        if crate::pty_transcript::CODEX_RESUME_VALUE_FLAGS.contains(&arg.as_str()) {
+            skip_value = true;
+            continue;
+        }
+        if arg.starts_with('-') {
+            continue;
+        }
+        return matches!(arg.as_str(), "resume" | "fork") || !NON_INTERACTIVE.contains(&arg.as_str());
+    }
+    true
+}
+
+fn instrument_cli_argv(
+    core: &Core,
+    kind: PtyCliKind,
+    h2_exe: &str,
+    cli_argv: &mut Vec<String>,
+) -> (Option<String>, bool) {
+    let mut session_id = extract_flag_value(option_prefix(cli_argv), &["--session-id", "--resume", "-r"]);
+    let mut mutated = false;
+    match kind {
+        PtyCliKind::Claude | PtyCliKind::Codebuddy => {
+            let hooks_res = if kind == PtyCliKind::Codebuddy {
+                ensure_codebuddy_hooks_file(&core.hooks_dir(), h2_exe)
+            } else {
+                ensure_claude_hooks_file(&core.hooks_dir(), h2_exe)
+            };
+            if let Ok(settings_path) = hooks_res {
+                let opts = option_prefix(cli_argv);
+                let has_settings = opts.iter().any(|a| a == "--settings" || a.starts_with("--settings="));
+                if !has_settings {
+                    insert_cli_args(cli_argv, vec!["--settings".into(), settings_path.to_string_lossy().to_string()]);
+                    mutated = true;
+                }
+            }
+            let has_session_flag = option_prefix(cli_argv).iter().any(|a| {
+                a == "--session-id"
+                    || a.starts_with("--session-id=")
+                    || a == "--resume"
+                    || a.starts_with("--resume=")
+                    || a == "-r"
+                    || a == "--continue"
+                    || a == "-c"
+            });
+            if !has_session_flag {
+                let sid = random_uuid_v4();
+                insert_cli_args(cli_argv, vec!["--session-id".into(), sid.clone()]);
+                session_id = Some(sid);
+                mutated = true;
+            }
+        }
+        PtyCliKind::Codex => {
+            if session_id.is_none() {
+                session_id = extract_codex_resume_id(option_prefix(cli_argv));
+            }
+            if !codex_is_interactive(cli_argv) {
+                return (session_id, false);
+            }
+            let opts = option_prefix(cli_argv);
+            let has_notify = opts.windows(2).any(|w| w[0] == "-c" && w[1].starts_with("notify="))
+                || opts.iter().any(|a| a.starts_with("-cnotify=") || a.contains("notify=["));
+            let has_prompt_hook = opts.iter().any(|a| a.contains("hooks.UserPromptSubmit"));
+            let has_post_compact_hook = opts.iter().any(|a| a.contains("hooks.PostCompact"));
+            let has_post_tool_use_hook = opts.iter().any(|a| a.contains("hooks.PostToolUse"));
+            let has_no_daemon = opts.iter().any(|a| a == "--no-daemon");
+            let mut additions = Vec::new();
+            if !has_no_daemon {
+                additions.push("--no-daemon".to_string());
+            }
+            if !has_notify {
+                additions.push("-c".into());
+                additions.push(codex_notify_override(h2_exe));
+            }
+            if !has_prompt_hook && let Some(hook_override) = codex_user_prompt_hook_override(h2_exe) {
+                additions.push("-c".into());
+                additions.push(hook_override);
+            }
+            if !has_post_compact_hook && let Some(hook_override) = codex_post_compact_hook_override(h2_exe) {
+                additions.push("-c".into());
+                additions.push(hook_override);
+            }
+            if !has_post_tool_use_hook && let Some(hook_override) = codex_post_tool_use_hook_override(h2_exe) {
+                additions.push("-c".into());
+                additions.push(hook_override);
+            }
+            if !additions.is_empty() {
+                insert_cli_args(cli_argv, additions);
+                mutated = true;
+            }
+        }
+        PtyCliKind::Agy => {
+            let _ = ensure_agy_plugin_installed(h2_exe);
+            if session_id.is_none() {
+                session_id = extract_flag_value(option_prefix(cli_argv), &["--conversation", "--resume", "-r"]);
+            }
+        }
+        // ZCode has no flags for hooks or a session of its own choosing: its hooks live in
+        // one runtime config (registered here, see `zcode`), and it names its session itself.
+        PtyCliKind::Zcode => register_zcode_hooks(h2_exe),
+        PtyCliKind::Dsh => {
+            if session_id.is_none() {
+                session_id = extract_flag_value(option_prefix(cli_argv), &["--resume"]);
+            }
+            let already_patched = cli_argv.iter().any(|a| a.contains("dsh-herdr2.patch.yml"));
+            if !already_patched
+                && let Ok(patch_path) = ensure_dsh_hooks_files(&core.hooks_dir(), h2_exe)
+                && let Some(insert_at) = dsh_patch_insert_index(cli_argv, 0)
+            {
+                let patch_str = patch_path.to_string_lossy().to_string();
+                cli_argv.splice(insert_at..insert_at, ["--patch".to_string(), patch_str]);
+                mutated = true;
+            }
+        }
+        PtyCliKind::Generic => {}
+    }
+    (session_id, mutated)
+}
+
 /// Injects zero-pollution hooks/session IDs into `argv` before spawning inside `holder`.
 pub fn prepare_pty_launch(
     core: &Core,
@@ -270,105 +440,45 @@ pub fn prepare_pty_launch(
 ) -> PreparedPtyLaunch {
     let kind = PtyCliKind::detect(argv);
     let h2_exe = h2_exe_string();
-    let Some(cmd_idx) = pty_command_offset(argv) else {
-        return PreparedPtyLaunch { kind, session_id: None };
-    };
-    let can_append_flags = PtyCliKind::detect_cmd_token(&argv[cmd_idx]) == kind;
-    let cmd_slice = &argv[cmd_idx..];
-    let mut session_id = extract_flag_value(cmd_slice, &["--session-id", "--resume", "-r"]);
-
+    if let Some(cmd_idx) = pty_command_offset(argv)
+        && PtyCliKind::detect_cmd_token(&argv[cmd_idx]) == kind
+    {
+        let mut cli_argv = argv.split_off(cmd_idx);
+        let (session_id, _) = instrument_cli_argv(core, kind, &h2_exe, &mut cli_argv);
+        argv.extend(cli_argv);
+        return PreparedPtyLaunch { kind, session_id };
+    }
+    if let Some((_, mut cli_argv)) = extract_powershell_cli_argv(argv)
+        && cli_argv.first().is_some_and(|first| PtyCliKind::detect_cmd_token(first) == kind)
+    {
+        let (session_id, mutated) = instrument_cli_argv(core, kind, &h2_exe, &mut cli_argv);
+        if mutated && let Some(pos) = powershell_command_arg_index(argv) {
+            let rendered = format!("& {}", cli_argv.iter().map(|a| powershell_quote(a)).collect::<Vec<_>>().join(" "));
+            argv[pos + 1] = rendered;
+        }
+        return PreparedPtyLaunch { kind, session_id };
+    }
+    if let Some((_, mut cli_argv)) = extract_cmd_cli_argv(argv)
+        && cli_argv.first().is_some_and(|first| PtyCliKind::detect_cmd_token(first) == kind)
+    {
+        let (session_id, mutated) = instrument_cli_argv(core, kind, &h2_exe, &mut cli_argv);
+        if mutated && let Some(pos) = cmd_command_arg_index(argv) {
+            let rendered = format_cmd_wrapper_command(&cli_argv);
+            argv.truncate(pos + 1);
+            argv.push(rendered);
+        }
+        return PreparedPtyLaunch { kind, session_id };
+    }
     match kind {
-        PtyCliKind::Claude | PtyCliKind::Codebuddy => {
-            let hooks_res = if kind == PtyCliKind::Codebuddy {
-                ensure_codebuddy_hooks_file(&core.hooks_dir(), &h2_exe)
-            } else {
-                ensure_claude_hooks_file(&core.hooks_dir(), &h2_exe)
-            };
-            if let Ok(settings_path) = hooks_res
-                && can_append_flags
-                && !cmd_slice.iter().any(|a| a == "--settings" || a.starts_with("--settings="))
-            {
-                argv.push("--settings".into());
-                argv.push(settings_path.to_string_lossy().to_string());
-            }
-            let cmd_slice = &argv[cmd_idx..];
-            let has_session_flag = cmd_slice.iter().any(|a| {
-                a == "--session-id"
-                    || a.starts_with("--session-id=")
-                    || a == "--resume"
-                    || a.starts_with("--resume=")
-                    || a == "-r"
-                    || a == "--continue"
-                    || a == "-c"
-            });
-            if !has_session_flag && can_append_flags {
-                let sid = random_uuid_v4();
-                argv.push("--session-id".into());
-                argv.push(sid.clone());
-                session_id = Some(sid);
-            }
-        }
-        PtyCliKind::Codex => {
-            if session_id.is_none() {
-                session_id = extract_codex_resume_id(cmd_slice);
-            }
-            let has_notify = cmd_slice.windows(2).any(|w| w[0] == "-c" && w[1].starts_with("notify="))
-                || cmd_slice.iter().any(|a| a.starts_with("-cnotify=") || a.contains("notify=["));
-            let has_prompt_hook = cmd_slice.iter().any(|a| a.contains("hooks.UserPromptSubmit"));
-            let has_post_compact_hook = cmd_slice.iter().any(|a| a.contains("hooks.PostCompact"));
-            let has_post_tool_use_hook = cmd_slice.iter().any(|a| a.contains("hooks.PostToolUse"));
-            if !has_notify && can_append_flags {
-                argv.push("-c".into());
-                argv.push(codex_notify_override(&h2_exe));
-            }
-            if !has_prompt_hook
-                && can_append_flags
-                && let Some(hook_override) = codex_user_prompt_hook_override(&h2_exe)
-            {
-                argv.push("-c".into());
-                argv.push(hook_override);
-            }
-            if !has_post_compact_hook
-                && can_append_flags
-                && let Some(hook_override) = codex_post_compact_hook_override(&h2_exe)
-            {
-                argv.push("-c".into());
-                argv.push(hook_override);
-            }
-            if !has_post_tool_use_hook
-                && can_append_flags
-                && let Some(hook_override) = codex_post_tool_use_hook_override(&h2_exe)
-            {
-                argv.push("-c".into());
-                argv.push(hook_override);
-            }
-        }
         PtyCliKind::Agy => {
             let _ = ensure_agy_plugin_installed(&h2_exe);
-            if session_id.is_none() {
-                session_id = extract_flag_value(cmd_slice, &["--conversation", "--resume", "-r"]);
-            }
         }
-        // ZCode has no flags for hooks or a session of its own choosing: its hooks live in
-        // one runtime config (registered here, see `zcode`), and it names its session itself.
         PtyCliKind::Zcode => register_zcode_hooks(&h2_exe),
-        PtyCliKind::Dsh => {
-            if session_id.is_none() {
-                session_id = extract_flag_value(cmd_slice, &["--resume"]);
-            }
-            let already_patched = cmd_slice.iter().any(|a| a.contains("dsh-herdr2.patch.yml"));
-            if !already_patched
-                && can_append_flags
-                && let Ok(patch_path) = ensure_dsh_hooks_files(&core.hooks_dir(), &h2_exe)
-                && let Some(insert_at) = dsh_patch_insert_index(argv, cmd_idx)
-            {
-                let patch_str = patch_path.to_string_lossy().to_string();
-                argv.splice(insert_at..insert_at, ["--patch".to_string(), patch_str]);
-            }
-        }
-        PtyCliKind::Generic => {}
+        _ => {}
     }
-
+    let session_id = pty_command_offset(argv)
+        .map(|cmd_idx| extract_flag_value(&argv[cmd_idx..], &["--session-id", "--resume", "-r"]))
+        .unwrap_or(None);
     PreparedPtyLaunch { kind, session_id }
 }
 

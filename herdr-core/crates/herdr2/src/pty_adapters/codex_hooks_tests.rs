@@ -467,3 +467,210 @@ fn codex_post_tool_use_returns_drove_notice_only_after_attention_changes() {
     assert!(core.drove.current_fingerprint_delivered(&core.drove.store.get_run(&run.id).unwrap()));
     let _ = std::fs::remove_dir_all(root);
 }
+
+fn temp_launch_core(label: &str) -> (Arc<Core>, PathBuf) {
+    let root = crate::test_tmp().join(format!("h2-{label}-{}", crate::platform::random_hex()));
+    let paths = crate::paths::Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.join("state"),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    (core, root)
+}
+
+fn strings(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn resumed_cli_launches_instrument_hooks_across_shell_wrappers() {
+    let (core, root) = temp_launch_core("resume-wrappers");
+    let mut env = BTreeMap::new();
+    let cases = [
+        (
+            "claude",
+            PtyCliKind::Claude,
+            "sid-claude",
+            strings(&["claude", "--dangerously-skip-permissions", "--resume", "sid-claude"]),
+        ),
+        (
+            "codebuddy",
+            PtyCliKind::Codebuddy,
+            "sid-codebuddy",
+            strings(&["codebuddy", "--dangerously-skip-permissions", "--resume", "sid-codebuddy"]),
+        ),
+        (
+            "codex",
+            PtyCliKind::Codex,
+            "sid-codex",
+            strings(&["codex", "resume", "--dangerously-bypass-approvals-and-sandbox", "sid-codex"]),
+        ),
+        (
+            "agy",
+            PtyCliKind::Agy,
+            "sid-agy",
+            strings(&["agy", "--dangerously-skip-permissions", "--conversation", "sid-agy"]),
+        ),
+        ("dsh-tui", PtyCliKind::Dsh, "sid-dsh", strings(&["dsh-tui", "--resume", "sid-dsh"])),
+    ];
+    for (name, kind, sid, cli) in &cases {
+        let wrappers: Vec<(&str, Vec<String>)> = vec![
+            ("unix", {
+                let mut v = strings(&["zsh", "-ic", "\"$@\"; exec \"$0\" -i", "zsh"]);
+                v.extend(cli.clone());
+                v
+            }),
+            ("remote", {
+                let mut v = strings(&[
+                    "sh",
+                    "-c",
+                    "shell=${SHELL:-/bin/sh}\ncase \"${shell##*/}\" in\n  sh|bash|zsh) exec \"$shell\" -lic '\"$@\"; exec \"$0\" -li' \"$shell\" \"$@\" ;;\nesac",
+                    "sh",
+                ]);
+                v.extend(cli.clone());
+                v
+            }),
+            ("powershell", {
+                let command = format!("& {}", cli.iter().map(|a| powershell_quote(a)).collect::<Vec<_>>().join(" "));
+                vec![
+                    "powershell.exe".into(),
+                    "-ExecutionPolicy".into(),
+                    "Bypass".into(),
+                    "-NoExit".into(),
+                    "-Command".into(),
+                    command,
+                ]
+            }),
+            ("cmd", { vec!["cmd.exe".into(), "/d".into(), "/s".into(), "/k".into(), format_cmd_wrapper_command(cli)] }),
+        ];
+        for (wrapper_name, wrapped) in wrappers {
+            let mut argv = wrapped;
+            let prep = prepare_pty_launch(&core, 1, &mut argv, &mut env);
+            assert_eq!(prep.kind, *kind, "{name}/{wrapper_name}");
+            assert_eq!(prep.session_id.as_deref(), Some(*sid), "{name}/{wrapper_name}: {argv:?}");
+            let saved = extract_saved_cli_from_argv(&argv, None, prep.session_id.clone(), None)
+                .unwrap_or_else(|| panic!("extract {name}/{wrapper_name}: {argv:?}"));
+            assert_eq!(saved.kind, kind.as_str(), "{name}/{wrapper_name}");
+            assert_eq!(saved.session_id.as_deref(), Some(*sid), "{name}/{wrapper_name}");
+            let joined = saved.cli_argv.join(" ");
+            match kind {
+                PtyCliKind::Claude | PtyCliKind::Codebuddy => {
+                    let hooks_name =
+                        if *kind == PtyCliKind::Codebuddy { "codebuddy-hooks.json" } else { "claude-hooks.json" };
+                    assert!(saved.cli_argv.iter().any(|a| a == "--settings"), "{name}/{wrapper_name}: {argv:?}");
+                    assert!(joined.contains(hooks_name), "{name}/{wrapper_name}: {argv:?}");
+                }
+                PtyCliKind::Codex => {
+                    assert_eq!(
+                        saved.cli_argv.iter().filter(|a| *a == "--no-daemon").count(),
+                        1,
+                        "{name}/{wrapper_name}: {argv:?}"
+                    );
+                    assert!(joined.contains("hooks.UserPromptSubmit"), "{name}/{wrapper_name}: {argv:?}");
+                    assert!(joined.contains("hooks.PostCompact"), "{name}/{wrapper_name}: {argv:?}");
+                    assert!(joined.contains("hooks.PostToolUse"), "{name}/{wrapper_name}: {argv:?}");
+                    assert!(joined.contains("notify="), "{name}/{wrapper_name}: {argv:?}");
+                }
+                PtyCliKind::Dsh => {
+                    assert!(saved.cli_argv.iter().any(|a| a == "--patch"), "{name}/{wrapper_name}: {argv:?}");
+                    assert!(joined.contains("dsh-herdr2.patch.yml"), "{name}/{wrapper_name}: {argv:?}");
+                }
+                _ => {}
+            }
+            let snapshot = argv.clone();
+            let again = prepare_pty_launch(&core, 1, &mut argv, &mut env);
+            assert_eq!(argv, snapshot, "{name}/{wrapper_name} must be idempotent");
+            assert_eq!(again.kind, *kind);
+            assert_eq!(again.session_id.as_deref(), Some(*sid));
+        }
+    }
+
+    // Windows paths with spaces/parentheses stay quoted and round-trip through cmd.exe /s.
+    let cli = strings(&[
+        r"C:\Program Files (x86)\Claude\claude.exe",
+        "--dangerously-skip-permissions",
+        "--resume",
+        "sid-win",
+    ]);
+    let mut argv = vec!["cmd.exe".into(), "/d".into(), "/s".into(), "/k".into(), format_cmd_wrapper_command(&cli)];
+    let prep = prepare_pty_launch(&core, 1, &mut argv, &mut env);
+    assert_eq!(prep.kind, PtyCliKind::Claude);
+    assert_eq!(prep.session_id.as_deref(), Some("sid-win"));
+    assert!(argv[4].starts_with("\"\"C:\\Program Files (x86)\\Claude\\claude.exe\""), "{argv:?}");
+    let saved = extract_saved_cli_from_argv(&argv, None, None, None).expect("windows cmd round-trip");
+    assert_eq!(saved.cli_argv[0], r"C:\Program Files (x86)\Claude\claude.exe");
+    assert!(saved.cli_argv.iter().any(|a| a == "--settings"), "{saved:?}");
+
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn codex_no_daemon_hook_injection_skips_non_interactive_subcommands() {
+    let (core, root) = temp_launch_core("codex-interactive");
+    let mut env = BTreeMap::new();
+    for parts in [
+        &["codex", "login"][..],
+        &["codex", "logout"],
+        &["codex", "mcp", "list"],
+        &["codex", "plugin", "list"],
+        &["codex", "exec", "echo hi"],
+        &["codex", "e", "echo hi"],
+        &["codex", "review"],
+        &["codex", "app-server"],
+        &["codex", "remote-control"],
+        &["codex", "completion", "bash"],
+        &["codex", "update"],
+        &["codex", "doctor"],
+        &["codex", "sandbox", "list"],
+        &["codex", "debug"],
+        &["codex", "help"],
+        &["codex", "--help"],
+        &["codex", "-h"],
+        &["codex", "--version"],
+        &["codex", "-V"],
+    ] {
+        let mut argv = strings(parts);
+        let expected = argv.clone();
+        let prep = prepare_pty_launch(&core, 1, &mut argv, &mut env);
+        assert_eq!(prep.kind, PtyCliKind::Codex, "{parts:?}");
+        assert_eq!(argv, expected, "non-interactive codex must stay untouched: {parts:?}");
+    }
+    let mut ps = vec!["powershell.exe".into(), "-NoExit".into(), "-Command".into(), format!("& 'codex' 'login'")];
+    let expected_ps = ps.clone();
+    let prep = prepare_pty_launch(&core, 1, &mut ps, &mut env);
+    assert_eq!(prep.kind, PtyCliKind::Codex);
+    assert_eq!(ps, expected_ps, "powershell codex login must stay untouched");
+
+    for parts in [
+        &["codex"][..],
+        &["codex", "resume", "sid-1"],
+        &["codex", "fork", "sid-1"],
+        &["codex", "--no-daemon", "resume", "sid-1"],
+        &["codex", "resume", "sid-1", "--", "extra"],
+    ] {
+        let mut argv = strings(parts);
+        let had_no_daemon = argv.iter().any(|a| a == "--no-daemon");
+        let prep = prepare_pty_launch(&core, 1, &mut argv, &mut env);
+        assert_eq!(prep.kind, PtyCliKind::Codex, "{parts:?}");
+        assert_eq!(
+            argv.iter().filter(|a| *a == "--no-daemon").count(),
+            1,
+            "interactive codex must have exactly one --no-daemon: {argv:?}"
+        );
+        assert!(argv.iter().any(|a| a.contains("hooks.UserPromptSubmit")), "{argv:?}");
+        if parts.contains(&"--") {
+            let marker = argv.iter().position(|a| a == "--").unwrap();
+            assert!(argv[..marker].contains(&"--no-daemon".to_string()), "flags insert before --: {argv:?}");
+        }
+        if had_no_daemon {
+            assert_eq!(argv.iter().filter(|a| *a == "--no-daemon").count(), 1);
+        }
+    }
+
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
