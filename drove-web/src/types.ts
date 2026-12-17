@@ -563,6 +563,22 @@ export interface Task {
   researchRefs?: ResearchRef[];
   /** Active coordinator takeover hold on the retained delivery checkout. */
   takeover?: TaskTakeover;
+  /** Monotonic spec revision. 0 is the original `spec.change`. Omitted on older tasks. */
+  specVersion?: number;
+  /** Requirements after non-superseded revisions. */
+  effectiveChange?: string;
+  specRevisions?: SpecRevision[];
+}
+
+export type SpecRevisionKind = "append" | "correct" | "replace";
+export interface SpecRevision {
+  version: number;
+  kind: SpecRevisionKind;
+  targetVersion?: number;
+  text: string;
+  createdAt: string;
+  delivered: boolean;
+  acknowledged: boolean;
 }
 
 /** Coordinator takeover hold persisted on a task; fences scheduling, retry, edits and delivery decisions. */
@@ -616,6 +632,10 @@ export interface Attempt {
   workerCheck?: WorkerCheckReport;
   aiDiagnosis?: AttemptAiDiagnosis;
   spinningDetectedAt?: string;
+  /** Revision cited on completion. Absent when the worker omitted it. */
+  acknowledgedSpecVersion?: number;
+  /** Delivered revisions this attempt did not confirm. */
+  unconfirmedRevisions?: number[];
 }
 export interface Worker {
   id: string; runId: string; agent: string; model?: string; contextWindow?: string; effort?: Effort; fast?: boolean;

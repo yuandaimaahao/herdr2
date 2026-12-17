@@ -422,6 +422,9 @@ mod tests {
             channels: Vec::new(),
             research_refs: Vec::new(),
             takeover: None,
+            spec_version: 0,
+            effective_change: None,
+            spec_revisions: Vec::new(),
         }
     }
 

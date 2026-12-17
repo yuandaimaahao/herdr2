@@ -396,6 +396,10 @@ pub enum DroveAction {
         text: String,
         #[arg(long)]
         interrupt: bool,
+        #[arg(long, value_name = "KIND")]
+        kind: Option<String>,
+        #[arg(long)]
+        target_version: Option<u64>,
         #[arg(long)]
         run: Option<String>,
         #[arg(long, value_name = "MACHINE")]
@@ -694,6 +698,8 @@ pub enum WorkerAction {
         /// Optional explicit attempt ID (defaults to worker's live active attempt).
         #[arg(long)]
         attempt: Option<String>,
+        #[arg(long)]
+        spec_revision: Option<u64>,
     },
 }
 
@@ -1557,16 +1563,16 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             )?;
             Ok((res, format!("replied to {message_id}")))
         }
-        DroveAction::Send { task, text, interrupt, run, on } => {
+        DroveAction::Send { task, text, interrupt, kind, target_version, run, on } => {
             let tid = resolve_task_id(paths, on.as_deref(), run, &task, ResolveMode::Write)?;
-            let res = proxy_call(
-                paths,
-                on.as_deref(),
-                "POST",
-                &format!("/api/tasks/{tid}/send"),
-                "",
-                Some(json!({ "text": text, "interrupt": interrupt })),
-            )?;
+            let mut body = json!({ "text": text, "interrupt": interrupt });
+            if let Some(k) = kind {
+                body["kind"] = json!(k);
+            }
+            if let Some(v) = target_version {
+                body["targetVersion"] = json!(v);
+            }
+            let res = proxy_call(paths, on.as_deref(), "POST", &format!("/api/tasks/{tid}/send"), "", Some(body))?;
             Ok((res, format!("sent message to {tid}")))
         }
         DroveAction::Diff { task, run, live, all, attempt, on } => {
@@ -2279,6 +2285,7 @@ fn execute_worker_action(action: WorkerAction) -> Result<(Value, String), RpcErr
             check_status,
             check_summary,
             attempt,
+            spec_revision,
         } => {
             let (att_id, explicit) = resolve_attempt(attempt)?;
             let parsed_data = match data {
@@ -2305,6 +2312,9 @@ fn execute_worker_action(action: WorkerAction) -> Result<(Value, String), RpcErr
             }
             if !files.is_empty() {
                 body["filesModified"] = json!(files);
+            }
+            if let Some(v) = spec_revision {
+                body["specRevision"] = json!(v);
             }
             if check_status.is_some() || check_summary.is_some() {
                 let status = check_status.unwrap_or_default();

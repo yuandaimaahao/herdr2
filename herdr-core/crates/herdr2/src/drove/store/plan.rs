@@ -132,6 +132,9 @@ impl Store {
             channels: input.channels,
             research_refs: input.research_refs,
             takeover: None,
+            spec_version: 0,
+            effective_change: None,
+            spec_revisions: Vec::new(),
         }
     }
     /// Use the same lock order as write_snapshot's error path. A queued snapshot

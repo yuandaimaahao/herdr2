@@ -434,7 +434,7 @@ async fn dispatch_http_inner(
     let candidates = matches!(segs.as_slice(), ["api", "runs", _, "candidates" | "ack" | "takeover"])
         || matches!(
             segs.as_slice(),
-            ["api", "tasks", _, "takeover" | "verify" | "revert-round" | "inspect-since" | "inspect-ack"]
+            ["api", "tasks", _, "takeover" | "verify" | "revert-round" | "rebase" | "inspect-since" | "inspect-ack"]
         );
     if candidates || (method == "GET" && segs.last() == Some(&"diff") && (live || segs.get(1) == Some(&"runs"))) {
         if header(&req.headers, "x-drove-worker-token", "x-co-worker-token").is_some() {

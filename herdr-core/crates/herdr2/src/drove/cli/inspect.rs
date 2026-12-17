@@ -239,7 +239,7 @@ pub(super) fn compact_projection(diag: &Value) -> Value {
         })
     });
     let files_of = |k: &str| diag[k].as_array().map(|a| a.len()).unwrap_or(0);
-    json!({
+    let mut out = json!({
         "taskId": identity["taskId"],
         "taskKey": identity["taskKey"],
         "status": identity["status"],
@@ -257,7 +257,21 @@ pub(super) fn compact_projection(diag: &Value) -> Value {
             "declared": files_of("declaredFilesModified"),
             "liveDirty": files_of("liveDirtyFiles"),
         },
-    })
+    });
+    attach_spec(&mut out, task, author);
+    out
+}
+
+fn attach_spec(out: &mut Value, task: &Value, attempt: &Value) {
+    if let Some(v) = task["specVersion"].as_u64().filter(|n| *n > 0) {
+        out["specVersion"] = json!(v);
+    }
+    if let Some(change) = task["effectiveChange"].as_str().filter(|s| !s.is_empty()) {
+        out["effectiveChange"] = json!(change);
+    }
+    if let Some(items) = attempt["unconfirmedRevisions"].as_array().filter(|items| !items.is_empty()) {
+        out["unconfirmedRevisions"] = json!(items);
+    }
 }
 
 /// One evidence slice of the same diagnosis JSON. Attempt identity is retained in every
@@ -335,6 +349,7 @@ pub(super) fn section_projection(diag: &Value, section: &str) -> Value {
                     "priorEvidence": task["delivery"]["priorEvidence"],
                 }),
             );
+            attach_spec(&mut base, task, author);
             base
         }
         "failure" => {

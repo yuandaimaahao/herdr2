@@ -44,6 +44,8 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
         worker_check: None,
         ai_diagnosis: None,
         spinning_detected_at: None,
+        acknowledged_spec_version: None,
+        unconfirmed_revisions: Vec::new(),
     };
     let (cwd, dir, _) = match worktree_for_task(&core, &run, &task, None, batch).await {
         Ok((cwd, Some(dir), notice)) => (cwd, dir, notice),

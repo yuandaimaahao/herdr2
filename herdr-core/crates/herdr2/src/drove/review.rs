@@ -724,6 +724,8 @@ pub(super) async fn run_adversarial_review_gate(
                 worker_check: None,
                 ai_diagnosis: None,
                 spinning_detected_at: None,
+                acknowledged_spec_version: None,
+                unconfirmed_revisions: Vec::new(),
             };
             core.drove.store.insert_attempt(rev_attempt);
             core.drove.set_worker_last_attempt(&warm.id, &rev_att_id);
@@ -822,6 +824,8 @@ pub(super) async fn run_adversarial_review_gate(
                 worker_check: None,
                 ai_diagnosis: None,
                 spinning_detected_at: None,
+                acknowledged_spec_version: None,
+                unconfirmed_revisions: Vec::new(),
             };
             core.drove.store.insert_attempt(rev_attempt);
             core.drove.set_worker_last_attempt(&rev_worker_id, &rev_att_id);
@@ -1551,6 +1555,8 @@ async fn run_adversarial_breaker_pass(
             worker_check: None,
             ai_diagnosis: None,
             spinning_detected_at: None,
+            acknowledged_spec_version: None,
+            unconfirmed_revisions: Vec::new(),
         });
         core.drove.set_worker_last_attempt(&brk_worker_id, &brk_att_id);
 

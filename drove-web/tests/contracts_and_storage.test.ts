@@ -297,6 +297,7 @@ describe("Rust <-> TypeScript Drove wire contract anti-drift guard", () => {
       "ReviewCircuitStage",
       "VerifyMode",
       "WorkerCheckStatus",
+      "SpecRevisionKind",
     ] as const;
 
     // Catch any brand-new `#[serde(rename_all = ...)] pub enum` added in Rust `drove/types*.rs`

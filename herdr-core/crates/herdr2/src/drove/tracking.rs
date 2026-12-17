@@ -820,6 +820,8 @@ mod tests {
                 verify_ai_digest: None,
                 worker_check: None,
                 spinning_detected_at: None,
+                acknowledged_spec_version: None,
+                unconfirmed_revisions: Vec::new(),
                 review_round: None,
             });
         }

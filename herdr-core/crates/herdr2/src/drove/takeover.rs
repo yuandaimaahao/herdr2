@@ -504,6 +504,8 @@ pub(super) async fn verify_task_http(
         worker_check: worker_check.clone(),
         ai_diagnosis: None,
         spinning_detected_at: None,
+        acknowledged_spec_version: None,
+        unconfirmed_revisions: Vec::new(),
     };
     core.drove.store.insert_attempt(attempt.clone());
     let version = task.execution_version.unwrap_or(0);

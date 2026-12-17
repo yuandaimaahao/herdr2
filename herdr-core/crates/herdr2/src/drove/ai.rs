@@ -1985,6 +1985,9 @@ mod tests {
             channels: Vec::new(),
             research_refs: Vec::new(),
             takeover: None,
+            spec_version: 0,
+            effective_change: None,
+            spec_revisions: Vec::new(),
         };
         let pool = vec![
             (
@@ -2149,6 +2152,9 @@ mod tests {
             channels: Vec::new(),
             research_refs: Vec::new(),
             takeover: None,
+            spec_version: 0,
+            effective_change: None,
+            spec_revisions: Vec::new(),
         };
         let msg = Message {
             id: "msg_q1".into(),

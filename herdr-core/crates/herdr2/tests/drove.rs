@@ -13,6 +13,8 @@ mod plan;
 mod rebase_it;
 #[path = "drove/retention.rs"]
 mod retention;
+#[path = "drove/revisions.rs"]
+mod revisions;
 #[path = "drove/rollback_preview.rs"]
 mod rollback_preview;
 #[path = "drove/rounds.rs"]
