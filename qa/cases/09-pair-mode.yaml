@@ -106,6 +106,7 @@ cases:
       - "Run `h2 pair reset` and verify killing or closing the main terminal stops any live sub-agent, removes the binding, and GCs `refs/herdr2/pair/...`."
     oracles:
       - "In commit mode the candidate equals the verified worker tip. Missing proof, changed branches, dirty checkouts and rewritten history block acceptance. Successful merge fast-forwards to that exact tip."
+      - "After both clean and delegated rebase, the evidence report archives the old SHA, checks, receipt and review under priorEvidence. Current acceptance must not credit that proof. Verify the new candidate and reject merge with the stale SHA."
       - "Rebase keeps the pre-rebase tip under a refs/herdr2/recovery ref, updates activeWorktreeBase and the pinned candidate so the next merge fast-forwards cleanly; without delegation conflicts abort back to the old tip and report conflictFiles, while delegation re-pins only after a clean linear conclusion."
       - "The active task keeps its delivery mode. New tasks align to Main HEAD and preserve prior branches and ignored files. A collision blocks switching. Unmerged rollback keeps commits, and landed rollback restores the cumulative tree."
       - "Plan returns compact status with the same task actions, pending requests, reviewerEnabled and takeover identity, without choosing an action or dispatching. Filename keywords alone add no inspect signals. Stats sum distinct attempts, show shared turns separately and leave unknown costs null."
@@ -180,6 +181,7 @@ cases:
     preconditions:
       - "Isolated herdr2 daemon with bound ACP (`a*`) and PTY CLI (`t*`) main sessions."
     steps:
+      - "Disconnect a sandbox hook from Core. Compare the CLI and bilingual panel before and after reconnect, with an armed notice and prior task history. Repeat with explicit custom settings. Run scripts/qa/pair_eval.py workflow on labeled requests, discussion, retries and direct edits."
       - "Read binding.awareness.noticeId from compact status. Confirm from the main via CLI and MCP, retry, then try a different main, a child, a stale ID after PostCompact, and an ID from before unbind and rebind."
       - "Restore two kept managed CLI mains after simulated reboot, one eager and one parked. Repeat with a shell-discovered CLI, missing history and explicit custom settings. Send a late hook from the prior launch."
       - "Start planning before manually binding a worker. Discuss for two more turns, then approve the plan with a short reply. Inspect ACP wire input and CLI hooks, then dispatch and check the next reminder."
@@ -196,6 +198,7 @@ cases:
       - "Dispatch with --no-wait. Check a stale and a current CLI hook. On ACP, compare default delivery with explicit --wake-main while idle, working, awaiting input, and after unbind. Restart with an unread result and again after reading it."
       - "During one long dispatch, send a plain steer and structured steers `--rev-kind append`, a `replace --target-version` of the append, plus refusals: `--rev-task-id` naming another task, `--target-version` unknown or already rewritten. After settle, read `h2 pair result --id ID --section task` and `h2 pair status --compact`; then have the worker's receipt cite an older `taskRev` and re-read the summary."
     oracles:
+      - "The connection error suppresses the generic waiting hint. A valid hook clears it. Custom settings never establish the cause of missed delivery. Repeated confirmation contributes once to awarenessAcrossBinding. The workflow report counts only explicit requests in the dispatch rate."
       - "Read-only status and hook delivery never confirm. Retry retains the original acknowledgedMs. Only a current caller can confirm. Confirmation changes neither the task history nor the worker lifecycle. The dialog shows delivery and confirmation independently."
       - "Managed resume preserves identity and custom overrides. New launches invalidate old notices, return the full protocol once and never replay work. Manual CLI provenance survives rewrapping. A fresh fallback cannot launch an old binding."
       - "Turn 1 receives full `<h2-pair event=\"bound\">` spec; compact reminders leave delegation to Main, preserve the agreed scope for delegated work until the first dispatch and switch to integration guidance while pending; `Entry::User` remains free of `<h2-pair` tags."

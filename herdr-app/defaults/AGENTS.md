@@ -118,10 +118,12 @@ the worker in that session. Existing bindings remain visible and can be unbound.
 
 The Pair dialog shows the launch source, most recent hook and binding confirmation separately from task progress. The main confirms the current notice with `h2 pair acknowledge --notice-id ID` after checking `h2 pair status --compact`. This never dispatches work. A restored process needs a new confirmation. If the original conversation could not be restored, inspect outstanding work before unbinding and adding the worker again.
 
+If a hook could not reach Core, check status from the original session and inspect existing work before retrying. Custom settings alone do not explain missing delivery. After sending a prompt, verify which hooks the CLI loaded. Removing a worker leaves shared checkpoint hooks available.
+
 Before a managed CLI main dispatches its first task, the Pair dialog shows
 whether Core returned the Pair instructions. If a new message leaves the
-hook waiting, review the Herdr2 UserPromptSubmit, PostCompact, and PostToolUse
-commands in `/hooks`. While waiting, **Copy binding check** copies a message
+hook waiting in Codex, review the Herdr2 UserPromptSubmit, PostCompact,
+and PostToolUse commands in `/hooks`. While waiting, **Copy binding check** copies a message
 asking the main session to run `h2 pair status --compact`, verify the binding
 and report any existing task without authorizing edits or dispatching. Binding or rebinding during an in-flight turn delivers
 one automatic mid-turn notice (Codex PostToolUse additionalContext, Claude/ZCode

@@ -9,6 +9,26 @@ from qa import pair_eval as ev
 
 
 class PairEvalTests(unittest.TestCase):
+    def test_workflow_counts_requests_not_retries_or_discussion(self):
+        def sample(key, ids, **overrides):
+            return dict(dict(sampleId=key, intent="requested", dispatchIds=ids, blockerExplained=False,
+                             silentSubstitution=False), **overrides)
+        rows = [sample("talk", ["bad"], intent="discussion"), sample("solo", [], intent="direct")]
+        self.assertIsNone(ev.workflow(rows)["dispatchRate"])
+        rows.extend([sample("retry", ["a", "a"], authorizedMs=10, firstDispatchMs=14),
+                     sample("duplicate", ["b", "c"]), sample("dirty", [], blockerExplained=True),
+                     sample("substitution", [], silentSubstitution=True)])
+        result = ev.workflow(rows)
+        self.assertEqual(result["requested"], 4)
+        self.assertEqual(result["dispatchRate"], .5)
+        for key in ("duplicateDispatches", "unauthorizedDispatches", "silentSubstitutions", "explainedBlockers", "missed"):
+            self.assertEqual(result[key], 1, key)
+        self.assertEqual(result["authorizationToDispatchMs"]["median"], 4)
+        self.assertEqual(result["authorizationToDispatchMs"]["missing"], 1)
+        for invalid in (rows + rows, [{"sampleId": "no-intent"}], [sample("missing", [], firstDispatchMs=70)]):
+            with self.assertRaises(ValueError):
+                ev.workflow(invalid)
+
     def test_hidden_oracles(self):
         cases = list(ev.cases())
         self.assertEqual(len(cases), 15)

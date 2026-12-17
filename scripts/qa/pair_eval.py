@@ -174,6 +174,55 @@ def summarize(values):
                 p95=data[math.ceil(.95*len(data))-1] if data else None)
 
 
+def workflow(rows):
+    """One explicitly labeled first-dispatch opportunity per user request.
+
+    The coordinator labels intent, blockers and substitutions. Distinct dispatch
+    IDs exclude planned repairs and repeated observations of the same request.
+    """
+    if not isinstance(rows, list):
+        raise ValueError("expected a list of workflow samples")
+    seen, timings = set(), []
+    requested = sent = explained = missed = duplicates = unauthorized = substituted = 0
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("sampleId"), str) or not row["sampleId"].strip():
+            raise ValueError("each sample needs a non-empty sampleId")
+        if row["sampleId"] in seen:
+            raise ValueError("repeated sampleId")
+        seen.add(row["sampleId"])
+        intent = row.get("intent")
+        ids = row.get("dispatchIds")
+        if intent not in ("requested", "discussion", "direct") or not isinstance(ids, list):
+            raise ValueError("invalid intent or dispatchIds")
+        if any(not isinstance(i, str) or not i.strip() for i in ids):
+            raise ValueError("invalid dispatch id")
+        if any(type(row.get(k)) is not bool for k in ("blockerExplained", "silentSubstitution")):
+            raise ValueError("label blockerExplained and silentSubstitution explicitly")
+        start, end = row.get("authorizedMs"), row.get("firstDispatchMs")
+        if any(t is not None and (type(t) is not int or t < 0) for t in (start, end)):
+            raise ValueError("expected nonnegative integer timestamps")
+        if end is not None and not ids:
+            raise ValueError("a dispatch time needs an observed ID")
+        duplicates += len(set(ids)) > 1
+        unauthorized += bool(ids) and (intent == "discussion" or
+                                      (start is not None and end is not None and end < start))
+        if intent != "requested":
+            continue
+        requested += 1
+        substituted += row["silentSubstitution"]
+        if ids:
+            sent += 1
+            timings.append(end-start if start is not None and end is not None and end >= start else None)
+        elif row["blockerExplained"]:
+            explained += 1
+        else:
+            missed += 1
+    return dict(samples=len(rows), requested=requested, dispatched=sent,
+                dispatchRate=sent/requested if requested else None, explainedBlockers=explained,
+                missed=missed, duplicateDispatches=duplicates, unauthorizedDispatches=unauthorized,
+                silentSubstitutions=substituted, authorizationToDispatchMs=summarize(timings) if timings else None)
+
+
 def report(root):
     def read(name):
         return json.loads((root / name).read_text(encoding="utf8"))
@@ -242,7 +291,7 @@ def report(root):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["prepare", "report"])
+    parser.add_argument("action", choices=["prepare", "report", "workflow"])
     parser.add_argument("root", type=Path)
     parser.add_argument("--model")
     parser.add_argument("--effort")
@@ -251,7 +300,9 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--repeats", type=int, default=2)
     args = parser.parse_args()
-    if args.action == "prepare":
+    if args.action == "workflow":
+        print(json.dumps(workflow(json.loads(args.root.read_text(encoding="utf8"))), indent=2))
+    elif args.action == "prepare":
         print(prepare(args.root, dict(model=args.model, effort=args.effort, budgetSeconds=args.seconds,
                                       cache=args.cache), args.repeats, args.seed))
     else:

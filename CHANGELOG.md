@@ -4,11 +4,13 @@
 
 ### 中文
 
+- **Pair** 分别提示 Hook 连接失败和自定义配置，统计绑定确认及首次派单。变基后保留原提交的验收记录，新候选需要重新核验。
 - **Pair** 面板分开展示启动来源、协作提示、主会话确认和派单记录。托管恢复后重新确认绑定，保留自定义通知和设置。
 - **Pair** 在普通终端中手动启动的主智能体无法添加或启动副手。请点击 Herdr2 标签栏的「+」（新建智能体或终端），选择智能体后在新会话中添加副手。已有绑定仍可查看和解绑。
 
 ### English
 
+- **Pair** distinguishes hook connection failures from custom settings and reports binding confirmations and first dispatches. Rebasing preserves checks for the old commit and requires a fresh assessment of the new candidate.
 - **Pair** shows launch source, instruction delivery, main confirmation and dispatch separately. Managed recovery renews confirmation and respects custom notifications and settings.
 - **Pair** blocks adding or starting workers from agents launched manually in an interactive shell. Click **+ (New agent or terminal)** in Herdr2, select an agent and add a worker in the new session. Existing bindings remain available for inspection and unbinding.
 

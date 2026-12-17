@@ -183,6 +183,10 @@ h2 answer a2 --cancel
 
 若发送新消息后面板仍在等待钩子，请在 Codex 的 `/hooks` 中核对 `UserPromptSubmit`（`checkpoint hook --source codex --phase pre`）、`PostCompact`（`checkpoint hook --source codex --phase postcompact`）和 `PostToolUse`（`checkpoint hook --source codex --phase posttool`）的路径与参数。确认命令可信后再启用。Herdr2 通过启动参数注入钩子，保留显式指定的同名钩子，不会自动授予信任或改写 Codex 配置。
 
+如果面板显示 Hook 无法连接 Core，请先在原会话运行 `h2 pair status --compact`。连接恢复后核对工作目录、副手和已有任务，避免重复派单。若只提示发现自定义配置，说明本轮还没观察到投递。发送过消息后再检查当前 CLI 是否加载了相应钩子，保留自己的配置。
+
+移除副手会停止 Pair 提示和派单。若之前投递过完整规则，下一次有效提示最多收到一次解绑通知。检查点和会话恢复仍会使用这些钩子。Codex 按进程加载，Claude Code 等使用 Herdr2 管理的配置文件，Antigravity 和 ZCode 还使用用户级注册。无需清理项目文件或删除共享配置。
+
 面板显示“已向 CLI 返回 Pair 提示”说明 Core 已响应钩子，实际派单以任务记录为准。也可以点击“复制实施请求”，核对内容后粘贴到主会话发送。复制操作不会修改 Codex 设置或提交消息。
 
 通过 Herdr2 创建的会话若仍在等待钩子，可点击“复制绑定检查”，把只要求主会话运行 `h2 pair status --compact` 核实绑定并报告已有任务的提示粘贴到主会话；该提示不授权编码、不派单，复制按钮也不会发送消息或修改设置。
