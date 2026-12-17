@@ -30,7 +30,10 @@ if op == "capabilities":
     elif mode == "incompatible":
         result["version"] = 2
 elif op == "preflight":
-    pass
+    if mode == "preflight_fail":
+        result.update(ok=False, error="in_progress_op", fix_hint="finish the active operation in the workspace, then retry")
+        print(json.dumps(result))
+        sys.exit(1)
 elif op == "prepare":
     wt.mkdir()
     if mode == "mapped":

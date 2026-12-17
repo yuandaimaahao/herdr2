@@ -678,11 +678,27 @@ fn workspace_provider_without_git_is_explicit_and_versioned() {
     let owner = workspace::fixture(&s);
     let main = spawn_mock_claude_terminal(&s, owner.to_str().unwrap());
     let bind = ["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"];
-    s.json(&bind);
+    let (_, err) = s.err(&[&["--json"], &bind[..]].concat());
+    assert_eq!(err["error"]["kind"], "cannot_isolate", "{err}");
+    assert!(err["error"]["message"].as_str().unwrap().contains("untrusted workspace provider"), "{err}");
+    assert!(err["error"]["hint"].as_str().unwrap().contains("workspace-providers.json"), "{err}");
+    assert!(!owner.join("calls").exists(), "untrusted provider executed");
+    let b = s.json(&["pair", "status", "--main", &main])["binding"].clone();
+    assert_eq!(b["status"], "error", "{b}");
+    assert!(b["lastError"].as_str().unwrap().contains("untrusted workspace provider"), "{b}");
+    let labels = get(&s, &main)["labels"].clone();
+    assert_eq!(labels["pair.status"], "error", "{labels}");
+    assert!(labels["pair.error"].as_str().unwrap().contains("untrusted workspace provider"), "{labels}");
+
+    let lazy_args = ["pair", "bind", "--main", &main, "--agent", "fake", "--reviewer", "fake", "--sandbox", "false"];
+    let lazy = s.json(&[&lazy_args[..], &["--lazy"]].concat());
+    assert!(lazy["subAddr"].is_null() && lazy["activeWorktree"].is_null(), "{lazy}");
+    assert!(!owner.join("calls").exists(), "lazy bind executed untrusted provider");
     let attempt = ["pair", "dispatch", "--main", &main, "SH:echo unauthorized > note"];
     let denied = s.h2(&attempt);
     assert!(!denied.status.success());
     assert!(!owner.join("calls").exists(), "untrusted provider executed");
+
     workspace::trust(&s, &owner);
     for mode in ["incompatible", "incomplete"] {
         std::fs::write(owner.join("mode"), mode).unwrap();
@@ -690,7 +706,31 @@ fn workspace_provider_without_git_is_explicit_and_versioned() {
         assert!(!error.status.success(), "{mode}");
         assert!(!std::fs::read_to_string(owner.join("calls")).unwrap().contains("prepare"));
     }
+
+    std::fs::write(owner.join("mode"), "preflight_fail").unwrap();
+    for args in [
+        vec!["--json", "pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"],
+        vec!["--json", "pair", "bind", "--main", &main, "--spawn-reviewer"],
+    ] {
+        let (_, err) = s.err(&args);
+        assert_eq!(err["error"]["kind"], "cannot_isolate", "{err}");
+        let msg = err["error"]["message"].as_str().unwrap();
+        assert!(msg.contains("in_progress_op") && msg.contains("finish the active operation"), "{err}");
+        let b = s.json(&["pair", "status", "--main", &main])["binding"].clone();
+        assert_eq!(b["status"], "error", "{b}");
+        assert!(b["lastError"].as_str().unwrap().contains("finish the active operation"), "{b}");
+    }
+    assert!(!std::fs::read_to_string(owner.join("calls")).unwrap().contains("prepare"));
+
     std::fs::remove_file(owner.join("mode")).unwrap();
+    let resumed = s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--no-reviewer"]);
+    assert_eq!(resumed["status"], "ready", "{resumed}");
+    assert!(resumed["subAddr"].is_string(), "{resumed}");
+    assert!(resumed["lastError"].is_null(), "{resumed}");
+    let labels = get(&s, &main)["labels"].clone();
+    assert_eq!(labels["pair.status"], "ready", "{labels}");
+    assert!(labels["pair.error"].is_null(), "{labels}");
+
     let result = dispatch(&s, &main, &["--verify", "provider:check", "SH:echo hello > note"]);
     assert_eq!(result["status"], "pending", "{result}");
     let id = result["candidate"]["commit"].as_str().unwrap();
@@ -704,6 +744,37 @@ fn workspace_provider_without_git_is_explicit_and_versioned() {
     assert!(!owner.join("published").exists());
     s.json(&["pair", "unbind", "--main", &main]);
     wait_until("provider released checkout", || !Path::new(result["worktree"].as_str().unwrap()).exists());
+}
+
+#[test]
+fn plain_non_git_without_workspace_provider_requires_lazy_or_explicit_isolation_errors() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let dir = s.root.join("plain");
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = spawn_mock_claude_terminal(&s, dir.to_str().unwrap());
+    let lazy = s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
+    assert_eq!(lazy["status"], "ready", "{lazy}");
+    assert!(lazy["subAddr"].is_null() && lazy["activeWorktree"].is_null(), "{lazy}");
+    assert!(lazy["lastError"].is_null(), "{lazy}");
+
+    let (_, err) = s.err(&["--json", "pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    assert_eq!(err["error"]["kind"], "cannot_isolate", "{err}");
+    let b = s.json(&["pair", "status", "--main", &main])["binding"].clone();
+    assert_eq!(b["status"], "error", "{b}");
+    assert!(b["lastError"].as_str().unwrap().contains("cannot be isolated"), "{b}");
+
+    let lazy_args = ["pair", "bind", "--main", &main, "--agent", "fake", "--reviewer", "fake", "--sandbox", "false"];
+    let lazy = s.json(&[&lazy_args[..], &["--lazy"]].concat());
+    assert_eq!(lazy["status"], "ready", "{lazy}");
+    let (_, err) = s.err(&["--json", "pair", "bind", "--main", &main, "--spawn-reviewer"]);
+    assert_eq!(err["error"]["kind"], "cannot_isolate", "{err}");
+    let b = s.json(&["pair", "status", "--main", &main])["binding"].clone();
+    assert_eq!(b["status"], "error", "{b}");
+    assert!(b["lastError"].as_str().unwrap().contains("cannot be isolated"), "{b}");
+    let labels = get(&s, &main)["labels"].clone();
+    assert_eq!(labels["pair.status"], "error", "{labels}");
+    assert!(labels["pair.error"].as_str().unwrap().contains("cannot be isolated"), "{labels}");
 }
 
 #[test]

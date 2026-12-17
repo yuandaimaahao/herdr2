@@ -9422,6 +9422,7 @@ const PAIR_LABEL_KEYS: &[&str] = &[
     "pair.fast",
     "pair.sub",
     "pair.status",
+    "pair.error",
     "pair.phase",
     "pair.takeover",
     "pair.last_dispatch",

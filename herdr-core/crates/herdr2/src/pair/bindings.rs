@@ -30,6 +30,17 @@ fn is_reviewer_only_bind(p: &PairBindParams) -> bool {
     !touches_worker && touches_reviewer
 }
 
+fn rpc_error_text(err: &RpcError) -> String {
+    let hint = err.hint.trim();
+    if hint.is_empty() || err.message.contains(hint) {
+        err.message.clone()
+    } else if err.message.is_empty() {
+        hint.to_string()
+    } else {
+        format!("{}: {hint}", err.message)
+    }
+}
+
 fn sub_is_actively_blocked_or_busy(core: &Core, b: &PairBinding) -> bool {
     let Some(sub_addr) = b.sub_addr.as_deref() else {
         return false;
@@ -129,6 +140,31 @@ fn check_live_checkout_clean_for_unbind(b: &PairBinding) -> Result<(), RpcError>
 }
 
 impl PairRuntime {
+    fn record_bind_failure(
+        &self,
+        core: &Arc<Core>,
+        main_addr: &str,
+        err: &RpcError,
+        mark_error: bool,
+        preserve_active: bool,
+    ) {
+        let msg = rpc_error_text(err);
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(b) = inner.state.bindings.get_mut(main_addr) else {
+            return;
+        };
+        b.last_error = Some(msg);
+        b.updated_ms = now_ms();
+        if mark_error && !(preserve_active && matches!(b.status, PairStatus::Dispatching | PairStatus::Reviewing)) {
+            b.status = PairStatus::Error;
+        }
+        let snap = b.clone();
+        self.persist_state_locked(&inner.state);
+        drop(inner);
+        sync_main_labels(core, main_addr, Some(&snap));
+        self.notify_change(core);
+    }
+
     /// Interrupts any active in-flight dispatch (worker AND reviewer) on `main_addr` and acquires
     /// its per-main dispatch lock so lifecycle mutations (`bind`, `unbind`, `reset`) never race
     /// with `finalize_dispatch` or hang behind a spawning/stuck reviewer (#6).
@@ -457,16 +493,23 @@ impl PairRuntime {
         if !skip_worker_lock {
             self.finish_retirement(core, &main_addr).await;
         }
+        if p.spawn_reviewer && binding.spec.active_reviewer().is_none() {
+            sync_main_labels(core, &main_addr, Some(&binding));
+            self.notify_change(core);
+            return Err(RpcError::invalid_params("reviewer is not enabled on this binding"));
+        }
         // Explicit `--lazy` delays checkout creation until dispatch or worker exploration unless a reviewer
         // is being spawned immediately (which requires an isolated checkout and never owner cwd).
         let needs_checkout_now =
             binding.active_worktree.is_none() && ((!skip_worker_lock && !p.lazy && !reviewer_only) || p.spawn_reviewer);
-        // Non-Git bindings remain idle. Dispatch reports the isolation error.
-        let binding = if needs_checkout_now
-            && let Ok((updated, _)) =
-                self.prepare_checkout(binding.clone(), false, &crate::drove::crypto::rand_id("bind"), false).await
-        {
-            updated
+        let binding = if needs_checkout_now {
+            match self.prepare_checkout(binding.clone(), false, &crate::drove::crypto::rand_id("bind"), false).await {
+                Ok((updated, _)) => updated,
+                Err(err) => {
+                    self.record_bind_failure(core, &main_addr, &err, true, skip_worker_lock);
+                    return Err(err);
+                }
+            }
         } else {
             binding
         };
@@ -508,18 +551,7 @@ impl PairRuntime {
                     }
                 }
                 Err(err) => {
-                    let msg = err.message.clone();
-                    let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-                    if let Some(b) = inner.state.bindings.get_mut(&main_addr) {
-                        b.status = PairStatus::Error;
-                        b.last_error = Some(msg);
-                        b.updated_ms = now_ms();
-                        let snap = b.clone();
-                        self.persist_state_locked(&inner.state);
-                        drop(inner);
-                        sync_main_labels(core, &main_addr, Some(&snap));
-                        self.notify_change(core);
-                    }
+                    self.record_bind_failure(core, &main_addr, &err, true, false);
                     return Err(err);
                 }
             }
@@ -527,11 +559,15 @@ impl PairRuntime {
             binding
         };
 
-        let final_binding = if p.spawn_reviewer && final_binding.active_worktree.is_some() {
-            if final_binding.spec.active_reviewer().is_none() {
-                sync_main_labels(core, &main_addr, Some(&final_binding));
-                self.notify_change(core);
-                return Err(RpcError::invalid_params("reviewer is not enabled on this binding"));
+        let final_binding = if p.spawn_reviewer {
+            if final_binding.active_worktree.is_none() {
+                let err = RpcError::new(
+                    "cannot_isolate",
+                    "reviewer spawn requires an isolated workspace, but no checkout was prepared",
+                    "check workspace provider configuration and availability, then retry `h2 pair bind --spawn-reviewer`",
+                );
+                self.record_bind_failure(core, &main_addr, &err, true, skip_worker_lock);
+                return Err(err);
             }
             match self.ensure_reviewer_agent(core, &final_binding).await {
                 Ok((rev_target, rev_addr, _, _)) => {
@@ -568,8 +604,11 @@ impl PairRuntime {
                     }
                 }
                 Err(err) => {
-                    sync_main_labels(core, &main_addr, Some(&final_binding));
-                    self.notify_change(core);
+                    let healthy =
+                        final_binding.sub_addr.as_deref().and_then(parse_sub_target).is_some_and(|tk| {
+                            is_sub_target_live(&core.lock(), tk, !final_binding.spec.argv.is_empty())
+                        });
+                    self.record_bind_failure(core, &main_addr, &err, !healthy, skip_worker_lock);
                     return Err(err);
                 }
             }
