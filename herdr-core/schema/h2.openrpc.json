@@ -12254,7 +12254,7 @@
       "name": "Apache-2.0"
     },
     "title": "herdr2",
-    "version": "2.0.51"
+    "version": "2.0.52"
   },
   "methods": [
     {
@@ -12773,6 +12773,18 @@
               }
             ],
             "description": "Isolate this session in a daemon-owned Git worktree (`auto` only when the checkout is\nbusy or dirty, `always`, or `off`); merge back with `h2 worktree merge <TARGET>`."
+          }
+        },
+        {
+          "description": "Optional custom branch/worktree name when isolating with `--worktree` (e.g. `feat/login`).",
+          "name": "worktree_name",
+          "required": false,
+          "schema": {
+            "description": "Optional custom branch/worktree name when isolating with `--worktree` (e.g. `feat/login`).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       ],
@@ -15264,6 +15276,18 @@
               }
             ],
             "description": "Isolate this session in a daemon-owned Git worktree (`auto` only when the checkout is\nbusy or dirty, `always`, or `off`); merge back with `h2 worktree merge <TARGET>`."
+          }
+        },
+        {
+          "description": "Optional custom branch/worktree name when isolating with `worktree` (e.g. `feat/login`).",
+          "name": "worktree_name",
+          "required": false,
+          "schema": {
+            "description": "Optional custom branch/worktree name when isolating with `worktree` (e.g. `feat/login`).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       ],

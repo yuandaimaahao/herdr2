@@ -23,10 +23,11 @@ async fn prepare_session(
     core: Ctx<'_>,
     requested_cwd: Option<&str>,
     mode: Option<SessionWorktreeMode>,
+    worktree_name: Option<&str>,
 ) -> Result<Option<PreparedSession>, RpcError> {
     let Some(mode) = mode else { return Ok(None) };
     let requested = crate::exec::folder(requested_cwd, false);
-    let Some(setup) = prepare_session_worktree(core.core, &requested, mode).await? else {
+    let Some(setup) = prepare_session_worktree(core.core, &requested, mode, worktree_name).await? else {
         return Ok(None);
     };
     let lineage = Lineage {
@@ -54,9 +55,13 @@ async fn discard_failed_worktree(origin: &str, wt: &str, branch: Option<&str>) {
 
 /// `agent.run` entry: prepares `--worktree` isolation, then delegates to [`super::run::agent_run`].
 pub(super) async fn agent_run_prepared(core: Ctx<'_>, mut p: RunParams) -> Result<RunResult, RpcError> {
-    let mode = std::mem::take(&mut p.worktree);
-    let prepared =
-        if p.lineage.is_none() && p.on.is_none() { prepare_session(core, p.cwd.as_deref(), mode).await? } else { None };
+    let prepared = if p.lineage.is_none() && p.on.is_none() {
+        let mode = p.worktree.take();
+        let name = p.worktree_name.take();
+        prepare_session(core, p.cwd.as_deref(), mode, name.as_deref()).await?
+    } else {
+        None
+    };
     let Some((lin, setup)) = prepared else { return super::run::agent_run(core, p).await };
     let cleanup_info =
         Some((setup.worktree_origin.clone(), setup.worktree_path.clone(), setup.worktree_branch.clone()));
@@ -78,9 +83,13 @@ pub(super) async fn terminal_run_prepared(
     core: Ctx<'_>,
     mut p: TerminalRunParams,
 ) -> Result<TerminalRunResult, RpcError> {
-    let mode = std::mem::take(&mut p.worktree);
-    let prepared =
-        if p.lineage.is_none() && p.on.is_none() { prepare_session(core, p.cwd.as_deref(), mode).await? } else { None };
+    let prepared = if p.lineage.is_none() && p.on.is_none() {
+        let mode = p.worktree.take();
+        let name = p.worktree_name.take();
+        prepare_session(core, p.cwd.as_deref(), mode, name.as_deref()).await?
+    } else {
+        None
+    };
     let Some((lin, setup)) = prepared else { return super::pty::terminal_run(core, p).await };
     let cleanup_info =
         Some((setup.worktree_origin.clone(), setup.worktree_path.clone(), setup.worktree_branch.clone()));

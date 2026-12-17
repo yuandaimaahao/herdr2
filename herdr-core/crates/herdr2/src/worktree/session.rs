@@ -127,6 +127,7 @@ pub async fn prepare_session_worktree(
     core: &std::sync::Arc<Core>,
     requested_cwd: &str,
     mode: SessionWorktreeMode,
+    worktree_name: Option<&str>,
 ) -> Result<Option<SessionWorktreeSetup>, RpcError> {
     if mode == SessionWorktreeMode::Off {
         return Ok(None);
@@ -152,24 +153,105 @@ pub async fn prepare_session_worktree(
     }
     let state_dir = core.paths.state.clone();
     let norm = plan.norm;
-    tokio::task::spawn_blocking(move || create_session_worktree(&norm, &state_dir))
+    let worktree_name = worktree_name.map(str::to_string);
+    tokio::task::spawn_blocking(move || create_session_worktree(&norm, &state_dir, worktree_name.as_deref()))
         .await
         .map_err(|e| RpcError::internal(format!("session worktree task failed: {e}")))?
         .map(Some)
         .map_err(RpcError::invalid_params)
 }
 
+/// Validates an explicit `worktree_name` as a safe Git branch name and returns it trimmed.
+fn validate_worktree_name(raw: &str) -> Result<&str, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("worktree name must not be empty".into());
+    }
+    let invalid = |why: &str| Err(format!("invalid worktree name {name:?}: {why}"));
+    if name.starts_with('/') || name.ends_with('/') {
+        return invalid("must not start or end with '/'");
+    }
+    if name.starts_with('-') || name.ends_with('-') {
+        return invalid("must not start or end with '-'");
+    }
+    if name.contains("..") {
+        return invalid("must not contain '..'");
+    }
+    if name.contains("//") {
+        return invalid("must not contain '//'");
+    }
+    if name.contains("@{") {
+        return invalid("must not contain '@{'");
+    }
+    if name.ends_with(".lock") || name.split('/').any(|segment| segment.ends_with(".lock")) {
+        return invalid("must not end with '.lock'");
+    }
+    if name.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return invalid("must not contain whitespace or control characters");
+    }
+    if name.chars().any(|c| matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')) {
+        return invalid("contains characters invalid in a Git branch name");
+    }
+    if name.split('/').any(|segment| segment.is_empty() || segment.starts_with('.')) {
+        return invalid("path segments must not start with '.'");
+    }
+    Ok(name)
+}
+
+/// Turns a validated branch name into one safe directory segment (`/` and other chars become `-`).
+fn custom_dir_slug(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('-');
+        }
+    }
+    let slug = out.trim_matches('-');
+    if slug.is_empty() { "worktree".into() } else { slug.to_string() }
+}
+
 /// Creates the isolated checkout from the origin HEAD: `git worktree add -b <branch>
 /// <dir> <head>` (works even when the origin has uncommitted dirty files) plus the ownership
 /// marker and active-base marker written into the worktree's private Git dir.
-fn create_session_worktree(norm: &NormalizedOwner, state_dir: &Path) -> Result<SessionWorktreeSetup, String> {
+fn create_session_worktree(
+    norm: &NormalizedOwner,
+    state_dir: &Path,
+    worktree_name: Option<&str>,
+) -> Result<SessionWorktreeSetup, String> {
     let repo_name =
         norm.repo_root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into());
-    let tag = format!("{}-{}", crate::checkpoint::slug_segment(&repo_name), crate::platform::random_hex());
-    let dir = state_dir.join("worktrees").join("sessions").join(&tag);
-    std::fs::create_dir_all(dir.parent().expect("sessions parent exists"))
-        .map_err(|e| format!("failed creating sessions dir: {e}"))?;
-    let branch = format!("{SESSION_BRANCH_PREFIX}{tag}");
+    let repo_slug = crate::checkpoint::slug_segment(&repo_name);
+    let custom = worktree_name.map(str::trim).filter(|s| !s.is_empty());
+    let (branch, dir_name) = match custom {
+        Some(raw) => {
+            let branch = validate_worktree_name(raw)?;
+            let existing =
+                git(&norm.repo_root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")], &[]);
+            if existing.is_ok() {
+                return Err(format!("branch {branch:?} already exists; choose another --worktree-name"));
+            }
+            (branch.to_string(), format!("{repo_slug}-{}", custom_dir_slug(branch)))
+        }
+        None => {
+            let tag = format!("{repo_slug}-{}", crate::platform::random_hex());
+            (format!("{SESSION_BRANCH_PREFIX}{tag}"), tag)
+        }
+    };
+    let sessions_dir = state_dir.join("worktrees").join("sessions");
+    std::fs::create_dir_all(&sessions_dir).map_err(|e| format!("failed creating sessions dir: {e}"))?;
+    let dir = if custom.is_some() {
+        let mut candidate = sessions_dir.join(&dir_name);
+        while candidate.exists() {
+            let suffix = crate::platform::random_hex();
+            candidate = sessions_dir.join(format!("{dir_name}-{}", &suffix[..8]));
+        }
+        candidate
+    } else {
+        sessions_dir.join(&dir_name)
+    };
+    let tag = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or(dir_name);
     super::require_hex_sha("session base", &norm.head)?;
     git(&norm.repo_root, &["worktree", "add", "-b", &branch, &dir.to_string_lossy(), &norm.head], &[])?;
     let marked = ownership_marker_path(&dir).and_then(|p| {
@@ -456,7 +538,7 @@ mod tests {
         let owner = init_repo("idle");
         commit_all(&owner, "f.txt", "base\n", "base");
         assert!(
-            prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Auto)
+            prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Auto, None)
                 .await
                 .unwrap()
                 .is_none()
@@ -469,7 +551,7 @@ mod tests {
         let owner = init_repo("dirty");
         commit_all(&owner, "f.txt", "base\n", "base");
         std::fs::write(owner.join("wip.txt"), b"owner wip\n").unwrap();
-        let setup = prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Auto)
+        let setup = prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Auto, None)
             .await
             .unwrap()
             .expect("dirty origin must isolate");
@@ -490,7 +572,7 @@ mod tests {
         let owner = init_repo("occupied");
         commit_all(&owner, "f.txt", "base\n", "base");
         live_agent(&core, &owner);
-        let setup = prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Auto)
+        let setup = prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Auto, None)
             .await
             .unwrap()
             .expect("occupied origin must isolate");
@@ -503,7 +585,7 @@ mod tests {
         let plain = crate::test_tmp().join(format!("h2-session-plain-{}", crate::platform::random_hex()));
         std::fs::create_dir_all(&plain).unwrap();
         assert!(
-            prepare_session_worktree(&core, &plain.to_string_lossy(), SessionWorktreeMode::Auto)
+            prepare_session_worktree(&core, &plain.to_string_lossy(), SessionWorktreeMode::Auto, None)
                 .await
                 .unwrap()
                 .is_none()
@@ -513,14 +595,14 @@ mod tests {
         commit_all(&owner, "f.txt", "base\n", "base");
         run(&owner, &["config", SESSION_WORKTREE_CONFIG_KEY, "off"]);
         assert!(
-            prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Auto)
+            prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Auto, None)
                 .await
                 .unwrap()
                 .is_none()
         );
         // An explicit `off` never isolates either.
         assert!(
-            prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Off)
+            prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Off, None)
                 .await
                 .unwrap()
                 .is_none()
@@ -533,7 +615,7 @@ mod tests {
         let owner = init_repo("configalways");
         commit_all(&owner, "f.txt", "base\n", "base");
         run(&owner, &["config", SESSION_WORKTREE_CONFIG_KEY, "always"]);
-        let setup = prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Auto)
+        let setup = prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Auto, None)
             .await
             .unwrap()
             .expect("configured always must isolate");
@@ -545,11 +627,12 @@ mod tests {
         let core = test_core("always");
         let plain = crate::test_tmp().join(format!("h2-session-plain2-{}", crate::platform::random_hex()));
         std::fs::create_dir_all(&plain).unwrap();
-        let err =
-            prepare_session_worktree(&core, &plain.to_string_lossy(), SessionWorktreeMode::Always).await.unwrap_err();
+        let err = prepare_session_worktree(&core, &plain.to_string_lossy(), SessionWorktreeMode::Always, None)
+            .await
+            .unwrap_err();
         assert!(err.message.contains("--worktree always"), "{}", err.message);
         assert!(
-            prepare_session_worktree(&core, &plain.to_string_lossy(), SessionWorktreeMode::Off)
+            prepare_session_worktree(&core, &plain.to_string_lossy(), SessionWorktreeMode::Off, None)
                 .await
                 .unwrap()
                 .is_none()
@@ -699,5 +782,151 @@ mod tests {
         assert!(!cleanup_session_worktree_safe(&origin, &merged2_wt, Some(&merged2_branch), false));
         std::fs::remove_file(merged2_wt.join("dirty.txt")).unwrap();
         assert!(cleanup_session_worktree_safe(&origin, &merged2_wt, Some(&merged2_branch), false));
+    }
+
+    #[tokio::test]
+    async fn custom_worktree_name_uses_branch_and_safe_directory() {
+        let core = test_core("custom");
+        let owner = init_repo("custom");
+        commit_all(&owner, "f.txt", "base\n", "base");
+        let setup =
+            prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Always, Some("login-fix"))
+                .await
+                .unwrap()
+                .expect("always isolates");
+        assert_eq!(setup.worktree_branch, "login-fix");
+        let wt = Path::new(&setup.worktree_path);
+        assert!(wt.is_dir());
+        let dir_name = wt.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(dir_name.ends_with("-login-fix"), "{dir_name}");
+        assert!(!dir_name.contains('/'), "{dir_name}");
+        assert!(!run(&owner, &["rev-parse", "--verify", "refs/heads/login-fix"]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn custom_slash_worktree_name_keeps_branch_and_single_dir_segment() {
+        let core = test_core("slash");
+        let owner = init_repo("slash");
+        commit_all(&owner, "f.txt", "base\n", "base");
+        let setup =
+            prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Always, Some("feat/login"))
+                .await
+                .unwrap()
+                .expect("always isolates");
+        assert_eq!(setup.worktree_branch, "feat/login");
+        assert!(!run(&owner, &["rev-parse", "--verify", "refs/heads/feat/login"]).is_empty());
+        let wt = Path::new(&setup.worktree_path);
+        assert!(wt.is_dir());
+        let dir_name = wt.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(dir_name.ends_with("-feat-login"), "{dir_name}");
+        assert!(!dir_name.contains('/'), "{dir_name}");
+        assert_eq!(wt.parent().unwrap().file_name().unwrap(), "sessions");
+    }
+
+    #[tokio::test]
+    async fn invalid_custom_worktree_names_are_rejected() {
+        let core = test_core("invalid");
+        let owner = init_repo("invalid");
+        commit_all(&owner, "f.txt", "base\n", "base");
+        for bad in [
+            "-leading",
+            "trailing-",
+            "/leading",
+            "trailing/",
+            "a..b",
+            "a//b",
+            "a@{b",
+            "foo.lock",
+            ".hidden",
+            "feat/.hidden",
+            "has space",
+            "has\ttab",
+            "a~b",
+            "a^b",
+            "a:b",
+            "a?b",
+            "a*b",
+            "a[b",
+            "a\\b",
+        ] {
+            let err = prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Always, Some(bad))
+                .await
+                .expect_err(bad);
+            assert!(err.message.contains("invalid worktree name"), "{bad:?}: {}", err.message);
+        }
+        assert_eq!(run(&owner, &["for-each-ref", "--format=%(refname)", "refs/heads"]), "refs/heads/main");
+    }
+
+    #[tokio::test]
+    async fn duplicate_custom_branch_is_rejected() {
+        let core = test_core("duplicate");
+        let owner = init_repo("duplicate");
+        commit_all(&owner, "f.txt", "base\n", "base");
+        prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Always, Some("login-fix"))
+            .await
+            .unwrap()
+            .expect("first custom worktree");
+        let err =
+            prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Always, Some("login-fix"))
+                .await
+                .unwrap_err();
+        assert!(err.message.contains("already exists"), "{}", err.message);
+        assert!(err.message.contains("login-fix"), "{}", err.message);
+    }
+
+    #[tokio::test]
+    async fn custom_worktree_directory_collision_gets_hex_suffix() {
+        let core = test_core("collision");
+        let owner = init_repo("collision");
+        commit_all(&owner, "f.txt", "base\n", "base");
+        let repo_slug = crate::checkpoint::slug_segment(owner.file_name().unwrap().to_string_lossy().as_ref());
+        let occupied = core.paths.state.join("worktrees").join("sessions").join(format!("{repo_slug}-login-fix"));
+        std::fs::create_dir_all(&occupied).unwrap();
+        let setup =
+            prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Always, Some("login-fix"))
+                .await
+                .unwrap()
+                .expect("always isolates");
+        assert_eq!(setup.worktree_branch, "login-fix");
+        let wt = Path::new(&setup.worktree_path);
+        assert_ne!(wt, occupied);
+        let dir_name = wt.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(dir_name.starts_with(&format!("{repo_slug}-login-fix-")), "{dir_name}");
+        assert!(wt.is_dir());
+        assert!(occupied.is_dir());
+    }
+
+    #[tokio::test]
+    async fn blank_custom_name_falls_back_to_default_branch() {
+        let core = test_core("blank");
+        let owner = init_repo("blank");
+        commit_all(&owner, "f.txt", "base\n", "base");
+        for blank in [None, Some(""), Some("   "), Some("\t\n")] {
+            let setup = prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Always, blank)
+                .await
+                .unwrap()
+                .expect("always isolates");
+            let tag = setup.worktree_branch.strip_prefix(SESSION_BRANCH_PREFIX).expect("default session branch prefix");
+            assert_eq!(Path::new(&setup.worktree_path).file_name().unwrap().to_string_lossy(), tag);
+        }
+    }
+
+    #[tokio::test]
+    async fn cleanup_removes_merged_custom_named_worktree_and_branch() {
+        let core = test_core("cleanup-custom");
+        let owner = init_repo("cleanup-custom");
+        commit_all(&owner, "f.txt", "base\n", "base");
+        let origin = owner.canonicalize().unwrap().to_string_lossy().into_owned();
+        let setup =
+            prepare_session_worktree(&core, &owner.to_string_lossy(), SessionWorktreeMode::Always, Some("feat/login"))
+                .await
+                .unwrap()
+                .expect("always isolates");
+        let wt = PathBuf::from(&setup.worktree_path);
+        commit_all(&wt, "g.txt", "session g\n", "session adds g");
+        run(&owner, &["merge", "--ff-only", &setup.worktree_branch]);
+        assert!(cleanup_session_worktree_safe(&origin, &wt, Some(&setup.worktree_branch), false));
+        assert!(!wt.exists());
+        assert!(git(&owner, &["rev-parse", "--verify", "refs/heads/feat/login"], &[]).is_err());
     }
 }

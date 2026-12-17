@@ -32,6 +32,7 @@ pub(super) fn flags_after_task(paths: &Paths, p: RunParams) -> Result<(RunParams
         bg: p.bg || q.bg,
         async_start: p.async_start || q.async_start,
         timeout: q.timeout.or(p.timeout),
+        worktree_name: q.worktree_name.or(p.worktree_name),
         ..p
     };
     if merged.parent.is_some() && merged.no_parent {

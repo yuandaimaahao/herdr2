@@ -321,6 +321,10 @@ pub struct RunParams {
     #[arg(long, value_enum, value_name = "MODE")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<crate::worktree::session::SessionWorktreeMode>,
+    /// Optional custom branch/worktree name when isolating with `--worktree` (e.g. `feat/login`).
+    #[arg(long, value_name = "NAME")]
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "worktreeName")]
+    pub worktree_name: Option<String>,
     /// Optional parent lineage attached by `agent.handoff`.
     #[arg(skip)]
     #[serde(skip)]
@@ -969,6 +973,9 @@ pub struct TerminalRunParams {
     /// busy or dirty, `always`, or `off`); merge back with `h2 worktree merge <TARGET>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<crate::worktree::session::SessionWorktreeMode>,
+    /// Optional custom branch/worktree name when isolating with `worktree` (e.g. `feat/login`).
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "worktreeName")]
+    pub worktree_name: Option<String>,
     /// Optional parent lineage attached by `agent.handoff`.
     #[serde(skip)]
     #[schemars(skip)]

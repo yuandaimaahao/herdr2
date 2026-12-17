@@ -4309,6 +4309,9 @@ Options:
           - always: Always isolate into a fresh session worktree
           - off:    Never isolate; run in the requested checkout
 
+      --worktree-name <NAME>
+          Optional custom branch/worktree name when isolating with `--worktree` (e.g. `feat/login`)
+
   -h, --help
           Print help (see a summary with '-h')
 ```
