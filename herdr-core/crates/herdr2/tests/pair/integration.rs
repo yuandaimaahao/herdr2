@@ -406,7 +406,8 @@ fn aosp_harness_paired_session_worktree() {
     assert_eq!(std::fs::read_to_string(owner.join("features/dev-sidebar/FEATURE.md")).unwrap(), "# Updated Feature\n");
     assert_eq!(std::fs::read_to_string(tree.join("frameworks/base/paired.txt")).unwrap(), "from paired worktree\n");
 
-    // Removing the session cleans up both Harness and AOSP worktrees.
+    // Killing and removing the session cleans up both Harness and AOSP worktrees.
+    let _ = s.json(&["kill", &addr]);
     let _ = s.json(&["rm", &addr]);
     wait_until("clean up paired worktree", || !wt_path.exists());
 }
