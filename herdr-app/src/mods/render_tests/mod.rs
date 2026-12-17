@@ -250,3 +250,4 @@ mod polish_selection;
 mod prompt_assist;
 mod peek_error_banner;
 mod pair_dialog;
+mod table_selection;

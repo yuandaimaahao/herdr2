@@ -14,6 +14,7 @@ mod selection_adapter;
 mod state;
 mod stream_fade;
 mod style;
+pub(crate) mod table_selection;
 mod text_view;
 mod utils;
 

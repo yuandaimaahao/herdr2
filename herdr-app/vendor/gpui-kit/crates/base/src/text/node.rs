@@ -1,7 +1,9 @@
 use std::{
     borrow::Cow,
+    cell::RefCell,
     collections::HashMap,
     ops::Range,
+    rc::Rc,
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 
@@ -29,6 +31,9 @@ use crate::{
         inline_flow::{InlineFlow, InlineFlowItem, slice_ranges},
         range_highlight::{RangeHighlightFrame, RevealAt, RevealRequest},
         stream_fade::{StreamFadeFrame, TextLeafKey},
+        table_selection::{
+            TableBoundsObserver, TableCellSelectionElement, TableSelectionGeometry,
+        },
         text_view::handle_link_click,
     },
     theme::ActiveTheme as _,
@@ -460,11 +465,18 @@ impl BlockNode {
                     for row in table.children.iter() {
                         let mut row_texts = vec![];
                         for cell in row.children.iter() {
-                            row_texts.push(match kind {
-                                BlockTextKind::All => cell.children.text(),
-                                // Source is handled above; only Selected reaches here.
-                                _ => cell.children.selected_text(),
-                            });
+                            match kind {
+                                BlockTextKind::All => row_texts.push(cell.children.text()),
+                                // HERDR: Source is handled above; only Selected reaches here.
+                                // Omit unselected cells so partial table selections do not emit
+                                // leading/trailing spaces or blank lines for unselected rows.
+                                _ => {
+                                    let selected = cell.children.selected_text();
+                                    if !selected.is_empty() {
+                                        row_texts.push(selected);
+                                    }
+                                }
+                            }
                         }
                         if !row_texts.is_empty() {
                             block_text.push_str(&row_texts.join(" "));
@@ -3757,6 +3769,9 @@ impl BlockNode {
         };
 
         let row_count = table.children.len();
+        let geometry = Rc::new(RefCell::new(TableSelectionGeometry::new(
+            row_count, col_count,
+        )));
         let [top_left, top_right, bottom_left, bottom_right] =
             Self::table_row_corner_radii(style, window);
         let mut rows = Vec::with_capacity(row_count);
@@ -3781,54 +3796,81 @@ impl BlockNode {
                     ColumnumnAlign::Right => (grow, 0.),
                 };
                 if lead > 0. {
-                    cells.push(slack(lead).into_any_element());
+                    cells.push(
+                        TableBoundsObserver::cell_part(
+                            geometry.clone(),
+                            row_ix,
+                            ix,
+                            0,
+                            slack(lead).into_any_element(),
+                        )
+                        .into_any_element(),
+                    );
                 }
                 cells.push(
-                    div()
-                        .flex_basis(px(0.))
-                        .flex_grow(CELL_GROW)
-                        .min_w(px(column.min))
-                        .max_w(px(column.max))
-                        .overflow_hidden()
-                        .when(align == ColumnumnAlign::Center, |this| this.text_center())
-                        .when(align == ColumnumnAlign::Right, |this| this.text_right())
-                        .px_3()
-                        .py(px(7.))
-                        .refine_style(&style.table_cell())
-                        .children(content)
-                        .into_any_element(),
+                    TableCellSelectionElement::new(
+                        geometry.clone(),
+                        row_ix,
+                        ix,
+                        div()
+                            .flex_basis(px(0.))
+                            .flex_grow(CELL_GROW)
+                            .min_w(px(column.min))
+                            .max_w(px(column.max))
+                            .overflow_hidden()
+                            .when(align == ColumnumnAlign::Center, |this| this.text_center())
+                            .when(align == ColumnumnAlign::Right, |this| this.text_right())
+                            .px_3()
+                            .py(px(7.))
+                            .refine_style(&style.table_cell())
+                            .children(content)
+                            .into_any_element(),
+                    )
+                    .into_any_element(),
                 );
                 if trail > 0. || !is_last_col {
                     cells.push(
-                        slack(trail)
-                            .when(!is_last_col, |this| this.border_r_1())
-                            .into_any_element(),
+                        TableBoundsObserver::cell_part(
+                            geometry.clone(),
+                            row_ix,
+                            ix,
+                            2,
+                            slack(trail)
+                                .when(!is_last_col, |this| this.border_r_1())
+                                .into_any_element(),
+                        )
+                        .into_any_element(),
                     );
                 }
             }
             rows.push(
-                div()
-                    .w_full()
-                    .when(row_ix < row_count - 1, |this| this.border_b_1())
-                    .border_color(style.border())
-                    .flex()
-                    .flex_row()
-                    // The first row is the header, as everywhere else that
-                    // reads a table (`table_data`, `to_markdown`). The
-                    // refinement comes last so it can override the defaults.
-                    .when(row_ix == 0, |this| {
-                        this.bg(style.code_background())
-                            .text_color(style.foreground())
-                            .when_some(top_left, |this, radius| this.rounded_tl(radius))
-                            .when_some(top_right, |this, radius| this.rounded_tr(radius))
-                            .refine_style(&style.table_head())
-                    })
-                    .when(row_ix + 1 == row_count, |this| {
-                        this.when_some(bottom_left, |this, radius| this.rounded_bl(radius))
-                            .when_some(bottom_right, |this, radius| this.rounded_br(radius))
-                    })
-                    .children(cells)
-                    .into_any_element(),
+                TableBoundsObserver::row(
+                    geometry.clone(),
+                    row_ix,
+                    div()
+                        .w_full()
+                        .when(row_ix < row_count - 1, |this| this.border_b_1())
+                        .border_color(style.border())
+                        .flex()
+                        .flex_row()
+                        // The first row is the header, as everywhere else that
+                        // reads a table (`table_data`, `to_markdown`). The
+                        // refinement comes last so it can override the defaults.
+                        .when(row_ix == 0, |this| {
+                            this.bg(style.code_background())
+                                .text_color(style.foreground())
+                                .when_some(top_left, |this, radius| this.rounded_tl(radius))
+                                .when_some(top_right, |this, radius| this.rounded_tr(radius))
+                                .refine_style(&style.table_head())
+                        })
+                        .when(row_ix + 1 == row_count, |this| {
+                            this.when_some(bottom_left, |this, radius| this.rounded_bl(radius))
+                                .when_some(bottom_right, |this, radius| this.rounded_br(radius))
+                        })
+                        .children(cells)
+                        .into_any_element(),
+                )
+                .into_any_element(),
             );
         }
         rows

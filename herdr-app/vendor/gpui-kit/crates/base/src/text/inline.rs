@@ -25,6 +25,7 @@ use crate::{
     text::range_highlight::RevealAt,
     text::selection::word_range_at,
     text::state::LineSpan,
+    text::table_selection::CellSelection,
     text::text_view::{LinkClickHandlerFn, handle_link_click},
     text_selection::text_rows_extent,
 };
@@ -942,8 +943,17 @@ impl Inline {
             );
         }
 
-        let Some((selection_start, selection_end)) = text_view_state.selection_points(cx) else {
-            return (is_selectable, false, None);
+        // HERDR: When painting inside a table cell, use its reading-order cell
+        // selection scope instead of testing the raw full-width drag band.
+        let cell_selection = match GlobalState::global(cx).cell_selection() {
+            Some(selection) => selection,
+            None => {
+                let Some((selection_start, selection_end)) = text_view_state.selection_points(cx)
+                else {
+                    return (is_selectable, false, None);
+                };
+                CellSelection::Bounded(selection_start, selection_end)
+            }
         };
         let line_height = window.line_height();
 
@@ -979,18 +989,46 @@ impl Inline {
         if self.text.is_empty() {
             return (true, true, None);
         }
+        match cell_selection {
+            CellSelection::None => return (true, true, None),
+            CellSelection::Full => return (true, true, Some((0..self.text.len()).into())),
+            _ => {}
+        }
         let (rows_top, rows_bottom) = match self.selection_bounds {
             Some(bounds) => (bounds.top(), bounds.top() + bounds.size.height),
             None => text_rows_extent(text_layout, line_height),
         };
-        let band_top = selection_start.y.min(selection_end.y);
-        let band_bottom = selection_start.y.max(selection_end.y);
-        if rows_bottom <= band_top || rows_top > band_bottom {
-            return (true, true, None);
-        }
-        if band_top < rows_top && band_bottom >= rows_bottom && text_layout.len() >= self.text.len()
-        {
-            return (true, true, Some((0..self.text.len()).into()));
+        match cell_selection {
+            CellSelection::Bounded(selection_start, selection_end) => {
+                let band_top = selection_start.y.min(selection_end.y);
+                let band_bottom = selection_start.y.max(selection_end.y);
+                if rows_bottom <= band_top || rows_top > band_bottom {
+                    return (true, true, None);
+                }
+                if band_top < rows_top
+                    && band_bottom >= rows_bottom
+                    && text_layout.len() >= self.text.len()
+                {
+                    return (true, true, Some((0..self.text.len()).into()));
+                }
+            }
+            CellSelection::ToEnd(start) => {
+                if rows_bottom <= start.y {
+                    return (true, true, None);
+                }
+                if start.y < rows_top && text_layout.len() >= self.text.len() {
+                    return (true, true, Some((0..self.text.len()).into()));
+                }
+            }
+            CellSelection::FromStart(end) => {
+                if rows_top > end.y {
+                    return (true, true, None);
+                }
+                if end.y >= rows_bottom && text_layout.len() >= self.text.len() {
+                    return (true, true, Some((0..self.text.len()).into()));
+                }
+            }
+            CellSelection::None | CellSelection::Full => unreachable!(),
         }
 
         let mut selection: Option<Selection> = None;
@@ -1016,11 +1054,10 @@ impl Inline {
             let selection_height = self
                 .selection_bounds
                 .map_or(line_height, |bounds| bounds.size.height);
-            if point_in_text_selection(
+            if point_in_cell_selection(
                 selection_pos,
                 char_width,
-                selection_start,
-                selection_end,
+                cell_selection,
                 selection_height,
             ) {
                 if selection.is_none() {
@@ -1790,6 +1827,41 @@ fn selection_for_multi_click(
         // so triple-click only selects the run on the clicked side of the image.
         TextViewMultiClickKind::Paragraph | TextViewMultiClickKind::Line => {
             (!text.is_empty()).then_some(0..text.len())
+        }
+    }
+}
+
+/// HERDR: Evaluate a [`CellSelection`] (or regular `Bounded` drag selection)
+/// against one character or inline object at `pos`.
+pub(super) fn point_in_cell_selection(
+    pos: Point<Pixels>,
+    char_width: Pixels,
+    selection: CellSelection,
+    line_height: Pixels,
+) -> bool {
+    match selection {
+        CellSelection::None => false,
+        CellSelection::Full => true,
+        CellSelection::Bounded(start, end) => {
+            point_in_text_selection(pos, char_width, start, end, line_height)
+        }
+        CellSelection::ToEnd(start) => {
+            if pos.y + line_height <= start.y {
+                false
+            } else if start.y >= pos.y && start.y < pos.y + line_height {
+                pos.x + char_width.half() >= start.x
+            } else {
+                true
+            }
+        }
+        CellSelection::FromStart(end) => {
+            if pos.y > end.y {
+                false
+            } else if end.y >= pos.y && end.y < pos.y + line_height {
+                pos.x + char_width.half() <= end.x
+            } else {
+                true
+            }
         }
     }
 }

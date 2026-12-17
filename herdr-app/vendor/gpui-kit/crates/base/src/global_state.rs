@@ -9,7 +9,7 @@ use web_time::Instant;
 
 use gpui::{App, Entity, Global, OwnedMenu};
 
-use crate::text::TextViewState;
+use crate::text::{TextViewState, table_selection::CellSelection};
 
 /// Holds the deferred interaction context open for as long as it is alive.
 ///
@@ -27,6 +27,9 @@ pub struct GlobalState {
     /// apart from what views read of this global: pushing and popping as
     /// they draw is not a change of it.
     text_view_state_stack: RefCell<Vec<Entity<TextViewState>>>,
+    /// HERDR: Active table-cell selection scope pushed while painting a table
+    /// cell so descendant inlines do not leak across sibling columns.
+    cell_selection_stack: RefCell<Vec<CellSelection>>,
     /// The order the next selectable text painted this frame takes, which
     /// changes as text paints without changing this global.
     selection_document_order: Cell<u64>,
@@ -44,6 +47,7 @@ impl GlobalState {
             deferred_popovers: Vec::new(),
             suppress_text_selection: false,
             text_view_state_stack: RefCell::new(Vec::new()),
+            cell_selection_stack: RefCell::new(Vec::new()),
             selection_document_order: Cell::new(1),
             last_touch: None,
         }
@@ -112,6 +116,18 @@ impl GlobalState {
 
     pub(crate) fn pop_text_view_state(&self) {
         self.text_view_state_stack.borrow_mut().pop();
+    }
+
+    pub(crate) fn cell_selection(&self) -> Option<CellSelection> {
+        self.cell_selection_stack.borrow().last().copied()
+    }
+
+    pub(crate) fn push_cell_selection(&self, selection: CellSelection) {
+        self.cell_selection_stack.borrow_mut().push(selection);
+    }
+
+    pub(crate) fn pop_cell_selection(&self) {
+        self.cell_selection_stack.borrow_mut().pop();
     }
 
     #[doc(hidden)]
