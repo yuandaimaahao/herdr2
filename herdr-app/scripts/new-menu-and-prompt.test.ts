@@ -27,6 +27,11 @@ function makeNewMenuElement(): any {
       return (...args: any[]) => {
         if (method === "id") node.id = args[0];
         if (method === "on_click") node.click = args[0];
+        if (method === "bg") node.bg = args[0];
+        if (method === "opacity") node.opacity = args[0];
+        if (method === "tooltip") node.tooltip = args[0];
+        if (method === "cursor_default") node.cursor = "default";
+        if (method === "cursor_pointer") node.cursor = "pointer";
         if (method === "child") node.children.push(args[0]?.node ?? args[0]);
         if (method === "children") node.children.push(...args[0].map((c: any) => c?.node ?? c));
         if (method === "when" && args[0]) args[1](el);
@@ -47,11 +52,13 @@ function findNode(node: any, id: string): any {
   return null;
 }
 
-function makeNewMenuHarness(mode = "acp", settingsValue: any = { language: "en" }) {
+function makeNewMenuHarness(mode = "acp", settingsValue: any = { language: "en" }, opts: any = {}) {
   const runs: { name: string; args?: any }[] = [];
   const closed: any[] = [];
-  const sharedStore: Record<string, any> = { "new-menu.agent-mode": mode };
-  const theme = () => new Proxy({}, { get: () => "#111111" });
+  const opens: any[] = [];
+  const execCalls: { name: string; args: any[]; cwd?: string; on?: string }[] = [];
+  const sharedStore: Record<string, any> = { "new-menu.agent-mode": mode, ...(opts.shared ?? {}) };
+  const theme = () => new Proxy({}, { get: (_, key) => `#${String(key)}` });
   const inputStates: any[] = [];
   const InputState = {
     new: (opts: any = {}) => {
@@ -72,6 +79,15 @@ function makeNewMenuHarness(mode = "acp", settingsValue: any = { language: "en" 
     },
   };
   const Input = { new: () => makeNewMenuElement() };
+  const spacesFn = () => opts.spacesValue ?? [{ id: "sp1", active: true, folder: "/repo/app", branch: "main", tabs: [] }];
+  const panesFn = () => opts.panesValue ?? [];
+  const execFn = typeof opts.exec === "function"
+    ? async (name: string, args: any[], o: any = {}) => {
+        execCalls.push({ name, args, cwd: o.cwd, on: o.on });
+        return opts.exec(name, args, o);
+      }
+    : undefined;
+  const checkingFn = typeof opts.checking === "function" ? opts.checking : undefined;
   const NewMenu = new Function(
     "View",
     "div",
@@ -95,6 +111,8 @@ function makeNewMenuHarness(mode = "acp", settingsValue: any = { language: "en" 
     "shared",
     "setShared",
     "settings",
+    "exec",
+    "checking",
     `${newMenuSource}; return NewMenu;`,
   )(
     class {},
@@ -106,12 +124,12 @@ function makeNewMenuHarness(mode = "acp", settingsValue: any = { language: "en" 
     InputState,
     Input,
     theme,
-    () => [{ id: "sp1", active: true, folder: "/repo/app", tabs: [] }],
-    () => [],
+    spacesFn,
+    panesFn,
     async () => [],
     (name: string, args?: any) => runs.push({ name, args }),
     async () => ({ code: 0, stdout: "{}", stderr: "" }),
-    () => {},
+    (o: any) => opens.push(o),
     (id: any) => closed.push(id),
     () => ({ overlay: "ov-1" }),
     () => ({ platform: "linux" }),
@@ -119,8 +137,10 @@ function makeNewMenuHarness(mode = "acp", settingsValue: any = { language: "en" 
     (k: string) => sharedStore[k],
     (k: string, v: any) => { sharedStore[k] = v; },
     () => settingsValue,
+    execFn,
+    checkingFn,
   );
-  return { NewMenu, runs, closed, sharedStore, inputStates };
+  return { NewMenu, runs, closed, opens, execCalls, sharedStore, inputStates };
 }
 
 function makePromptHarness(lang = "en") {
@@ -284,6 +304,72 @@ test("new-menu worktree options only keep New worktree & Current dir and pass cu
   view.launchAgent(agent, space, true);
   expect(h.runs.at(-1).args.worktree).toBe("always");
   expect(h.runs.at(-1).args.worktree_name).toBe("fix-123");
+});
+
+test("new-menu disables New worktree and launches in the foreground non-Git directory", async () => {
+  const agent = { key: "claude", name: "Claude Code", icon: "icons/claude.svg", tint: true, run: ["claude"], installed: true };
+  const space = { id: "sp1", active: true, folder: "/repo/app", branch: "main", tabs: [{ id: "tab1", active: true }] };
+  const pane = { pane: "p1", tab: "tab1", focused: true, tab_focused: true, cwd: "/tmp/plain", branch: null };
+  const h = makeNewMenuHarness("acp", { language: "en", worktrees: { agentMode: "always" } }, {
+    spacesValue: [space],
+    panesValue: [pane],
+    shared: { "new-menu.worktree-mode": "always" },
+    exec: async () => ({ code: 128, stdout: "", stderr: "fatal: not a git repository" }),
+  });
+  const view = new h.NewMenu();
+  const tasks: Promise<any>[] = [];
+  view.init({}, { focus_handle: () => ({ focus() {} }), spawn: (fn: any) => { tasks.push(fn({ notify() {} })); } });
+  await Promise.all(tasks);
+  expect(h.execCalls[0]).toEqual({ name: "git", args: ["rev-parse", "--show-toplevel"], cwd: "/tmp/plain", on: undefined });
+
+  const tree = view.render()?.node;
+  const always = findNode(tree, "nm-wt-always");
+  expect(always.opacity).toBe(0.45);
+  expect(always.cursor).toBe("default");
+  expect(always.tooltip).toBe("Current directory is not a Git repository");
+  expect(findNode(tree, "nm-wt-name")).toBeNull();
+  expect(findNode(tree, "nm-wt-off").bg).toBe("#selected");
+  expect(findNode(tree, "worktree").click).toBeDefined();
+
+  const cx = { stop_propagation() {}, notify() {} };
+  always.click({}, cx);
+  expect(h.sharedStore["new-menu.worktree-mode"]).toBe("always");
+  findNode(tree, "worktree").click({}, cx);
+  expect(h.opens.length).toBe(0);
+
+  view.wtNameInput.set_value("should-not-apply");
+  view.launchAgent(agent, space, true);
+  view.launchAgent(agent, space, false);
+  expect(h.runs.map((r) => [r.args.worktree, r.args.worktree_name, r.args.folder])).toEqual([
+    ["off", undefined, "/tmp/plain"],
+    ["off", undefined, "/tmp/plain"],
+  ]);
+});
+
+test("new-menu enables New worktree from git rev-parse for detached HEAD and forwards the machine", async () => {
+  const space = { id: "sp1", active: true, folder: "/repo/app", branch: "main", machine: "wsl", tabs: [{ id: "tab1", active: true }] };
+  const pane = { pane: "p1", tab: "tab1", focused: true, tab_focused: true, cwd: "/repo/app", branch: null };
+  const h = makeNewMenuHarness("acp", { language: "en", worktrees: { agentMode: "always" } }, {
+    spacesValue: [space],
+    panesValue: [pane],
+    shared: { "new-menu.worktree-mode": "off" },
+    exec: async () => ({ code: 0, stdout: "/repo/app\n", stderr: "" }),
+  });
+  const view = new h.NewMenu();
+  const tasks: Promise<any>[] = [];
+  view.init({}, { focus_handle: () => ({ focus() {} }), spawn: (fn: any) => { tasks.push(fn({ notify() {} })); } });
+  await Promise.all(tasks);
+
+  expect(h.execCalls[0]).toEqual({ name: "git", args: ["rev-parse", "--show-toplevel"], cwd: "/repo/app", on: "wsl" });
+  const tree = view.render()?.node;
+  const always = findNode(tree, "nm-wt-always");
+  expect(always.opacity).toBeUndefined();
+  expect(always.cursor).toBe("pointer");
+  expect(findNode(tree, "nm-wt-name")).toBeNull();
+
+  always.click({}, { stop_propagation() {}, notify() {} });
+  expect(h.sharedStore["new-menu.worktree-mode"]).toBe("always");
+  expect(findNode(view.render()?.node, "nm-wt-name")).not.toBeNull();
 });
 
 test("new-menu launches agents from the space origin folder and leaves plain terminals unchanged", () => {

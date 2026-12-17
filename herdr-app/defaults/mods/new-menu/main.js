@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { theme, spaces, panes, knownAgents, run, h2, openOverlay, closeOverlay, props, window, keys, shared, setShared, settings } from "herdr";
+import { theme, spaces, panes, knownAgents, run, h2, openOverlay, closeOverlay, props, window, keys, shared, setShared, settings, exec, checking } from "herdr";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -9,6 +9,8 @@ const tr = (en, zh) => (isZh() ? zh : en);
 const KNOWN = "new-menu.agents";
 const MODE_KEY = "new-menu.agent-mode";
 const WORKTREE_KEY = "new-menu.worktree-mode";
+const GIT_KEY = "new-menu.git-repo";
+const GIT_CACHE_LIMIT = 32;
 
 function normalizeWorktreeMode(raw) {
   const v = String(raw ?? "").trim().toLowerCase();
@@ -32,10 +34,25 @@ const WIN_SHELLS = () => [
   { id: "cmd", label: "CMD" },
 ];
 
-function activeFolder(space) {
-  if (!space) return null;
-  const tabIds = new Set((space.tabs ?? []).map((t) => t.id));
-  return panes().find((p) => tabIds.has(p.tab) && p.cwd)?.cwd || space.folder || null;
+function currentTargetContext() {
+  const space = spaces().find((s) => s.active) ?? null;
+  const paneList = panes();
+  const tabs = space?.tabs ?? [];
+  const tabIds = new Set(tabs.map((t) => t.id));
+  const activeTab = tabs.find((t) => t.active)?.id ?? null;
+  const currentPane =
+    paneList.find((p) => p.focused && tabIds.has(p.tab) && p.cwd) ||
+    (activeTab == null ? null : paneList.find((p) => p.tab === activeTab && p.tab_focused && p.cwd)) ||
+    (activeTab == null ? null : paneList.find((p) => p.tab === activeTab && p.cwd)) ||
+    paneList.find((p) => tabIds.has(p.tab) && p.cwd) ||
+    paneList.find((p) => p.focused && p.cwd) ||
+    null;
+  return {
+    space,
+    currentPane,
+    currentDir: currentPane?.cwd || space?.folder || null,
+    machine: space?.machine || undefined,
+  };
 }
 
 function shortcut(name) {
@@ -60,6 +77,9 @@ export default class NewMenu extends View {
     const machine = spaces().find(s => s.active)?.machine;
     const where = machine ?? "";
     this.agents = shared(KNOWN)?.[where] ?? [];
+    this.gitRepo = false;
+    this.gitKey = "";
+    this.gitProbe = 0;
     this.wtName = "";
     this.wtNameFocused = false;
     this.wtNameInput = InputState.new({
@@ -80,6 +100,7 @@ export default class NewMenu extends View {
     });
     this.handle = cx.focus_handle();
     this.handle.focus();
+    this.syncGitRepo(cx, true);
     cx.spawn(async cx => {
       try {
         this.agents = await knownAgents({ on: machine });
@@ -100,17 +121,70 @@ export default class NewMenu extends View {
     const raw = typeof this.wtNameInput?.value === "function" ? this.wtNameInput.value() : this.wtName;
     return String(raw ?? "").trim();
   }
+  gitCache() {
+    const raw = shared(GIT_KEY);
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw } : {};
+  }
+  seedGitRepo(ctx, key) {
+    const cache = this.gitCache();
+    if (typeof cache[key] === "boolean") return cache[key];
+    if (ctx.currentPane && ctx.currentPane.cwd === ctx.currentDir && String(ctx.currentPane.branch ?? "").trim()) return true;
+    if (!ctx.currentPane && String(ctx.space?.branch ?? "").trim()) return true;
+    return false;
+  }
+  cacheGitRepo(key, isGit) {
+    const cache = this.gitCache();
+    cache[key] = Boolean(isGit);
+    const keys = Object.keys(cache);
+    if (keys.length > GIT_CACHE_LIMIT) {
+      for (const old of keys.slice(0, keys.length - GIT_CACHE_LIMIT)) delete cache[old];
+    }
+    setShared(GIT_KEY, cache);
+  }
+  syncGitRepo(cx, force = false) {
+    const ctx = currentTargetContext();
+    const key = JSON.stringify([ctx.machine ?? "", ctx.currentDir ?? ""]);
+    const changed = force || key !== this.gitKey;
+    if (key !== this.gitKey) {
+      this.gitKey = key;
+      this.gitRepo = this.seedGitRepo(ctx, key);
+    }
+    if (!changed) return ctx;
+    const token = (this.gitProbe = (this.gitProbe ?? 0) + 1);
+    if (!ctx.currentDir) {
+      this.gitRepo = false;
+      return ctx;
+    }
+    if (typeof exec !== "function" || (typeof checking === "function" && checking())) return ctx;
+    const probe = async (acx) => {
+      let res = null;
+      try {
+        res = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: ctx.currentDir, on: ctx.machine });
+      } catch { res = null; }
+      if (token !== this.gitProbe) return;
+      const isGit = Boolean(res) && res.code === 0 && Boolean(String(res.stdout ?? "").trim());
+      this.gitRepo = isGit;
+      if (!isGit) this.wtNameFocused = false;
+      if (res) this.cacheGitRepo(key, isGit);
+      acx?.notify?.();
+    };
+    if (typeof cx?.spawn === "function") cx.spawn(probe);
+    else probe(null);
+    return ctx;
+  }
   launchAgent(a, space, acpMode) {
     closeOverlay(props().overlay);
-    const worktree = worktreeMode();
-    const worktreeName = worktree === "always" ? this.customWorktreeName() : "";
+    const ctx = this.syncGitRepo();
+    const canUseWorktree = Boolean(this.gitRepo);
+    const worktree = canUseWorktree ? worktreeMode() : "off";
+    const worktreeName = canUseWorktree && worktree === "always" ? this.customWorktreeName() : "";
     const mainFolder = space?.folder || null;
+    const folder = canUseWorktree ? (mainFolder || ctx.currentDir || null) : (ctx.currentDir || mainFolder);
     if (acpMode && ACP_PRESETS.has(a.key)) {
-      const cwd = mainFolder || activeFolder(space);
       const preset = ACP_AGENT_KEY[a.key] ?? a.key;
       const args = { space: space?.id, acp: true, agent: preset, worktree };
       if (worktreeName) args.worktree_name = worktreeName;
-      if (cwd) args.folder = cwd;
+      if (folder) args.folder = folder;
       run("tab.new", args);
       return;
     }
@@ -119,12 +193,13 @@ export default class NewMenu extends View {
       : a.run;
     const args = { name: a.name, space: space?.id, argv: runArgv, worktree };
     if (worktreeName) args.worktree_name = worktreeName;
-    if (mainFolder) args.folder = mainFolder;
+    if (folder) args.folder = folder;
     run("tab.new", args);
   }
-  render() {
+  render(cx) {
     const t = theme();
-    const space = spaces().find(s => s.active);
+    const { space, currentDir } = this.syncGitRepo(cx);
+    const canUseWorktree = Boolean(this.gitRepo);
     const acpMode = (shared(MODE_KEY) ?? "terminal") === "acp";
     const winInfo = window();
     const isWinLocal = winInfo?.platform === "windows" && !space?.machine;
@@ -146,22 +221,27 @@ export default class NewMenu extends View {
     const activeShellLabel = winShells.find((sh) => sh.id === activeShell)?.label ?? "";
     const installed = this.agents.filter(a => a.installed);
     const choices = this.failed ? installed : [...installed, ...this.agents.filter(a => !a.installed).slice(0, 2)];
-    const worktreeModeId = worktreeMode();
-    const modeChip = (id, label, active, key = MODE_KEY, prefix = "nm-mode") => div()
+    const worktreeModeId = canUseWorktree ? worktreeMode() : "off";
+    const modeChip = (id, label, active, key = MODE_KEY, prefix = "nm-mode", disabled = false) => div()
       .id(`${prefix}-${id}`)
       .px(6)
       .py(2)
       .rounded(5)
       .text_size(10.5)
       .font_medium()
-      .bg(active ? t.selected : t.popover)
+      .bg(active && !disabled ? t.selected : t.popover)
       .border_1()
-      .border_color(active ? (t.accent ?? t.border) : t.border)
-      .text_color(active ? t.foreground : t.dim)
-      .cursor_pointer()
+      .border_color(disabled ? t.border : active ? (t.accent ?? t.border) : t.border)
+      .text_color(active && !disabled ? t.foreground : t.dim)
+      .when(disabled, (el) => el
+        .opacity(0.45)
+        .cursor_default()
+        .tooltip(tr("Current directory is not a Git repository", "当前目录不是 Git 仓库，无法新建 Worktree")))
+      .when(!disabled, (el) => el.cursor_pointer())
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
+        if (disabled) return;
         setShared(key, id);
         if (key === WORKTREE_KEY && id !== "always") {
           this.wtNameFocused = false;
@@ -169,7 +249,7 @@ export default class NewMenu extends View {
         cx.notify();
       })
       .child(label);
-    const showWtNameInput = worktreeModeId === "always";
+    const showWtNameInput = canUseWorktree && worktreeModeId === "always";
     return v_flex().min_h(0).w_full().h(Math.min(560, 202 + (showWinShells ? 28 : 0) + (showWtNameInput ? 34 : 0) + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
       .id("new-menu").track_focus(this.handle)
       .on_key_down((e) => {
@@ -239,7 +319,7 @@ export default class NewMenu extends View {
           .justify_between()
           .child(div().text_size(11).text_color(t.dim).child(tr("Worktree", "工作树")))
           .child(h_flex().gap(4).items_center()
-            .child(modeChip("always", tr("New worktree", "新建 Worktree"), worktreeModeId === "always", WORKTREE_KEY, "nm-wt"))
+            .child(modeChip("always", tr("New worktree", "新建 Worktree"), worktreeModeId === "always", WORKTREE_KEY, "nm-wt", !canUseWorktree))
             .child(modeChip("off", tr("Current dir", "当前目录"), worktreeModeId === "off", WORKTREE_KEY, "nm-wt"))),
       )
       .when(showWtNameInput && Boolean(this.wtNameInput), (el) => el.child(
@@ -281,7 +361,7 @@ export default class NewMenu extends View {
         .when(this.failed || this.agents.length === 0, el => el.child(div().px(9).py(6).text_color(t.dim).child(this.failed ? tr("Could not check installed agents", "无法检查已安装的智能体") : tr("Checking installed agents…", "正在检查已安装的智能体…")))))
       .child(div().h(1).mx(4).my(5).bg(t.border))
       .child(this.row("space", div().w(14).child("+"), tr("New space", "新建工作区"), () => run("space.new"), shortcut("space.new")))
-      .child(this.row("worktree", svg("mods/workspace-chrome/branch.svg").size(14), tr("New worktree…", "新建工作树…"), () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
+      .child(this.row("worktree", svg("mods/workspace-chrome/branch.svg").size(14), tr("New worktree…", "新建工作树…"), () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: currentDir, action: "new" } }), "", Boolean(space) && canUseWorktree))
       .child(this.row("worktree-open", svg("mods/workspace-chrome/branch.svg").size(14), tr("Open worktree\u2026", "打开工作树…"), () => openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space)));
   }
 }

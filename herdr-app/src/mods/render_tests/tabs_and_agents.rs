@@ -1088,4 +1088,80 @@ fn agents_worktree_nesting_and_merge_dialog_render_cleanly(cx: &mut TestAppConte
     );
 }
 
+#[gpui::test]
+fn new_menu_disables_worktree_outside_git_repositories(cx: &mut TestAppContext) {
+    let staged = Staged::new();
+    let new_menu_vals = |pane_branch: Value| {
+        let mut vals = fixture(
+            true,
+            json!({"overlay": "ov-new-menu"}),
+            updates("current", "current"),
+        );
+        vals.insert(
+            "settings".into(),
+            json!({"language": "en", "worktrees": {"agentMode": "always"}}),
+        );
+        vals.insert(
+            "spaces".into(),
+            json!([{
+                "id": "s1", "index": 1, "name": "Plain", "folder": "/repo/app",
+                "branch": "main", "active": true,
+                "tabs": [{"id": "tab1", "index": 1, "name": "tab1", "active": true}]
+            }]),
+        );
+        vals.insert(
+            "panes".into(),
+            json!([{
+                "pane": "p1", "terminal": "t1", "tab": "tab1", "cwd": "/tmp/plain",
+                "branch": pane_branch, "focused": true, "tab_focused": true
+            }]),
+        );
+        vals
+    };
+
+    let plain = describe_with_values(
+        cx,
+        &staged,
+        "mods/new-menu",
+        new_menu_vals(Value::Null),
+        None,
+    )
+    .unwrap();
+    let always = plain
+        .lines()
+        .find(|line| line.contains("nm-wt-always"))
+        .unwrap();
+    assert!(
+        always.contains(".opacity[Number(0.45)]")
+            && always.contains(".cursor_default")
+            && plain.contains("Current directory is not a Git repository"),
+        "non-Git foreground directory must disable and gray out New worktree: {plain}"
+    );
+    assert!(
+        !plain.contains("nm-wt-name"),
+        "non-Git foreground directory must hide the custom worktree name input: {plain}"
+    );
+
+    let git = describe_with_values(
+        cx,
+        &staged,
+        "mods/new-menu",
+        new_menu_vals(json!("main")),
+        None,
+    )
+    .unwrap();
+    let always = git
+        .lines()
+        .find(|line| line.contains("nm-wt-always"))
+        .unwrap();
+    assert!(
+        !always.contains(".opacity[Number(0.45)]") && always.contains(".cursor_pointer"),
+        "Git foreground directory must keep New worktree enabled: {git}"
+    );
+    assert!(
+        git.contains("nm-wt-name"),
+        "Git foreground directory with agentMode=always must show the worktree name input: {git}"
+    );
+}
+
 
