@@ -30,6 +30,7 @@ pub const FEATURES: &[&str] = &[
     "cron",
     "im",
     "pair",
+    "gateway",
 ];
 pub const FINISHED_LINES: usize = 1000;
 /// Agent and terminal identity variables stripped unless explicitly passed by a caller.
@@ -47,6 +48,7 @@ pub(crate) use config::agent_config;
 mod cron;
 mod doc;
 pub(crate) mod fs;
+mod gateway;
 pub(crate) mod handoff;
 pub(crate) mod im;
 mod pair;
@@ -57,6 +59,7 @@ mod types;
 use cron::*;
 use doc::*;
 pub use fs::*;
+use gateway::*;
 use im::*;
 use pair::*;
 use pty::*;
@@ -572,6 +575,21 @@ methods! { 'a => Ctx<'a>;
     "pair.refs" => pair_refs, crate::pair::types::PairRefsParams => crate::pair::types::PairRefsResult,
         "Read-only cross-session aware inventory of hidden `refs/herdr2/*` refs in a repository.",
         errors ["invalid_params", "machine_unknown", "unavailable"];
+    "gateway.status" => gateway_status, Empty => crate::gateway::types::GatewayStatus,
+        "Show the remote HTTP/WebSocket gateway status, bind address, public URL, paired device count, and active connections.",
+        errors [];
+    "gateway.config" => gateway_config, crate::gateway::types::GatewayConfigParams => crate::gateway::types::GatewayStatus,
+        "Enable, disable, or reconfigure the remote HTTP/WebSocket gateway live without restarting core.",
+        errors ["invalid_params", "unavailable"];
+    "gateway.pair" => gateway_pair, crate::gateway::types::GatewayPairParams => crate::gateway::types::GatewayPairResult,
+        "Generate a single-use pairing code and QR code payload for authorizing a mobile or tablet client.",
+        errors ["invalid_params"];
+    "gateway.devices" => gateway_devices, Empty => crate::gateway::types::GatewayDevicesResult,
+        "List authorized remote gateway devices and whether each is currently connected.",
+        errors [];
+    "gateway.revoke" => gateway_revoke, crate::gateway::types::GatewayRevokeParams => crate::gateway::types::GatewayRevokeResult,
+        "Revoke a paired remote gateway device token and immediately disconnect its active sessions.",
+        errors ["invalid_params"];
     "rpc.discover" => rpc_discover, Empty => serde_json::Value,
         "The whole API as an OpenRPC document: every method with its params, result and errors in JSON Schema.",
         errors [];

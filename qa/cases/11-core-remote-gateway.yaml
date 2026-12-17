@@ -1,0 +1,41 @@
+suite: core-remote-gateway
+version: 1
+cases:
+  - id: TC-GW-001
+    feature: F23
+    title: 远程网关启停、一次性配对换 Token、WebSocket 帧多路复用与即时吊销 (gateway.config/pair/devices/revoke)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc:
+        - gateway.status
+        - gateway.config
+        - gateway.pair
+        - gateway.devices
+        - gateway.revoke
+      cli:
+        - "h2 gateway status"
+        - "h2 gateway enable"
+        - "h2 gateway disable"
+        - "h2 gateway pair"
+        - "h2 gateway devices"
+        - "h2 gateway revoke"
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated `herdr2` daemon with default gateway disabled."
+    steps:
+      - "Enable gateway on `127.0.0.1:0` with `--public-url https://h2.example.com` via `gateway.config` and verify `GET /health` returns HTTP 200 `{ ok: true, protocol: 1 }`."
+      - "Verify unauthenticated `GET /ws` returns HTTP 401."
+      - "Generate a single-use pairing code via `gateway.pair`, exchange it at `POST /api/v1/pair`, and verify replaying the same code fails with HTTP 401."
+      - "Connect to `GET /ws` with `Authorization: Bearer <token>`, send 9-byte framed `hello` and `events.subscribe` calls, and confirm `gateway.devices` reports `connected: true`."
+      - "Revoke the device via `gateway.revoke` and verify active WebSocket terminates immediately and reconnect returns HTTP 401; disable gateway cleanly via `gateway.config`."
+    oracles:
+      - "Raw bearer tokens are never written to `gateway.json` (only SHA-256 hashes)."
+      - "WebSocket binary frames transparently bridge all OpenRPC methods and multiplexed event/terminal channels."
+      - "Revoked devices are disconnected immediately and rejected on subsequent handshakes."
+    ai_probe_hints:
+      - "Verify 5 consecutive failed `POST /api/v1/pair` attempts trigger HTTP 429 rate limiting."

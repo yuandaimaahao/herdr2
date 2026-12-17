@@ -4,11 +4,11 @@
 
 ## Summary
 
-- **Features**: 22
-- **Test Cases**: 125
-- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 86, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
-- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 98
-- **By Priority**: `P0`: 72, `P1`: 45, `P2`: 8
+- **Features**: 23
+- **Test Cases**: 126
+- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 87, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
+- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 99
+- **By Priority**: `P0`: 73, `P1`: 45, `P2`: 8
 
 ## Feature Coverage
 
@@ -36,6 +36,7 @@
 | `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode，CLI/ACP 主副会话） | L0-static, L1-core-isolated, L2-app-sandbox | 7 | 37 / 1 / 5 / 0 |
 | `F21` | `cross-cutting` | 原生 Cron 定时调度器、回收站生命周期与桌面 Cron 面板 | L0-static, L1-core-isolated, L2-app-sandbox | 4 | 18 / 3 / 1 / 0 |
 | `F22` | `herdr-core` | 多平台 IM 机器人桥接网关（飞书 / Telegram / 微信 / QQ） | L1-core-isolated, L2-app-sandbox | 2 | 16 / 0 / 0 / 0 |
+| `F23` | `herdr-core` | 远程 HTTP/WebSocket 移动网关与设备配对授权 | L1-core-isolated | 1 | 5 / 0 / 0 / 0 |
 
 ## Cases by Feature
 
@@ -361,3 +362,13 @@ Native multi-platform IM Bot Bridge (`herdr-core/crates/herdr2/src/im/**`, `api/
 | --- | --- | --- | --- | --- | --- | --- |
 | `TC-IM-001` | IM 机器人账号生命周期、凭据加密保护与发送者白名单门禁 (im.account.add/update/remove/allowlist/start/stop/test & im.status) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:8 |
 | `TC-IM-002` | IM 扫码授权登录状态机、远端权限/提问卡片回传与日志审计 (im.account.login/status/cancel, im.logs & approval forwarding) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:9 |
+
+### F23: 远程 HTTP/WebSocket 移动网关与设备配对授权
+
+Single-port remote HTTP/WebSocket gateway (`herdr-core/crates/herdr2/src/gateway/**`, `api/gateway.rs`, `cli/gateway.rs`) bridging Bearer-authenticated WebSocket binary frames directly to the 9-byte multiplexed wire protocol (`Conn`) for Android phone & tablet clients over self-hosted frp or LAN: live enable/disable/rebind (`gateway.status`, `gateway.config`), single-use QR pairing with rate limiting (`gateway.pair`, `POST /api/v1/pair`), SHA-256 hashed device token storage (`gateway.devices`), and immediate session revocation (`gateway.revoke`).
+
+**Source globs**: `herdr-core/crates/herdr2/src/gateway/**`, `herdr-core/crates/herdr2/src/api/gateway.rs`, `herdr-core/crates/herdr2/src/cli/gateway.rs`
+
+| ID | Title | Tier | Mode | Priority | Platforms | Covers |
+| --- | --- | --- | --- | --- | --- | --- |
+| `TC-GW-001` | 远程网关启停、一次性配对换 Token、WebSocket 帧多路复用与即时吊销 (gateway.config/pair/devices/revoke) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:5 |

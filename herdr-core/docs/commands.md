@@ -70,6 +70,8 @@ More
                               inspect, auto-install, or update managed ACP adapters
   ai status|settings-set|test manage shared Core AI assistant & cache stats
   im status|add|login|...     manage native IM bots (Feishu/Lark, WeChat, QQ, Telegram)
+  gateway status|enable|pair|...
+                              manage remote HTTP/WebSocket gateway for Android phone & tablet clients
   pair bind|dispatch|rebase|... 1-to-1 Master/Sub-Agent pairing & review
   worktree preflight|merge <a|t>
                               diagnose and merge isolated session worktrees back into origin
@@ -2478,6 +2480,106 @@ Options:
       --on <MACHINE>  On another machine (see `h2 machine ls`)
       --cwd <CWD>     Where a relative path starts (default: where h2 runs; through the API, the core's; with --on, that machine's home)
   -h, --help          Print help
+```
+
+## h2 gateway
+
+```text
+Manage the remote HTTP/WebSocket gateway for Android phone & tablet clients (`status`, `enable`, `disable`, `pair`, `devices`, `revoke`)
+
+Usage: h2 gateway [OPTIONS] <COMMAND>
+
+Commands:
+  status   Show remote gateway listen status, bind address, public URL, and active connections
+  enable   Enable and start the remote WebSocket gateway (persisted across restarts)
+  disable  Stop and disable the remote WebSocket gateway
+  pair     Generate a one-time pairing code and terminal QR code for an Android phone or tablet
+  devices  List authorized mobile/tablet devices
+  revoke   Revoke a paired device token and immediately disconnect its live WebSocket sessions
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 gateway devices
+
+```text
+List authorized mobile/tablet devices
+
+Usage: h2 gateway devices [OPTIONS]
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 gateway disable
+
+```text
+Stop and disable the remote WebSocket gateway
+
+Usage: h2 gateway disable [OPTIONS]
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 gateway enable
+
+```text
+Enable and start the remote WebSocket gateway (persisted across restarts)
+
+Usage: h2 gateway enable [OPTIONS]
+
+Options:
+      --bind <HOST:PORT>  Listen address (`HOST:PORT`, default `127.0.0.1:7798`)
+      --json              JSON output even in a terminal
+      --public-url <URL>  Public base URL (e.g. `https://h2.example.com`) embedded in pairing QR codes
+  -h, --help              Print help
+```
+
+## h2 gateway pair
+
+```text
+Generate a one-time pairing code and terminal QR code for an Android phone or tablet
+
+Usage: h2 gateway pair [OPTIONS]
+
+Options:
+      --json           JSON output even in a terminal
+      --url <URL>      Override public URL in the pairing QR code (e.g. `https://h2.example.com`)
+      --ttl <SECONDS>  Pairing code validity in seconds (default 300, range 30..=900)
+  -h, --help           Print help
+```
+
+## h2 gateway revoke
+
+```text
+Revoke a paired device token and immediately disconnect its live WebSocket sessions
+
+Usage: h2 gateway revoke [OPTIONS] <DEVICE_ID>
+
+Arguments:
+  <DEVICE_ID>  Device ID from `h2 gateway devices` (e.g. `dev_...`)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 gateway status
+
+```text
+Show remote gateway listen status, bind address, public URL, and active connections
+
+Usage: h2 gateway status [OPTIONS]
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
 ```
 
 ## h2 get

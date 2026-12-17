@@ -1014,3 +1014,29 @@ features:
       app_commands: []
       mods: []
       frames: []
+
+  - id: F23
+    subsystem: herdr-core
+    name: 远程 HTTP/WebSocket 移动网关与设备配对授权
+    description: >
+      Single-port remote HTTP/WebSocket gateway (`herdr-core/crates/herdr2/src/gateway/**`,
+      `api/gateway.rs`, `cli/gateway.rs`) bridging Bearer-authenticated WebSocket binary frames
+      directly to the 9-byte multiplexed wire protocol (`Conn`) for Android phone & tablet clients
+      over self-hosted frp or LAN: live enable/disable/rebind (`gateway.status`, `gateway.config`),
+      single-use QR pairing with rate limiting (`gateway.pair`, `POST /api/v1/pair`), SHA-256 hashed
+      device token storage (`gateway.devices`), and immediate session revocation (`gateway.revoke`).
+    tiers: [L1-core-isolated]
+    source_globs:
+      - "herdr-core/crates/herdr2/src/gateway/**"
+      - "herdr-core/crates/herdr2/src/api/gateway.rs"
+      - "herdr-core/crates/herdr2/src/cli/gateway.rs"
+    covers:
+      rpc:
+        - gateway.status
+        - gateway.config
+        - gateway.pair
+        - gateway.devices
+        - gateway.revoke
+      app_commands: []
+      mods: []
+      frames: []

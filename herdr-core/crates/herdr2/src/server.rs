@@ -95,6 +95,7 @@ pub fn serve() -> io::Result<()> {
         crate::remote::start_all(&core);
         crate::drove::start_background(&core);
         crate::cron::start_background(&core);
+        core.gateway.start_if_enabled(&core);
         // Real daemon traffic: `im.*` RPCs forward to the standalone im daemon
         // (autostarted detached and supervised), so bots survive core restarts
         // and self-heal if the IM daemon fails on cold boot or dies later.
@@ -133,6 +134,7 @@ pub(crate) async fn finish(core: &Core) -> io::Result<()> {
     if !core.use_im_daemon.load(std::sync::atomic::Ordering::SeqCst) {
         core.im.shutdown();
     }
+    core.gateway.shutdown();
     core.cron.shutdown();
     core.drove.shutdown();
     if core.restart.load(std::sync::atomic::Ordering::SeqCst) {
@@ -283,13 +285,17 @@ pub(crate) async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut w
             Ok(())
         }
     };
-    core.detach(&conn, None);
-    core.drove.unsubscribe_conn(&conn, None);
-    core.im.uplink.detach_conn(&conn);
-    crate::remote::conn_gone(&core, &conn);
-    crate::remote::peer_left(&core, &conn);
+    cleanup_conn(&core, &conn);
     writer.abort();
     result
+}
+
+pub(crate) fn cleanup_conn(core: &Arc<Core>, conn: &Arc<Conn>) {
+    core.detach(conn, None);
+    core.drove.unsubscribe_conn(conn, None);
+    core.im.uplink.detach_conn(conn);
+    crate::remote::conn_gone(core, conn);
+    crate::remote::peer_left(core, conn);
 }
 
 /// Returns once a plain connection is closed; what it sends meanwhile is
@@ -384,15 +390,25 @@ async fn write_frames(core: Arc<Core>, conn: Arc<Conn>, mut write: Writer) -> io
     }
 }
 
-async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> io::Result<()> {
-    let u16_at = |p: &[u8], i: usize| u16::from_le_bytes([p[i], p[i + 1]]);
-    // Execs running for this connection by request id: they end when it
-    // closes, or when it gives up on one (`$/cancelRequest`).
-    let mut execs = Execs::default();
-    let mut sends = Sends::default();
-    while let Some((channel, kind, payload)) = wire::read_frame(read).await? {
+/// Per-connection framed dispatch state shared by local socket connections and the Remote Gateway WebSocket bridge.
+#[derive(Default)]
+pub(crate) struct FrameSession {
+    execs: Execs,
+    sends: Sends,
+}
+
+impl FrameSession {
+    pub(crate) fn dispatch_frame(
+        &mut self,
+        core: &Arc<Core>,
+        conn: &Arc<Conn>,
+        channel: u32,
+        kind: u8,
+        payload: Vec<u8>,
+    ) {
+        let u16_at = |p: &[u8], i: usize| u16::from_le_bytes([p[i], p[i + 1]]);
         if channel != 0 && crate::remote::relay_in(core, conn, channel, kind, &payload) {
-            continue;
+            return;
         }
         match (channel, kind) {
             // Calls run side by side so a slow one (kill, wait) never holds up messaging.
@@ -402,16 +418,16 @@ async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> i
                     && reply.get("method").is_none()
                     && (core.im.uplink.reply_in(conn, &reply) || crate::remote::reply_in(core, conn, reply))
                 {
-                    continue;
+                    return;
                 }
                 let request = serde_json::from_slice::<Value>(&payload).unwrap_or_default();
                 if request["method"] == "$/cancelRequest" {
                     let id = request["params"]["id"].to_string();
-                    execs.0.iter().filter(|(of, _)| *of == id).for_each(|(_, exec)| exec.abort());
-                    sends.cancel(Some(&id));
-                    continue;
+                    self.execs.0.iter().filter(|(of, _)| *of == id).for_each(|(_, exec)| exec.abort());
+                    self.sends.cancel(Some(&id));
+                    return;
                 }
-                let cancelled = sends.track(&request);
+                let cancelled = self.sends.track(&request);
                 let (core, conn) = (core.clone(), conn.clone());
                 let task = tokio::spawn(async move {
                     let handled = SEND_CANCELLED.scope(cancelled, handle(&core, Some(&conn), None, &payload)).await;
@@ -430,8 +446,8 @@ async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> i
                     handled.after(&core);
                 });
                 if request["method"] == "machine.exec" {
-                    execs.0.retain(|(_, exec)| !exec.is_finished());
-                    execs.0.push((request["id"].to_string(), task.abort_handle()));
+                    self.execs.0.retain(|(_, exec)| !exec.is_finished());
+                    self.execs.0.push((request["id"].to_string(), task.abort_handle()));
                 }
             }
             (0, _) => {}
@@ -457,6 +473,13 @@ async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> i
             }
             _ => {}
         }
+    }
+}
+
+async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> io::Result<()> {
+    let mut session = FrameSession::default();
+    while let Some((channel, kind, payload)) = wire::read_frame(read).await? {
+        session.dispatch_frame(core, conn, channel, kind, payload);
     }
     Ok(())
 }
