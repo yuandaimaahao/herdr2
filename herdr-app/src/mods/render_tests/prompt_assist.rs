@@ -1122,3 +1122,162 @@ fn ai_polish_button_stops_spinning_after_result_arrives(cx: &mut TestAppContext)
     );
 }
 
+#[gpui::test]
+fn send_context_target_list_scrolls_long_agent_lists(cx: &mut TestAppContext) {
+    use gpui::VisualTestContext;
+    use std::ops::Deref;
+
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let mut vals = fixture(
+        true,
+        json!({"overlay": "handoff", "source": "t1", "kind": "send-context"}),
+        updates("current", "current"),
+    );
+    let terminals: Vec<Value> = (1..=11)
+        .map(|i| {
+            json!({
+                "address": format!("t{i}"), "title": format!("Agent {i}"), "argv": ["pi"],
+                "state": "live", "status": "idle", "cwd": "/fixture/project",
+                "program": {"name": "Pi", "agent": true, "tint": true}
+            })
+        })
+        .collect();
+    vals.insert("terminals".into(), json!(terminals));
+    let tree = describe_with_values(cx, &staged, "mods/handoff", vals.clone(), None).unwrap();
+    let lines: Vec<&str> = tree.lines().collect();
+    let idx = lines
+        .iter()
+        .position(|line| line.contains("ho-send-target-scroll"))
+        .unwrap();
+    assert!(
+        lines[idx].contains("overflow_y_scrollbar") && !lines[idx].contains("on_scroll_wheel"),
+        "target list scroller must own native wheel scrolling without intercepting it: {tree}"
+    );
+    assert!(
+        lines[..idx].iter().rev().take(4).any(|l| l.contains("on_scroll_wheel")),
+        "outer wrapper must stop wheel chaining after native scroll: {tree}"
+    );
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    std::fs::write(
+        staged.0.join("main.js"),
+        "import Real from './mods/handoff/main.js'; import { setShared } from 'herdr'; export default class S extends Real { render() { const el = super.render(); setShared('test.into', this.intoTarget); return el; } }",
+    )
+    .unwrap();
+    gpui_shell::policy::set_default(
+        Policy::new()
+            .with_storage_path(staged.0.join("store-ho-target-scroll.json"))
+            .with_capabilities(
+                Capabilities::new()
+                    .storage(true)
+                    .read_roots([staged.0.clone()]),
+            )
+            .with_host_module(module(vals, calls.clone()))
+            .unwrap(),
+    );
+    let runtime = staged.runtime();
+    let wrapper_dir = staged.0.clone();
+    struct FitDialog(gpui::Entity<gpui_shell::ShellRoot>);
+    impl gpui::Render for FitDialog {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            gpui::div()
+                .w(gpui::px(580.))
+                .max_h(gpui::px(760.))
+                .flex()
+                .flex_col()
+                .child(self.0.clone())
+        }
+    }
+    let window = cx.add_window(|window, cx| {
+        let root = runtime.try_load(&wrapper_dir, window, cx).unwrap();
+        root.update(cx, |r, cx| r.set_fit_content(true, cx));
+        FitDialog(root)
+    });
+    let mut visual = VisualTestContext::from_window(*window.deref(), cx);
+    let draw = |visual: &mut VisualTestContext| {
+        for _ in 0..2 {
+            visual.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+            visual.run_until_parked();
+        }
+    };
+    draw(&mut visual);
+    let into = |calls: &Rc<RefCell<Calls>>| {
+        calls
+            .borrow()
+            .shared
+            .get("test.into")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    assert_eq!(into(&calls), "t2", "first live target must be selected initially");
+    let mut row1_y = None;
+    for y in (80..280).step_by(4) {
+        visual.simulate_click(
+            gpui::point(gpui::px(280.), gpui::px(y as f32)),
+            Default::default(),
+        );
+        visual.run_until_parked();
+        let found = into(&calls);
+        if !found.is_empty() && found != "t2" {
+            row1_y = Some(y as f32);
+            break;
+        }
+    }
+    let row1_y = row1_y.expect("click scan must hit a target row");
+    let wheel_pt = gpui::point(gpui::px(280.), gpui::px(row1_y));
+    visual.simulate_mouse_move(wheel_pt, None, Default::default());
+    let wheel = |visual: &mut VisualTestContext, dy: f32| {
+        visual.simulate_event(gpui::ScrollWheelEvent {
+            position: wheel_pt,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(dy))),
+            ..Default::default()
+        });
+        draw(visual);
+    };
+    for _ in 0..5 {
+        wheel(&mut visual, -200.);
+    }
+    let mut reached_last = false;
+    for y in (row1_y as i32..=row1_y as i32 + 154).step_by(4) {
+        visual.simulate_click(
+            gpui::point(gpui::px(280.), gpui::px(y as f32)),
+            Default::default(),
+        );
+        visual.run_until_parked();
+        if into(&calls) == "t11" {
+            reached_last = true;
+            break;
+        }
+    }
+    assert!(
+        reached_last,
+        "wheel down must bring last target t11 into clickable view, got {:?}",
+        into(&calls)
+    );
+    for _ in 0..5 {
+        wheel(&mut visual, 200.);
+    }
+    visual.simulate_click(
+        gpui::point(gpui::px(280.), gpui::px(row1_y - 19.)),
+        Default::default(),
+    );
+    visual.run_until_parked();
+    assert_eq!(
+        into(&calls),
+        "t2",
+        "wheel up must bring first target t2 back into clickable view"
+    );
+    visual.update(|window, _| window.remove_window());
+    gpui_shell::policy::set_default(Policy::new());
+    cx.run_until_parked();
+}
+

@@ -1644,18 +1644,23 @@ export default class Handoff extends View {
               .when(liveTargets.length > 5, (scrollEl) =>
                 scrollEl.child(
                   div()
-                    .id("ho-send-target-scroll")
                     .w_full()
-                    .h(rowsHeight)
-                    .overflow_y_scrollbar()
+                    .min_w(0)
                     .on_scroll_wheel((_e, cx) => cx.stop_propagation())
                     .child(
-                      v_flex()
-                        .id("ho-send-target-list")
+                      div()
+                        .id("ho-send-target-scroll")
                         .w_full()
-                        .min_w(0)
-                        .gap(4)
-                        .children(liveTargets.map(renderTargetRow)),
+                        .h(rowsHeight)
+                        .overflow_y_scrollbar()
+                        .child(
+                          v_flex()
+                            .id("ho-send-target-list")
+                            .w_full()
+                            .min_w(0)
+                            .gap(4)
+                            .children(liveTargets.map(renderTargetRow)),
+                        ),
                     ),
                 ),
               )
