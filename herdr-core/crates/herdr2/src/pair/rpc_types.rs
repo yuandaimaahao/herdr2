@@ -222,6 +222,11 @@ pub struct PairDispatchParams {
     /// Save unfinished edits and refresh the checkout for an unrelated task. Resolve pending candidates first.
     #[serde(default)]
     pub new_task: bool,
+    /// Dispatch from a temporary immutable working-tree snapshot when the main worktree has
+    /// uncommitted edits, without touching HEAD, the branch or the index. Merging applies the
+    /// worker delta back to the working tree and stays reversible via `pair rollback`.
+    #[serde(default)]
+    pub from_dirty: bool,
     /// Per-dispatch review policy: `auto` (default), `force` (review even without local file changes), or `skip`.
     #[serde(default)]
     pub review_mode: PairReviewMode,

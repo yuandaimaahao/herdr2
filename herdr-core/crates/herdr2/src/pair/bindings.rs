@@ -503,7 +503,10 @@ impl PairRuntime {
         let needs_checkout_now =
             binding.active_worktree.is_none() && ((!skip_worker_lock && !p.lazy && !reviewer_only) || p.spawn_reviewer);
         let binding = if needs_checkout_now {
-            match self.prepare_checkout(binding.clone(), false, &crate::drove::crypto::rand_id("bind"), false).await {
+            match self
+                .prepare_checkout(binding.clone(), false, &crate::drove::crypto::rand_id("bind"), false, false)
+                .await
+            {
                 Ok((updated, _)) => updated,
                 Err(err) => {
                     self.record_bind_failure(core, &main_addr, &err, true, skip_worker_lock);

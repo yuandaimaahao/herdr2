@@ -338,3 +338,128 @@ fn strict_retries_cannot_import_an_undelivered_commit_and_task_switch_keeps_igno
     assert_eq!(git_at(&repo, &["rev-parse", branch]), tip);
     assert_eq!(std::fs::read(wt.join("dist/local")).unwrap(), b"keep");
 }
+
+#[test]
+fn from_dirty_dispatches_snapshot_baseline_preserves_owner_edits_and_returns_to_commits() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let s = Session::new();
+    let repo_dir = s.root.join("repo");
+    let main_t = setup_binding(&s, &repo_dir);
+
+    // M0-M3 style mid-session work: an uncommitted tracked edit plus an untracked file.
+    std::fs::write(repo_dir.join("hello.txt"), "dirty tracked\n").unwrap();
+    std::fs::write(repo_dir.join("dirty-extra.txt"), "dirty untracked\n").unwrap();
+    // `herdr2.workspaceBase=head` would normally fold only HEAD; --from-dirty must still
+    // capture the working tree into a temporary snapshot baseline.
+    std::process::Command::new("git")
+        .args(["config", "herdr2.workspaceBase", "head"])
+        .current_dir(&repo_dir)
+        .output()
+        .unwrap();
+
+    // 1. A freshly bound main (0 dispatches) is warned about dirty edits and receives stronger
+    //    delegation priority wording.
+    let run_hook = |payload: Value| -> Value {
+        let mut cmd = s.cmd();
+        cmd.env("H2_TERMINAL_ID", &main_t)
+            .args(["checkpoint", "hook", "--source", "claude", "--phase", "pre"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        child.stdin.as_mut().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "hook failed: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let hook = run_hook(serde_json::json!({"session_id": "sid-dirty", "prompt": "implement the feature"}));
+    let ctx = hook["hookSpecificOutput"]["additionalContext"].as_str().expect("additionalContext");
+    assert!(ctx.contains("<h2-pair event=\"bound\""), "{ctx}");
+    assert!(ctx.contains("uncommitted"), "dirty-owner warning expected: {ctx}");
+    assert!(ctx.contains("--from-dirty") && ctx.contains("from_dirty=true"), "{ctx}");
+    assert!(!ctx.contains("Do simple edits directly when cheaper"), "{ctx}");
+
+    // 2. Normal dispatch still fails dirty_owner, and the hint advertises --from-dirty.
+    let (_, blocked) = s.err(&["--json", "pair", "dispatch", "--main", &main_t, "SH:true"]);
+    assert_eq!(blocked["error"]["kind"], "dirty_owner", "{blocked}");
+    assert!(blocked["error"]["hint"].as_str().is_some_and(|h| h.contains("--from-dirty")), "{blocked}");
+
+    // 3. --from-dirty dispatches from a temporary snapshot without mutating HEAD/branch/index.
+    let head_before = git_at(&repo_dir, &["rev-parse", "HEAD"]);
+    let branch_before = git_at(&repo_dir, &["symbolic-ref", "--short", "HEAD"]);
+    let index_before = git_at(&repo_dir, &["write-tree"]);
+    let script = s.root.join("from_dirty.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n\
+         set -eu\n\
+         DID=$(printf '%s\\n' \"$H2_TEST_PROMPT\" | sed -n 's/.*\\[Pair Dispatch \\(dp_[^]]*\\)\\].*/\\1/p' | head -n1)\n\
+         test -f dirty-extra.txt\n\
+         grep -q 'dirty tracked' hello.txt\n\
+         printf 'worker delta\\n' > worker.txt\n\
+         printf 'hello from dirty baseline\\n' > hello.txt\n\
+         printf '<pair-result>{\"dispatchId\":\"%s\",\"changed\":true,\"repos\":[],\"targets\":[\"worker.txt\",\"hello.txt\"],\"workerCheck\":{\"status\":\"passed\",\"summary\":\"from dirty\"}}</pair-result>\\n' \"$DID\"\n",
+    )
+    .unwrap();
+    make_exec(&script);
+    let d = s.json(&["pair", "dispatch", "--main", &main_t, "--from-dirty", &format!("SH:{}", script.display())]);
+    assert_eq!(d["status"], "pending", "{d}");
+    assert!(d["candidate"]["branch"].is_null(), "from-dirty pins a snapshot candidate: {d}");
+    let did = d["dispatchId"].as_str().unwrap().to_owned();
+    let cand = d["candidate"]["commit"].as_str().unwrap().to_owned();
+    assert_eq!(git_at(&repo_dir, &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(git_at(&repo_dir, &["symbolic-ref", "--short", "HEAD"]), branch_before);
+    assert_eq!(git_at(&repo_dir, &["write-tree"]), index_before);
+    assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "dirty tracked\n");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("dirty-extra.txt")).unwrap(), "dirty untracked\n");
+    assert!(!repo_dir.join("worker.txt").exists());
+
+    // The cumulative diff covers only the worker delta, not the pre-existing dirty edits.
+    let diff = s.json(&["pair", "diff", "--main", &main_t, "--id", &did]);
+    let patch = diff["patch"].as_str().unwrap_or("");
+    assert!(patch.contains("worker.txt"), "{diff}");
+    assert!(!patch.contains("dirty-extra.txt"), "worker diff must exclude owner dirty files: {diff}");
+
+    // Merge applies only the worker delta to the working tree; HEAD/index stay untouched.
+    let merged = s.json(&["pair", "merge", "--main", &main_t, "--id", &did, "--candidate", &cand]);
+    assert_eq!(merged["status"], "applied", "{merged}");
+    assert_eq!(git_at(&repo_dir, &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(git_at(&repo_dir, &["write-tree"]), index_before);
+    assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "hello from dirty baseline\n");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("worker.txt")).unwrap(), "worker delta\n");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("dirty-extra.txt")).unwrap(), "dirty untracked\n");
+
+    // Rollback reverts only the applied worker delta and keeps M0-M3 intact.
+    let rb = s.json(&["pair", "rollback", "--main", &main_t, "--id", &did]);
+    assert_eq!(rb["status"], "rolled_back", "{rb}");
+    assert_eq!(std::fs::read_to_string(repo_dir.join("hello.txt")).unwrap(), "dirty tracked\n");
+    assert!(!repo_dir.join("worker.txt").exists());
+    assert_eq!(std::fs::read_to_string(repo_dir.join("dirty-extra.txt")).unwrap(), "dirty untracked\n");
+    assert_eq!(git_at(&repo_dir, &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(git_at(&repo_dir, &["write-tree"]), index_before);
+
+    // 4. Clean the owner checkout and retained worktree: the next normal --new-task returns to
+    //    commits delivery (task branch at Main HEAD).
+    git_at(&repo_dir, &["add", "-A"]);
+    git_at(&repo_dir, &["commit", "-qm", "checkpoint dirty baseline"]);
+    let wt = std::path::Path::new(d["worktree"].as_str().unwrap());
+    git_at(wt, &["reset", "--hard", "HEAD"]);
+    git_at(wt, &["clean", "-fd"]);
+    let next_script = write_commit_script(&s, "next.sh", "printf 'next\\n' > work.txt", "next");
+    let next = s.json(&["pair", "dispatch", "--main", &main_t, "--new-task", &format!("SH:{}", next_script.display())]);
+    assert_eq!(next["status"], "pending", "{next}");
+    assert!(
+        next["candidate"]["branch"].as_str().is_some_and(|b| b.starts_with("herdr2/task/")),
+        "cleaned repo returns to commits mode: {next}"
+    );
+
+    // 5. Continuing an in-progress commit-mode task with --from-dirty (no --new-task) is rejected.
+    let next_id = next["dispatchId"].as_str().unwrap();
+    let rejected = s.json(&["pair", "reject", "--main", &main_t, "--id", next_id]);
+    assert_eq!(rejected["status"], "rejected", "{rejected}");
+    let (_, err) = s.err(&["--json", "pair", "dispatch", "--main", &main_t, "--from-dirty", "SH:true"]);
+    assert_eq!(err["error"]["kind"], "invalid_params", "{err}");
+    assert!(err["error"]["message"].as_str().is_some_and(|m| m.contains("in-progress commit-mode task")), "{err}");
+}

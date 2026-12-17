@@ -3669,6 +3669,9 @@ Options:
       --new-task
           Save unfinished edits and refresh the checkout for an unrelated task. Resolve pending candidates first
 
+      --from-dirty
+          Dispatch from a temporary working-tree snapshot when the main worktree has uncommitted edits, without touching HEAD
+
       --review <auto|force|skip>
           Independent review policy for this dispatch: `auto` (default), `force` (even without local file changes), or `skip`
 

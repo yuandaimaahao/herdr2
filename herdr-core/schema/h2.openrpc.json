@@ -25826,6 +25826,16 @@
           }
         },
         {
+          "description": "Dispatch from a temporary immutable working-tree snapshot when the main worktree has\nuncommitted edits, without touching HEAD, the branch or the index. Merging applies the\nworker delta back to the working tree and stays reversible via `pair rollback`.",
+          "name": "fromDirty",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Dispatch from a temporary immutable working-tree snapshot when the main worktree has\nuncommitted edits, without touching HEAD, the branch or the index. Merging applies the\nworker delta back to the working tree and stays reversible via `pair rollback`.",
+            "type": "boolean"
+          }
+        },
+        {
           "name": "main",
           "required": false,
           "schema": {

@@ -659,6 +659,14 @@ fn workspace_provider_refuses_retired_owner_and_missing_route() {
 
     std::fs::rename(&saved, &hook).unwrap();
     workspace::trust(&s, &owner);
+    let (_, from_dirty) = s.err(&["--json", "pair", "dispatch", "--main", &main, "--from-dirty", "SH:true"]);
+    assert_eq!(from_dirty["error"]["kind"], "invalid_params", "{from_dirty}");
+    assert!(
+        from_dirty["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("--from-dirty is only supported for Git workspaces")),
+        "{from_dirty}"
+    );
     let result = dispatch(&s, &main, &["SH:echo pending > note"]);
     let work = Path::new(result["worktree"].as_str().unwrap());
     let id = result["candidate"]["commit"].as_str().unwrap();

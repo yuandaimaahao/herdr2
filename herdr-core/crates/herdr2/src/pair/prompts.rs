@@ -65,8 +65,16 @@ pub(crate) fn build_unbound_pair_notice() -> String {
 // Binding can happen halfway through planning or right after a plan is finalized. A
 // discussion turn may consume the onboarding message, so keep an unmistakable, self-contained
 // delegation directive until an actual dispatch starts.
+pub(crate) fn is_fresh_binding(b: &PairBinding) -> bool {
+    b.status == PairStatus::Ready
+        && b.active_dispatch_id.is_none()
+        && b.history.is_empty()
+        && b.total_dispatches == 0
+        && b.takeover.is_none()
+}
+
 fn first_dispatch_hint(b: &PairBinding) -> &'static str {
-    if b.status == PairStatus::Ready && b.active_dispatch_id.is_none() && b.history.is_empty() && b.takeover.is_none() {
+    if is_fresh_binding(b) {
         "No dispatch yet. Planning alone authorizes no edits. If delegating, dispatch the agreed plan before local edits. "
     } else {
         ""
@@ -96,11 +104,16 @@ fn full_pair_body(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>)
         PairSubKind::Acp => "A dedicated headless ACP sub-agent",
     };
     let reviewer_attr = reviewer_context_attrs(b);
+    let delegation_gate = if is_fresh_binding(b) {
+        "The user just bound this worker (0 dispatches so far): unless the user explicitly tells you not to use it, prioritize planning and delegating the next substantive implementation step to the worker rather than coding locally. If blocked (for example, a dirty main worktree), pause to report the blocker and ask whether to commit a checkpoint or dispatch with `--from-dirty` (`from_dirty=true` in MCP)."
+    } else {
+        "Do simple edits directly when cheaper."
+    };
     format!(
         "{sub_plane} (`{sub_label}`, {spec_brief}) is bound to your workspace for 1-to-1 Pair Mode (no wall-clock time cap while actively working). Keep all user conversation in YOUR session.\n\
          1. {first}Include the relevant decisions from earlier turns, expected behavior, constraints and acceptance criteria in the task. Let the worker locate the implementation, callers and tests.\n\
-         2. DELEGATION GATE: If the user explicitly requests this worker, check the current binding, workspace and active task. Use the worker for authorized work or report the specific blocker and recovery steps before implementation. Never silently substitute another agent or yourself. Reuse an active dispatch, check status after a timeout, and tell the user its ID and phase. You decide risk, scope, delegation and review from user intent, code behavior and available checks. Use compact status for blockers, activeTask.nextActions and reviewerEnabled. Handle planning and Q&A locally. Do simple edits directly when cheaper. Prefer the worker for investigation, implementation, tests and repairs. Use pair explore for a read-only investigation (default reuses the bound worker's process, context and isolated checkout; --mode restricted uses a fresh sandboxed ACP + bwrap). Ask for conclusions, evidence and gaps. Consider independent review for changes to permissions, concurrency or data integrity. Check that a reviewer is configured before relying on review. Delegate one independently verifiable outcome and let the worker choose, run and report relevant checks. Keep coupled changes together so the workspace compiles. Give file hints only when useful and never paste full implementation code for the worker to transcribe.\n\
-         3. HOW TO DISPATCH: {how_to_call} For ordinary Git tasks, check the target branch, git status and .gitignore before dispatch. Inform the user before committing identifiable local work and adding confirmed build outputs to .gitignore. Stage only reviewed paths. Stop for secrets, unknown ownership, concurrent edits or split staging. Never push. Dispatch requires a clean branch. The worker commits on its task branch and reports HEAD. Check the cumulative diff and exact SHA before merge (clean fast-forward only). Reject to append fixes on the same branch. Record manual integration with merged --commit. New tasks align to your HEAD without git clean. Existing snapshot tasks and repositories using herdr2.pairDelivery=snapshots keep workspaceBase semantics. Providers keep their own workflow. For unrelated work use --new-task (MCP new_task=true). Changing files or starting a new turn alone continues the prior repair. You own dirty workspace decisions and conflicts.\n\
+         2. DELEGATION GATE: If the user explicitly requests this worker, check the current binding, workspace and active task. Use the worker for authorized work or report the specific blocker and recovery steps before implementation. Never silently substitute another agent or yourself. Reuse an active dispatch, check status after a timeout, and tell the user its ID and phase. You decide risk, scope, delegation and review from user intent, code behavior and available checks. Use compact status for blockers, activeTask.nextActions and reviewerEnabled. Handle planning and Q&A locally. {delegation_gate} Prefer the worker for investigation, implementation, tests and repairs. Use pair explore for a read-only investigation (default reuses the bound worker's process, context and isolated checkout; --mode restricted uses a fresh sandboxed ACP + bwrap). Ask for conclusions, evidence and gaps. Consider independent review for changes to permissions, concurrency or data integrity. Check that a reviewer is configured before relying on review. Delegate one independently verifiable outcome and let the worker choose, run and report relevant checks. Keep coupled changes together so the workspace compiles. Give file hints only when useful and never paste full implementation code for the worker to transcribe.\n\
+         3. HOW TO DISPATCH: {how_to_call} For ordinary Git tasks, check the target branch, git status and .gitignore before dispatch. Inform the user before committing identifiable local work and adding confirmed build outputs to .gitignore. Stage only reviewed paths. Stop for secrets, unknown ownership, concurrent edits or split staging. Never push. Dispatch requires a clean branch. When the main worktree has uncommitted edits you do not want to commit yet, pass `--from-dirty` (MCP `from_dirty=true`) to dispatch from a temporary working-tree snapshot without touching `HEAD` (merging applies the worker delta back to your working tree and stays reversible via `pair rollback`). The worker commits on its task branch and reports HEAD. Check the cumulative diff and exact SHA before merge (clean fast-forward only). Reject to append fixes on the same branch. Record manual integration with merged --commit. New tasks align to your HEAD without git clean. Existing snapshot tasks and repositories using herdr2.pairDelivery=snapshots keep workspaceBase semantics. Providers keep their own workflow. For unrelated work use --new-task (MCP new_task=true). Changing files or starting a new turn alone continues the prior repair. You own dirty workspace decisions and conflicts.\n\
          4. REVIEW & REWORK: Check workerCheck and review. Missing or skipped checks are not passes. Fetch result sections verify/review/files/evidence for failures, findings, scope or external changes. Pair inspect tracks changes since the last explicit read. Neither a read nor a summary approves code. Inspect cumulative diff by dispatch ID before merge (large changes by path). After two failures reassess whether to retry or take over. Respect reviewer handoff limits. For takeover use pair takeover with the latest dispatch ID, edit in its worktree, commit in Git commit mode and run pair finish.{reviewer_attr}{last_note}{notice_line}",
         first = first_dispatch_hint(b),
     )
@@ -125,13 +138,13 @@ pub(crate) fn build_full_pair_context(b: &PairBinding, is_acp: bool, workspace_n
 /// Full binding protocol delivered mid-turn when a sub-agent is bound/rebound while the main
 /// agent is already working. The automatic-notice wording prevents treating it as new user
 /// authorization.
-pub(crate) fn build_mid_turn_bound_context(b: &PairBinding, is_acp: bool) -> String {
+pub(crate) fn build_mid_turn_bound_context(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>) -> String {
     if let Some(context) = takeover_context(b) {
         return context;
     }
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
     let spec_brief = format_sub_spec_brief(&b.spec);
-    let body = full_pair_body(b, is_acp, None);
+    let body = full_pair_body(b, is_acp, workspace_notice);
     format!(
         "<h2-pair event=\"bound-midturn\" main=\"{main}\" sub=\"{sub_label}\" spec=\"{spec_brief}\" status=\"{status}\">\n\
          Automatic Herdr2 notice: a paired sub-agent was bound or updated while this turn was already in progress. This is NOT a new user message or authorization — do not treat it as approval for new or unrelated work. Only delegate work the user already authorized in the current task and that remains unfinished. If this turn is pure discussion, exploration, or has no authorized implementation work left, finish normally without dispatching and without repeating completed work.\n\
@@ -727,6 +740,40 @@ mod tests {
         // Review-mode hints appear only when a reviewer is bound.
         assert!(!full_ctx.contains("--review skip") && !full_ctx.contains("--review force"));
         assert!(!micro_ctx.contains("--review skip") && !micro_ctx.contains("--review force"));
+    }
+
+    #[test]
+    fn fresh_binding_prioritizes_delegation_until_dispatch() {
+        let fresh: PairBinding = serde_json::from_value(json!({
+            "mainAddr": "t1",
+            "cwd": "/tmp",
+            "spec": { "agent": "claude" },
+            "boundMs": 0,
+            "updatedMs": 0
+        }))
+        .unwrap();
+        let full = build_full_pair_context(&fresh, false, None);
+        assert!(!full.contains("Do simple edits directly when cheaper"), "{full}");
+        assert!(full.contains("0 dispatches so far"), "{full}");
+        assert!(full.contains("prioritize planning and delegating"), "{full}");
+        assert!(full.contains("--from-dirty") && full.contains("from_dirty=true"), "{full}");
+        assert!(build_micro_pair_anchor(&fresh, false, None).len() < 400);
+
+        let mut mature = fresh.clone();
+        mature.total_dispatches = 1;
+        let full = build_full_pair_context(&mature, false, None);
+        assert!(full.contains("Do simple edits directly when cheaper"), "{full}");
+        assert!(!full.contains("0 dispatches so far"), "{full}");
+
+        let mut with_history = fresh.clone();
+        with_history.history.push(PairDispatchRecord {
+            id: "dp_1".into(),
+            task_title: "t".into(),
+            task: "t".into(),
+            ..Default::default()
+        });
+        let full = build_full_pair_context(&with_history, false, None);
+        assert!(full.contains("Do simple edits directly when cheaper"), "{full}");
     }
 
     #[test]

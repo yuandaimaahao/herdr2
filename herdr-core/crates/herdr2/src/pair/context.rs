@@ -1,6 +1,25 @@
 //! Automatic binding and main-session context injection.
 use super::*;
 
+/// Concise dirty-owner warning for a newly bound main session in a commit-mode repository.
+/// Returns `None` when the checkout is clean, not Git, a provider workspace or snapshots mode.
+pub(crate) fn probe_dirty_commit_owner(cwd: &str, is_acp: bool) -> Option<String> {
+    let cwd = cwd.trim();
+    if cwd.is_empty() || super::provider::bound(Path::new(cwd)) {
+        return None;
+    }
+    let norm = crate::worktree::normalize_owner(Path::new(cwd)).ok()?;
+    norm.branch.as_ref()?;
+    if crate::worktree::delivery_mode(&norm.repo_root) != Ok(crate::worktree::DeliveryMode::Commits) {
+        return None;
+    }
+    let reason = crate::worktree::owner_dirty_reason(&norm.repo_root)?;
+    let from_dirty_hint = if is_acp { "`from_dirty=true`" } else { "`--from-dirty`" };
+    Some(format!(
+        "The main worktree has uncommitted edits ({reason}); default commit-mode dispatch requires a clean branch. Pause and ask the user whether to stage/commit a checkpoint first or dispatch with {from_dirty_hint} (`--from-dirty` / MCP `from_dirty=true`) to start from a temporary working-tree snapshot without touching `HEAD`."
+    ))
+}
+
 impl PairRuntime {
     /// Lazily auto-binds a newly spawned top-level main session (`a*` or Pair-capable `t*`)
     /// when `auto_bind_new_sessions` is enabled in `pair.json`.
@@ -114,8 +133,24 @@ impl PairRuntime {
         real_user_message: bool,
     ) -> Option<String> {
         use crate::worktree::visibility;
-        let protocol = self.pair_turn_context(core, main_addr, session_id, is_acp, raw_user_prompt);
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
+        let dirty_cwd = {
+            let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            inner
+                .state
+                .bindings
+                .get(local)
+                .filter(|b| is_fresh_binding(b) && !b.cwd.trim().is_empty())
+                .map(|b| b.cwd.clone())
+        };
+        let dirty_notice = match dirty_cwd {
+            Some(cwd) => {
+                tokio::task::spawn_blocking(move || probe_dirty_commit_owner(&cwd, is_acp)).await.ok().flatten()
+            }
+            None => None,
+        };
+        let protocol =
+            self.pair_turn_context(core, main_addr, session_id, is_acp, raw_user_prompt, dirty_notice.as_deref());
         let drove = if real_user_message {
             core.drove.take_coordinator_context(local, session_id, raw_user_prompt)
         } else {
@@ -170,6 +205,7 @@ impl PairRuntime {
         session_id: Option<&str>,
         is_acp: bool,
         raw_user_prompt: Option<&str>,
+        dirty_notice: Option<&str>,
     ) -> Option<String> {
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
         let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
@@ -227,11 +263,17 @@ impl PairRuntime {
 
         // Probe sibling-session workspace contention BEFORE taking `inner`
         // (never lock `inner` while holding `core.lock()`).
-        let workspace_notice = {
+        let conflict_notice = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             inner.state.bindings.get(local).map(|b| (b.sub_addr.clone(), b.cwd.clone()))
         }
         .and_then(|(sub, cwd)| detect_workspace_conflicts(core, main_addr, sub.as_deref(), &cwd));
+        let workspace_notice = match (dirty_notice.map(str::trim).filter(|s| !s.is_empty()), conflict_notice) {
+            (Some(dirty), Some(conflict)) => Some(format!("{dirty} {conflict}")),
+            (Some(dirty), None) => Some(dirty.to_string()),
+            (None, Some(conflict)) => Some(conflict),
+            (None, None) => None,
+        };
         let mut kill_stale_sub: Option<TargetKey> = None;
         let mut updated_labels: Option<PairBinding> = None;
         let out = {
@@ -404,19 +446,14 @@ impl PairRuntime {
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
         let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let b = inner.state.bindings.get(local)?;
-        if eligibility::check_worker_access(core, local).is_err()
-            || b.status != PairStatus::Ready
-            || b.active_dispatch_id.is_some()
-            || !b.history.is_empty()
-            || b.takeover.is_some()
-        {
+        if eligibility::check_worker_access(core, local).is_err() || !is_fresh_binding(b) {
             return None;
         }
         let sub = b.sub_addr.as_deref().unwrap_or("lazy");
         let spec = format_sub_spec_brief(&b.spec);
         Some(format!(
             "<h2-pair event=\"delegation-reminder\" sub=\"{sub}\" spec=\"{spec}\">\n\
-             A paired sub-agent (`{sub}`, {spec}) is bound and ready (0 dispatches so far). Decide whether to work directly or delegate based on the scope, risk and user instructions. To delegate, use `h2 pair dispatch --stdin --compact --acceptance '...' <<'EOF'`.\n\
+             The user bound this paired sub-agent (`{sub}`, {spec}) and it is ready (0 dispatches so far). Unless the user explicitly told you not to use it, substantive implementation should be delegated to the worker rather than edited locally. To delegate, use `h2 pair dispatch --stdin --compact --acceptance '...' <<'EOF'`. If the main worktree is dirty, pause to ask about a checkpoint commit or pass `--from-dirty`.\n\
              </h2-pair>"
         ))
     }
@@ -445,63 +482,79 @@ impl PairRuntime {
     /// (Codex `PostToolUse`, Claude/ZCode `PreToolUse`). Only an armed, newly bound/rebound
     /// epoch can fire; stale session ids cannot claim it and PostCompact/clear resets never
     /// reopen it. Consumes onboarding so the next `UserPromptSubmit` uses the compact anchor.
-    pub fn take_mid_turn_bind_context(&self, core: &Core, main_addr: &str, session_id: Option<&str>) -> Option<String> {
+    pub async fn take_mid_turn_bind_context(
+        &self,
+        core: &Core,
+        main_addr: &str,
+        session_id: Option<&str>,
+    ) -> Option<String> {
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
         let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
-        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let b = inner.state.bindings.get_mut(local)?;
-        if eligibility::check_worker_access(core, local).is_err() {
-            return None;
-        }
-        if b.injected_session_id.as_deref().zip(clean_sid).is_some_and(|(old, new)| old != new) {
-            return None;
-        }
-        let current = b.current_notice(core, clean_sid);
-        if b.full_spec_injected_epoch >= b.binding_epoch {
+        let (snap, current, dirty_cwd) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let b = inner.state.bindings.get_mut(local)?;
+            if eligibility::check_worker_access(core, local).is_err() {
+                return None;
+            }
+            if b.injected_session_id.as_deref().zip(clean_sid).is_some_and(|(old, new)| old != new) {
+                return None;
+            }
+            let current = b.current_notice(core, clean_sid);
+            if b.full_spec_injected_epoch >= b.binding_epoch {
+                self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
+                if b.injected_session_id.as_deref() != clean_sid {
+                    return None;
+                }
+                let note = b.take_completion()?;
+                self.persist_state_locked(&inner.state);
+                return Some(note);
+            }
+            let armed = self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner()).get(local).cloned();
+            // Core may have restarted with the holder still live. Restore a missed
+            // notice only on a tool event for the actual pinned session. Clear and
+            // compaction always reserve their full protocol for the next user turn.
+            let entry = armed.or_else(|| {
+                let sid = clean_sid?;
+                if b.notice.as_ref()?.wait_for_prompt {
+                    return None;
+                }
+                let TargetKey::Terminal(id) = TargetKey::parse(local)? else { return None };
+                let st = core.lock();
+                let pinned = st
+                    .pty_last_session_id
+                    .get(&id)
+                    .map(String::as_str)
+                    .or_else(|| st.pty_reg.terminals.get(&id)?.saved_cli.as_ref()?.session_id.as_deref());
+                (pinned == Some(sid)).then(|| MidTurnBindPending {
+                    binding_epoch: b.binding_epoch,
+                    expected_session_id: Some(sid.into()),
+                })
+            })?;
+            if entry.binding_epoch != b.binding_epoch {
+                return None;
+            }
+            if let Some(expected) = entry.expected_session_id.as_deref()
+                && clean_sid != Some(expected)
+            {
+                return None;
+            }
             self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
-            if b.injected_session_id.as_deref() != clean_sid {
-                return None;
+            b.record_delivery(&current);
+            if let Some(sid) = clean_sid.or(entry.expected_session_id.as_deref()) {
+                b.injected_session_id = Some(sid.to_string());
             }
-            let note = b.take_completion()?;
+            let snap = b.clone();
+            let dirty_cwd = is_fresh_binding(&snap).then(|| snap.cwd.clone()).filter(|c| !c.trim().is_empty());
             self.persist_state_locked(&inner.state);
-            return Some(note);
-        }
-        let armed = self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner()).get(local).cloned();
-        // Core may have restarted with the holder still live. Restore a missed
-        // notice only on a tool event for the actual pinned session. Clear and
-        // compaction always reserve their full protocol for the next user turn.
-        let entry = armed.or_else(|| {
-            let sid = clean_sid?;
-            if b.notice.as_ref()?.wait_for_prompt {
-                return None;
+            (snap, current, dirty_cwd)
+        };
+        let dirty_notice = match dirty_cwd {
+            Some(cwd) => {
+                tokio::task::spawn_blocking(move || probe_dirty_commit_owner(&cwd, false)).await.ok().flatten()
             }
-            let TargetKey::Terminal(id) = TargetKey::parse(local)? else { return None };
-            let st = core.lock();
-            let pinned = st
-                .pty_last_session_id
-                .get(&id)
-                .map(String::as_str)
-                .or_else(|| st.pty_reg.terminals.get(&id)?.saved_cli.as_ref()?.session_id.as_deref());
-            (pinned == Some(sid))
-                .then(|| MidTurnBindPending { binding_epoch: b.binding_epoch, expected_session_id: Some(sid.into()) })
-        })?;
-        if entry.binding_epoch != b.binding_epoch {
-            return None;
-        }
-        if let Some(expected) = entry.expected_session_id.as_deref()
-            && clean_sid != Some(expected)
-        {
-            return None;
-        }
-        self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
-        b.record_delivery(&current);
-        if let Some(sid) = clean_sid.or(entry.expected_session_id.as_deref()) {
-            b.injected_session_id = Some(sid.to_string());
-        }
-        let snap = b.clone();
-        self.persist_state_locked(&inner.state);
-        drop(inner);
-        Some(acknowledge::remind(build_mid_turn_bound_context(&snap, false), &current, false))
+            None => None,
+        };
+        Some(acknowledge::remind(build_mid_turn_bound_context(&snap, false, dirty_notice.as_deref()), &current, false))
     }
 
     /// Queues one automatic notice prompt for a working ACP main agent whose binding was just

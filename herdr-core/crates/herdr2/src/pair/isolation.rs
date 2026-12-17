@@ -133,13 +133,14 @@ impl super::PairRuntime {
         new_task: bool,
         dispatch_id: &str,
         formal: bool,
+        from_dirty: bool,
     ) -> Result<(PairBinding, IsolationDecision), RpcError> {
         let state = self.state_dir();
         let main = binding.main_addr.clone();
         let bound = binding.bound_ms;
         let dispatch_id = dispatch_id.to_owned();
         let decision = tokio::task::spawn_blocking(move || {
-            ensure_dispatch_isolation(&state, &binding, new_task, &dispatch_id, formal)
+            ensure_dispatch_isolation(&state, &binding, new_task, &dispatch_id, formal, from_dirty)
         })
         .await
         .map_err(|e| RpcError::internal(format!("worktree preparation failed: {e}")))??;
@@ -303,7 +304,7 @@ fn ensure_explore_isolation(state_dir: &Path, binding: &PairBinding) -> Result<E
     if let Some(decision) = explore_retained_worktree(binding)? {
         return Ok(decision);
     }
-    let decision = ensure_dispatch_isolation(state_dir, binding, false, "explore", false)?;
+    let decision = ensure_dispatch_isolation(state_dir, binding, false, "explore", false, false)?;
     Ok(ExploreDecision { ctx: decision.ctx, preserved: false })
 }
 
@@ -318,6 +319,7 @@ pub(crate) fn ensure_dispatch_isolation(
     new_task: bool,
     dispatch_id: &str,
     allow_branch_mode: bool,
+    from_dirty: bool,
 ) -> Result<IsolationDecision, RpcError> {
     if super::provider::bound(std::path::Path::new(&binding.cwd))
         || binding.active_worktree.as_ref().is_some_and(|d| super::provider::managed(std::path::Path::new(d)))
@@ -342,19 +344,36 @@ pub(crate) fn ensure_dispatch_isolation(
             "check out the main agent's target branch first",
         ));
     }
+    let mut force_snapshot = false;
     if allow_branch_mode {
         // The delivery mode of a CONTINUING task comes from its persisted record (a mid-task
         // config flip must not change semantics). An explicit `--new-task` and any concluded
         // worktree start a NEW task, which reads the CURRENT repository config; records from
         // older cores carry no mode and keep the legacy snapshot flow.
         let recorded = if new_task { None } else { continuing_task_delivery(binding) };
-        let mode = match recorded {
-            Some(mode) => mode,
-            None => crate::worktree::delivery_mode(&norm.repo_root)
-                .map_err(|e| RpcError::new("cannot_isolate", e, "fix the herdr2.pairDelivery repository config"))?,
-        };
-        if mode == crate::worktree::DeliveryMode::Commits {
-            return ensure_branch_isolation(state_dir, &norm, binding, new_task, dispatch_id);
+        if from_dirty {
+            if recorded == Some(crate::worktree::DeliveryMode::Commits) {
+                return Err(RpcError::invalid_params(
+                    "cannot switch an in-progress commit-mode task to --from-dirty; clean the owner checkout for rework or pass --new-task --from-dirty for a new snapshot-baseline task",
+                ));
+            }
+            if let Err(e) = crate::worktree::refuse_in_progress(&norm.repo_root) {
+                return Err(RpcError::new(
+                    "dirty_owner",
+                    e,
+                    "finish or abort the in-progress Git operation before dispatching",
+                ));
+            }
+            force_snapshot = true;
+        } else {
+            let mode = match recorded {
+                Some(mode) => mode,
+                None => crate::worktree::delivery_mode(&norm.repo_root)
+                    .map_err(|e| RpcError::new("cannot_isolate", e, "fix the herdr2.pairDelivery repository config"))?,
+            };
+            if mode == crate::worktree::DeliveryMode::Commits {
+                return ensure_branch_isolation(state_dir, &norm, binding, new_task, dispatch_id);
+            }
         }
     }
     // Every path that continues with the legacy snapshot flow (formal snapshot-mode dispatches,
@@ -375,7 +394,7 @@ pub(crate) fn ensure_dispatch_isolation(
             })?;
         }
     }
-    ensure_snapshot_isolation(state_dir, &norm, binding, new_task)
+    ensure_snapshot_isolation(state_dir, &norm, binding, new_task, force_snapshot)
 }
 
 /// The persisted delivery mode of the task that still owns the active worktree (a repairable
@@ -421,7 +440,7 @@ fn ensure_branch_isolation(
         return Err(RpcError::new(
             "dirty_owner",
             reason,
-            "review git status and .gitignore, notify the user and commit only identified work and ignore rules for known build outputs. Resolve unknown or sensitive changes separately",
+            "review git status and .gitignore, notify the user and commit only identified work and ignore rules for known build outputs. Resolve unknown or sensitive changes separately, or pass --from-dirty (MCP from_dirty=true) to dispatch from a temporary working-tree snapshot without touching HEAD",
         ));
     }
     if let Some(active) = binding.active_worktree.clone() {
@@ -594,6 +613,7 @@ fn ensure_snapshot_isolation(
     norm: &crate::worktree::NormalizedOwner,
     binding: &PairBinding,
     new_task: bool,
+    force_snapshot: bool,
 ) -> Result<IsolationDecision, RpcError> {
     if let Some(active) = binding.active_worktree.clone() {
         let worktree_dir = PathBuf::from(&active);
@@ -680,8 +700,16 @@ fn ensure_snapshot_isolation(
         }
     }
 
-    let base = crate::worktree::snapshot::current(norm)
-        .map_err(|e| RpcError::new("cannot_isolate", e, "check the owner workspace and baseline configuration"))?;
+    let base = if force_snapshot {
+        crate::worktree::snapshot::snapshot_baseline(
+            &norm.repo_root,
+            &norm.head,
+            crate::worktree::snapshot::BaselineMode::Snapshot,
+        )
+    } else {
+        crate::worktree::snapshot::current(norm)
+    }
+    .map_err(|e| RpcError::new("cannot_isolate", e, "check the owner workspace and baseline configuration"))?;
     if let Some(active) = &binding.active_worktree {
         let dir = PathBuf::from(active);
         // Never remove a live worker's cwd as a fallback for a failed refresh.

@@ -84,6 +84,11 @@ impl PairRuntime {
         let current_main_turn = current_target_turn(core, &main_addr);
         // Only a directory replacement invalidates a warm reviewer's cwd.
         let is_provider = provider::bound(Path::new(&binding.cwd));
+        if is_provider && p.from_dirty {
+            return Err(RpcError::invalid_params(
+                "--from-dirty is only supported for Git workspaces; workspace providers use their own isolation workflow",
+            ));
+        }
         if is_provider && p.verify_cmd.as_deref().is_some_and(|cmd| !provider::check_command(cmd)) {
             return Err(RpcError::invalid_params(
                 "Provider supports --verify provider:check (manifest only). Run builds separately after integration.",
@@ -93,7 +98,7 @@ impl PairRuntime {
         // Generated before checkout preparation: the isolated task branch (commit-mode
         // delivery) is named from this dispatch's task id, which the preparation must agree on.
         let dispatch_id = crate::drove::crypto::rand_id("dp");
-        let (binding, iso) = self.prepare_checkout(binding, p.new_task, &dispatch_id, true).await?;
+        let (binding, iso) = self.prepare_checkout(binding, p.new_task, &dispatch_id, true, p.from_dirty).await?;
         if iso.freshly_created
             && let Some(tk) = binding.reviewer_addr.as_deref().and_then(parse_sub_target)
         {

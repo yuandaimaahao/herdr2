@@ -399,6 +399,9 @@ pub enum PairSub {
         /// Save unfinished edits and refresh the checkout for an unrelated task. Resolve pending candidates first.
         #[arg(long)]
         new_task: bool,
+        /// Dispatch from a temporary working-tree snapshot when the main worktree has uncommitted edits, without touching HEAD.
+        #[arg(long)]
+        from_dirty: bool,
         /// Independent review policy for this dispatch: `auto` (default), `force` (even without local file changes), or `skip`.
         #[arg(long, value_enum, value_name = "auto|force|skip")]
         review: Option<PairReviewMode>,

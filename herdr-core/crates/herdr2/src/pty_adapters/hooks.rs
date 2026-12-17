@@ -175,7 +175,7 @@ pub async fn handle_checkpoint_hook(
             }
             if phase == Some("guard") {
                 record("PreToolUse");
-                if let Some(bound) = core.pair.take_mid_turn_bind_context(core, &addr, sid.as_deref()) {
+                if let Some(bound) = core.pair.take_mid_turn_bind_context(core, &addr, sid.as_deref()).await {
                     return json!({
                         "injectSteps": [{
                             "hookSpecificOutput": {
@@ -450,7 +450,7 @@ pub async fn handle_checkpoint_hook(
                     }
                 }
                 record("PostToolUse");
-                if let Some(bound) = core.pair.take_mid_turn_bind_context(core, &addr, sid) {
+                if let Some(bound) = core.pair.take_mid_turn_bind_context(core, &addr, sid).await {
                     return json!({
                         "injectSteps": [{
                             "hookSpecificOutput": {
@@ -484,7 +484,7 @@ pub async fn handle_checkpoint_hook(
                 return json!({});
             }
             if phase == Some("guard") {
-                if let Some(bound) = core.pair.take_mid_turn_bind_context(core, &addr, None) {
+                if let Some(bound) = core.pair.take_mid_turn_bind_context(core, &addr, None).await {
                     return json!({
                         "injectSteps": [{
                             "hookSpecificOutput": {

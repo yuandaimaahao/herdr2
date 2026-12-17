@@ -601,6 +601,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             no_wait,
             wake_main,
             new_task,
+            from_dirty,
             review,
             timeout,
             on,
@@ -668,6 +669,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             if new_task {
                 params["newTask"] = json!(true);
+            }
+            if from_dirty {
+                params["fromDirty"] = json!(true);
             }
             if let Some(rm) = review {
                 params["reviewMode"] = json!(rm);

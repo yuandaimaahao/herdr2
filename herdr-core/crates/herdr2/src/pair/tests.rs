@@ -572,7 +572,7 @@ fn main_session_change_drops_sub_resume() {
         });
         inner.state.bindings.insert(main.clone(), b);
     }
-    let cleared = core.pair.pair_turn_context(&core, &main, Some("new-session"), true, Some("continue the work"));
+    let cleared = core.pair.pair_turn_context(&core, &main, Some("new-session"), true, Some("continue the work"), None);
     assert!(cleared.is_some());
     {
         let inner = core.pair.inner.lock().unwrap();
