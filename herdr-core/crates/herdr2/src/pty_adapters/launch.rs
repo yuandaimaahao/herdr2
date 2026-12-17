@@ -54,6 +54,14 @@ pub fn ensure_agy_plugin_at(home: &Path, h2_exe: &str) -> Result<PathBuf, String
                 "command": format!("{quoted} checkpoint hook --source agy --event PreInvocation"),
                 "timeout": 10
             }],
+            "PreToolUse": [{
+                "matcher": "edit_file|write_file|replace_file_content|multi_replace_file_content|read_file|view_file|view_file_outline|view_code_item|grep_search|find_by_name|list_dir",
+                "hooks": [{
+                    "type": "command",
+                    "command": format!("{quoted} checkpoint hook --source agy --event PreToolUse"),
+                    "timeout": 10
+                }]
+            }],
             "Stop": [{
                 "type": "command",
                 "command": format!("{quoted} checkpoint hook --source agy --event Stop"),

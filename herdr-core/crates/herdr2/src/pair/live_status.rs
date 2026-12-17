@@ -206,6 +206,9 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
         awareness.hook_issue = Some("core_unreachable".into());
         awareness.last_hook_failure_ms = Some(ms);
     }
+    let (drift_files, guard_stats) = core.pair.guard_awareness_snapshot(&binding.main_addr);
+    awareness.local_edit_drift_files = drift_files;
+    awareness.guard_stats = guard_stats;
     // Undelivered binding reminder (armed hook window or queued ACP notice prompt). Probed
     // only while the onboarding protocol has not been delivered; a delivered reminder is None
     // and never implies a dispatch (see `activeDispatchId` / `totalDispatches`). The queued

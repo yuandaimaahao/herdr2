@@ -139,6 +139,25 @@ for (const lang of ["en", "zh-CN"]) {
     expect(textOf(tree())).not.toContain(zh ? "副手未报告验证结果" : "No worker report");
   });
 
+  test(lang + " surfaces local-edit drift warning and copies a worker handoff reminder", async () => {
+    const { d, binding, tree, calls } = await fixture(lang);
+    binding.awareness = {
+      launchSource: "managed",
+      cliKind: "agy",
+      noticeId: "n1",
+      acknowledgedMs: 1_700_000_000_000,
+      localEditDriftFiles: 3,
+    };
+    const rendered = textOf(tree());
+    expect(rendered).toContain(zh ? "绕过副手直接修改了 3 个本仓文件" : "Main edited 3 repo file(s) directly while worker stayed idle");
+    let copied = "";
+    findById(tree(), "pair-copy-worker-reminder").click({}, { ...cx, write_to_clipboard: (s: string) => { copied = s; } });
+    expect(copied).toContain("h2 pair dispatch --from-dirty");
+    expect(calls).toEqual([]);
+    delete binding.awareness.localEditDriftFiles;
+    expect(findById(tree(), "pair-copy-worker-reminder")).toBeNull();
+  });
+
   test(lang + " separates idle, waiting, pending and integration outcomes", async () => {
     const { ui, binding, tree, rec, task, click, d } = await fixture(lang);
     expect(ui.worker(binding).label).toBe(zh ? "副手空闲" : "Worker idle");

@@ -332,6 +332,35 @@ impl PairExploreMode {
     }
 }
 
+/// Policy enforced when a bound main agent directly edits files inside the paired repository
+/// without an active takeover or explicit turn bypass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum PairGuardMode {
+    /// Block the first direct local edit to the bound repo per turn so the main agent delegates
+    /// instead; a second attempt or explicit `h2 pair bypass` allows the turn to proceed (default).
+    #[default]
+    ConfirmOnce,
+    /// Always block direct local edits to the bound repo until `h2 pair bypass` or `h2 pair takeover`.
+    Strict,
+    /// Never block; inject a non-blocking delegation reminder on direct local edits.
+    Nudge,
+}
+
+impl PairGuardMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ConfirmOnce => "confirm_once",
+            Self::Strict => "strict",
+            Self::Nudge => "nudge",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::ConfirmOnce)
+    }
+}
+
 /// Persistent user configuration stored in `~/.config/herdr2/pair.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -342,6 +371,9 @@ pub struct PairConfig {
     /// Whether newly launched main agents auto-bind the resolved default sub-agent.
     #[serde(default)]
     pub auto_bind_new_sessions: bool,
+    /// Delegation guardrail policy for direct local edits inside the paired repo.
+    #[serde(default, skip_serializing_if = "PairGuardMode::is_default")]
+    pub guard_mode: PairGuardMode,
     /// Per-workspace (`cwd`) default sub-agent overrides.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workspaces: BTreeMap<String, PairSubSpec>,
@@ -921,6 +953,32 @@ pub struct PairNoticeSample {
     pub confirmed_before_delivery: bool,
 }
 
+/// Runtime-only delegation guardrail & anti-amnesia counters (no prompts or paths retained).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairGuardStats {
+    #[serde(default)]
+    pub guard_blocks: u32,
+    #[serde(default)]
+    pub guard_conversions: u32,
+    #[serde(default)]
+    pub explore_nudges: u32,
+    #[serde(default)]
+    pub local_edit_drift_turns: u32,
+    #[serde(default)]
+    pub periodic_refreshes: u32,
+}
+
+impl PairGuardStats {
+    pub fn is_empty(&self) -> bool {
+        self.guard_blocks == 0
+            && self.guard_conversions == 0
+            && self.explore_nudges == 0
+            && self.local_edit_drift_turns == 0
+            && self.periodic_refreshes == 0
+    }
+}
+
 /// Current process only. Missing on older daemons. Independent of task status.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -941,6 +999,13 @@ pub struct PairAwareness {
     pub last_hook: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_hook_ms: Option<u64>,
+    /// Files modified directly in the bound repo during the most recent main turn without
+    /// delegating to the worker (cleared once the worker is used or a clean turn completes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_edit_drift_files: Option<u32>,
+    /// Lightweight guardrail and anti-amnesia counters for this live daemon process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard_stats: Option<PairGuardStats>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

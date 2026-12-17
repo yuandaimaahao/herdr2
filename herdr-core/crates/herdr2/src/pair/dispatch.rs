@@ -99,6 +99,7 @@ impl PairRuntime {
         // delivery) is named from this dispatch's task id, which the preparation must agree on.
         let dispatch_id = crate::drove::crypto::rand_id("dp");
         let (binding, iso) = self.prepare_checkout(binding, p.new_task, &dispatch_id, true, p.from_dirty).await?;
+        self.note_turn_pair_activity(core, &main_addr);
         if iso.freshly_created
             && let Some(tk) = binding.reviewer_addr.as_deref().and_then(parse_sub_target)
         {

@@ -474,6 +474,7 @@ impl PairRuntime {
             (updated, kill_old, kill_old_reviewer, old_cwd_refs)
         };
         self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(&main_addr);
+        self.reset_guard_state(&main_addr);
         if !skip_worker_lock {
             self.stage_clear(&main_addr);
         }
@@ -694,6 +695,7 @@ impl PairRuntime {
         let kept_sub = kept.and_then(|b| b.sub_addr.clone());
         let retained_worktree = kept.and_then(|b| b.active_worktree.clone());
         self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(&main_addr);
+        self.reset_guard_state(&main_addr);
         self.stage_clear(&main_addr);
 
         // Clear main's `pair.*` labels immediately BEFORE terminating sub-agent processes so
@@ -777,6 +779,7 @@ impl PairRuntime {
             (old, old_rev, snapshot)
         };
         self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).remove(&main_addr);
+        self.reset_guard_state(&main_addr);
         self.stage_clear(&main_addr);
         self.cancel_mid_turn_bind_notice(core, &main_addr);
 

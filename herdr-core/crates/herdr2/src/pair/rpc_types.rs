@@ -23,6 +23,8 @@ pub struct PairConfigSetParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_bind_new_sessions: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard_mode: Option<PairGuardMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspaces: Option<BTreeMap<String, PairSubSpec>>,
     /// Single workspace directory (`cwd`) key to upsert into `workspaces` alongside `workspace_sub`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -994,6 +996,31 @@ pub struct PairReceiptAck {
 pub struct PairSubmittedReceipt {
     pub ack: PairReceiptAck,
     pub report: PairReceiptBody,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairBypassParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
+    /// Short explanation of why direct local editing is needed for this turn (e.g. user explicitly requested it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairBypassResult {
+    pub main_addr: String,
+    pub bypassed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// `"next_turn"` — automatically cleared on the next real user turn or Pair activity.
+    pub expires: String,
 }
 
 #[cfg(test)]

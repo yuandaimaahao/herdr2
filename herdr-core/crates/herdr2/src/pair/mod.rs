@@ -17,6 +17,7 @@ mod bindings;
 pub(crate) mod cli_telemetry;
 mod context;
 mod gc;
+pub(crate) mod guard;
 mod history;
 mod inspect;
 mod provider;
@@ -161,6 +162,8 @@ pub struct PairRuntime {
     mid_turn_bind_pending: Mutex<HashMap<String, MidTurnBindPending>>,
     /// Binding epoch for which an automatic ACP mid-turn bind notice was queued, keyed by main.
     mid_turn_notices: Mutex<HashMap<String, u64>>,
+    /// Runtime-only anti-amnesia, PreToolUse guardrail, bypass, and post-turn drift state.
+    guard: Mutex<HashMap<String, guard::PairGuardState>>,
     event_seq: AtomicU64,
 }
 
@@ -190,6 +193,7 @@ impl PairRuntime {
             pre_inv_dedup: Mutex::new(HashMap::new()),
             mid_turn_bind_pending: Mutex::new(HashMap::new()),
             mid_turn_notices: Mutex::new(HashMap::new()),
+            guard: Mutex::new(HashMap::new()),
             event_seq: AtomicU64::new(0),
         }))
     }
@@ -455,6 +459,9 @@ impl PairRuntime {
             }
             if let Some(auto) = p.auto_bind_new_sessions {
                 inner.config.auto_bind_new_sessions = auto;
+            }
+            if let Some(mode) = p.guard_mode {
+                inner.config.guard_mode = mode;
             }
             if let Some(mut workspaces) = p.workspaces {
                 for spec in workspaces.values_mut() {

@@ -106,6 +106,8 @@ fn project(st: &State, b: &PairBinding, incoming_sid: Option<&str>) -> PairAware
         acknowledged_ms,
         last_hook: hook.map(|h| h.0.to_owned()),
         last_hook_ms: hook.map(|h| h.1),
+        local_edit_drift_files: None,
+        guard_stats: None,
     }
 }
 

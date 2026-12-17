@@ -173,6 +173,7 @@ export default class PairDialog extends View {
         || (!this.manualCliMain && !taskUi.unavailable(this.binding) && (
           this.binding.awareness?.hookIssue
           || (this.binding.awareness?.noticeId && !this.binding.awareness.acknowledgedMs)
+          || Number(this.binding.awareness?.localEditDriftFiles) > 0
         ))
         || this.binding.pendingPermission
         || this.binding.pendingQuestion

@@ -62,6 +62,63 @@ pub(super) fn has_captured_session_turn(
     })
 }
 
+fn pre_tool_guard_response(core: &Core, addr: &str, payload: &Value, is_agy: bool) -> Value {
+    let tool =
+        payload.get("tool_name").or_else(|| payload.pointer("/toolCall/name")).and_then(Value::as_str).unwrap_or("");
+    let payload_cwd = payload.get("cwd").and_then(Value::as_str);
+    let paths = crate::pair::guard::extract_target_paths(payload);
+    match core.pair.evaluate_pre_tool_guard(core, addr, tool, payload_cwd, &paths, is_agy) {
+        crate::pair::guard::GuardDecision::Deny(reason) if is_agy => {
+            json!({ "decision": "deny", "reason": reason })
+        }
+        crate::pair::guard::GuardDecision::Deny(reason) => json!({
+            "injectSteps": [{
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason,
+                    "additionalContext": reason
+                }
+            }]
+        }),
+        crate::pair::guard::GuardDecision::Nudge(msg) if !is_agy => json!({
+            "injectSteps": [{
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "additionalContext": msg
+                }
+            }]
+        }),
+        _ => json!({}),
+    }
+}
+
+async fn capture_turn_and_observe_drift(
+    core: &Arc<Core>,
+    id: u32,
+    addr: &str,
+    turn: Option<u64>,
+    session_turn: Option<u64>,
+    prompt: Option<String>,
+    skip_if_present: bool,
+) {
+    if let Ok(Some(meta)) = capture_target_checkpoint_with_session_turn(
+        core,
+        TargetKey::Terminal(id),
+        turn,
+        session_turn,
+        prompt,
+        None,
+        skip_if_present,
+        false,
+    )
+    .await
+        && meta.turn > 0
+    {
+        core.pair.observe_main_turn_files(core, addr, meta.files.len() as u32);
+    }
+}
+
 /// Pair's mid-turn bind notice and Drove's attention notice, joined when both exist.
 async fn mid_turn_context(core: &Core, addr: &str, sid: Option<&str>) -> Option<String> {
     let pair = core.pair.take_mid_turn_bind_context(core, addr, sid).await;
@@ -196,20 +253,7 @@ pub async fn handle_checkpoint_hook(
                         }]
                     });
                 }
-                let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("");
-                if matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
-                    && let Some(reminder) = core.pair.pre_tool_edit_reminder(core, &addr)
-                {
-                    return json!({
-                        "injectSteps": [{
-                            "hookSpecificOutput": {
-                                "hookEventName": "PreToolUse",
-                                "additionalContext": reminder
-                            }
-                        }]
-                    });
-                }
-                return json!({});
+                return pre_tool_guard_response(core, &addr, payload, false);
             }
             if phase == Some("pre") {
                 let pre_tpath = {
@@ -274,17 +318,7 @@ pub async fn handle_checkpoint_hook(
                             capture_target_checkpoint(core, TargetKey::Terminal(id), Some(0), None, None, true, false)
                                 .await;
                     }
-                    let _ = capture_target_checkpoint_with_session_turn(
-                        core,
-                        TargetKey::Terminal(id),
-                        Some(prev_turn),
-                        prev_s,
-                        prev_p,
-                        None,
-                        false,
-                        false,
-                    )
-                    .await;
+                    capture_turn_and_observe_drift(core, id, &addr, Some(prev_turn), prev_s, prev_p, false).await;
                 }
 
                 let (needs_baseline, handoff, active_sid) = {
@@ -391,17 +425,8 @@ pub async fn handle_checkpoint_hook(
                     } else {
                         prompt.or(prompt_val).or(parsed_prompt)
                     };
-                let _ = capture_target_checkpoint_with_session_turn(
-                    core,
-                    TargetKey::Terminal(id),
-                    Some(turn_num),
-                    session_turn,
-                    final_prompt,
-                    None,
-                    false,
-                    false,
-                )
-                .await;
+                capture_turn_and_observe_drift(core, id, &addr, Some(turn_num), session_turn, final_prompt, false)
+                    .await;
             }
             json!({})
         }
@@ -461,7 +486,14 @@ pub async fn handle_checkpoint_hook(
                     }
                 }
                 record("PostToolUse");
-                if let Some(bound) = mid_turn_context(core, &addr, sid).await {
+                let mut notice = mid_turn_context(core, &addr, sid).await;
+                if notice.is_none() {
+                    let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("");
+                    let pcwd = payload.get("cwd").and_then(Value::as_str);
+                    let paths = crate::pair::guard::extract_target_paths(payload);
+                    notice = core.pair.evaluate_post_tool_guard(core, &addr, tool, pcwd, &paths);
+                }
+                if let Some(bound) = notice {
                     return json!({
                         "injectSteps": [{
                             "hookSpecificOutput": {
@@ -505,20 +537,7 @@ pub async fn handle_checkpoint_hook(
                         }]
                     });
                 }
-                let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("");
-                if matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
-                    && let Some(reminder) = core.pair.pre_tool_edit_reminder(core, &addr)
-                {
-                    return json!({
-                        "injectSteps": [{
-                            "hookSpecificOutput": {
-                                "hookEventName": "PreToolUse",
-                                "additionalContext": reminder
-                            }
-                        }]
-                    });
-                }
-                return json!({});
+                return pre_tool_guard_response(core, &addr, payload, false);
             }
             if phase == Some("pre") {
                 let sid = payload
@@ -649,17 +668,7 @@ pub async fn handle_checkpoint_hook(
                 has_captured_session_turn(&tc.checkpoints, session_turn, final_prompt.as_deref())
             };
             if !already_captured {
-                let _ = capture_target_checkpoint_with_session_turn(
-                    core,
-                    TargetKey::Terminal(id),
-                    Some(turn_num),
-                    session_turn,
-                    final_prompt,
-                    None,
-                    true,
-                    false,
-                )
-                .await;
+                capture_turn_and_observe_drift(core, id, &addr, Some(turn_num), session_turn, final_prompt, true).await;
             }
             json!({})
         }
@@ -775,17 +784,7 @@ pub async fn handle_checkpoint_hook(
                             )
                             .await;
                         }
-                        let _ = capture_target_checkpoint_with_session_turn(
-                            core,
-                            TargetKey::Terminal(id),
-                            Some(prev_turn),
-                            prev_s,
-                            prev_p,
-                            None,
-                            false,
-                            false,
-                        )
-                        .await;
+                        capture_turn_and_observe_drift(core, id, &addr, Some(prev_turn), prev_s, prev_p, false).await;
                     }
 
                     let needs_baseline = {
@@ -847,6 +846,7 @@ pub async fn handle_checkpoint_hook(
                     // (Antigravity): honor `invocationNum == 0` as a guaranteed new user turn start,
                     // while deduping mid-turn follow-ups (`invocationNum > 0`) unless newly bound or urgent.
                     let invocation_num = payload.get("invocationNum").and_then(Value::as_u64);
+                    let initial_steps = payload.get("initialNumSteps").and_then(Value::as_u64);
                     if let Some(pair_ctx) = core
                         .pair
                         .take_pre_invocation_context(
@@ -855,6 +855,7 @@ pub async fn handle_checkpoint_hook(
                             active_cid.as_deref(),
                             cur_sturn,
                             invocation_num,
+                            initial_steps,
                             incoming_prompt.as_deref(),
                         )
                         .await
@@ -868,6 +869,10 @@ pub async fn handle_checkpoint_hook(
                         });
                     }
                     json!({})
+                }
+                "PreToolUse" => {
+                    record("PreToolUse");
+                    pre_tool_guard_response(core, &addr, payload, true)
                 }
                 "Stop" => {
                     let fully_idle = payload.get("fullyIdle").and_then(Value::as_bool);
@@ -936,17 +941,8 @@ pub async fn handle_checkpoint_hook(
                         } else {
                             user_input.or(saved_prompt).or(parsed_prompt)
                         };
-                    let _ = capture_target_checkpoint_with_session_turn(
-                        core,
-                        TargetKey::Terminal(id),
-                        Some(turn_num),
-                        session_turn,
-                        final_prompt,
-                        None,
-                        false,
-                        false,
-                    )
-                    .await;
+                    capture_turn_and_observe_drift(core, id, &addr, Some(turn_num), session_turn, final_prompt, false)
+                        .await;
                     json!({})
                 }
                 _ => json!({}),

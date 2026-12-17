@@ -86,10 +86,11 @@ pub enum CheckpointSub {
 /// PreToolUse isolation runs before any Pair logic, including for external processes.
 /// A denied tool never consumes a reminder. A main may claim it after local checks.
 pub fn worktree_guard_hook(cli: &mut CheckpointCli) -> Option<(i32, Option<String>)> {
-    let CheckpointSub::Hook { source, phase, extra, guard_payload, .. } = &mut cli.sub else {
+    let CheckpointSub::Hook { source, phase, event, extra, guard_payload } = &mut cli.sub else {
         return None;
     };
-    if phase.as_deref() != Some("guard") {
+    let is_agy_pre_tool = source == "agy" && event.as_deref() == Some("PreToolUse");
+    if phase.as_deref() != Some("guard") && !is_agy_pre_tool {
         return None;
     }
     let origin = std::env::var("H2_WORKTREE_ORIGIN").unwrap_or_default();
@@ -100,15 +101,46 @@ pub fn worktree_guard_hook(cli: &mut CheckpointCli) -> Option<(i32, Option<Strin
         && normalize_path(&origin) != normalize_path(&wt_path)
         && let Some(reason) = check_worktree_guard(&payload, origin.trim(), wt_path.trim())
     {
+        if is_agy_pre_tool {
+            return Some((0, Some(json!({ "decision": "deny", "reason": reason }).to_string())));
+        }
         return Some((2, Some(reason)));
     }
-    if crate::pair::is_pair_child_role(std::env::var("H2_PAIR_ROLE").ok().as_deref())
-        || payload.get("hook_event_name").and_then(Value::as_str).is_some_and(|s| s != "PreToolUse")
+    if crate::pair::is_pair_child_role(std::env::var("H2_PAIR_ROLE").ok().as_deref()) {
+        return Some((0, Some("{}".into())));
+    }
+    if is_agy_pre_tool {
+        let tool_name = payload
+            .pointer("/toolCall/name")
+            .or_else(|| payload.get("tool_name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(tool_name) = tool_name else {
+            return Some((0, Some("{}".into())));
+        };
+        let target_paths = crate::pair::guard::extract_target_paths(&payload);
+        *guard_payload = Some(json!({
+            "hookEventName": "PreToolUse",
+            "tool_name": tool_name,
+            "conversationId": payload.get("conversationId").and_then(Value::as_str),
+            "cwd": payload.get("cwd").and_then(Value::as_str),
+            "target_paths": target_paths,
+        }));
+        return None;
+    }
+    if payload.get("hook_event_name").and_then(Value::as_str).is_some_and(|s| s != "PreToolUse")
         || payload["tool_name"].as_str().is_none_or(|s| s.trim().is_empty())
     {
         return Some((0, Some("{}".into())));
     }
-    *guard_payload = Some(json!({"tool_name":payload["tool_name"], "session_id":payload["session_id"].as_str()}));
+    let target_paths = crate::pair::guard::extract_target_paths(&payload);
+    *guard_payload = Some(json!({
+        "tool_name": payload["tool_name"],
+        "session_id": payload["session_id"].as_str(),
+        "cwd": payload.get("cwd").and_then(Value::as_str),
+        "target_paths": target_paths,
+    }));
     None
 }
 
@@ -218,11 +250,15 @@ pub fn check_worktree_guard(payload: &Value, origin: &str, wt_path: &str) -> Opt
     if origin_norm.is_empty() || wt_norm.is_empty() || eq_path_prefix(&origin_norm, &wt_norm) {
         return None;
     }
-    let input = payload.get("tool_input")?;
-    let tool_name = payload.get("tool_name").and_then(Value::as_str).unwrap_or("tool");
+    let input = payload.get("tool_input").or_else(|| payload.pointer("/toolCall/args"))?;
+    let tool_name = payload
+        .get("tool_name")
+        .or_else(|| payload.pointer("/toolCall/name"))
+        .and_then(Value::as_str)
+        .unwrap_or("tool");
 
     let mut violation: Option<String> = None;
-    for key in ["file_path", "notebook_path", "path", "target_file", "directory", "cwd"] {
+    for key in ["file_path", "Path", "notebook_path", "path", "target_file", "TargetFile", "directory", "cwd"] {
         if let Some(p) = input.get(key).and_then(Value::as_str)
             && path_hits_origin(p, &origin_norm, &wt_norm)
         {
@@ -234,7 +270,7 @@ pub fn check_worktree_guard(payload: &Value, origin: &str, wt_path: &str) -> Opt
         && let Some(edits) = input.get("edits").and_then(Value::as_array)
     {
         for ed in edits {
-            for key in ["file_path", "path"] {
+            for key in ["file_path", "Path", "path"] {
                 if let Some(p) = ed.get(key).and_then(Value::as_str)
                     && path_hits_origin(p, &origin_norm, &wt_norm)
                 {
@@ -248,7 +284,7 @@ pub fn check_worktree_guard(payload: &Value, origin: &str, wt_path: &str) -> Opt
         }
     }
     if violation.is_none()
-        && let Some(cmd) = input.get("command").and_then(Value::as_str)
+        && let Some(cmd) = input.get("command").or_else(|| input.get("CommandLine")).and_then(Value::as_str)
         && command_hits_origin(cmd, &origin_norm, &wt_norm)
     {
         violation = Some("command references parent workspace path".into());

@@ -230,6 +230,9 @@ impl PairRuntime {
     pub async fn rollback(&self, core: &Arc<Core>, p: PairRollbackParams) -> Result<PairRollbackResult, RpcError> {
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
+        if !p.dry_run {
+            self.note_turn_pair_activity(core, &main_addr);
+        }
         // Enforce caller ownership unconditionally on rollback (not only during takeover, #8).
         takeover::check_caller(core, &main_addr, p.caller.as_deref())?;
         let lock = self.dispatch_lock_for(&main_addr);

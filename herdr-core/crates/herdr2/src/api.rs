@@ -491,6 +491,9 @@ methods! { 'a => Ctx<'a>;
     "pair.acknowledge" => pair_acknowledge, crate::pair::types::PairAcknowledgeParams => crate::pair::types::PairAcknowledgement,
         "Record a confirmation for the current main binding without starting a worker.",
         errors ["not_found", "invalid_params", "stale_notice", "manual_cli_main"];
+    "pair.bypass" => pair_bypass, crate::pair::types::PairBypassParams => crate::pair::types::PairBypassResult,
+        "Allow the bound main session to directly edit the paired repository for the current turn only.",
+        errors ["not_found", "invalid_params", "manual_cli_main", "machine_unknown", "unavailable"];
     "pair.get" => pair_get, crate::pair::types::PairGetParams => crate::pair::types::PairGetResult,
         "Inspect the paired ACP sub-agent binding, live status, and recent dispatch history for a main session.",
         errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];

@@ -3378,6 +3378,7 @@ Usage: h2 pair [OPTIONS] <COMMAND>
 
 Commands:
   acknowledge  Confirm the current main's binding notice without authorizing or starting work
+  bypass       Allow the bound main session to edit the paired repository directly for the current turn only
   config       Read global and per-workspace default Pair Mode configuration
   config-set   Update global Pair Mode default sub-agent configuration (`pair.json`)
   bind         Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an ID immediately unless `--lazy`)
@@ -3565,6 +3566,21 @@ Options:
           Print help (see a summary with '-h')
 ```
 
+## h2 pair bypass
+
+```text
+Allow the bound main session to edit the paired repository directly for the current turn only
+
+Usage: h2 pair bypass [OPTIONS]
+
+Options:
+      --json             JSON output even in a terminal
+      --main <MAIN>      Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --reason <REASON>  Short reason why direct local editing is needed for this turn (e.g. user explicitly waived delegation)
+      --on <MACHINE>     Target remote machine (`h2 machine ls`)
+  -h, --help             Print help
+```
+
 ## h2 pair config
 
 ```text
@@ -3649,6 +3665,14 @@ Options:
           Auto-bind newly opened main sessions with the default sub-agent
           
           [possible values: true, false]
+
+      --guard-mode <GUARD_MODE>
+          Delegation guardrail for direct local edits inside the bound repo (`confirm-once`, `strict`, `nudge`)
+
+          Possible values:
+          - confirm-once: Block the first direct local edit to the bound repo per turn so the main agent delegates instead; a second attempt or explicit `h2 pair bypass` allows the turn to proceed (default)
+          - strict:       Always block direct local edits to the bound repo until `h2 pair bypass` or `h2 pair takeover`
+          - nudge:        Never block; inject a non-blocking delegation reminder on direct local edits
 
       --reviewer-access <REVIEWER_ACCESS>
           Reviewer access. Restricted requires ACP and Linux bwrap on the target

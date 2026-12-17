@@ -616,6 +616,7 @@ impl PairRuntime {
     }
 
     fn record_exploration(&self, core: &Core, main: &str, bound_ms: u64, sample: PairExploreSample) {
+        self.note_turn_pair_activity(core, main);
         self.update_binding_state(core, main, move |b| {
             if b.bound_ms != bound_ms {
                 return;

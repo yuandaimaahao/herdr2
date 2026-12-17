@@ -204,6 +204,19 @@ const BINDING_CHECK_PROMPT = () => tr(
   "请运行 h2 pair status --compact 核实当前会话的 Pair 绑定，并报告是否已绑定副手及已有任务。请勿修改文件或派单；这项检查不构成实施授权。",
 );
 
+const WORKER_REMINDER_PROMPT = () => tr(
+  "You edited files in this bound repository directly while the paired worker stayed idle. Please trust the configured worker and delegate remaining implementation and tests via h2 pair dispatch --from-dirty --stdin --compact (or commit a checkpoint first) instead of editing locally.",
+  "你刚才绕过副手直接修改了本仓文件。请相信已配置的副手 Agent，将剩余本仓实现与测试通过 h2 pair dispatch --from-dirty --stdin --compact（或先提交 checkpoint 后）派给副手处理，不要继续在本地直接改本仓代码。",
+);
+
+function copyWorkerReminderPill(d) {
+  return d.pill("pair-copy-worker-reminder", tr("Copy worker reminder", "复制副手提醒"), false, (_e, cx) => {
+    cx.write_to_clipboard(WORKER_REMINDER_PROMPT());
+    d.notice = tr("Copied. Paste into the main session to hand work back to the worker.", "已复制。请粘贴到主会话，提醒其将工作交回副手。");
+    cx.notify();
+  });
+}
+
 function copyBindingCheckPill(d) {
   return d.pill("pair-copy-binding-check", tr("Copy binding check", "复制绑定检查"), false, (_e, cx) => {
     cx.write_to_clipboard(BINDING_CHECK_PROMPT());
@@ -317,6 +330,16 @@ function awarenessCard(b, t, d = null, showStandaloneCheck = false) {
     line(tr("Main confirmed binding", "主 Agent 已确认绑定") + " · " + stamp(a.acknowledgedMs), t.foreground);
   } else if (a.noticeId) line(tr("Awaiting main confirmation", "等待主 Agent 确认"), t.foreground);
   else line(tr("Confirmation unknown", "确认状态未知"));
+  if (Number.isFinite(a.localEditDriftFiles) && a.localEditDriftFiles > 0) {
+    line(
+      tr(
+        `Main edited ${a.localEditDriftFiles} repo file(s) directly while worker stayed idle`,
+        `检测到主会话绕过副手直接修改了 ${a.localEditDriftFiles} 个本仓文件`,
+      ),
+      "#f59e0b",
+    );
+    if (d) card.child(h_flex().gap(6).child(copyWorkerReminderPill(d)));
+  }
   const needsCheck = Boolean(a.hookIssue || waiting || (a.noticeId && !Number.isFinite(a.acknowledgedMs)));
   if (showStandaloneCheck && waiting && !a.hookIssue) {
     const hint = cliDeliveryHint(a);
