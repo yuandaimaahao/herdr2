@@ -598,11 +598,11 @@ The main ones:
   `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": Herdr2's name again),
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`.
   With no `argv`, the target core chooses that machine's default shell (or `shell`, PowerShell 7 when available on Windows).
-- Tabs: `tab.new {name?, space?, folder?, argv?, task?, images?, model?, effort?, shell?, focus?}` (argv: an
-  agent to run, task: its first message, images: optional local image paths sent with the initial prompt, model/effort: optional model and reasoning effort). Agents run in your interactive
+- Tabs: `tab.new {name?, space?, folder?, argv?, task?, images?, model?, effort?, shell?, focus?, worktree?}` (argv: an
+  agent to run, task: its first message, images: optional local image paths sent with the initial prompt, model/effort: optional model and reasoning effort; `worktree`: `"auto"` | `"always"` | `"off"` isolates an agent session in a Core-owned Git worktree, and without folder launches from the space's origin checkout instead of another session worktree). Agents run in your interactive
   shell (including fish), which stays open after the agent exits. A terminal
   that exits with a nonzero code within two seconds of launch shows an error
-  toast with its exit code and last output lines. Or `tab.new {name?, space?, folder?, acp: true, agent, task?, images?, model?, effort?, focus?}` for an ACP agent tab, or `tab.new {name?, space?, mod,
+  toast with its exit code and last output lines. Or `tab.new {name?, space?, folder?, acp: true, agent, task?, images?, model?, effort?, focus?, worktree?}` for an ACP agent tab, or `tab.new {name?, space?, mod,
   props?, focus?}` for a tab whose only pane is a mod (a file, a board; split a shell
   in beside it like any tab), `tab.close {id?, confirmed?}` (closing the last tab
   closes its space and asks first unless confirmed),
@@ -758,13 +758,17 @@ What's about the user, never a look:
 - `core`: the `herdr2-core` (`h2`) binary to use, when it isn't where Herdr2 looks
   (PATH, the login shell's PATH, `Contents/Helpers/h2`, `~/.local/bin`, `%LOCALAPPDATA%\Programs\h2`, Homebrew, mise, Nix,
   cargo). Read at start.
-- `worktrees`: `{ "directory": "~/Developer/worktrees" }` sets where the shipped
-  New worktree dialog creates checkouts: `<directory>/<repo>/<branch>` (branch
-  slashes become dashes). Default: `~/.herdr/worktrees`. Use an absolute path or
-  `~` / `~/...`; Windows paths work too. The setting lives in this app's
-  settings.json; the path and `~` refer to the space's machine, including remote
-  spaces. Read when New worktree opens; existing checkouts are not moved, and
-  Open / Remove worktree still use Git's checkout list. No mod clones needed.
+- `worktrees`: `{ "directory": "~/Developer/worktrees", "agentMode": "auto" }` sets
+  where the shipped New worktree dialog creates checkouts and the New menu's
+  default agent worktree isolation. `directory` (default `~/.herdr/worktrees`)
+  creates `<directory>/<repo>/<branch>` (branch slashes become dashes); use an
+  absolute path or `~` / `~/...`; Windows paths work too. The setting lives in
+  this app's settings.json; the path and `~` refer to the space's machine,
+  including remote spaces. Read when New worktree opens; existing checkouts are
+  not moved, and Open / Remove worktree still use Git's checkout list. No mod
+  clones needed. `agentMode` is `"auto"` (default: isolate only when the origin
+  checkout is busy or dirty), `"always"`, or `"off"`; the New menu's
+  Auto/Worktree/Main toggle overrides it and is remembered.
   The app does not read the TUI's config.toml; set its `[worktrees] directory`
   to the same place if both should create checkouts together.
 - `terminal_line_height` (default 1, 0.8..2), `terminal_cell_width`
@@ -916,7 +920,7 @@ has 125 programs (agents, editors, runtimes, tools, databases, infra);
 - All 29 shipped defaults are mods too — read them as examples:
   `agents`, `changes`, `checkpoints`, `confirm`, `cron` (the Tasks panel),
   `files`, `flash-note`, `handoff`, `help`, `machine-add`, `menu`, `new-menu`,
-  `pair` (inspect worker and task states separately, compare cumulative, latest-round and live changes, queue guidance while the worker is active, take over a returned checkout, read the idle worker and reviewer conversations under Main in Agents, read worker-reported checks, and finish Main edits with direct integration, choose prompt-based review with local checks or restricted ACP review requiring Linux bwrap and sandbox via `/pair bind <agent> --reviewer <reviewer> --reviewer-access restricted`, inspect external file counts via `/pair diff --external-repo NAME` or local candidates, confirm or record a merge, request rework, preview discard or revert and confirm the same dispatch and checkout fingerprint), `pane` (pane header),
+  `pair` (inspect worker and task states separately, compare cumulative, latest-round and live changes, queue guidance while the worker is active, take over a returned checkout, read the idle worker and reviewer conversations under Main in Agents, read worker-reported checks, and finish Main edits with direct integration, choose prompt-based review with local checks or restricted ACP review requiring Linux bwrap and sandbox via `/pair bind <agent> --reviewer <reviewer> --reviewer-access restricted`, inspect external file counts via `/pair diff --external-repo NAME` or local candidates, confirm or record a merge, request rework, preview discard or revert and confirm the same dispatch and checkout fingerprint), `pane` (pane header, including a one-click Merge button for unmerged session worktrees and a merged worktree badge),
   `peek` (structured ACP & CLI conversation view + side-chat), `picker`,
   `polish-progress`, `prompt`, `prompt-predict`, `sessions` (CLI session history),
   `spaces`, `tabs` (the tab bar), `terminals-bar`, `terminals-pane`, `toast`,

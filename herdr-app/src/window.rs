@@ -4489,12 +4489,12 @@ impl AppWindow {
     /// empty `cwd`: the machine's home. With no argv, that machine's core
     /// picks its own shell. `stay`: `argv` is an agent in a shell that stays
     /// (`agent_argv`), else a program its shell becomes (`split_argv`).
-    fn spawn(&mut self, argv: Option<Vec<String>>, stay: bool, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
-        self.spawn_ext(argv, stay, false, cwd, follow, space, ctx, on, size, window)
+    fn spawn(&mut self, argv: Option<Vec<String>>, stay: bool, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, worktree: Option<&str>, window: &Window) -> Result<(String, String), String> {
+        self.spawn_ext(argv, stay, false, cwd, follow, space, ctx, on, size, worktree, window)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn spawn_ext(&mut self, argv: Option<Vec<String>>, stay: bool, keep_open: bool, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
+    pub(super) fn spawn_ext(&mut self, argv: Option<Vec<String>>, stay: bool, keep_open: bool, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, worktree: Option<&str>, window: &Window) -> Result<(String, String), String> {
         let argv = argv.unwrap_or_default();
         self.require_document(on)?;
         let local_space = crate::mirror::local(space, on);
@@ -4513,17 +4513,19 @@ impl AppWindow {
             labels["herdr.launch"] = format!("herdr-launch-{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish()).into();
         }
         let is_zh = self.person.language == settings::Language::ZhCn;
-        let (addr, cwd) = run_following_folder(cwd, follow, on, |cwd| match self.core.run(argv.clone(), cwd.clone(), labels.clone(), on, size, crate::terminal::initial_display(window)) {
+        let (addr, folder, actual) = run_following_folder_actual(cwd, follow, on, |cwd| match self.core.run_ext(argv.clone(), cwd.clone(), labels.clone(), on, size, crate::terminal::initial_display(window), worktree) {
             // A start on a machine without `sh` (Windows): in its PowerShell, or as given.
             Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
                 let argv = if stay { Self::powershell_argv(&argv) } else { argv.get(4..).unwrap_or_default().to_vec() };
-                self.core.run(argv, cwd, labels.clone(), on, size, crate::terminal::initial_display(window))
+                self.core.run_ext(argv, cwd, labels.clone(), on, size, crate::terminal::initial_display(window), worktree)
             }
             r => r,
         })
         .map_err(|e| format_terminal_spawn_error(&argv, on, &format!("{e:#}"), is_zh))?;
+        let cwd = actual.filter(|s| !s.trim().is_empty()).unwrap_or(folder);
         self.born.borrow_mut().insert(addr.clone(), Instant::now());
-        // Follow the launch folder until the first live folder report arrives.
+        // Follow the launch folder until the first live folder report arrives (Core's actual
+        // folder, including an isolated session worktree directory when one was created).
         if !cwd.is_empty() {
             self.cwds.insert(addr.clone(), cwd.clone());
         }
@@ -4691,7 +4693,7 @@ impl AppWindow {
 
     /// A space with its first tab and terminal, shown at once unless focus is false.
     /// `machine`: another machine (`hc machine ls`); its space starts in that machine's home.
-    fn new_space(&mut self, name: &str, folder: Option<String>, ctx_name: Option<&str>, argv: Option<Vec<String>>, task: Option<&str>, machine: Option<String>, shell: Option<String>, focus: bool, window: &Window) -> Result<Value, String> {
+    fn new_space(&mut self, name: &str, folder: Option<String>, ctx_name: Option<&str>, argv: Option<Vec<String>>, task: Option<&str>, machine: Option<String>, shell: Option<String>, worktree: Option<String>, focus: bool, window: &Window) -> Result<Value, String> {
         let follow = folder.is_none();
         let on = machine.as_deref();
         // The focused pane's folder only means something on its own machine.
@@ -4702,6 +4704,7 @@ impl AppWindow {
             .filter(|cwd| !space_routing::is_managed_worker_worktree_path(cwd))
             .or_else(|| self.model.active_space().filter(|s| s.machine.as_deref() == on).map(|s| s.folder.clone()).filter(|f| !f.is_empty() && !space_routing::is_managed_worker_worktree_path(f)));
         let folder = normalize_requested_folder(folder, on)
+            .or_else(|| worktree.as_ref().and_then(|_| self.worktree_base_folder(None, on)))
             .or_else(here)
             .unwrap_or_else(|| if on.is_some() { String::new() } else { home() });
         let (space, ctx, pane) = (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
@@ -4709,7 +4712,7 @@ impl AppWindow {
         let argv = Self::agent_argv(argv.clone(), task, shell.as_deref(), on)
             .or(argv)
             .or_else(|| Self::resolve_local_shell_argv(shell.as_deref(), on));
-        let (addr, folder) = self.spawn(argv, true, folder, follow, &space, &ctx, on, size, window)?;
+        let (addr, folder) = self.spawn(argv, true, folder, follow, &space, &ctx, on, size, worktree.as_deref(), window)?;
         let ctx_name = ctx_name.map(str::trim).unwrap_or_default();
         let tab = Tab::new(&ctx, ctx_name, &pane, &addr);
         if focus { self.model.add_space(&space, name.trim(), &folder, tab) } else { self.model.add_space_unshown(&space, name.trim(), &folder, tab) }
@@ -4720,19 +4723,21 @@ impl AppWindow {
     }
 
     /// A tab in a space (default: the shown one), shown at once unless focus is false.
-    fn new_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, task: Option<&str>, shell: Option<String>, focus: bool, window: &Window) -> Result<Value, String> {
-        self.new_tab_ext(space, name, folder, argv, task, shell, focus, false, false, window)
+    fn new_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, task: Option<&str>, shell: Option<String>, worktree: Option<String>, focus: bool, window: &Window) -> Result<Value, String> {
+        self.new_tab_ext(space, name, folder, argv, task, shell, focus, false, false, worktree, window)
     }
 
     /// Starts an ACP agent directly inside a dedicated tab and optionally focuses it.
-    fn new_acp_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, agent: &str, task: Option<&str>, model: Option<&str>, effort: Option<&str>, focus: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+    fn new_acp_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, agent: &str, task: Option<&str>, model: Option<&str>, effort: Option<&str>, worktree: Option<String>, focus: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let agent_key = agent.trim();
         if agent_key.is_empty() {
             return Err("tab.new acp requires agent".into());
         }
         let create_space = space.is_none() && self.model.active_space().is_none();
         let (space_id, space_folder, on) = if create_space {
-            let folder = normalize_requested_folder(folder, None).unwrap_or_else(home);
+            let folder = normalize_requested_folder(folder, None)
+                .or_else(|| worktree.as_ref().and_then(|_| self.worktree_base_folder(None, None)))
+                .unwrap_or_else(home);
             (self.model.fresh_id("sp"), folder, None)
         } else {
             let sp = space
@@ -4742,7 +4747,9 @@ impl AppWindow {
                 return Err(format!("no space {sp:?}"));
             }
             let on = self.machine_of(&sp);
-            let folder = normalize_requested_folder(folder, on.as_deref()).unwrap_or_else(|| self.folder_for(&sp));
+            let folder = normalize_requested_folder(folder, on.as_deref())
+                .or_else(|| worktree.as_ref().and_then(|_| self.worktree_base_folder(Some(&sp), on.as_deref())))
+                .unwrap_or_else(|| self.folder_for(&sp));
             (sp, folder, on)
         };
         self.require_document(on.as_deref())?;
@@ -4776,6 +4783,9 @@ impl AppWindow {
         }
         if !space_folder.is_empty() {
             params["cwd"] = json!(space_folder);
+        }
+        if let Some(wt) = worktree.as_deref() {
+            params["worktree"] = json!(wt);
         }
         if let Some(ref m) = on {
             params["on"] = json!(m);
@@ -5375,7 +5385,7 @@ impl AppWindow {
                     && self.model.tab_of(&pane).is_some_and(|t| t.root.panes().len() == 1)
                 {
                     let space_id = sp.id.clone();
-                    let _ = self.new_tab(Some(space_id), "", None, None, None, None, true, w);
+                    let _ = self.new_tab(Some(space_id), "", None, None, None, None, None, true, w);
                 }
                 self.model.remove_pane(&pane);
             }
@@ -5769,7 +5779,7 @@ impl AppWindow {
                 let Some(focus) = Self::focus(a) else { return self.fail("space.new focus is true or false") };
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let argv = Self::argv(a).map(|cmd| apply_cli_agent_flags(cmd, Self::arg(a, "model"), Self::arg(a, "effort")));
-                let r = self.new_space(name, Self::owned(a, "folder"), Self::arg(a, "tab"), argv, Self::arg(a, "task"), Self::owned(a, "machine").filter(|m| !m.is_empty()), Self::owned(a, "shell"), focus, window);
+                let r = self.new_space(name, Self::owned(a, "folder"), Self::arg(a, "tab"), argv, Self::arg(a, "task"), Self::owned(a, "machine").filter(|m| !m.is_empty()), Self::owned(a, "shell"), None, focus, window);
                 self.answer(r);
             }
             "space.close" => {
@@ -5844,6 +5854,10 @@ impl AppWindow {
             // ---- tabs
             "tab.new" => {
                 let Some(focus) = Self::focus(a) else { return self.fail("tab.new focus is true or false") };
+                let worktree = match worktrees::parse_tab_worktree_mode(a) {
+                    Ok(w) => w,
+                    Err(e) => return self.fail(e),
+                };
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let acp = a.get("acp").and_then(Value::as_bool) == Some(true);
                 let shell = Self::owned(a, "shell");
@@ -5859,16 +5873,16 @@ impl AppWindow {
                     Some(m) => self.new_mod_tab(Self::owned(a, "space"), name, m, a.get("props").cloned().unwrap_or(Value::Null), focus),
                     None if acp => {
                         let Some(agent) = Self::owned(a, "agent") else { return self.fail("tab.new acp needs agent") };
-                        self.new_acp_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), &agent, inline_task, model, effort, focus, window, cx)
+                        self.new_acp_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), &agent, inline_task, model, effort, worktree, focus, window, cx)
                     }
                     // A person's new tab with no space open starts one, as space.new does.
                     None if person && a.get("space").is_none() && self.model.active_space().is_none() => {
                         let argv = Self::argv(a).map(|cmd| apply_cli_agent_flags(cmd, model, effort));
-                        self.new_space("", Self::owned(a, "folder"), Some(name), argv, inline_task, None, shell, focus, window)
+                        self.new_space("", Self::owned(a, "folder"), Some(name), argv, inline_task, None, shell, worktree, focus, window)
                     }
                     None => {
                         let argv = Self::argv(a).map(|cmd| apply_cli_agent_flags(cmd, model, effort));
-                        self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), argv, inline_task, shell, focus, window)
+                        self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), argv, inline_task, shell, worktree, focus, window)
                     }
                 };
                 if !images.is_empty() && let Ok(ref created) = r && let Some(addr) = created["terminal"].as_str() {
@@ -6832,6 +6846,7 @@ impl AppWindow {
                                                             None,
                                                             target_machine.map(str::to_owned),
                                                             None,
+                                                            None,
                                                             false,
                                                             window,
                                                         );
@@ -6846,6 +6861,7 @@ impl AppWindow {
                                                             None,
                                                             None,
                                                             target_machine.map(str::to_owned),
+                                                            None,
                                                             None,
                                                             false,
                                                             window,
@@ -9112,6 +9128,7 @@ fn needs_model_pane(name: &str, args: &Value) -> bool {
 }
 
 /// A failed implicit folder gets one retry in the machine's home, without local probes.
+#[cfg_attr(not(test), allow(dead_code))]
 fn run_following_folder(mut folder: String, follow: bool, on: Option<&str>, mut run: impl FnMut(Option<String>) -> anyhow::Result<String>) -> anyhow::Result<(String, String)> {
     let result = run(Some(folder.clone()).filter(|f| !f.is_empty()));
     let address = match result {
@@ -9124,6 +9141,20 @@ fn run_following_folder(mut folder: String, follow: bool, on: Option<&str>, mut 
         result => result?,
     };
     Ok((address, folder))
+}
+
+/// Like [`run_following_folder`], also returning Core's actual launch folder (`r["cwd"]`,
+/// which is the isolated worktree directory when Core created a session worktree).
+fn run_following_folder_actual(mut folder: String, follow: bool, on: Option<&str>, mut run: impl FnMut(Option<String>) -> anyhow::Result<(String, Option<String>)>) -> anyhow::Result<(String, String, Option<String>)> {
+    let result = run(Some(folder.clone()).filter(|f| !f.is_empty()));
+    let (address, actual) = match result {
+        Err(e) if follow && !folder.is_empty() && crate::hc::error_kind(&e) == Some("spawn_failed") && !format!("{e:#}").contains("the holder did not answer") => {
+            folder = if on.is_some() { String::new() } else { home() };
+            run(Some(folder.clone()).filter(|f| !f.is_empty()))?
+        }
+        result => result?,
+    };
+    Ok((address, folder, actual))
 }
 
 fn new_space_machine(args: &Value, person: bool, model: &Model) -> Option<String> {

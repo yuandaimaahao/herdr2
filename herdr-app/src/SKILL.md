@@ -38,11 +38,14 @@ herdr2 do space.new --name eng-123 --folder ~/code/app/eng-123 --argv '["claude"
 
 Pick an explicit, useful name for every new space and tab; don't rely on
 default names. Use IDs from `ls` rather than guessing or acting on the wrong
-focused pane.
+focused pane. `tab.new --worktree auto|always|off` isolates an agent session in
+a Core-owned Git worktree (`auto` only when the origin checkout is busy or
+dirty); merge it back from the pane header or with `h2 worktree merge <target>`.
 
 ```sh
 herdr2 do space.new --name api --folder /path/to/api
 herdr2 do tab.new --name "fix login" --argv '["claude"]' --task "Look at the login bug"
+herdr2 do tab.new --name "isolated fix" --argv '["claude"]' --worktree always --task "Fix the bug"
 herdr2 do pane.split --direction right --ratio 30 --pane p12
 herdr2 do agent.focus --terminal t7
 ```
@@ -155,6 +158,8 @@ those files or the generated guide. The app rewrites them on start.
   branches become dashes). Use an absolute path or `~` / `~/...`, resolved on the
   space's machine. Read on dialog open; existing checkouts stay put. No clones
   needed, and the app does not read the TUI's config.toml.
+- `worktrees.agentMode` in settings.json (`"auto"` default, `"always"`, `"off"`)
+  sets the New menu's default agent worktree isolation; its toggle overrides it.
 - Mods live in `mods/<name>/` with `main.js` and optional `mod.json`.
   They are trusted JavaScript with command and network access.
   `"focusable": true` in `mod.json` lets `pane.go` move onto a copy; it receives

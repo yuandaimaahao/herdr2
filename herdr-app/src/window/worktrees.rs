@@ -515,3 +515,86 @@ impl AppWindow {
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 }
+
+/// Parses `tab.new {worktree}`: `auto`, `always`, `off`, or omitted/empty.
+pub(super) fn parse_tab_worktree_mode(args: &Value) -> Result<Option<String>, String> {
+    match args.get("worktree") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() {
+                Ok(None)
+            } else if matches!(t, "auto" | "always" | "off") {
+                Ok(Some(t.to_owned()))
+            } else {
+                Err(format!("tab.new worktree must be \"auto\", \"always\" or \"off\", not {t:?}"))
+            }
+        }
+        Some(_) => Err("tab.new worktree must be a string: \"auto\", \"always\" or \"off\"".into()),
+    }
+}
+
+impl AppWindow {
+    /// Finds the origin checkout for a live/ended session worktree at `path` (or inside it).
+    fn session_worktree_origin_for(&self, path: &str) -> Option<String> {
+        let norm = path.trim().replace('\\', "/");
+        let norm = norm.trim_end_matches('/');
+        if norm.is_empty() {
+            return None;
+        }
+        for rec in self.live.values().chain(self.ended_acp.values()) {
+            let Some(wt) = rec
+                .pointer("/lineage/worktree_path")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().replace('\\', "/"))
+            else {
+                continue;
+            };
+            let wt = wt.trim_end_matches('/');
+            if wt.is_empty() || (norm != wt && !norm.starts_with(&format!("{wt}/"))) {
+                continue;
+            }
+            if let Some(origin) = rec
+                .pointer("/lineage/worktree_origin")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(origin.to_owned());
+            }
+        }
+        None
+    }
+
+    /// Launch folder for an isolated session-worktree spawn: the space's origin checkout
+    /// (or the focused pane's `lineage.worktree_origin`) instead of another session's worktree.
+    pub(super) fn worktree_base_folder(&self, space: Option<&str>, on: Option<&str>) -> Option<String> {
+        let same_machine = |addr: &str| addr.split_once('/').map(|(m, _)| m) == on;
+        let target_space = space.map(str::to_owned).or_else(|| self.model.active_space().map(|p| p.id.clone()));
+        if let Some(addr) = self
+            .model
+            .focused_pane()
+            .and_then(|p| {
+                let same_space = target_space.as_deref().is_none_or(|sp| self.model.space_of(&p).is_some_and(|s| s.id == sp));
+                same_space.then(|| self.model.address_of(&p)).flatten()
+            })
+            .filter(|a| same_machine(a))
+            && let Some(origin) = self
+                .live
+                .get(&addr)
+                .or_else(|| self.ended_acp.get(&addr))
+                .and_then(|r| r.pointer("/lineage/worktree_origin"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            return Some(origin.to_owned());
+        }
+        let folder = target_space
+            .and_then(|id| self.model.space(&id))
+            .map(|p| p.folder.clone())
+            .filter(|f| !f.is_empty() && !space_routing::is_managed_worker_worktree_path(f))?;
+        Some(self.session_worktree_origin_for(&folder).unwrap_or(folder))
+    }
+}
+

@@ -260,6 +260,13 @@ impl Core {
     /// Starts a program in a new core terminal and returns its address (`tN`).
     /// Starts a terminal, here or on another machine (`on`: its name in `h2 machine ls`).
     pub fn run(&self, argv: Vec<String>, cwd: Option<String>, labels: Value, on: Option<&str>, size: Option<(u16, u16)>, display: Value) -> Result<String> {
+        self.run_ext(argv, cwd, labels, on, size, display, None).map(|(address, _)| address)
+    }
+
+    /// Like [`Self::run`], optionally requesting session-worktree isolation (`worktree`:
+    /// `auto` | `always` | `off`) and returning the terminal's actual launch/working folder
+    /// (`r["cwd"]`, which Core sets to the isolated worktree directory when one was created).
+    pub fn run_ext(&self, argv: Vec<String>, cwd: Option<String>, labels: Value, on: Option<&str>, size: Option<(u16, u16)>, display: Value, worktree: Option<&str>) -> Result<(String, Option<String>)> {
         let mut env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"});
         // A split's launch token, for its wrapper (`remote_shell::cannot_start`).
         if let Some(token) = labels.get("herdr.launch") {
@@ -270,11 +277,17 @@ impl Core {
         if let Some((cols, rows)) = size {
             params["size"] = json!({"cols": cols, "rows": rows});
         }
+        if let Some(mode) = worktree {
+            params["worktree"] = json!(mode);
+        }
         let r = self.call("terminal.run", params)?;
-        r.get("address")
+        let address = r
+            .get("address")
             .and_then(Value::as_str)
             .map(str::to_owned)
-            .ok_or_else(|| anyhow!("terminal.run returned no address: {r}"))
+            .ok_or_else(|| anyhow!("terminal.run returned no address: {r}"))?;
+        let actual_cwd = r.get("cwd").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        Ok((address, actual_cwd))
     }
 
     /// One subscription includes local and forwarded remote events.
@@ -608,6 +621,30 @@ mod tests {
     }
 
     #[test]
+    fn run_ext_sends_worktree_and_returns_actual_cwd() {
+        let (writer, frames) = mpsc::channel();
+        let (_lost_tx, lost) = async_channel::bounded(1);
+        let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let core = Core {
+            hello: Value::Null, writer, routes: Arc::new(Mutex::new(Routes::default())),
+            next_id: AtomicU64::new(1), child: Mutex::new(Some(child)), lost, mux: None,
+        };
+        let routes = core.routes.clone();
+        let peer = std::thread::spawn(move || {
+            let frame = frames.recv().unwrap();
+            let request: Value = serde_json::from_slice(&frame[herdr_proto::wire::HEADER..]).unwrap();
+            assert_eq!(request["method"], "terminal.run");
+            assert_eq!(request["params"]["worktree"], json!("always"));
+            routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()).unwrap()
+                .send(Ok(json!({"address": "t1", "cwd": "/state/worktrees/sessions/repo-abc"}))).unwrap();
+        });
+        let (address, cwd) = core.run_ext(vec![], None, json!({}), None, None, json!({}), Some("always")).unwrap();
+        peer.join().unwrap();
+        assert_eq!(address, "t1");
+        assert_eq!(cwd.as_deref(), Some("/state/worktrees/sessions/repo-abc"));
+    }
+
+    #[test]
     fn replies_are_tagged_only_on_capable_attach_channels() {
         let (writer, frames) = mpsc::channel();
         let (_lost_tx, lost) = async_channel::bounded(1);
@@ -910,5 +947,31 @@ mod tests {
         let p = lines.push(ev(6, "usage", "a1", json!({"used": 18_000, "size": 1_000_000})).as_bytes());
         assert!(p.terminals);
         assert_eq!(lines.live_for(&hello, &machines)["agents"][0]["context_usage"], json!({"used": 18_000, "size": 1_000_000}));
+    }
+
+    #[test]
+    fn lineage_events_update_session_worktree_merge_flag() {
+        let mut lines = EventLines::new(&json!({
+            "seq": 1,
+            "terminals": [],
+            "agents": [{"address": "a1", "state": "live", "labels": {}, "lineage": {
+                "kind": "session", "parent": "", "worktree_path": "/state/wt/a1",
+                "worktree_origin": "/repo", "worktree_branch": "herdr2/session/a1"
+            }}],
+        }));
+        let ev = |seq: u64, lineage: Value| format!("{}\n", json!({
+            "jsonrpc": "2.0", "method": "event",
+            "params": {"seq": seq, "type": "lineage", "agent": "a1", "data": {"lineage": lineage}}
+        }));
+        let hello = json!({"core": {"id": "local", "name": "local"}});
+        let machines = json!({"machines": []});
+        let pushed = lines.push(ev(2, json!({
+            "kind": "session", "parent": "", "worktree_path": "/state/wt/a1",
+            "worktree_origin": "/repo", "worktree_branch": "herdr2/session/a1", "worktree_merged": true
+        })).as_bytes());
+        assert!(pushed.terminals);
+        let live = lines.live_for(&hello, &machines);
+        assert_eq!(live["agents"][0]["lineage"]["worktree_merged"], json!(true));
+        assert_eq!(live["agents"][0]["lineage"]["worktree_origin"], json!("/repo"));
     }
 }

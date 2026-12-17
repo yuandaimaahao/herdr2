@@ -477,6 +477,8 @@ pub struct Person {
     pub ui_hot_update: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme: Option<crate::layout::ThemeChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktrees: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub colors: BTreeMap<String, String>,
 }
@@ -568,6 +570,7 @@ impl Default for Person {
             releases_url: None,
             ui_hot_update: None,
             theme: None,
+            worktrees: None,
             colors: BTreeMap::new(),
         }
     }
@@ -616,6 +619,8 @@ pub struct Settings {
     pub sounds: Sounds,
     pub shell: String,
     pub editor: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktrees: Option<serde_json::Value>,
 }
 
 /// Attention sounds: when an agent needs you, and when one finished while you
@@ -666,6 +671,7 @@ impl Default for Settings {
             sounds: Sounds::default(),
             shell: "auto".into(),
             editor: "code".into(),
+            worktrees: None,
         }
     }
 }
@@ -724,6 +730,7 @@ impl Settings {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("code")
                 .to_owned(),
+            worktrees: person.worktrees.clone(),
         }
     }
 }
