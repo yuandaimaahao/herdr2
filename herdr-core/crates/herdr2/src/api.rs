@@ -91,7 +91,7 @@ impl std::ops::Deref for Call<'_> {
 
 type Ctx<'a> = &'a Call<'a>;
 
-methods! { Ctx<'_>;
+methods! { 'a => Ctx<'a>;
     "hello" => hello, HelloParams => HelloResult,
         "Handshake: protocol generation, core identity, methods and features. `framed: true` switches the connection to framed mode.",
         errors ["unsupported_generation"];

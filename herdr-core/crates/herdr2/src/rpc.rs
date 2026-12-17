@@ -163,9 +163,28 @@ pub fn share_definitions(mut methods: Vec<Value>, mut defs: Map<String, Value>) 
     (methods, defs)
 }
 
+pub fn dispatch_box<'a, C, P, R, F, Fut>(
+    ctx: C,
+    params: Value,
+    handler: F,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, RpcError>> + Send + 'a>>
+where
+    C: Send + 'a,
+    P: DeserializeOwned + Send + 'a,
+    R: serde::Serialize + 'a,
+    F: FnOnce(C, P) -> Fut + Send + 'a,
+    Fut: std::future::Future<Output = Result<R, RpcError>> + Send + 'a,
+{
+    Box::pin(async move {
+        let params: P = parse_params(params)?;
+        let result: R = handler(ctx, params).await?;
+        serde_json::to_value(result).map_err(|e| RpcError::internal(e.to_string()))
+    })
+}
+
 /// One table gives dispatch, `hello`'s method list and `rpc.discover`.
 macro_rules! methods {
-    ($ctx:ty; $( $name:literal => $handler:path, $params:ty => $result:ty,
+    ($lt:lifetime => $ctx:ty; $( $name:literal => $handler:path, $params:ty => $result:ty,
         $desc:literal, errors [$($err:literal),*]; )*) => {
         pub const METHOD_NAMES: &[&str] = &[$($name),*];
 
@@ -182,16 +201,19 @@ macro_rules! methods {
             $crate::rpc::share_definitions(methods, generator.take_definitions(true))
         }
 
-        pub async fn dispatch(ctx: $ctx, method: &str, params: serde_json::Value)
-            -> Result<serde_json::Value, $crate::rpc::RpcError> {
+        pub fn dispatch<$lt>(
+            ctx: $ctx,
+            method: &str,
+            params: serde_json::Value,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<serde_json::Value, $crate::rpc::RpcError>> + Send + $lt>,
+        > {
             match method {
-                $($name => {
-                    let params: $params = $crate::rpc::parse_params(params)?;
-                    let result: $result = Box::pin($handler(ctx, params)).await?;
-                    serde_json::to_value(result)
-                        .map_err(|e| $crate::rpc::RpcError::internal(e.to_string()))
-                })*
-                _ => Err($crate::rpc::RpcError::unknown_method(method)),
+                $($name => $crate::rpc::dispatch_box::<_, $params, $result, _, _>(ctx, params, $handler),)*
+                _ => {
+                    let err = $crate::rpc::RpcError::unknown_method(method);
+                    Box::pin(async move { Err(err) })
+                }
             }
         }
     };
