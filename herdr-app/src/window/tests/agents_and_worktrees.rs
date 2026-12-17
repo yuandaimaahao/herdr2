@@ -747,3 +747,34 @@ fn stale_space_folder_heals_to_active_agents_workspace_without_splitting(cx: &mu
         assert_eq!(t20_entry["space_name"], json!("kernel"));
     });
 }
+
+#[test]
+fn folder_info_recognizes_fresh_unborn_git_repo_without_commits() {
+    let tmp = std::env::temp_dir().join(format!("herdr-unborn-repo-{}", std::process::id()));
+    let repo = tmp.join("Work").join("KnowBase").join("AI2D").join("openskydive-android");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&repo).unwrap();
+    let init = std::process::Command::new("git")
+        .args(["-C", repo.to_str().unwrap(), "init"])
+        .output()
+        .expect("git init");
+    assert!(init.status.success(), "git init failed: {}", String::from_utf8_lossy(&init.stderr));
+
+    let repo_s = std::fs::canonicalize(&repo).unwrap().to_string_lossy().into_owned();
+    let (info, is_repo) = crate::window::folder_info(&repo_s, tmp.to_str().unwrap(), None);
+    assert!(is_repo, "fresh git init repo must be detected as a repo");
+    assert!(info.is_repo, "FolderInfo.is_repo must be true for unborn HEAD repo");
+    assert_eq!(info.top, repo_s);
+    assert!(info.branch.is_some(), "unborn HEAD branch name should be resolved");
+    assert!(
+        !crate::window::path_matches_root_with_repo(
+            &repo_s,
+            info.repo_top(),
+            &tmp.join("Work").to_string_lossy(),
+            true,
+            true,
+        ),
+        "remote parent container `Work` must not swallow fresh unborn git repo"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}

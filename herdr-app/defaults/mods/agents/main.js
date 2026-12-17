@@ -5,6 +5,7 @@ import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, machines, run, h2, checking, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, notify, props, window, layout, settings, keys } from "herdr";
 import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "./briefing_model.js";
 import { qualifyPeerAddr, isPairChild, lineageBadgeInfo, synthesizePairPendingKids, openPairDialogFor, launchPendingPairSub, launchPendingPairReviewer } from "./pair_helpers.js";
+import { buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec } from "./worktree_tree.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -386,6 +387,11 @@ export default class Agents extends View {
       this.digestInflight.delete(addr);
       acx?.notify?.();
     });
+  }
+
+  openWorktreeMergeDialog(wt) {
+    const spec = buildWorktreeMergeOverlaySpec(wt);
+    if (spec) openOverlay(spec);
   }
 
   openBriefing() {
@@ -2158,12 +2164,15 @@ export default class Agents extends View {
     const machineStatusByName = new Map(allMachines.map((m) => [m?.name ?? null, m?.layout]));
     const rawSpaceColors = typeof shared === "function" ? shared("space.colors") : null;
     const spaceColors = rawSpaceColors && typeof rawSpaceColors === "object" && !Array.isArray(rawSpaceColors) ? rawSpaceColors : {};
+    const rawSpaceWorktrees = typeof shared === "function" ? shared("space.worktrees") : null;
+    const spaceWorktrees = rawSpaceWorktrees && typeof rawSpaceWorktrees === "object" && !Array.isArray(rawSpaceWorktrees) ? rawSpaceWorktrees : {};
     const hasRemote =
       list.some((a) => machineOf(a, spaceById) !== null) ||
       allSpaces.some((s) => (typeof s.machine === "string" && s.machine.trim().length > 0) || (typeof s.id === "string" && s.id.includes("/"))) ||
       allMachines.some((m) => typeof m?.name === "string" && m.name.trim().length > 0);
     const pinned = list.filter((a) => a.pinned).sort(orderComparator("pinned"));
     let rest = list.filter((a) => !a.pinned);
+    let groupedSpaceGroups = null;
     if (byPriority) {
       rest = [...rest].sort((x, y) => {
         const rx = rankOf(x) || RANK.idle;
@@ -2172,37 +2181,18 @@ export default class Agents extends View {
         return orderComparator(`sec-${rx}`)(x, y);
       });
     } else {
-      // Group by device (local first, then remote alphabetically) and by space in canonical spaces() order,
-      // keeping agents within each space in custom or appearance order (oldest first).
-      const spaceRank = new Map(allSpaces.map((s, idx) => [s.id, idx]));
-      const byDevice = new Map();
-      for (const a of rest) {
-        const m = hasRemote ? machineOf(a, spaceById) : null;
-        if (!byDevice.has(m)) byDevice.set(m, new Map());
-        const bySpace = byDevice.get(m);
-        if (!bySpace.has(a.space)) bySpace.set(a.space, []);
-        bySpace.get(a.space).push(a);
-      }
-      const orderedDevices = [...byDevice.keys()].sort((a, b) => {
-        if (a === b) return 0;
-        if (a === null) return -1;
-        if (b === null) return 1;
-        return a < b ? -1 : 1;
+      const built = buildGroupedSpaceTree({
+        rest,
+        allSpaces,
+        spaceById,
+        allByAddr,
+        spaceWorktrees,
+        hasRemote,
+        machineOf,
+        orderComparator,
       });
-      rest = [];
-      for (const dev of orderedDevices) {
-        const bySpace = byDevice.get(dev);
-        const orderedSpaceIds = [...bySpace.keys()].sort((a, b) => {
-          const ra = spaceRank.has(a) ? spaceRank.get(a) : Number.POSITIVE_INFINITY;
-          const rb = spaceRank.has(b) ? spaceRank.get(b) : Number.POSITIVE_INFINITY;
-          return ra - rb;
-        });
-        for (const spaceId of orderedSpaceIds) {
-          const members = bySpace.get(spaceId);
-          members.sort(orderComparator(`sp-${spaceId}`));
-          rest.push(...members);
-        }
-      }
+      groupedSpaceGroups = built.groups;
+      rest = built.orderedAgents;
     }
     list = [...pinned, ...rest];
     setAgentOrder(list.map((a) => a.address));
@@ -2368,6 +2358,16 @@ export default class Agents extends View {
       });
       const canDrag = !isFloating && dragGroup && dragGroup.members.length > 1;
       const showHoverActions = !isFloating && !this.agentDrag?.moving && this.hovered === a.address;
+      const rowWtMeta = full ? worktreeMetaForAgent(a, rowTerm, { spaceWorktrees, allSpaces, spaceById, allByAddr }) : null;
+      const mergeRowBtn = rowWtMeta
+        ? div().id(`wt-row-merge-${a.address}`).flex_none().px(5).h(18).flex().items_center().rounded(4)
+          .bg(t.raised).border_1().border_color(t.border).text_size(9.5).font_medium().text_color(t.muted).cursor_pointer()
+          .hover((s) => s.bg(t.hover).text_color(t.foreground).border_color(t.accent ?? t.border))
+          .tooltip(tr(`Merge "${rowWtMeta.worktreeName}" into ${rowWtMeta.mainSpaceName}`, `合入「${rowWtMeta.worktreeName}」到 ${rowWtMeta.mainSpaceName}`))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { cx.stop_propagation(); this.openWorktreeMergeDialog(rowWtMeta); })
+          .child(tr("Merge", "合入"))
+        : null;
       return h_flex()
         .id(isFloating ? `float-row-${a.address}` : `ag-${a.address}`)
         .px(8)
@@ -2623,7 +2623,7 @@ export default class Agents extends View {
           ),
         )
         .when(subs.length > 0, el => el.child(fold(a, subs, isFloating)))
-        .when(showHoverActions, el => el.child(pin).child(remove))
+        .when(showHoverActions, el => el.when(Boolean(mergeRowBtn), (m) => m.child(mergeRowBtn)).child(pin).child(remove))
         .when(!showHoverActions, el =>
           el.child(
             div()
@@ -2656,21 +2656,30 @@ export default class Agents extends View {
         })());
     };
 
-    // Groups in list order: spaces (grouped, nested under devices when remote devices exist)
-    // or priority sections. Agents of a space are next to each other in `rest`, so neighbours make a group.
-    const groups = pinned.length ? [{ id: "pinned", spaceId: null, machine: null, label: tr("Pinned", "已置顶"), status: null, members: pinned }] : [];
-    for (const a of rest) {
-      const r = rankOf(a) || RANK.idle;
-      const m = !byPriority && hasRemote ? machineOf(a, spaceById) : null;
-      const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
-      if (groups.at(-1)?.id === id && groups.at(-1)?.machine === m) groups.at(-1).members.push(a);
-      else groups.push({ id, spaceId: byPriority ? null : a.space, machine: m, label: byPriority ? sectionLabel(r) : a.space_name || "", status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
+    // Groups in list order: spaces (grouped, with child worktrees nested under their main space
+    // and nested under devices when remote devices exist) or priority sections.
+    const groups = pinned.length ? [{ id: "pinned", spaceId: null, machine: null, label: tr("Pinned", "已置顶"), status: null, members: pinned, worktrees: [] }] : [];
+    if (byPriority) {
+      for (const a of rest) {
+        const r = rankOf(a) || RANK.idle;
+        const id = `sec-${r}`;
+        if (groups.at(-1)?.id === id) groups.at(-1).members.push(a);
+        else groups.push({ id, spaceId: null, machine: null, label: sectionLabel(r), status: SECTION_STATUS[r], members: [a], worktrees: [] });
+      }
+    } else if (Array.isArray(groupedSpaceGroups)) {
+      groups.push(...groupedSpaceGroups);
     }
+
+    const groupAllMembers = (g) => [
+      ...g.members,
+      ...(g.worktrees ?? []).flatMap((wt) => wt.members),
+    ];
 
     // A group's header; it folds the group. Folded, it says how many and the most urgent state.
     const header = (g, inDevice = false) => {
       const open = !this.folded.has(g.id);
-      const top = g.members.reduce((m, a) => ((RANK[a.status] ?? 0) > (RANK[m] ?? 0) ? a.status : m), null);
+      const allInGroup = groupAllMembers(g);
+      const top = allInGroup.reduce((m, a) => ((RANK[a.status] ?? 0) > (RANK[m] ?? 0) ? a.status : m), null);
       const isSpaceGroup = !byPriority && g.id !== "pinned";
       const rawColor = isSpaceGroup && g.spaceId ? spaceColors[g.spaceId] : null;
       const dotColor = typeof rawColor === "string" ? (rawColor.startsWith("#") ? rawColor : (SPACE_MARK[rawColor] ?? t[rawColor] ?? t.dim)) : null;
@@ -2693,11 +2702,34 @@ export default class Agents extends View {
         .when(isSpaceGroup && Boolean(dotColor), (el) => el.child(div().size(7).rounded(2).flex_none().bg(dotColor)))
         .when(isSpaceGroup && !dotColor, (el) => el.child(svg("mods/workspace-chrome/folder.svg").size(11).flex_none().text_color(t.dim)))
         .child(div().truncate().text_color(t[g.status] ?? t.dim).child(g.label))
-        .when(byPriority || !open, (el) => el.child(div().text_color(t.dim).child(String(g.members.length))))
+        .when(byPriority || !open, (el) => el.child(div().text_color(t.dim).child(String(allInGroup.length))))
         .child(div().flex_1())
         .when(!open, (el) => el
           .when(!byPriority && top && top !== "idle", (el) => el.child(this.status(t, { status: top }, true)))
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim)));
+    };
+
+    const worktreeHeader = (wt) => {
+      const open = !this.folded.has(wt.id);
+      const top = wt.members.reduce((m, a) => ((RANK[a.status] ?? 0) > (RANK[m] ?? 0) ? a.status : m), null);
+      return h_flex().id(wt.id).px(6).h(26).flex_none().gap(5).items_center().rounded(6).text_size(11).font_medium().cursor_pointer()
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => { open ? this.folded.add(wt.id) : this.folded.delete(wt.id); cx.notify(); })
+        .child(svg("mods/workspace-chrome/branch.svg").size(11.5).flex_none().text_color(t.dim))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(wt.label))
+        .when(!open, (el) => el
+          .child(div().flex_none().text_color(t.dim).child(String(wt.members.length)))
+          .when(Boolean(top && top !== "idle"), (el2) => el2.child(this.status(t, { status: top }, true)))
+          .child(svg("mods/workspace-chrome/chevron-right.svg").size(10.5).flex_none().text_color(t.dim)))
+        .child(
+          h_flex().id(`wt-merge-${wt.spaceId || wt.id}`).h(20).px(6).gap(3).flex_none().items_center().rounded(5)
+            .bg(t.raised).border_1().border_color(t.border).text_size(10).font_medium().text_color(t.muted).cursor_pointer()
+            .hover((s) => s.bg(t.selected ?? t.hover).border_color(t.accent ?? t.border).text_color(t.foreground))
+            .tooltip(tr(`Merge "${wt.label}" into ${wt.mainName || "main workspace"}`, `将子 Worktree「${wt.label}」合入到主工作区 ${wt.mainName || ""}`.trim()))
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click((_e, cx) => { cx.stop_propagation(); this.openWorktreeMergeDialog(wt); })
+            .child(tr("Merge", "合入")),
+        );
     };
     if (this.agentDrag && !list.some((a) => a.address === this.agentDrag.id)) {
       this.agentDrag = null;
@@ -2780,6 +2812,32 @@ export default class Agents extends View {
         .when(Boolean(floatCard), (el) => el.child(floatCard));
     };
 
+    const renderGroupEntries = (g, inDevice = false) => {
+      if (this.folded.has(g.id)) return [header(g, inDevice)];
+      const out = [header(g, inDevice)];
+      if (g.members.length > 0) out.push(renderGroupBody(g));
+      if (Array.isArray(g.worktrees) && g.worktrees.length > 0) {
+        out.push(
+          v_flex()
+            .id(`wt-children-${g.id}`)
+            .flex_none()
+            .mt(2)
+            .ml(7)
+            .pl(6)
+            .border_l(1)
+            .border_color(t.border)
+            .children(
+              g.worktrees.flatMap((wt) => (
+                this.folded.has(wt.id)
+                  ? [worktreeHeader(wt)]
+                  : [worktreeHeader(wt), renderGroupBody(wt)]
+              )),
+            ),
+        );
+      }
+      return out;
+    };
+
     const showDeviceSections = !byPriority && hasRemote;
     const pinnedGroup = groups.find((g) => g.id === "pinned") ?? null;
     const nonPinnedGroups = groups.filter((g) => g.id !== "pinned");
@@ -2800,7 +2858,7 @@ export default class Agents extends View {
         }
       }
       for (const sec of deviceSections) {
-        const members = sec.spaces.flatMap((g) => g.members);
+        const members = sec.spaces.flatMap((g) => groupAllMembers(g));
         sec.agentCount = members.length;
         const topRank = members.reduce((best, a) => Math.max(best, rankOf(a) || 0), 0);
         sec.topStatus = STATUS_BY_RANK[topRank] ?? null;
@@ -2847,7 +2905,7 @@ export default class Agents extends View {
         .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim));
 
       const spaceChildren = open
-        ? sec.spaces.flatMap((g) => (this.folded.has(g.id) ? [header(g, true)] : [header(g, true), renderGroupBody(g)]))
+        ? sec.spaces.flatMap((g) => renderGroupEntries(g, true))
         : [];
 
       return v_flex()
@@ -2911,7 +2969,7 @@ export default class Agents extends View {
         );
         if (open) {
           for (const g of sec.spaces) {
-            for (const a of g.members) out.push(...withKids(a, listIndexOf.get(a.address) ?? 0));
+            for (const a of groupAllMembers(g)) out.push(...withKids(a, listIndexOf.get(a.address) ?? 0));
           }
         }
       });
@@ -2922,10 +2980,10 @@ export default class Agents extends View {
       ? (showDeviceSections ? renderCollapsedDeviceSections() : list.flatMap(withKids))
       : showDeviceSections
         ? [
-            ...(pinnedGroup ? (this.folded.has(pinnedGroup.id) ? [header(pinnedGroup)] : [header(pinnedGroup), renderGroupBody(pinnedGroup)]) : []),
+            ...(pinnedGroup ? renderGroupEntries(pinnedGroup, false) : []),
             ...deviceSections.map(renderDeviceSection),
           ]
-        : groups.flatMap((g) => (this.folded.has(g.id) ? [header(g)] : [header(g), renderGroupBody(g)]));
+        : groups.flatMap((g) => renderGroupEntries(g, false));
 
     const awayBanner = typeof shared === "function" ? shared("briefing.away") : null;
     const briefingBtn = summarizeBriefingButtonState({

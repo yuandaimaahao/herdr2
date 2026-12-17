@@ -1,0 +1,475 @@
+import { test, expect } from "bun:test";
+import { readFile } from "node:fs/promises";
+import {
+  buildGroupedSpaceTree,
+  worktreeMetaForAgent,
+  buildWorktreeMergeOverlaySpec,
+} from "../defaults/mods/agents/worktree_tree.js";
+import {
+  availablePresets,
+  catalogForPreset,
+  resolveEffectiveModel,
+  resolveMainWorkspaceAgents,
+  buildWorktreeMergePrompt,
+  buildNewAgentTabArgs,
+} from "../defaults/mods/worktree/merge_model.js";
+import {
+  resolveSemanticLabel,
+  resolveSubAgentLabel,
+  buildHoverTooltip,
+  buildLocalFallbackBriefing,
+  mergeBriefingSnapshots,
+  summarizeBriefingButtonState,
+  isAutoCustomName,
+  isTellingTitle,
+} from "../defaults/mods/agents/briefing_model.js";
+import {
+  DEFAULT_ACP_ALIAS,
+  filterCatalogModels,
+  normalizeCatalogMap,
+  extractLiveAcpCatalog,
+  mergeAgentCatalogs,
+  needsCatalogFullProbe,
+} from "@herdr/shared/agent_catalog.js";
+import { element, findById, textOf, loadStrippedMod } from "./test_harness.ts";
+
+const { formatModelCountBadge, renderModelDropdownPanel } = await loadStrippedMod(
+  "../defaults/shared/model_picker.js",
+  ["div", "svg", "v_flex", "h_flex", "Input", "filterCatalogModels"],
+  [element, element, element, element, { new: () => element() }, filterCatalogModels],
+  ["formatModelCountBadge", "renderModelDropdownPanel"],
+);
+
+const agentsSource = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
+  .replace(/^import .*;\n/gm, "")
+  .replace("export default class Agents", "class Agents");
+
+const pairHelperSource = (await readFile(new URL("../defaults/mods/agents/pair_helpers.js", import.meta.url), "utf8"))
+  .replace(/^import .*;\n/gm, "")
+  .replace(/^export /gm, "");
+
+const mergeDialogSource = (await readFile(new URL("../defaults/mods/worktree/merge_dialog.js", import.meta.url), "utf8"))
+  .replace(/^import[\s\S]*?from\s+["'][^"']+["'];?\s*\n/gm, "")
+  .replace("export class WorktreeMergeController", "class WorktreeMergeController");
+
+const pairHelpers = new Function("run", "h2", "exec", "notify", "openOverlay", "settings", `${pairHelperSource}; return { qualifyPeerAddr, isPairChild, lineageBadgeInfo, synthesizePairPendingKids, openPairDialogFor, launchPendingPairSub, launchPendingPairReviewer };`)(
+  () => {},
+  async () => ({ code: 0, stdout: "" }),
+  undefined,
+  () => {},
+  () => {},
+  () => ({ language: "zh-CN" }),
+);
+
+test("buildGroupedSpaceTree mounts linked child worktrees under their parent main workspace", () => {
+  const allSpaces = [
+    { id: "sp-main", name: "herdr2", folder: "/home/u/Project/herdr2", machine: null },
+    { id: "sp-wt1", name: "fix-bug", folder: "/home/u/.herdr/worktrees/herdr2/fix-bug", machine: null, branch: "fix-bug" },
+    { id: "sp-wt2", name: "feat-ui", folder: "/home/u/.herdr/worktrees/herdr2/feat-ui", machine: null, branch: "feat-ui" },
+    { id: "sp-other", name: "openskydive-android", folder: "/home/u/Work/KnowBase/AI2D/openskydive-android", machine: null },
+  ];
+  const spaceById = new Map(allSpaces.map((s) => [s.id, s]));
+  const spaceWorktrees = {
+    "sp-main": { repo: "[null,\"/home/u/Project/herdr2/.git\"]", linked: false, parentSpaceId: null, mainFolder: "/home/u/Project/herdr2", mainName: "herdr2", worktreeFolder: "/home/u/Project/herdr2", branch: "main", machine: null },
+    "sp-wt1": { repo: "[null,\"/home/u/Project/herdr2/.git\"]", linked: true, parentSpaceId: "sp-main", mainFolder: "/home/u/Project/herdr2", mainName: "herdr2", worktreeFolder: "/home/u/.herdr/worktrees/herdr2/fix-bug", branch: "fix-bug", machine: null },
+    "sp-wt2": { repo: "[null,\"/home/u/Project/herdr2/.git\"]", linked: true, parentSpaceId: "sp-main", mainFolder: "/home/u/Project/herdr2", mainName: "herdr2", worktreeFolder: "/home/u/.herdr/worktrees/herdr2/feat-ui", branch: "feat-ui", machine: null },
+  };
+  const rest = [
+    { address: "t1", space: "sp-main", space_name: "herdr2", status: "idle" },
+    { address: "t2", space: "sp-wt1", space_name: "fix-bug", status: "working" },
+    { address: "t3", space: "sp-wt2", space_name: "feat-ui", status: "done" },
+    { address: "t4", space: "sp-other", space_name: "openskydive-android", status: "idle" },
+  ];
+
+  const { groups, orderedAgents } = buildGroupedSpaceTree({
+    rest,
+    allSpaces,
+    spaceById,
+    allByAddr: new Map(),
+    spaceWorktrees,
+    hasRemote: false,
+    machineOf: () => null,
+    orderComparator: () => () => 0,
+  });
+
+  expect(groups.map((g) => g.id)).toEqual(["sp-sp-main", "sp-sp-other"]);
+  expect(groups[0].members.map((a) => a.address)).toEqual(["t1"]);
+  expect(groups[0].worktrees.map((wt) => wt.spaceId)).toEqual(["sp-wt1", "sp-wt2"]);
+  expect(groups[0].worktrees[0].members.map((a) => a.address)).toEqual(["t2"]);
+  expect(groups[0].worktrees[1].members.map((a) => a.address)).toEqual(["t3"]);
+  expect(orderedAgents.map((a) => a.address)).toEqual(["t1", "t2", "t3", "t4"]);
+});
+
+test("buildGroupedSpaceTree still shows parent main workspace header when only child worktree has agents", () => {
+  const allSpaces = [
+    { id: "sp-main", name: "herdr2", folder: "/home/u/Project/herdr2", machine: null },
+    { id: "sp-wt1", name: "工作区显示错误bug处理", folder: "/home/u/.herdr/worktrees/herdr2/工作区显示错误bug处理", machine: null },
+  ];
+  const spaceById = new Map(allSpaces.map((s) => [s.id, s]));
+  const spaceWorktrees = {
+    "sp-wt1": {
+      repo: "[null,\"/home/u/Project/herdr2/.git\"]",
+      linked: true,
+      parentSpaceId: "sp-main",
+      mainFolder: "/home/u/Project/herdr2",
+      mainName: "herdr2",
+      worktreeFolder: "/home/u/.herdr/worktrees/herdr2/工作区显示错误bug处理",
+      branch: "工作区显示错误bug处理",
+      machine: null,
+    },
+  };
+  const { groups, orderedAgents } = buildGroupedSpaceTree({
+    rest: [{ address: "t7h", space: "sp-wt1", space_name: "工作区显示错误bug处理", status: "working" }],
+    allSpaces,
+    spaceById,
+    allByAddr: new Map(),
+    spaceWorktrees,
+    hasRemote: false,
+    machineOf: () => null,
+    orderComparator: () => () => 0,
+  });
+
+  expect(groups).toHaveLength(1);
+  expect(groups[0].id).toBe("sp-sp-main");
+  expect(groups[0].label).toBe("herdr2");
+  expect(groups[0].members).toEqual([]);
+  expect(groups[0].worktrees).toHaveLength(1);
+  expect(groups[0].worktrees[0].label).toBe("工作区显示错误bug处理");
+  expect(orderedAgents.map((a) => a.address)).toEqual(["t7h"]);
+});
+
+test("agents sidebar nests child worktree under main workspace and opens merge dialog on click", () => {
+  const claude = { key: "claude", name: "Claude Code", agent: true };
+  const overlays: any[] = [];
+  const allSpaces = [
+    { id: "sp-main", name: "herdr2", folder: "/home/u/Project/herdr2", machine: null, tabs: [{ id: "tb1", name: "1", named: false }] },
+    { id: "sp-wt1", name: "feat-wt", folder: "/home/u/.herdr/worktrees/herdr2/feat-wt", machine: null, branch: "feat-wt", tabs: [{ id: "tb2", name: "1", named: false }] },
+  ];
+  const sharedMap: Record<string, unknown> = {
+    "agents.sort": "grouped",
+    "space.worktrees": {
+      "sp-wt1": {
+        repo: "[null,\"/home/u/Project/herdr2/.git\"]",
+        linked: true,
+        parentSpaceId: "sp-main",
+        mainFolder: "/home/u/Project/herdr2",
+        mainName: "herdr2",
+        worktreeFolder: "/home/u/.herdr/worktrees/herdr2/feat-wt",
+        branch: "feat-wt",
+        machine: null,
+      },
+    },
+  };
+  const globals: Record<string, unknown> = {
+    View: class {},
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    props: () => ({}),
+    run() {},
+    resolveSemanticLabel,
+    resolveSubAgentLabel,
+    buildHoverTooltip,
+    buildLocalFallbackBriefing,
+    mergeBriefingSnapshots,
+    summarizeBriefingButtonState,
+    isAutoCustomName,
+    isTellingTitle,
+    buildGroupedSpaceTree,
+    worktreeMetaForAgent,
+    buildWorktreeMergeOverlaySpec,
+    ...pairHelpers,
+    checking: () => true,
+    agents: () => [
+      { address: "t1", pane: "p1", tab: "tb1", space: "sp-main", space_name: "herdr2", program: claude, title: "Main", status: "idle", seq: 1 },
+      { address: "t2", pane: "p2", tab: "tb2", space: "sp-wt1", space_name: "feat-wt", program: claude, title: "Child", status: "working", seq: 2 },
+    ],
+    terminals: () => [
+      { address: "t1", state: "live", status: "idle", program: claude, labels: {} },
+      { address: "t2", state: "live", status: "working", program: claude, labels: {} },
+    ],
+    panes: () => [
+      { pane: "p1", tab: "tb1", terminal: "t1", program: claude },
+      { pane: "p2", tab: "tb2", terminal: "t2", program: claude },
+    ],
+    focused: () => ({ space: "sp-main", tab: "tb1", pane: "p1", terminal: "t1" }),
+    spaces: () => allSpaces,
+    machines: () => [],
+    settings: () => ({ language: "zh-CN" }),
+    layout: () => ({ id: "sidebar", size: { px: 268 } }),
+    shared: (k: string) => sharedMap[k] ?? null,
+    setShared(k: string, v: unknown) { sharedMap[k] = v; },
+    setAgentOrder() {},
+    openOverlay: (spec: any) => { overlays.push(spec); return "ov-1"; },
+    closeOverlay() {},
+    notify() {},
+    h2: async () => ({ code: 0, stdout: "{}" }),
+    keys: () => [],
+    window: () => ({ platform: "linux" }),
+    theme: () => ({ blocked: "#f59e0b", done: "#22c55e", working: "#3b82f6", dim: "#777", muted: "#888", foreground: "#fff", hover: "#222", selected: "#333", raised: "#1a1a1a", border: "#444", chrome: "#111", input: "#555", accent: "#3b82f6", popover: "#101010" }),
+    div: element,
+    v_flex: element,
+    h_flex: element,
+    svg: element,
+    image: element,
+    InputState: { new: () => ({ on() {}, value: () => "", set_value() {} }) },
+    Input: { new: () => element() },
+    Popup: { new: () => element() },
+  };
+  const Agents = new Function(...Object.keys(globals), `${agentsSource}; return Agents;`)(...Object.values(globals));
+  const view = new Agents();
+  view.init({}, { timer: { every() {} } });
+  const root = view.render({}).node;
+
+  const wtContainer = findById(root, "wt-children-sp-sp-main");
+  expect(wtContainer).not.toBeNull();
+  const wtHeader = findById(wtContainer, "sp-sp-wt1");
+  expect(wtHeader).not.toBeNull();
+  const mergeBtn = findById(wtHeader, "wt-merge-sp-wt1");
+  expect(mergeBtn).not.toBeNull();
+  expect(textOf(mergeBtn)).toContain("合入");
+
+  let stopped = false;
+  mergeBtn.click({}, { stop_propagation() { stopped = true; }, notify() {} });
+  expect(stopped).toBe(true);
+  expect(overlays).toHaveLength(1);
+  expect(overlays[0].mod).toBe("worktree");
+  expect(overlays[0].props.action).toBe("merge");
+  expect(overlays[0].props.mainSpaceId).toBe("sp-main");
+  expect(overlays[0].props.worktreeSpaceId).toBe("sp-wt1");
+  expect(overlays[0].props.worktreeBranch).toBe("feat-wt");
+  // Clicking Merge must not fold the worktree group.
+  expect(view.folded.has("sp-sp-wt1")).toBe(false);
+});
+
+test("resolveMainWorkspaceAgents filters only main-workspace live primary agents", () => {
+  const claude = { key: "claude", name: "Claude Code", agent: true };
+  const list = resolveMainWorkspaceAgents({
+    mainSpaceId: "sp-main",
+    mainFolder: "/home/u/Project/herdr2",
+    worktreeFolder: "/home/u/.herdr/worktrees/herdr2/feat-wt",
+    worktreeSpaceId: "sp-wt",
+    machine: null,
+    spacesList: [
+      { id: "sp-main", name: "herdr2", folder: "/home/u/Project/herdr2", machine: null },
+      { id: "sp-wt", name: "feat-wt", folder: "/home/u/.herdr/worktrees/herdr2/feat-wt", machine: null },
+    ],
+    agentsList: [
+      { address: "t1", space: "sp-main", status: "working", title: "Main Working", program: claude },
+      { address: "a2", space: "sp-main", acp: true, status: "idle", title: "Main Idle", program: claude },
+      { address: "t3", space: "sp-wt", status: "idle", title: "Child WT Agent", program: claude },
+      { address: "a4", space: "sp-main", acp: true, status: "idle", title: "Pair Sub", program: claude },
+      { address: "a5", space: "sp-main", acp: true, status: "idle", title: "Trashed", program: claude },
+    ],
+    terminalsList: [
+      { address: "t1", state: "live", cwd: "/home/u/Project/herdr2", labels: {} },
+      { address: "a2", state: "live", acp: true, cwd: "/home/u/Project/herdr2", labels: {} },
+      { address: "t3", state: "live", cwd: "/home/u/.herdr/worktrees/herdr2/feat-wt", labels: {} },
+      { address: "a4", state: "live", acp: true, cwd: "/home/u/Project/herdr2", labels: { "pair.role": "sub" } },
+      { address: "a5", state: "live", acp: true, cwd: "/home/u/Project/herdr2", labels: { "herdr.trashed": "1" } },
+    ],
+    panesList: [],
+  });
+
+  expect(list.map((a) => a.address)).toEqual(["a2", "t1"]);
+  expect(list[0].kind).toBe("acp");
+  expect(list[1].kind).toBe("cli");
+});
+
+test("buildNewAgentTabArgs forces worktree=off and resolves agy model+effort suffix", () => {
+  const catalog = {
+    agy: {
+      installed: true,
+      rawModels: ["gemini-4-neon-low", "gemini-4-neon-high"],
+      models: ["gemini-4-neon-low", "gemini-4-neon-high"],
+      defaultModel: "gemini-4-neon-high",
+      efforts: ["low", "high"],
+      defaultEffort: "high",
+      modelEfforts: { "gemini-4-neon": ["low", "high"] },
+    },
+  };
+  const cat = catalogForPreset(catalog, "agy", "gemini-4-neon");
+  expect(cat.models).toEqual(["gemini-4-neon"]);
+  expect(cat.efforts).toEqual(["low", "high"]);
+  expect(resolveEffectiveModel(catalog, "agy", "gemini-4-neon", "low")).toBe("gemini-4-neon-low");
+
+  const prompt = buildWorktreeMergePrompt({
+    worktreeBranch: "feat-wt",
+    worktreeFolder: "/home/u/.herdr/worktrees/herdr2/feat-wt",
+    mainFolder: "/home/u/Project/herdr2",
+    mainBranch: "main",
+    cleanupAfterMerge: false,
+    extraNote: "Run bun test after merge",
+    isZh: true,
+  });
+  expect(prompt).toContain("feat-wt");
+  expect(prompt).toContain("/home/u/.herdr/worktrees/herdr2/feat-wt");
+  expect(prompt).toContain("保留该子 Worktree 目录和原分支");
+  expect(prompt).toContain("Run bun test after merge");
+
+  const built = buildNewAgentTabArgs({
+    mainSpaceId: "sp-main",
+    mainFolder: "/home/u/Project/herdr2",
+    preset: { key: "agy", rawKey: "antigravity", label: "Antigravity", run: ["agy"] },
+    runtimeMode: "acp",
+    agentCatalog: catalog,
+    model: "gemini-4-neon",
+    effort: "low",
+    prompt,
+    worktreeBranch: "feat-wt",
+    isZh: true,
+  });
+  expect(built?.args).toEqual({
+    acp: true,
+    agent: "agy",
+    name: "合入: feat-wt",
+    worktree: "off",
+    focus: true,
+    space: "sp-main",
+    folder: "/home/u/Project/herdr2",
+    task: prompt,
+    model: "gemini-4-neon-low",
+    effort: "low",
+  });
+});
+
+test("WorktreeMergeController launches new agent in main workspace or sends to existing main agent", async () => {
+  const ran: Array<[string, any]> = [];
+  const h2Calls: string[][] = [];
+  const notifications: any[] = [];
+  let closedCount = 0;
+
+  const sharedStore: Record<string, unknown> = {
+    "new-menu.agents": {
+      "": [
+        { key: "claude", name: "Claude Code", run: ["claude"], installed: true },
+        { key: "codex", name: "Codex", run: ["codex"], installed: true },
+      ],
+    },
+    "handoff.agentCatalogByMachine": {
+      "": {
+        claude: {
+          installed: true,
+          rawModels: ["claude-sonnet-4-6", "claude-opus-4-6"],
+          models: ["claude-sonnet-4-6", "claude-opus-4-6"],
+          defaultModel: "claude-sonnet-4-6",
+          efforts: ["low", "medium", "high"],
+          defaultEffort: "medium",
+          modelEfforts: {},
+        },
+      },
+    },
+  };
+
+  const makeInput = (initial = "") => {
+    let val = initial;
+    return {
+      on() {},
+      focus() {},
+      set_auto_grow() {},
+      value: () => val,
+      set_value(next: string) { val = next; },
+    };
+  };
+
+  const globals: Record<string, unknown> = {
+    div: element,
+    svg: element,
+    image: element,
+    v_flex: element,
+    h_flex: element,
+    InputState: { new: (o?: any) => makeInput(o?.value ?? "") },
+    TextareaState: { new: (o?: any) => makeInput(o?.value ?? "") },
+    Textarea: { new: () => element() },
+    run: (cmd: string, args: any) => { ran.push([cmd, args]); },
+    exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+    h2: async (args: string[]) => { h2Calls.push(args); return { code: 0, stdout: "{}" }; },
+    spaces: () => [
+      { id: "sp-main", name: "herdr2", folder: "/home/u/Project/herdr2", machine: null },
+      { id: "sp-wt", name: "feat-wt", folder: "/home/u/.herdr/worktrees/herdr2/feat-wt", machine: null },
+    ],
+    agents: () => [
+      { address: "a10", space: "sp-main", acp: true, status: "idle", title: "Main Claude", program: { key: "claude", name: "Claude Code" } },
+    ],
+    terminals: () => [
+      { address: "a10", state: "live", acp: true, cwd: "/home/u/Project/herdr2", labels: {} },
+    ],
+    panes: () => [],
+    knownAgents: async () => [],
+    closeOverlay: () => { closedCount++; },
+    theme: () => ({ popover: "#111", raised: "#1a1a1a", background: "#0d0d0d", border: "#333", hover: "#222", selected: "#333", foreground: "#fff", muted: "#aaa", dim: "#777", accent: "#3b82f6", input: "#444" }),
+    settings: () => ({ language: "zh-CN" }),
+    shared: (k: string) => sharedStore[k] ?? null,
+    setShared(k: string, v: unknown) { sharedStore[k] = v; },
+    notify: (n: any) => { notifications.push(n); },
+    checking: () => true,
+    appWindow: () => ({ height: 900 }),
+    normalizeCatalogMap,
+    extractLiveAcpCatalog,
+    mergeAgentCatalogs,
+    needsCatalogFullProbe,
+    formatModelCountBadge,
+    renderModelDropdownPanel,
+    ACP_ALIAS: DEFAULT_ACP_ALIAS,
+    effortLabels: (trFn: any) => ({ "": trFn("Default", "默认"), low: trFn("Low", "低"), medium: trFn("Med", "中"), high: trFn("High", "高") }),
+    normalizePath: (p: string) => String(p ?? "").trim().replace(/\\/g, "/").replace(/\/+$/, ""),
+    samePath: (a: string, b: string) => String(a ?? "").trim() === String(b ?? "").trim(),
+    folderBaseName: (p: string) => String(p ?? "").split("/").filter(Boolean).pop() ?? "",
+    availablePresets,
+    catalogForPreset,
+    presetSupportsAcp: (k: string) => k === "claude" || k === "codex",
+    resolveMainWorkspaceAgents,
+    buildWorktreeMergePrompt,
+    buildNewAgentTabArgs,
+  };
+
+  const WorktreeMergeController = new Function(...Object.keys(globals), `${mergeDialogSource}; return WorktreeMergeController;`)(...Object.values(globals));
+
+  const cx = { focus_handle: () => ({ focus() {} }), notify() {}, spawn: (fn: any) => fn({ notify() {} }) };
+  const ctrl = new WorktreeMergeController({
+    overlay: "ov-merge",
+    worktreeSpaceId: "sp-wt",
+    worktreeName: "feat-wt",
+    worktreeFolder: "/home/u/.herdr/worktrees/herdr2/feat-wt",
+    worktreeBranch: "feat-wt",
+    mainSpaceId: "sp-main",
+    mainSpaceName: "herdr2",
+    mainFolder: "/home/u/Project/herdr2",
+    machine: null,
+  }, cx);
+
+  const tree = ctrl.render(cx).node;
+  expect(findById(tree, "wt-merge-preset-claude")).not.toBeNull();
+  expect(findById(tree, "wt-merge-model-trigger")).not.toBeNull();
+  expect(findById(tree, "wt-merge-eff-high")).not.toBeNull();
+
+  // Select model + effort and submit in "new" mode -> launches in main space with worktree: "off".
+  ctrl.selectModel("claude-opus-4-6");
+  ctrl.effort = "high";
+  ctrl.submit(cx);
+
+  expect(ran[0]).toEqual(["space.select", { id: "sp-main" }]);
+  expect(ran[1][0]).toBe("tab.new");
+  expect(ran[1][1].space).toBe("sp-main");
+  expect(ran[1][1].folder).toBe("/home/u/Project/herdr2");
+  expect(ran[1][1].acp).toBe(true);
+  expect(ran[1][1].agent).toBe("claude");
+  expect(ran[1][1].model).toBe("claude-opus-4-6");
+  expect(ran[1][1].effort).toBe("high");
+  expect(ran[1][1].worktree).toBe("off");
+  expect(ran[1][1].task).toContain("feat-wt");
+  expect(closedCount).toBe(1);
+
+  // Now switch to "existing" mode and submit -> sends merge task to existing main agent `a10`.
+  ran.length = 0;
+  h2Calls.length = 0;
+  ctrl.targetMode = "existing";
+  ctrl.selectedExisting = "a10";
+  ctrl.submit(cx);
+  await Promise.resolve();
+
+  expect(h2Calls).toHaveLength(1);
+  expect(h2Calls[0].slice(0, 3)).toEqual(["send", "--json", "a10"]);
+  expect(h2Calls[0][3]).toContain("feat-wt");
+  expect(ran).toEqual([["agent.focus", { terminal: "a10" }]]);
+  expect(closedCount).toBe(2);
+  expect(notifications).toHaveLength(2);
+});

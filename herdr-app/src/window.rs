@@ -4291,16 +4291,20 @@ impl AppWindow {
                 .or_else(|| rec.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned));
             let Some(cwd) = cwd else { continue };
             let busy = busy(rec);
+            let is_agent = rec["program"]["agent"].as_bool() == Some(true)
+                || rec["acp"].as_bool() == Some(true)
+                || is_acp_addr(addr);
             let last = self.folders_checked.get_mut(addr);
-            if recheck(last.as_deref(), &cwd, busy, self.window_active) {
+            if recheck(last.as_deref(), &cwd, busy, is_agent, self.window_active) {
                 moved |= self.cwds.get(addr) != Some(&cwd);
                 self.cwds.insert(addr.clone(), cwd.clone());
-                let repo = last.as_ref().is_none_or(|l| l.cwd != cwd || l.repo); // until git says otherwise
-                self.folders_checked.insert(addr.clone(), FolderCheck { at: Instant::now(), cwd: cwd.clone(), busy, repo });
+                let repo = last.as_ref().is_none_or(|l| l.cwd != cwd || l.repo || (!l.agent && is_agent)); // until git says otherwise
+                self.folders_checked.insert(addr.clone(), FolderCheck { at: Instant::now(), cwd: cwd.clone(), busy, agent: is_agent, repo });
                 // Another machine's terminal (`vps/t7`): git runs there.
                 todo.entry((addr.split_once('/').map(|(m, _)| m.to_owned()), cwd)).or_insert_with(Vec::new).push(addr.clone());
             } else if let Some(last) = last {
                 last.busy = busy;
+                last.agent = is_agent;
             }
         }
         self.folders_checked.retain(|a, _| self.live.contains_key(a));
@@ -9019,6 +9023,7 @@ struct FolderCheck {
     at: Instant,
     cwd: String,
     busy: bool,
+    agent: bool,
     /// A repo, or git couldn't say (a machine unreachable): worth a look again.
     repo: bool,
 }
@@ -9036,10 +9041,14 @@ fn busy(rec: &Value) -> bool {
 
 /// Whether to ask a terminal's folder for its repo and branch again: only when
 /// the answer could have changed. It moved, a command or an agent's turn just
-/// ended there (a checkout, a commit), or a repo's fallback is due.
-fn recheck(last: Option<&FolderCheck>, cwd: &str, busy: bool, active: bool) -> bool {
+/// ended there (a checkout, a commit), an agent just started there, or a repo's
+/// fallback is due.
+fn recheck(last: Option<&FolderCheck>, cwd: &str, busy: bool, is_agent: bool, active: bool) -> bool {
     let Some(last) = last else { return true };
-    last.cwd != cwd || (last.busy && !busy) || (active && last.repo && last.at.elapsed() > FOLDER_FALLBACK)
+    last.cwd != cwd
+        || (last.busy && !busy)
+        || (!last.agent && is_agent)
+        || (active && last.repo && last.at.elapsed() > FOLDER_FALLBACK)
 }
 
 /// Set once the app starts quitting, the OS ending the session included: the
@@ -9053,21 +9062,30 @@ fn folder_info(cwd: &str, home: &str, on: Option<&str>) -> (model::FolderInfo, b
     if on.is_none() && cwd == home {
         return (none, false);
     }
-    let args = ["-C", cwd, "rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"].map(str::to_owned);
-    let ran = match on {
-        Some(m) => mods::run_remote(m, "git", &args, None).ok().map(|(code, out, err)| (code == 0, out, err)),
-        None => crate::spawn::command("git").args(&args).output().ok().map(|o| (o.status.success(), o.stdout, o.stderr)),
+    let run_git = |args: &[&str]| -> Option<(bool, Vec<u8>, Vec<u8>)> {
+        let owned: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+        match on {
+            Some(m) => mods::run_remote(m, "git", &owned, None).ok().map(|(code, out, err)| (code == 0, out, err)),
+            None => crate::spawn::command("git").env("LC_ALL", "C").args(&owned).output().ok().map(|o| (o.status.success(), o.stdout, o.stderr)),
+        }
     };
+    let ran = run_git(&["-C", cwd, "rev-parse", "--show-toplevel"]);
     let Some((true, out, _)) = ran else {
-        // Only git's own "no" means no repo; a failed run, a repo without commits
-        // or one git won't read are asked again.
-        let no = ran.is_some_and(|(_, _, err)| String::from_utf8_lossy(&err).to_lowercase().contains("not a git repository"));
+        // Only git's own "no" means no repo; a failed run or unreachable machine is asked again.
+        let no = ran.is_some_and(|(_, _, err)| {
+            let msg = String::from_utf8_lossy(&err).to_lowercase();
+            msg.contains("not a git repository") || msg.contains("不是 git 仓库")
+        });
         return (none, !no);
     };
-    let out: Vec<String> = String::from_utf8_lossy(&out).lines().map(str::to_owned).collect();
-    let [top, head] = out.as_slice() else { return (none, true) };
-    let branch = (head != "HEAD").then(|| head.clone());
-    (model::FolderInfo { top: top.clone(), branch, is_repo: true }, true)
+    let Some(top) = String::from_utf8_lossy(&out).lines().next().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned) else {
+        return (none, true);
+    };
+    // `symbolic-ref --short -q HEAD` resolves unborn branches (fresh `git init` with 0 commits) too;
+    // detached HEAD exits non-zero and yields `None`.
+    let branch = run_git(&["-C", cwd, "symbolic-ref", "--short", "-q", "HEAD"])
+        .and_then(|(ok, out, _)| ok.then(|| String::from_utf8_lossy(&out).trim().to_owned()).filter(|s| !s.is_empty()));
+    (model::FolderInfo { top, branch, is_repo: true }, true)
 }
 
 fn terminal_block<'a>(chrome: &'a Node, focused: Option<&str>) -> Option<&'a Node> {
