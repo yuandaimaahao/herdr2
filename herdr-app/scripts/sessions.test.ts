@@ -169,7 +169,7 @@ test("sessions panel renders identical UI across CLI agent and terminal tabs, sh
     model: "gpt-5.4",
     git_branch: "perf/sql",
     current: false,
-    resume_command: "codex resume --dangerously-bypass-approvals-and-sandbox codex-sess-9",
+    resume_command: "codex resume --no-daemon --dangerously-bypass-approvals-and-sandbox codex-sess-9",
   };
   const agySess = {
     session_id: "agy-sess-3",
@@ -235,7 +235,7 @@ test("sessions panel renders identical UI across CLI agent and terminal tabs, sh
       title: "优化 SQL 查询索引",
       model: "gpt-5.4",
       updated_ms: 1700002000000,
-      resume_command: "codex resume --dangerously-bypass-approvals-and-sandbox codex-sess-9",
+      resume_command: "codex resume --no-daemon --dangerously-bypass-approvals-and-sandbox codex-sess-9",
       entries: [
         { kind: "user", turn: 1, text: "为 sessions 表添加复合索引", ts_ms: 1700001500000 },
         { kind: "assistant", turn: 1, text: "已添加 `(project_id, updated_at)` 复合索引。", ts_ms: 1700001800000 },
@@ -403,7 +403,7 @@ test("sessions panel renders identical UI across CLI agent and terminal tabs, sh
   expect(ranCalls[0]).toEqual([
     "tab.new",
     {
-      argv: ["codex", "resume", "--dangerously-bypass-approvals-and-sandbox", "codex-sess-9"],
+      argv: ["codex", "resume", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox", "codex-sess-9"],
       name: "Codex",
       space: "s1",
       folder: "/home/dev/project-alpha",
@@ -415,7 +415,7 @@ test("sessions panel renders identical UI across CLI agent and terminal tabs, sh
   expect(overlays).toHaveLength(1);
   expect(overlays[0].props.tab).toBe("session");
   expect(overlays[0].props.target.resumeCommand).toBe(
-    "codex resume --dangerously-bypass-approvals-and-sandbox codex-sess-9",
+    "codex resume --no-daemon --dangerously-bypass-approvals-and-sandbox codex-sess-9",
   );
   expect(overlays[0].props.target.cwd).toBe("/home/dev/project-alpha");
   expect(overlays[0].props.target.space).toBe("s1");
@@ -455,7 +455,7 @@ test("sessions panel renders identical UI across CLI agent and terminal tabs, sh
     [
       "tab.new",
       {
-        argv: ["codex", "resume", "--dangerously-bypass-approvals-and-sandbox", "codex-sess-9"],
+        argv: ["codex", "resume", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox", "codex-sess-9"],
         name: "Codex",
         space: "s1",
         folder: "/home/dev/project-alpha",

@@ -24,12 +24,24 @@ pub(super) fn unwrap_interpreter_cli_argv(argv: &[String]) -> Option<(PtyCliKind
 }
 
 pub(super) fn cmd_quote(raw: &str) -> String {
-    if raw.is_empty() || raw.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '&' | '|' | '<' | '>' | '^' | '%'))
+    if raw.is_empty()
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '&' | '|' | '<' | '>' | '^' | '%' | '(' | ')' | '!'))
     {
         format!("\"{}\"", raw.replace('"', "\\\""))
     } else {
         raw.to_string()
     }
+}
+
+pub(super) fn format_cmd_wrapper_command(cli_argv: &[String]) -> String {
+    let joined = cli_argv.iter().map(|a| cmd_quote(a)).collect::<Vec<_>>().join(" ");
+    if joined.starts_with('"') { format!("\"{joined}\"") } else { joined }
+}
+
+pub(super) fn cmd_command_arg_index(argv: &[String]) -> Option<usize> {
+    argv.iter().position(|a| a.eq_ignore_ascii_case("/k") || a.eq_ignore_ascii_case("/c"))
 }
 
 /// Extracts `(shell_exe, cli_argv)` from a Windows `cmd.exe /k ...` or `/c ...` wrapper.
@@ -38,7 +50,7 @@ pub(super) fn extract_cmd_cli_argv(argv: &[String]) -> Option<(String, Vec<Strin
     if exe_stem(sh) != "cmd" {
         return None;
     }
-    let cmd_pos = argv.iter().position(|a| a.eq_ignore_ascii_case("/k") || a.eq_ignore_ascii_case("/c"))?;
+    let cmd_pos = cmd_command_arg_index(argv)?;
     let rest = argv.get(cmd_pos + 1..)?;
     if rest.is_empty() {
         return None;
@@ -117,6 +129,10 @@ pub(super) fn parse_powershell_command_tokens(cmd: &str) -> Vec<String> {
     tokens
 }
 
+pub(super) fn powershell_command_arg_index(argv: &[String]) -> Option<usize> {
+    argv.iter().position(|a| a.eq_ignore_ascii_case("-Command") || a.eq_ignore_ascii_case("-c"))
+}
+
 /// Extracts `(shell_exe, cli_argv)` from a PowerShell wrapper like
 /// `["pwsh", "-ExecutionPolicy", "Bypass", "-NoExit", "-Command", "& 'claude' '--flag'"]`.
 pub(super) fn extract_powershell_cli_argv(argv: &[String]) -> Option<(String, Vec<String>)> {
@@ -124,7 +140,7 @@ pub(super) fn extract_powershell_cli_argv(argv: &[String]) -> Option<(String, Ve
     if !matches!(exe_stem(sh).as_str(), "pwsh" | "powershell") {
         return None;
     }
-    let cmd_pos = argv.iter().position(|a| a.eq_ignore_ascii_case("-Command") || a.eq_ignore_ascii_case("-c"))?;
+    let cmd_pos = powershell_command_arg_index(argv)?;
     let cmd_str = argv.get(cmd_pos + 1)?;
     let tokens = parse_powershell_command_tokens(cmd_str);
     (!tokens.is_empty()).then(|| (sh.clone(), tokens))
@@ -288,8 +304,7 @@ pub(crate) fn wrap_cli_in_shell_with_login(shell: &str, cli_argv: Vec<String>, l
         ];
     }
     if stem == "cmd" {
-        let joined = cli_argv.iter().map(|a| cmd_quote(a)).collect::<Vec<_>>().join(" ");
-        let cmdline = if joined.starts_with('"') { format!("\"{joined}\"") } else { joined };
+        let cmdline = format_cmd_wrapper_command(&cli_argv);
         return vec![shell.to_string(), "/d".into(), "/k".into(), cmdline];
     }
     if !matches!(stem.as_str(), "sh" | "bash" | "zsh" | "dash" | "ksh" | "mksh" | "ash") {
