@@ -1,5 +1,31 @@
 # Changelog
 
+## v2.0.53
+
+### 中文
+
+#### 新增功能
+
+- **自定义 Worktree 名称与批量合入 / 关闭弹窗**：新建智能体/终端（`tab.new`、`terminal.run`、`agent.run`）支持自定义 `worktree_name`；Agents 面板与工作区支持显示子 Worktree 合入状态徽标、批量合入摘要 UI 及工作区关闭确认弹窗，并禁止在非 Git 目录下创建 Worktree。
+- **表格按单元格阅读顺序划词选择**：在 Markdown/HTML 表格中支持按单元格阅读顺序（reading-order）的跨列、跨行拖拽划词，避免拖选后半列时误选中前置列内容。
+
+#### 问题修复
+
+- **Worktree 移除与关联智能体清理健壮性**：当外部或守护进程已提前清理目标 Worktree 或关联智能体时，移除弹窗与 `agent.purge` 自动容错并完成后续清理。
+- **新建菜单工作目录跟随与 Handoff 列表滚动**：新建智能体与空间默认跟随当前前台终端目录（若前台为会话 Worktree 则自动回到源工作区创建新 Worktree）；修复 Handoff 发送上下文目标列表无法鼠标滚轮滚动的问题。
+
+### English
+
+#### New Features
+
+- **Custom Worktree Name, Close Dialog & Batch Merge UI**: Support custom `worktree_name` for session isolation across `tab.new`, `terminal.run`, and `agent.run`; add child worktree merge status badges, batch merge summary UI, and a workspace close confirmation dialog, while disabling worktree creation outside Git repositories.
+- **Cell-Scoped Reading-Order Table Selection**: Add cell-scoped reading-order drag selection for Markdown/HTML tables so multi-line selections in later columns exclude preceding columns.
+
+#### Bug Fixes
+
+- **Resilient Worktree Removal & Agent Purge**: Handle already-removed worktrees in the remove dialog and treat already-gone agents as purged during confirmed removal.
+- **Foreground Terminal CWD & Handoff Wheel Scroll**: Follow the foreground terminal's working directory when launching agents or creating spaces (falling back to the origin checkout when inside a session worktree), and allow mouse-wheel scrolling in the Handoff send-context target list.
+
 ## v2.0.52
 
 ### 中文
