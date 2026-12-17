@@ -1895,14 +1895,16 @@ export default class Agents extends View {
       agObj?.total_work_ms ?? paneObj?.total_work_ms ?? k.total_work_ms ?? 0,
       now,
     );
+    const pairPendingTip = isPairReviewer
+      ? (k.labels?.["pair.kind"] === "cli"
+        ? tr("Independent CLI reviewer agent (click to launch and open live terminal)", "独立 CLI 审查员 Agent（点击立即启动并进入对话终端）")
+        : tr("Independent ACP reviewer agent (click to launch and open conversation)", "独立 ACP 审查员 Agent（点击立即启动并进入对话界面）"))
+      : (k.labels?.["pair.kind"] === "cli"
+        ? tr("Paired CLI sub-agent (click to launch and open live terminal)", "已绑定的 CLI 副手（点击立即启动并打开实时终端）")
+        : tr("Paired ACP sub-agent (click to launch and open live view)", "已绑定的 ACP 副手（点击立即启动并查看工作过程）"));
+    const pendingReason = isPairPending ? String(k.status_reason || "").trim() : "";
     const subHoverTip = isPairPending
-      ? (isPairReviewer
-        ? (k.labels?.["pair.kind"] === "cli"
-          ? tr("Independent CLI reviewer agent (click to launch and open live terminal)", "独立 CLI 审查员 Agent（点击立即启动并进入对话终端）")
-          : tr("Independent ACP reviewer agent (click to launch and open conversation)", "独立 ACP 审查员 Agent（点击立即启动并进入对话界面）"))
-        : (k.labels?.["pair.kind"] === "cli"
-          ? tr("Paired CLI sub-agent (click to launch and open live terminal)", "已绑定的 CLI 副手（点击立即启动并打开实时终端）")
-          : tr("Paired ACP sub-agent (click to launch and open live view)", "已绑定的 ACP 副手（点击立即启动并查看工作过程）")))
+      ? (pendingReason ? `${pairPendingTip}\n${pendingReason}` : pairPendingTip)
       : buildHoverTooltip({ ...k, status: st }, k, {
         isZh: isZh(),
         now,

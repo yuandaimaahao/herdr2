@@ -107,13 +107,22 @@ fn command(root: &Path, op: &str, mut params: Value) -> Result<Command, String> 
     Ok(cmd)
 }
 
+fn error_text(op: &str, data: &Value) -> String {
+    let mut text = format!("provider {op}: {}", data["error"].as_str().unwrap_or("operation failed"));
+    let hint = data["fix_hint"].as_str().or_else(|| data["hint"].as_str()).unwrap_or("").trim();
+    if !hint.is_empty() && !text.contains(hint) {
+        text.push_str(&format!(" ({hint})"));
+    }
+    text
+}
+
 fn decode<T: DeserializeOwned>(op: &str, bytes: &[u8]) -> Result<T, String> {
     let data: Value = serde_json::from_slice(bytes).map_err(|e| format!("provider {op}: {e}"))?;
     if data["version"] != 1 || data["op"] != op {
         return Err(format!("provider {op}: incompatible response version or operation"));
     }
     if data["ok"] != true {
-        return Err(format!("provider {op}: {}", data["error"].as_str().unwrap_or("operation failed")));
+        return Err(error_text(op, &data));
     }
     serde_json::from_value(data).map_err(|e| format!("provider {op}: {e}"))
 }
@@ -121,6 +130,11 @@ fn decode<T: DeserializeOwned>(op: &str, bytes: &[u8]) -> Result<T, String> {
 fn call<T: DeserializeOwned>(root: &Path, op: &str, params: Value) -> Result<T, String> {
     let out = command(root, op, params)?.output().map_err(|e| format!("provider {op}: {e}"))?;
     if !out.status.success() {
+        if let Ok(data) = serde_json::from_slice::<Value>(&out.stdout)
+            && data["ok"] == false
+        {
+            return Err(decode::<Value>(op, &out.stdout).err().unwrap_or_else(|| error_text(op, &data)));
+        }
         return Err(format!(
             "provider {op}: {} {}",
             String::from_utf8_lossy(&out.stderr),
@@ -483,6 +497,22 @@ pub(crate) fn readonly_roots(dir: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_replies_preserve_provider_hint() {
+        let fix = decode::<Value>(
+            "merge",
+            br#"{"version":1,"op":"merge","ok":false,"error":"dirty_main","fix_hint":"commit or stash owner edits"}"#,
+        )
+        .unwrap_err();
+        assert!(fix.contains("dirty_main") && fix.contains("commit or stash owner edits"), "{fix}");
+        let hint = decode::<Value>(
+            "merge",
+            br#"{"version":1,"op":"merge","ok":false,"error":"dirty_main","hint":"clean the main tree"}"#,
+        )
+        .unwrap_err();
+        assert!(hint.contains("clean the main tree"), "{hint}");
+    }
 
     #[test]
     fn replies_must_confirm_requested_operation_and_version() {

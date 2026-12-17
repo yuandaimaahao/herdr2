@@ -433,6 +433,20 @@ export default class PairDialog extends View {
         const bindArgs = ["bind", "--main", this.mainLocal, ...common];
         if (this.mainCwd) bindArgs.push("--cwd", this.mainCwd);
         const res = await this.callPair(bindArgs, 60000);
+        if (!res?.subAddr) {
+          this.error = String(res?.lastError || "").trim() || tr(
+            "Binding saved, but the sub-agent could not start because the isolated workspace is not ready.",
+            "绑定已保存，但隔离工作区尚未就绪，副手未能启动。",
+          );
+          if (typeof notify === "function") {
+            notify({
+              title: tr("Pair Sub-Agent Not Started", "副手未能启动"),
+              body: this.error,
+              level: "error",
+            });
+          }
+          return;
+        }
         const subTag = res?.subAddr ? ` [${res.subAddr}]` : "";
         const hookHint = taskUi.awaitingFirstDispatch(this.mainLocal, res) && res.fullSpecInjectedEpoch < res.bindingEpoch
           ? tr(" · If the next message misses Pair, check the Pair panel for hook status.", " · 若下一轮未收到协作提示，可在 Pair 面板查看钩子状态。")
@@ -449,7 +463,12 @@ export default class PairDialog extends View {
       }
       await this.refresh(cx);
     } catch (e) {
-      this.error = String(e?.message || e);
+      const msg = String(e?.message || e);
+      const hint = String(e?.hint || "").trim();
+      this.error = hint && !msg.includes(hint) ? `${msg}\n${hint}` : msg;
+      if (typeof notify === "function") {
+        notify({ title: tr("Pair Bind Failed", "绑定副手失败"), body: this.error, level: "error" });
+      }
     } finally {
       this.busy = null;
       cx.notify();
@@ -740,7 +759,11 @@ export default class PairDialog extends View {
     const historySection = renderHistorySection(this, t);
     const rawWinH = typeof appWindow === "function" ? Number(appWindow()?.height) : 0;
     const winH = rawWinH > 200 ? rawWinH : 740;
-    const chromeH = 170 + (this.error ? 42 : 0) + (this.notice ? 42 : 0);
+    const errorBanner = this.error
+      || ((this.binding?.status === "error" || !this.binding?.subAddr)
+        ? String(this.binding?.lastError || "").trim()
+        : "");
+    const chromeH = 170 + (errorBanner ? 42 : 0) + (this.notice ? 42 : 0);
     const maxBodyH = Math.max(220, Math.floor(winH * 0.85) - chromeH);
     const blocked = this.manualCliMain || taskUi.unavailable(this.binding);
     const scrollViewportH = this.manualCliMain && !this.bound ? 90 : Math.min(maxBodyH, 580);
@@ -823,7 +846,7 @@ export default class PairDialog extends View {
                 ),
               ),
           )
-          .when(Boolean(this.error), (el) =>
+          .when(Boolean(errorBanner), (el) =>
             el.child(
               div()
                 .px(10)
@@ -834,7 +857,7 @@ export default class PairDialog extends View {
                 .border_color("#ef444466")
                 .text_size(12)
                 .text_color("#ef4444")
-                .child(this.error),
+                .child(errorBanner),
             ),
           )
           .when(Boolean(this.notice), (el) =>

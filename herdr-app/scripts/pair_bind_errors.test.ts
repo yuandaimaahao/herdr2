@@ -1,0 +1,301 @@
+import { describe, test, expect } from "bun:test";
+import { readFile } from "node:fs/promises";
+import { element, loadStrippedMod, textOf } from "./test_harness.ts";
+import { manualPairHint } from "../defaults/shared/pair.js";
+import { DEFAULT_ACP_ALIAS, extractLiveAcpCatalog, mergeAgentCatalogs } from "../defaults/shared/agent_catalog.js";
+
+async function loadPairHelpers(language: string, h2Result: any) {
+  const notices: any[] = [];
+  const runs: any[] = [];
+  const helpers = (await loadStrippedMod(
+    "../defaults/mods/agents/pair_helpers.js",
+    ["run", "h2", "exec", "notify", "openOverlay", "settings", "manualPairHint"],
+    [
+      (...args: unknown[]) => {
+        runs.push(["run", ...args]);
+        return { code: 0, stdout: "" };
+      },
+      (...args: unknown[]) => {
+        runs.push(["h2", ...args]);
+        return Promise.resolve(h2Result);
+      },
+      undefined,
+      (n: any) => notices.push(n),
+      () => {},
+      () => ({ language }),
+      manualPairHint,
+    ],
+    [
+      "qualifyPeerAddr",
+      "isPairChild",
+      "lineageBadgeInfo",
+      "synthesizePairPendingKids",
+      "openPairDialogFor",
+      "launchPendingPairSub",
+      "launchPendingPairReviewer",
+    ],
+  )) as any;
+  return { helpers, notices, runs };
+}
+
+async function launchPending(kind: "sub" | "reviewer", res: any, language = "en") {
+  const { helpers, notices, runs } = await loadPairHelpers(language, res);
+  const jobs: Promise<void>[] = [];
+  const cx = { spawn: (fn: any) => jobs.push(fn({})) };
+  const k = { labels: { "pair.main": "t3" } };
+  if (kind === "reviewer") helpers.launchPendingPairReviewer(k, {}, cx);
+  else helpers.launchPendingPairSub(k, {}, cx);
+  await Promise.all(jobs);
+  return { notices, runs };
+}
+
+describe("pair pending launch error surfacing", () => {
+  test("code 0 with empty target address and lastError shows an error toast", async () => {
+    for (const kind of ["sub", "reviewer"] as const) {
+      const res = {
+        code: 0,
+        stdout: JSON.stringify({
+          subAddr: null,
+          reviewerAddr: null,
+          lastError: "provider preflight: in_progress_op (finish the active operation)",
+        }),
+      };
+      const { notices, runs } = await launchPending(kind, res);
+      expect(notices).toHaveLength(1);
+      expect(notices[0].level).toBe("error");
+      expect(String(notices[0].body)).toContain("provider preflight: in_progress_op");
+      expect(runs.filter((entry) => entry[0] === "run")).toEqual([]);
+    }
+  });
+
+  test("code 0 with empty target address and no lastError shows a bilingual fallback", async () => {
+    for (const kind of ["sub", "reviewer"] as const) {
+      const en = await launchPending(kind, { code: 0, stdout: "{}" }, "en");
+      expect(en.notices[0].level).toBe("error");
+      expect(String(en.notices[0].body)).toContain("isolation is not ready");
+      const zh = await launchPending(kind, { code: 0, stdout: "{}" }, "zh-CN");
+      expect(zh.notices[0].level).toBe("error");
+      expect(String(zh.notices[0].body)).toContain("隔离工作区尚未就绪");
+    }
+  });
+
+  test("non-zero exit surfaces RpcError message and hint from stderr or stdout", async () => {
+    const payload = JSON.stringify({
+      error: {
+        kind: "cannot_isolate",
+        message: "provider preflight: dirty_main",
+        data: { hint: "commit or stash owner edits" },
+      },
+    });
+    for (const [kind, channel] of [
+      ["sub", "stderr"],
+      ["reviewer", "stdout"],
+    ] as const) {
+      const res = {
+        code: 1,
+        stderr: channel === "stderr" ? payload : "",
+        stdout: channel === "stdout" ? payload : "",
+      };
+      const { notices } = await launchPending(kind, res);
+      expect(notices).toHaveLength(1);
+      expect(notices[0].level).toBe("error");
+      expect(String(notices[0].body)).toContain("provider preflight: dirty_main");
+      expect(String(notices[0].body)).toContain("commit or stash owner edits");
+    }
+  });
+});
+
+describe("pair pending row synthesis error propagation", () => {
+  test("synthesizePairPendingKids propagates pair.error into sub and reviewer rows", async () => {
+    const { helpers } = await loadPairHelpers("en", { code: 0, stdout: "{}" });
+    const pairError = "provider preflight: in_progress_op (finish the active operation)";
+    const mainRec = {
+      address: "t10",
+      labels: {
+        "pair.agent": "codex",
+        "pair.status": "error",
+        "pair.error": pairError,
+        "pair.reviewer.agent": "claude",
+        "pair.reviewer.kind": "acp",
+      },
+    };
+    const rows = helpers.synthesizePairPendingKids([mainRec], "t10", []);
+    const sub = rows.find((r: any) => r.address === "pair-pending:t10");
+    const rev = rows.find((r: any) => r.address === "pair-reviewer-pending:t10");
+    expect(sub.status_reason).toBe(pairError);
+    expect(sub.labels["pair.error"]).toBe(pairError);
+    expect(sub.labels["pair.status"]).toBe("error");
+    expect(rev.status_reason).toBe(pairError);
+    expect(rev.labels["pair.error"]).toBe(pairError);
+
+    const noErrorMain = { address: "t10", labels: { ...mainRec.labels, "pair.error": "" } };
+    const fallback = helpers
+      .synthesizePairPendingKids([noErrorMain], "t10", [])
+      .find((r: any) => r.address === "pair-pending:t10");
+    expect(fallback.status_reason).toBe("Paired sub-agent failed to start");
+  });
+});
+
+const pairDialogSource = (await readFile(new URL("../defaults/mods/pair/main.js", import.meta.url), "utf8"))
+  .replace(/^(?:import|export\s+\{)[\s\S]*?from\s+"[^"]+";\n/gm, "")
+  .replace(/^export\s+default\s+/gm, "")
+  .replace(/^export\s+/gm, "");
+
+function loadPairDialog({
+  language = "en",
+  h2Impl,
+  notices,
+  overlays,
+}: {
+  language?: string;
+  h2Impl: (args: string[]) => Promise<any>;
+  notices: any[];
+  overlays: any[];
+}) {
+  const taskUi = {
+    unavailable: () => false,
+    awaitingFirstDispatch: () => false,
+    install() {},
+    worker: () => ({ label: "Ready", color: "#22c55e" }),
+    latest: () => null,
+    render: () => null,
+    refresh: async () => {},
+    unbind: async () => {},
+    expand: async () => {},
+  };
+  const globals: Record<string, unknown> = {
+    taskUi,
+    manualPairHint,
+    renderRollbackPreview: () => null,
+    buildSubBindArgs: () => ["--agent", "fake"],
+    renderSubConfigFields: () => null,
+    renderWorktreeAlerts: () => null,
+    View: class {},
+    div: element,
+    v_flex: element,
+    h_flex: element,
+    InputState: { new: () => ({ on() {}, value: () => "", set_value() {} }) },
+    terminals: () => [{ address: "t10", name: "Main", cwd: "/repo", labels: {} }],
+    focused: () => ({ terminal: "t10" }),
+    run() {},
+    h2: h2Impl,
+    props: () => ({ overlay: "ov-1", main: "t10" }),
+    closeOverlay: (id: any) => overlays.push(id),
+    theme: () => ({
+      popover: "#101010",
+      foreground: "#fff",
+      muted: "#888",
+      dim: "#777",
+      border: "#444",
+      raised: "#1a1a1a",
+      chrome: "#111",
+      hover: "#222",
+      accent: "#3b82f6",
+    }),
+    settings: () => ({ language }),
+    notify: (n: any) => notices.push(n),
+    checking: () => false,
+    appWindow: () => ({ platform: "linux", width: 1200, height: 900 }),
+    resolvePairModelCapabilities: () => ({ disableEffort: false, disableFast: false, efforts: [] }),
+    clampReviewRounds: (n: any) => n,
+    pickHeterogeneousReviewerAgent: (a: any) => a,
+    buildReviewerBindArgs: () => [],
+    hydrateReviewerState: () => ({}),
+    modelDropdown: () => null,
+    renderUsageRow: () => null,
+    renderHistorySection: () => null,
+    renderReviewerConfigCard: () => null,
+    DEFAULT_ACP_ALIAS,
+    normalizeCatalogMap: (x: any) => x ?? {},
+    extractLiveAcpCatalog,
+    mergeAgentCatalogs,
+    needsCatalogFullProbe: () => false,
+  };
+  const PairDialog = new Function("View", ...Object.keys(globals), `${pairDialogSource}; return PairDialog;`)(
+    class {},
+    ...Object.values(globals),
+  );
+  return PairDialog as any;
+}
+
+function makeCx() {
+  return { focus_handle: () => ({ focus() {} }), notify() {}, spawn() {} } as any;
+}
+
+describe("Pair dialog bind error surfacing", () => {
+  test("doBind surfaces message and hint and keeps the dialog open", async () => {
+    const notices: any[] = [];
+    const overlays: any[] = [];
+    const h2Impl = async () => ({
+      code: 1,
+      stderr: JSON.stringify({
+        error: {
+          kind: "cannot_isolate",
+          message: "provider preflight: in_progress_op",
+          data: { hint: "finish the active operation" },
+        },
+      }),
+    });
+    const PairDialog = loadPairDialog({ h2Impl, notices, overlays });
+    const dialog = new PairDialog();
+    const cx = makeCx();
+    dialog.init({ overlay: "ov-1", main: "t10" }, cx);
+    dialog.loading = false;
+    await dialog.doBind(cx, "bind");
+    expect(dialog.error).toContain("provider preflight: in_progress_op");
+    expect(dialog.error).toContain("finish the active operation");
+    expect(notices).toHaveLength(1);
+    expect(notices[0].level).toBe("error");
+    expect(String(notices[0].body)).toContain("finish the active operation");
+    expect(overlays).toEqual([]);
+  });
+
+  test("doBind treats missing subAddr as an error with lastError or bilingual fallback", async () => {
+    for (const language of ["en", "zh-CN"]) {
+      for (const withError of [true, false]) {
+        const notices: any[] = [];
+        const overlays: any[] = [];
+        const binding = {
+          mainAddr: "t10",
+          subAddr: null,
+          status: "error",
+          lastError: withError ? "provider preflight: in_progress_op" : null,
+        };
+        const h2Impl = async (args: string[]) =>
+          args[0] === "pair" && args[1] === "bind"
+            ? { code: 0, stdout: JSON.stringify(binding) }
+            : { code: 0, stdout: "{}" };
+        const PairDialog = loadPairDialog({ language, h2Impl, notices, overlays });
+        const dialog = new PairDialog();
+        const cx = makeCx();
+        dialog.init({ overlay: "ov-1", main: "t10" }, cx);
+        dialog.loading = false;
+        await dialog.doBind(cx, "bind");
+        if (withError) {
+          expect(dialog.error).toContain("provider preflight: in_progress_op");
+        } else {
+          expect(dialog.error).toContain(language === "en" ? "isolated workspace is not ready" : "隔离工作区尚未就绪");
+        }
+        expect(notices).toHaveLength(1);
+        expect(notices[0].level).toBe("error");
+        expect(overlays).toEqual([]);
+      }
+    }
+  });
+
+  test("render shows persisted binding lastError banner for error state only", () => {
+    const notices: any[] = [];
+    const overlays: any[] = [];
+    const PairDialog = loadPairDialog({ h2Impl: async () => ({ code: 0, stdout: "{}" }), notices, overlays });
+    const dialog = new PairDialog();
+    const cx = makeCx();
+    dialog.init({ overlay: "ov-1", main: "t10" }, cx);
+    dialog.loading = false;
+    dialog.error = null;
+    dialog.binding = { status: "error", subAddr: null, lastError: "provider preflight: in_progress_op" };
+    expect(textOf(dialog.render(cx).node)).toContain("provider preflight: in_progress_op");
+
+    dialog.binding = { status: "ready", subAddr: "a2", lastError: "stale error" };
+    expect(textOf(dialog.render(cx).node)).not.toContain("stale error");
+  });
+});

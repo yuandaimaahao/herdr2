@@ -99,6 +99,7 @@ const PAIR_LABEL_KEYS: &[&str] = &[
     "pair.fast",
     "pair.sub",
     "pair.status",
+    "pair.error",
     "pair.phase",
     "pair.takeover",
     "pair.last_dispatch",
@@ -786,6 +787,15 @@ fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingView {
     live_status::enrich_binding(core, binding)
 }
 
+fn pair_error_label(error: &str) -> String {
+    let one_line = error.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() <= 240 {
+        one_line
+    } else {
+        format!("{}…", one_line.chars().take(239).collect::<String>())
+    }
+}
+
 /// Mirrors concise pair metadata onto the main agent/terminal's `labels` so `herdr-app`
 /// updates pane headers and sidebar badges reactively over existing `events.subscribe`.
 fn sync_main_labels(core: &Core, main_addr: &str, binding: Option<&PairBinding>) {
@@ -802,6 +812,7 @@ fn sync_main_labels(core: &Core, main_addr: &str, binding: Option<&PairBinding>)
             updates.push(("pair.fast".into(), b.spec.fast.filter(|&f| f).map(|_| "true".into())));
             updates.push(("pair.sub".into(), b.sub_addr.clone()));
             updates.push(("pair.status".into(), Some(b.status.as_str().to_string())));
+            updates.push(("pair.error".into(), b.last_error.as_deref().map(pair_error_label)));
             let phase = if b.takeover.is_some() {
                 "taken_over".to_string()
             } else if b.status != PairStatus::Ready {

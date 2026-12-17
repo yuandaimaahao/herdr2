@@ -80,6 +80,8 @@ export function synthesizePairPendingKids(all, addr, kids = []) {
   if (parentRec.labels?.["pair.takeover"] === "1" || parentPhase === "taken_over") {
     return out;
   }
+  const parentPairStatus = String(parentRec.labels?.["pair.status"] || "").trim().toLowerCase();
+  const parentPairError = String(parentRec.labels?.["pair.error"] || "").trim();
 
   if (!kids.some((k) => k.labels?.["pair.role"] === "sub")) {
     const pairAgent = String(parentRec.labels?.["pair.agent"] || "").trim();
@@ -88,22 +90,24 @@ export function synthesizePairPendingKids(all, addr, kids = []) {
       const rawModel = String(parentRec.labels?.["pair.model"] || "").trim();
       const shortModel = rawModel ? rawModel.split("/").pop() : "";
       const display = shortModel ? `${pairAgent} · ${shortModel}` : pairAgent;
-      const parentPairStatus = String(parentRec.labels?.["pair.status"] || "").trim().toLowerCase();
+      const labels = {
+        "pair.role": "sub",
+        "pair.kind": pairKind,
+        "pair.pending": "1",
+        "pair.main": addr,
+        "pair.display": display,
+      };
+      if (parentPairStatus) labels["pair.status"] = parentPairStatus;
+      if (parentPairError) labels["pair.error"] = parentPairError;
       out.push({
         address: `pair-pending:${addr}`,
         parent: addr,
         acp: pairKind !== "cli",
         state: "live",
         status: "idle",
-        status_reason: parentPairStatus === "error" ? tr("Paired sub-agent failed to start", "副手启动失败") : null,
+        status_reason: parentPairError || (parentPairStatus === "error" ? tr("Paired sub-agent failed to start", "副手启动失败") : null),
         program: programForPreset(all, pairAgent),
-        labels: {
-          "pair.role": "sub",
-          "pair.kind": pairKind,
-          "pair.pending": "1",
-          "pair.main": addr,
-          "pair.display": display,
-        },
+        labels,
       });
     }
   }
@@ -115,20 +119,24 @@ export function synthesizePairPendingKids(all, addr, kids = []) {
       const rawModel = String(parentRec.labels?.["pair.reviewer.model"] || "").trim();
       const shortModel = rawModel ? rawModel.split("/").pop() : "";
       const display = shortModel ? `${revAgent} · ${shortModel}` : revAgent;
+      const hasPairError = parentPairStatus === "error" && Boolean(parentPairError);
+      const labels = {
+        "pair.role": "reviewer",
+        "pair.kind": revKind,
+        "pair.pending": "1",
+        "pair.main": addr,
+        "pair.display": display,
+      };
+      if (hasPairError) labels["pair.error"] = parentPairError;
       out.push({
         address: `pair-reviewer-pending:${addr}`,
         parent: addr,
         acp: revKind !== "cli",
         state: "live",
         status: "idle",
+        status_reason: hasPairError ? parentPairError : null,
         program: programForPreset(all, revAgent),
-        labels: {
-          "pair.role": "reviewer",
-          "pair.kind": revKind,
-          "pair.pending": "1",
-          "pair.main": addr,
-          "pair.display": display,
-        },
+        labels,
       });
     }
   }
@@ -174,24 +182,58 @@ function launchPendingPairChild(k, ctx, cx, isReviewer) {
       ) {
         res = await exec("h2", args, { timeout: 60000 }).catch(() => res);
       }
-      if (res?.code === 0 && res.stdout) {
-        const parsed = JSON.parse(res.stdout);
+      if (res?.code === 0) {
+        let parsed = null;
+        try {
+          parsed = res.stdout ? JSON.parse(res.stdout) : null;
+        } catch {}
         const rawAddr = isReviewer ? parsed?.reviewerAddr : parsed?.subAddr;
         const targetAddr = rawAddr ? qualifyPeerAddr(rawAddr, mainFull) : "";
-        if (targetAddr) {
-          if (typeof ctx?.waitForLiveTerminal === "function" && typeof scx?.sleep === "function") {
-            await ctx.waitForLiveTerminal(targetAddr, scx);
+        if (!targetAddr) {
+          const lastError = String(parsed?.lastError || parsed?.last_error || "").trim();
+          const hint = String(parsed?.hint || parsed?.error?.hint || parsed?.error?.data?.hint || "").trim();
+          const detail = lastError && hint && !lastError.includes(hint) ? `${lastError} — ${hint}` : lastError;
+          const fallback = isReviewer
+            ? tr(
+              "Workspace isolation is not ready; independent reviewer agent could not start.",
+              "隔离工作区尚未就绪，无法启动独立审查员 Agent。",
+            )
+            : tr(
+              "Workspace isolation is not ready; paired sub-agent could not start.",
+              "隔离工作区尚未就绪，无法启动绑定的副手。",
+            );
+          if (typeof notify === "function") {
+            notify({ title: errTitle, body: detail || fallback, level: "error" });
           }
-          ctx?.selectAgent?.(targetAddr);
-          run("terminal.keep", { terminal: targetAddr, place: "tab" });
+          return;
         }
+        if (typeof ctx?.waitForLiveTerminal === "function" && typeof scx?.sleep === "function") {
+          await ctx.waitForLiveTerminal(targetAddr, scx);
+        }
+        ctx?.selectAgent?.(targetAddr);
+        run("terminal.keep", { terminal: targetAddr, place: "tab" });
       } else {
         let errMsg = String(res?.stderr || res?.stdout || "").trim();
-        try {
-          const pErr = JSON.parse(errMsg);
-          if (pErr?.error?.kind === "manual_cli_main") errMsg = manualPairHint(tr);
-          else if (pErr?.error?.message) errMsg = pErr.error.message;
-        } catch {}
+        let hint = "";
+        for (const raw of [res?.stderr, res?.stdout]) {
+          const text = String(raw || "").trim();
+          if (!text) continue;
+          try {
+            const pErr = JSON.parse(text);
+            const detail = pErr?.error;
+            if (detail?.kind === "manual_cli_main") {
+              errMsg = manualPairHint(tr);
+              hint = "";
+              break;
+            }
+            if (detail?.message) {
+              errMsg = String(detail.message);
+              hint = String(detail.hint || detail.data?.hint || "").trim();
+              break;
+            }
+          } catch {}
+        }
+        if (errMsg && hint && !errMsg.includes(hint)) errMsg = `${errMsg} — ${hint}`;
         if (typeof notify === "function") {
           notify({
             title: errTitle,

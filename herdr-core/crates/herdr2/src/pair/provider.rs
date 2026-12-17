@@ -91,8 +91,18 @@ pub(super) fn prepare(state: &Path, b: &PairBinding, new_task: bool) -> Result<I
             prev_candidate: None,
         })
     };
-    let ctx = setup()
-        .map_err(|e| RpcError::new("cannot_isolate", e, "check workspace provider configuration and availability"))?;
+    let ctx = setup().map_err(|e| {
+        let hint = if e.contains("untrusted workspace provider") {
+            "review the workspace provider hook, then add the owner's canonical path to the JSON array in workspace-providers.json and retry"
+        } else if e.contains("missing .herdr2/workspace-provider") {
+            "upgrade the workspace to provider v1 and authorize its owner in workspace-providers.json before retrying"
+        } else if e.contains("provider preflight:") || e.contains("provider prepare:") {
+            "resolve the workspace provider preflight/prepare error (for example finish an in-progress operation or clean the main checkout), then retry"
+        } else {
+            "check workspace provider configuration and availability"
+        };
+        RpcError::new("cannot_isolate", e, hint)
+    })?;
     Ok(IsolationDecision { ctx, freshly_created: true, continuing: false })
 }
 
