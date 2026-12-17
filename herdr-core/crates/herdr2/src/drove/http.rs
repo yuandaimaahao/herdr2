@@ -49,14 +49,31 @@ pub(super) struct ApiErr {
     pub status: u16,
     pub code: String,
     pub message: String,
+    pub extra: Option<Value>,
 }
 
 impl ApiErr {
     pub fn new(status: u16, code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { status, code: code.into(), message: message.into() }
+        Self { status, code: code.into(), message: message.into(), extra: None }
     }
+
+    pub fn with_extra(mut self, extra: Value) -> Self {
+        self.extra = Some(extra);
+        self
+    }
+
     pub fn into_json_value(self) -> (u16, Value) {
-        (self.status, json!({ "error": self.code, "message": self.message }))
+        let mut body = json!({ "error": self.code, "message": self.message });
+        if let Some(Value::Object(extra)) = self.extra
+            && let Some(map) = body.as_object_mut()
+        {
+            for (k, v) in extra {
+                if k != "error" && k != "message" {
+                    map.insert(k, v);
+                }
+            }
+        }
+        (self.status, body)
     }
 }
 
@@ -816,6 +833,7 @@ async fn dispatch_http_inner(
             let session = header(&req.headers, "x-drove-coordinator", "x-co-coordinator");
             super::live::inspect(core, run, Some(id), session).await
         }
+        ("POST", ["api", "tasks", id, "rebase"]) => super::rebase::rebase_route(core, id, &req.headers, &body).await,
         ("POST", ["api", "tasks", id, action @ ("merge" | "merged" | "reject" | "rollback")])
         | ("GET", ["api", "tasks", id, action @ "diff"]) => {
             if let Some(session) = header(&req.headers, "x-drove-coordinator", "x-co-coordinator")

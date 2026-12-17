@@ -58,7 +58,10 @@ pub(super) fn start(run: &Run, task: &Task, dir: Option<&str>, attempt: &Attempt
     let (base, branch) = if integrate::is_external(&run.cwd) {
         (String::new(), String::new())
     } else if let Some(d) = task.delivery.as_ref().filter(|d| d.worktree == dir && reserved(task)) {
+        // Rework after `rebase --delegate` keeps the advanced base while the rebase is paused.
         (d.base.clone(), d.branch.clone())
+    } else if worktree::rebase::rebase_in_progress_in(Path::new(dir)) {
+        return Err("A paused rebase still owns this checkout".into());
     } else {
         let owner = worktree::normalize_owner(Path::new(&run.cwd))?;
         (worktree::git_head_of(Path::new(dir))?, owner.branch.ok_or("A checked-out target branch is required")?)
@@ -94,6 +97,7 @@ pub(super) fn start(run: &Run, task: &Task, dir: Option<&str>, attempt: &Attempt
         integration_interrupted: None,
         landed: None,
         reverted: None,
+        prior_evidence: Vec::new(),
     }))
 }
 
@@ -326,6 +330,7 @@ async fn decide(
             }
             worktree::validate_owned_worktree(Path::new(&run.cwd), Path::new(&d.worktree))
                 .map_err(|e| ApiErr::new(422, "no_safe_checkout", e))?;
+            super::rebase::abort_if_paused(Path::new(&d.worktree));
             let mut discard_guard = None;
             match expected_tree {
                 Some(expected) => {
@@ -469,7 +474,7 @@ async fn decide(
         let next = tokio::task::spawn_blocking(move || worktree::snapshot::replay(Path::new(&cwd), &original))
             .await
             .map_err(|e| invalid(e.to_string()))?
-            .map_err(manual_required)?;
+            .map_err(|e| super::rebase::manual_with_preflight(Path::new(&run.cwd), Some(c), e))?;
         if let Some(ref updated) = next {
             if stale_batch() {
                 return Err(stale());
@@ -477,7 +482,9 @@ async fn decide(
             if batch.is_some() {
                 super::approval::check_overlap(&run, c, &updated.base_commit)?;
             }
-            super::verify::verify_replay(core, &run, &task, updated, cancel.clone()).await.map_err(manual_required)?;
+            super::verify::verify_replay(core, &run, &task, updated, cancel.clone())
+                .await
+                .map_err(|e| super::rebase::manual_with_preflight(Path::new(&run.cwd), Some(updated), e))?;
             check(&run, &d, "after combined verification")?;
         }
         next
@@ -496,7 +503,11 @@ async fn decide(
         if let Some(updated) = &replay
             && !worktree::baseline_is_current(owner, &updated.base_commit)
         {
-            return Err(manual_required("workspace changed during combined verification".into()));
+            return Err(super::rebase::manual_with_preflight(
+                owner,
+                Some(updated),
+                "workspace changed during combined verification".into(),
+            ));
         }
         if let Some(c) = replay.as_ref().or(result.candidate.as_ref()) {
             let record = if operation == "merged" {
@@ -522,14 +533,8 @@ async fn decide(
                         candidate: Some(c.clone()),
                         worktree_applied: true,
                     },
-                    MergeOutcome::ManualRequired { reason, files, .. } => {
-                        return Err(ApiErr::new(
-                            409,
-                            "manual_required",
-                            format!(
-                                "{reason} {files:?}. Integrate manually, then use h2 drove merged <task> --candidate <reviewed-sha> --commit <landed-sha>"
-                            ),
-                        ));
+                    MergeOutcome::ManualRequired { reason, files, preflight } => {
+                        return Err(super::rebase::manual_payload(&reason, &files, preflight));
                     }
                 }
             };
@@ -592,16 +597,6 @@ fn record_wait(core: &Core, delivery: &Delivery) {
             a.approval_wait_ms = now.checked_sub(end);
         }
     });
-}
-
-fn manual_required(why: String) -> ApiErr {
-    ApiErr::new(
-        409,
-        "manual_required",
-        format!(
-            "{why}. Resolve manually and register the commit with h2 drove merged TASK --candidate REVIEWED --commit LANDED."
-        ),
-    )
 }
 
 fn unsupported_preview(why: &str) -> ApiErr {

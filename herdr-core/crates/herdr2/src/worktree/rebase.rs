@@ -251,6 +251,138 @@ pub fn rebase_branch_in_worktree(
     })
 }
 
+/// Rebases a detached Drove checkout whose pinned candidate may still be a
+/// synthetic commit while `HEAD` sits on `old_base` with a matching worktree.
+/// Writes `refs/herdr2/recovery/<tag>` at `candidate_commit` before any mutation.
+pub fn rebase_detached_in_worktree(
+    worktree_dir: &Path,
+    old_base: &str,
+    candidate_commit: &str,
+    onto_commit: &str,
+    recovery_tag: &str,
+    abort_on_conflict: bool,
+) -> Result<RebaseOutcome, String> {
+    require_hex_sha("old base", old_base)?;
+    require_hex_sha("candidate commit", candidate_commit)?;
+    require_hex_sha("onto commit", onto_commit)?;
+    refuse_in_progress(worktree_dir)?;
+    if checked_out_branch(worktree_dir).is_some() {
+        return Err(format!("HEAD in {} is attached to a branch; refusing to move it", worktree_dir.display()));
+    }
+    if !super::branch::is_ancestor(worktree_dir, old_base, candidate_commit)? {
+        return Err(format!("old base {old_base} is not an ancestor of candidate {candidate_commit}"));
+    }
+    let old_head = git(worktree_dir, &["rev-parse", "HEAD"], &[])?;
+    require_hex_sha("worktree head", &old_head)?;
+    let recovery_ref = format!("{RECOVERY_REF_PREFIX}{}", sanitize_recovery_tag(recovery_tag)?);
+    git(worktree_dir, &["update-ref", &recovery_ref, candidate_commit], &[])?;
+    align_detached_candidate(worktree_dir, old_base, candidate_commit, &old_head)?;
+
+    let mut env: Vec<(&str, &str)> = actor_env();
+    env.extend([("GIT_EDITOR", "true"), ("GIT_SEQUENCE_EDITOR", "true"), ("GIT_TERMINAL_PROMPT", "0")]);
+    let (ok, _stdout, stderr) = git_raw(worktree_dir, &["rebase", "--onto", onto_commit, old_base, "HEAD"], &env)?;
+    if ok {
+        let new_head = git(worktree_dir, &["rev-parse", "HEAD"], &[])?;
+        require_hex_sha("new head", &new_head)?;
+        if checked_out_branch(worktree_dir).is_some() {
+            return Err("rebase finished but HEAD is attached to a branch".into());
+        }
+        if !super::branch::is_ancestor(worktree_dir, onto_commit, &new_head)? {
+            return Err(format!("rebase finished but {onto_commit} is not an ancestor of {new_head}"));
+        }
+        let new_tree = git(worktree_dir, &["rev-parse", &format!("{new_head}^{{tree}}")], &[])?;
+        let changed_files = changed_files_between(worktree_dir, onto_commit, &new_tree)?;
+        return Ok(RebaseOutcome::Clean {
+            old_head: candidate_commit.to_string(),
+            new_head,
+            new_tree,
+            old_base: old_base.to_string(),
+            new_base: onto_commit.to_string(),
+            recovery_ref,
+            changed_files,
+        });
+    }
+    if !rebase_in_progress(worktree_dir) {
+        let _ = restore_detached(worktree_dir, candidate_commit);
+        return Err(format!("git rebase failed: {}", String::from_utf8_lossy(&stderr).trim()));
+    }
+    let conflict_files = conflicted_files(worktree_dir)?;
+    if abort_on_conflict {
+        if let Err(e) = git(worktree_dir, &["rebase", "--abort"], &env) {
+            return Err(format!("rebase hit conflicts and abort failed ({e}); recover via {recovery_ref}"));
+        }
+        restore_detached(worktree_dir, candidate_commit)?;
+        if !live_matches_commit(worktree_dir, old_base, candidate_commit)? {
+            return Err(format!("abort did not restore a workspace matching {candidate_commit}"));
+        }
+    }
+    Ok(RebaseOutcome::Conflict {
+        old_head: candidate_commit.to_string(),
+        old_base: old_base.to_string(),
+        onto_commit: onto_commit.to_string(),
+        recovery_ref,
+        conflict_files,
+        aborted: abort_on_conflict,
+        reason: if abort_on_conflict {
+            format!("rebase onto {onto_commit} hit conflicts; aborted back to the candidate")
+        } else {
+            format!("rebase onto {onto_commit} hit conflicts; left paused for manual resolution")
+        },
+    })
+}
+
+/// Move a detached checkout onto `candidate_commit` only when the live tree already
+/// matches that commit (the `pin_candidate` shape: HEAD still at `old_base`).
+fn align_detached_candidate(dir: &Path, old_base: &str, candidate_commit: &str, old_head: &str) -> Result<(), String> {
+    let matches = live_matches_commit(dir, old_base, candidate_commit)?;
+    let dirty = super::branch::clean_worktree_reason(dir);
+    if old_head == candidate_commit && dirty.is_none() {
+        return Ok(());
+    }
+    if !matches {
+        return Err(match dirty {
+            Some(reason) => format!("worktree {} is dirty and does not match the candidate: {reason}", dir.display()),
+            None => format!("worktree HEAD {old_head} does not match candidate {candidate_commit}"),
+        });
+    }
+    restore_detached(dir, candidate_commit)
+}
+
+fn live_matches_commit(dir: &Path, base: &str, commit: &str) -> Result<bool, String> {
+    let want = git(dir, &["rev-parse", &format!("{commit}^{{tree}}")], &[])?;
+    let (live, _) = super::pin_tree(dir, base)?;
+    Ok(live == want)
+}
+
+pub(crate) fn retain_commit(dir: &Path, commit: &str) -> Result<(), String> {
+    require_hex_sha("candidate", commit)?;
+    git(dir, &["update-ref", &super::candidate_ref_name(commit), commit], &[]).map(|_| ())
+}
+
+pub(crate) fn verify_ref(dir: &Path, rev: &str) -> Result<String, String> {
+    if rev.starts_with('-') || rev.contains("..") {
+        return Err(format!("refusing revision {rev}"));
+    }
+    git(dir, &["rev-parse", "--verify", rev], &[])
+}
+
+pub(crate) fn checkout_detached_force(dir: &Path, commit: &str) -> Result<(), String> {
+    restore_detached(dir, commit)
+}
+
+fn restore_detached(dir: &Path, commit: &str) -> Result<(), String> {
+    let mut env = actor_env();
+    env.push(("GIT_TERMINAL_PROMPT", "0"));
+    git(dir, &["checkout", "-f", "--detach", commit], &env)?;
+    if checked_out_branch(dir).is_some() {
+        return Err(format!("restore of {commit} left HEAD attached"));
+    }
+    if git(dir, &["rev-parse", "HEAD"], &[])? != commit {
+        return Err(format!("failed to restore detached HEAD to {commit}"));
+    }
+    Ok(())
+}
+
 /// Aborts a paused conflict rebase inside `worktree_dir`, restoring the pre-rebase tip.
 pub fn abort_rebase_in_worktree(worktree_dir: &Path) -> Result<(), String> {
     if !rebase_in_progress(worktree_dir) {
@@ -643,5 +775,81 @@ mod tests {
         // Nothing mutated and the candidate stays pinned.
         assert_eq!(run(&root, &["rev-parse", "HEAD"]), moved);
         assert_eq!(run(&root, &["rev-parse", &cand.ref_name()]), cand.commit);
+    }
+
+    fn detached_pin(name: &str, body: &str) -> (PathBuf, PathBuf, String, crate::worktree::Candidate) {
+        let root = init_repo(name);
+        write(&root.join("f.txt"), "a\nb\nc\n");
+        let base = commit_all(&root, "base");
+        let parent = crate::test_tmp().join(format!("h2-det-{name}-{}", crate::platform::random_hex()));
+        std::fs::create_dir_all(&parent).unwrap();
+        let wt = create_at(&root, &parent, &base).unwrap().dir;
+        write(&wt.join("f.txt"), body);
+        let cand = pin_candidate(&wt, &base, "main").unwrap().expect("candidate");
+        assert_eq!(run(&wt, &["rev-parse", "HEAD"]), base, "pin leaves HEAD on the base");
+        (root, wt, base, cand)
+    }
+
+    #[test]
+    fn detached_rebase_replays_a_pinned_worktree_and_keeps_recovery() {
+        let (root, wt, base, cand) = detached_pin("det-clean", "a\nb\nc\nworker\n");
+        write(&root.join("h.txt"), "main\n");
+        let onto = commit_all(&root, "main adds h");
+        let outcome = rebase_detached_in_worktree(&wt, &base, &cand.commit, &onto, "det clean", true).unwrap();
+        let RebaseOutcome::Clean { new_head, new_base, recovery_ref, changed_files, .. } = outcome else {
+            panic!("expected clean rebase, got {outcome:?}");
+        };
+        assert_eq!(new_base, onto);
+        assert_eq!(run(&root, &["rev-parse", &recovery_ref]), cand.commit);
+        assert_eq!(run(&wt, &["rev-parse", "HEAD"]), new_head);
+        assert_eq!(run(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD");
+        assert!(task_branch::is_ancestor(&wt, &onto, &new_head).unwrap());
+        assert!(changed_files.iter().any(|f| f.path == "f.txt"));
+        assert!(status(&wt).is_empty());
+        let rebuilt = crate::worktree::Candidate {
+            provider_repos: Default::default(),
+            base_commit: onto.clone(),
+            snapshot_parent: None,
+            commit: new_head.clone(),
+            tree: run(&wt, &["rev-parse", &format!("{new_head}^{{tree}}")]),
+            target_branch: "main".into(),
+            branch: None,
+            changed_files: changed_files.clone(),
+        };
+        crate::worktree::check_workspace(&wt, &onto, Some(&rebuilt)).unwrap();
+    }
+
+    #[test]
+    fn detached_rebase_abort_restores_a_checkable_candidate_workspace() {
+        let (root, wt, base, cand) = detached_pin("det-abort", "a\nB\nc\n");
+        write(&root.join("f.txt"), "a\nC\nc\n");
+        let onto = commit_all(&root, "main edits b");
+        let outcome = rebase_detached_in_worktree(&wt, &base, &cand.commit, &onto, "det-abort", true).unwrap();
+        let RebaseOutcome::Conflict { aborted, conflict_files, recovery_ref, .. } = outcome else {
+            panic!("expected conflict, got {outcome:?}");
+        };
+        assert!(aborted);
+        assert_eq!(conflict_files, vec!["f.txt".to_string()]);
+        assert_eq!(run(&root, &["rev-parse", &recovery_ref]), cand.commit);
+        assert!(!rebase_in_progress(&wt));
+        crate::worktree::check_workspace(&wt, &base, Some(&cand)).expect("aborted workspace must still match the pin");
+    }
+
+    #[test]
+    fn detached_rebase_pause_keeps_the_recovery_ref_until_abort() {
+        let (root, wt, base, cand) = detached_pin("det-pause", "a\nB\nc\n");
+        write(&root.join("f.txt"), "a\nC\nc\n");
+        let onto = commit_all(&root, "main edits b");
+        let outcome = rebase_detached_in_worktree(&wt, &base, &cand.commit, &onto, "det-pause", false).unwrap();
+        let RebaseOutcome::Conflict { aborted, recovery_ref, conflict_files, .. } = outcome else {
+            panic!("expected conflict, got {outcome:?}");
+        };
+        assert!(!aborted);
+        assert_eq!(conflict_files, vec!["f.txt".to_string()]);
+        assert_eq!(run(&root, &["rev-parse", &recovery_ref]), cand.commit);
+        assert!(rebase_in_progress(&wt));
+        abort_rebase_in_worktree(&wt).unwrap();
+        assert!(!rebase_in_progress(&wt));
+        crate::worktree::check_workspace(&wt, &base, Some(&cand)).expect("explicit abort restores the pin");
     }
 }

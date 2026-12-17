@@ -26,6 +26,7 @@ pub mod pool;
 pub mod probe;
 pub(crate) mod probe_models;
 pub mod protocol;
+mod rebase;
 mod recovery;
 mod retention;
 pub mod review;

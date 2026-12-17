@@ -603,6 +603,7 @@ mod tests {
                 integration_interrupted: None,
                 landed: None,
                 reverted: None,
+                prior_evidence: Vec::new(),
             });
         });
         let out = tracker.take(&store, &cfg, "t11", Some("sid-1"), Some("continue")).unwrap();

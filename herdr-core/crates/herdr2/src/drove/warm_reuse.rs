@@ -105,6 +105,7 @@ mod tests {
             integration_interrupted: None,
             landed,
             reverted: None,
+            prior_evidence: Vec::new(),
         }
     }
 

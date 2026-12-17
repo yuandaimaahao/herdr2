@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 mod clock;
 pub use clock::{format_ms_iso, now_iso, now_local_time_context, parse_iso_ms};
+mod prior;
+pub use prior::PriorEvidence;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -1670,4 +1672,7 @@ pub struct Delivery {
     pub integration_interrupted: Option<bool>,
     pub landed: Option<crate::worktree::LandedRecord>,
     pub reverted: Option<String>,
+    /// Earlier candidates replaced by `h2 drove rebase`. Empty on legacy state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prior_evidence: Vec<PriorEvidence>,
 }

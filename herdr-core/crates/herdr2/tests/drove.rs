@@ -9,6 +9,8 @@ mod delivery;
 mod incremental_inspect;
 #[path = "drove/plan.rs"]
 mod plan;
+#[path = "drove/rebase.rs"]
+mod rebase_it;
 #[path = "drove/retention.rs"]
 mod retention;
 #[path = "drove/rollback_preview.rs"]

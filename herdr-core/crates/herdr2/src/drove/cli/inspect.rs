@@ -332,6 +332,7 @@ pub(super) fn section_projection(diag: &Value, section: &str) -> Value {
                     "reviewDeltaPatchArtifactId": reviewer_round(diag)["deltaPatchArtifactId"],
                     "lastTreeSha": att_num(author, "lastTreeSha"),
                     "workerCheck": author.get("workerCheck").cloned().unwrap_or(Value::Null),
+                    "priorEvidence": task["delivery"]["priorEvidence"],
                 }),
             );
             base

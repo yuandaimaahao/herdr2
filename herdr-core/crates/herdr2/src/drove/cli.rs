@@ -146,6 +146,8 @@ pub enum DroveAction {
     },
     /// Discard an unmerged task or revert its isolated landing (preview with --dry-run).
     Rollback(rollback::RollbackArgs),
+    /// Replay a pinned candidate onto the current target branch inside its worktree.
+    Rebase(rebase::RebaseArgs),
 
     /// Show Drove web server, configured roles, AI status, and active runs.
     Status {
@@ -730,7 +732,7 @@ pub fn main_standalone() -> i32 {
 
 fn print_err(err: &RpcError, json_mode: bool) -> i32 {
     if json_mode {
-        eprintln!("{}", json!({"error": {"kind": err.kind, "message": err.message, "hint": err.hint}}));
+        eprintln!("{}", rebase::error_json(err));
     } else {
         eprintln!("error: {}", err.message);
         if !err.hint.is_empty() {
@@ -784,7 +786,7 @@ fn proxy_call(
     if status >= 400 {
         let code = resp_body["error"].as_str().unwrap_or("drove_error");
         let msg = resp_body["message"].as_str().unwrap_or("request failed");
-        return Err(RpcError::new(code, msg, ""));
+        return Err(RpcError::new(code, msg, rebase::extra_hint(&resp_body)));
     }
     Ok(resp_body)
 }
@@ -1683,6 +1685,7 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
         DroveAction::Rollback(a) => {
             rollback::run_rollback(paths, a.task, a.run, a.on, a.candidate, a.dry_run, a.expected_tree)
         }
+        DroveAction::Rebase(a) => rebase::run_rebase(paths, a),
         DroveAction::Takeover(a) => {
             takeover::run_takeover(paths, &a.task, a.release, a.token, a.candidate, a.run, a.on)
         }
@@ -2079,6 +2082,7 @@ fn compact_show_snapshot(mut snap: Value) -> Value {
 mod coord;
 mod inspect;
 mod launch;
+mod rebase;
 mod revert_round;
 mod rollback;
 mod stats;
