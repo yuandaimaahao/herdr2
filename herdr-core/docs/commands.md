@@ -1154,6 +1154,7 @@ Commands:
   merged           Register a manually integrated commit
   reject           Send the isolated checkout back for rework
   rollback         Discard an unmerged task or revert its isolated landing (preview with --dry-run)
+  rebase           Replay a pinned candidate onto the current target branch inside its worktree
   status           Show Drove web server, configured roles, AI status, and active runs
   web              Print or open the Drove Web UI URL in the browser
   runs             List Drove runs (read-only) [alias: ls]
@@ -1631,6 +1632,25 @@ Options:
   -h, --help                Print help
 ```
 
+## h2 drove rebase
+
+```text
+Replay a pinned candidate onto the current target branch inside its worktree
+
+Usage: h2 drove rebase [OPTIONS] <TASK>
+
+Arguments:
+  <TASK>  Task key or ID
+
+Options:
+      --json                   JSON output even in a terminal
+      --run <RUN>              Run ID when using a task key
+      --candidate <CANDIDATE>  Exact pinned candidate. Omit to rebase the current pin
+      --delegate               Leave a conflict paused in the isolated worktree and hand it back to a worker
+      --on <MACHINE>           Target remote machine
+  -h, --help                   Print help
+```
+
 ## h2 drove recap
 
 ```text
@@ -1942,11 +1962,13 @@ Arguments:
   <TEXT>  
 
 Options:
-      --interrupt     
-      --json          JSON output even in a terminal
-      --run <RUN>     
-      --on <MACHINE>  
-  -h, --help          Print help
+      --interrupt                        
+      --json                             JSON output even in a terminal
+      --kind <KIND>                      
+      --target-version <TARGET_VERSION>  
+      --run <RUN>                        
+      --on <MACHINE>                     
+  -h, --help                             Print help
 ```
 
 ## h2 drove settings
@@ -2231,6 +2253,7 @@ Options:
       --check-status <CHECK_STATUS>    Self-reported check verdict (`passed`/`failed`/`skipped`); required by verifyMode `worker`/`both`
       --check-summary <CHECK_SUMMARY>  Commands run and their outcomes for the self-reported check (required when status is passed)
       --attempt <ATTEMPT>              Optional explicit attempt ID (defaults to worker's live active attempt)
+      --spec-revision <SPEC_REVISION>  
   -h, --help                           Print help
 ```
 

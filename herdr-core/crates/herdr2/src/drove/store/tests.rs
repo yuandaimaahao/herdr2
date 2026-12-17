@@ -284,6 +284,8 @@ fn cancel_test_fixture(store: &Arc<Store>) -> (Task, Attempt) {
         verify_ai_digest: None,
         ai_diagnosis: None,
         spinning_detected_at: None,
+        acknowledged_spec_version: None,
+        unconfirmed_revisions: Vec::new(),
         worker_check: None,
     };
     store.insert_attempt(attempt.clone());

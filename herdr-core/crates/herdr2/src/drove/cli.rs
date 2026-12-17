@@ -146,6 +146,8 @@ pub enum DroveAction {
     },
     /// Discard an unmerged task or revert its isolated landing (preview with --dry-run).
     Rollback(rollback::RollbackArgs),
+    /// Replay a pinned candidate onto the current target branch inside its worktree.
+    Rebase(rebase::RebaseArgs),
 
     /// Show Drove web server, configured roles, AI status, and active runs.
     Status {
@@ -394,6 +396,10 @@ pub enum DroveAction {
         text: String,
         #[arg(long)]
         interrupt: bool,
+        #[arg(long, value_name = "KIND")]
+        kind: Option<String>,
+        #[arg(long)]
+        target_version: Option<u64>,
         #[arg(long)]
         run: Option<String>,
         #[arg(long, value_name = "MACHINE")]
@@ -692,6 +698,8 @@ pub enum WorkerAction {
         /// Optional explicit attempt ID (defaults to worker's live active attempt).
         #[arg(long)]
         attempt: Option<String>,
+        #[arg(long)]
+        spec_revision: Option<u64>,
     },
 }
 
@@ -730,11 +738,12 @@ pub fn main_standalone() -> i32 {
 
 fn print_err(err: &RpcError, json_mode: bool) -> i32 {
     if json_mode {
-        eprintln!("{}", json!({"error": {"kind": err.kind, "message": err.message, "hint": err.hint}}));
+        eprintln!("{}", rebase::error_json(err));
     } else {
         eprintln!("error: {}", err.message);
-        if !err.hint.is_empty() {
-            eprintln!("hint: {}", err.hint);
+        let hint = rebase::human_hint(&err.hint);
+        if !hint.is_empty() {
+            eprintln!("hint: {hint}");
         }
     }
     err.exit_code()
@@ -784,7 +793,7 @@ fn proxy_call(
     if status >= 400 {
         let code = resp_body["error"].as_str().unwrap_or("drove_error");
         let msg = resp_body["message"].as_str().unwrap_or("request failed");
-        return Err(RpcError::new(code, msg, ""));
+        return Err(RpcError::new(code, msg, rebase::extra_hint(&resp_body)));
     }
     Ok(resp_body)
 }
@@ -1554,16 +1563,16 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             )?;
             Ok((res, format!("replied to {message_id}")))
         }
-        DroveAction::Send { task, text, interrupt, run, on } => {
+        DroveAction::Send { task, text, interrupt, kind, target_version, run, on } => {
             let tid = resolve_task_id(paths, on.as_deref(), run, &task, ResolveMode::Write)?;
-            let res = proxy_call(
-                paths,
-                on.as_deref(),
-                "POST",
-                &format!("/api/tasks/{tid}/send"),
-                "",
-                Some(json!({ "text": text, "interrupt": interrupt })),
-            )?;
+            let mut body = json!({ "text": text, "interrupt": interrupt });
+            if let Some(k) = kind {
+                body["kind"] = json!(k);
+            }
+            if let Some(v) = target_version {
+                body["targetVersion"] = json!(v);
+            }
+            let res = proxy_call(paths, on.as_deref(), "POST", &format!("/api/tasks/{tid}/send"), "", Some(body))?;
             Ok((res, format!("sent message to {tid}")))
         }
         DroveAction::Diff { task, run, live, all, attempt, on } => {
@@ -1683,6 +1692,7 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
         DroveAction::Rollback(a) => {
             rollback::run_rollback(paths, a.task, a.run, a.on, a.candidate, a.dry_run, a.expected_tree)
         }
+        DroveAction::Rebase(a) => rebase::run_rebase(paths, a),
         DroveAction::Takeover(a) => {
             takeover::run_takeover(paths, &a.task, a.release, a.token, a.candidate, a.run, a.on)
         }
@@ -2079,6 +2089,7 @@ fn compact_show_snapshot(mut snap: Value) -> Value {
 mod coord;
 mod inspect;
 mod launch;
+mod rebase;
 mod revert_round;
 mod rollback;
 mod stats;
@@ -2274,6 +2285,7 @@ fn execute_worker_action(action: WorkerAction) -> Result<(Value, String), RpcErr
             check_status,
             check_summary,
             attempt,
+            spec_revision,
         } => {
             let (att_id, explicit) = resolve_attempt(attempt)?;
             let parsed_data = match data {
@@ -2300,6 +2312,9 @@ fn execute_worker_action(action: WorkerAction) -> Result<(Value, String), RpcErr
             }
             if !files.is_empty() {
                 body["filesModified"] = json!(files);
+            }
+            if let Some(v) = spec_revision {
+                body["specRevision"] = json!(v);
             }
             if check_status.is_some() || check_summary.is_some() {
                 let status = check_status.unwrap_or_default();

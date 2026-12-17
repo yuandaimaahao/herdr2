@@ -195,11 +195,14 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
     let reviewer_context_size =
         rev_ctx.as_ref().map(|c| c.size).filter(|&s| s > 0).unwrap_or(binding.reviewer_total_usage.context_size);
     drop(st);
-    if let Some(scope) = launch
-        && let Some(ms) = core.paths.hook_failure_ms(&binding.main_addr, &scope)
-        && ms >= binding.bound_ms
-        && ms > awareness.last_hook_ms.max(awareness.delivered_ms).unwrap_or_default()
-    {
+    if let Some(ms) = super::acknowledge::hook_failure_newer(
+        &core.paths,
+        &binding.main_addr,
+        launch.as_deref(),
+        binding.bound_ms,
+        awareness.last_hook_ms,
+        awareness.delivered_ms,
+    ) {
         awareness.hook_issue = Some("core_unreachable".into());
         awareness.last_hook_failure_ms = Some(ms);
     }

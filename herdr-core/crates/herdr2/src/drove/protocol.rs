@@ -156,11 +156,14 @@ pub(super) fn build_task_prompt_with_drove_and_research(
     };
     sections.push(access_note);
 
-    let mut spec_lines = vec![
-        format!("- Target: {}", task.spec.target),
-        format!("- Change:\n{}", task.spec.change),
-        format!("- Acceptance: {}", task.spec.acceptance),
-    ];
+    let mut spec_lines = vec![format!("- Target: {}", task.spec.target)];
+    if let Some(excerpt) = super::types::revisions::rework_requirements_excerpt(&task.spec.change, &task.spec_revisions)
+    {
+        spec_lines.push(format!("- Change (spec v{}):\n{excerpt}", task.spec_version));
+    } else {
+        spec_lines.push(format!("- Change:\n{}", task.spec.change));
+    }
+    spec_lines.push(format!("- Acceptance: {}", task.spec.acceptance));
     if let Some(c) = &task.spec.constraints {
         spec_lines.push(format!("- Constraints: {c}"));
     }
@@ -649,6 +652,9 @@ mod tests {
             channels: Vec::new(),
             research_refs: Vec::new(),
             takeover: None,
+            spec_version: 0,
+            effective_change: None,
+            spec_revisions: Vec::new(),
         }
     }
 
@@ -691,6 +697,8 @@ mod tests {
             worker_check: None,
             ai_diagnosis: None,
             spinning_detected_at: None,
+            acknowledged_spec_version: None,
+            unconfirmed_revisions: Vec::new(),
         }
     }
 
@@ -901,5 +909,40 @@ mod tests {
         let worker_prompt = build_task_prompt(&run, &worker_only, &attempt, "coder", &writable, &[], None);
         assert!(worker_prompt.contains("Verify mode: worker self-check"), "{worker_prompt}");
         assert!(worker_prompt.contains("zero tests counts as skipped"), "{worker_prompt}");
+    }
+
+    #[test]
+    fn rework_prompt_hides_superseded_revisions() {
+        let run = demo_run();
+        let attempt = demo_attempt();
+        let role = demo_role();
+        let mut task = demo_task();
+        task.spec.change = "ORIGINAL_GOAL".into();
+        task.spec_version = 2;
+        task.spec_revisions = vec![
+            SpecRevision {
+                version: 1,
+                kind: SpecRevisionKind::Append,
+                target_version: None,
+                text: "SUPERSEDED_NOTE".into(),
+                created_at: "t".into(),
+                delivered: true,
+                acknowledged: false,
+            },
+            SpecRevision {
+                version: 2,
+                kind: SpecRevisionKind::Replace,
+                target_version: Some(1),
+                text: "CURRENT_NOTE".into(),
+                created_at: "t".into(),
+                delivered: true,
+                acknowledged: false,
+            },
+        ];
+        let prompt = build_task_prompt(&run, &task, &attempt, "coder", &role, &[], Some("retry"));
+        assert!(prompt.contains("spec v2"), "{prompt}");
+        assert!(prompt.contains("CURRENT_NOTE"), "{prompt}");
+        assert!(prompt.contains("ORIGINAL_GOAL"), "{prompt}");
+        assert!(!prompt.contains("SUPERSEDED_NOTE"), "{prompt}");
     }
 }

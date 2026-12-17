@@ -588,6 +588,7 @@ mod tests {
             integration_interrupted: None,
             landed: None,
             reverted: None,
+            prior_evidence: Vec::new(),
         };
         let task = store.update_task(&task.id, |t| t.delivery = Some(delivery)).unwrap();
         let items = vec![(task, "cand_1".to_string())];

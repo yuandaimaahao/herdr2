@@ -57,6 +57,7 @@ pub(crate) mod telemetry;
 pub mod types;
 pub(crate) mod verify;
 
+pub(crate) use acknowledge::{custom_hook_settings, hook_failure_newer};
 pub use types::{is_pair_child_label, is_pair_child_role};
 
 use crate::api::run::{PairCliSpawnSpec, PairSpawnSpec, spawn_pair_agent, spawn_pair_cli_terminal};

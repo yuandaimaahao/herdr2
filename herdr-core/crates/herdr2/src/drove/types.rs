@@ -7,6 +7,12 @@ use std::collections::BTreeMap;
 
 mod clock;
 pub use clock::{format_ms_iso, now_iso, now_local_time_context, parse_iso_ms};
+mod prior;
+pub use prior::PriorEvidence;
+mod attempt_parts;
+pub use attempt_parts::{AttemptAiDiagnosis, AttemptFailure, TokenCounts, UsageEstimate};
+pub mod revisions;
+pub use revisions::{SpecRevision, SpecRevisionKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -78,6 +84,9 @@ pub enum FailureKind {
     QuotaExhausted,
     VerificationFailed,
     ReviewRejected,
+    /// Reviewer role or agent could not run. The author delivery is unchanged.
+    #[serde(rename = "reviewer_unavailable")]
+    ReviewerUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -778,45 +787,14 @@ pub struct Task {
     /// the hot `Task` copy small inside scheduler and HTTP futures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub takeover: Option<Box<TaskTakeover>>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct TokenCounts {
-    pub input: u64,
-    pub output: u64,
-    pub cache_read: u64,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct UsageEstimate {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tokens: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost: Option<bool>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct AttemptFailure {
-    pub kind: FailureKind,
-    pub message: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct AttemptAiDiagnosis {
-    pub at: String,
-    pub based_on_updated_at: String,
-    pub root_cause: String,
+    /// Monotonic spec revision. `0` is the original `spec.change`.
     #[serde(default)]
-    pub evidence: Vec<String>,
-    pub recommended_action: String,
+    pub spec_version: u64,
+    /// Requirements after applying non-superseded revisions. Absent on older tasks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suggested_command: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hint: Option<String>,
+    pub effective_change: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spec_revisions: Vec<SpecRevision>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -893,6 +871,12 @@ pub struct Attempt {
     pub ai_diagnosis: Option<AttemptAiDiagnosis>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spinning_detected_at: Option<String>,
+    /// Revision the worker cited on `drove_finish`. Absent when the worker omitted it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acknowledged_spec_version: Option<u64>,
+    /// Delivered revisions this attempt did not confirm. Empty for older workers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed_revisions: Vec<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1667,4 +1651,7 @@ pub struct Delivery {
     pub integration_interrupted: Option<bool>,
     pub landed: Option<crate::worktree::LandedRecord>,
     pub reverted: Option<String>,
+    /// Earlier candidates replaced by `h2 drove rebase`. Empty on legacy state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prior_evidence: Vec<PriorEvidence>,
 }

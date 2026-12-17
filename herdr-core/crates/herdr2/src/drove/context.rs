@@ -34,7 +34,19 @@ pub(crate) struct ContextRunState {
 pub(crate) struct SessionContextState {
     pub session_id: Option<String>,
     pub needs_full: bool,
+    /// `"recovery"`, `"changed"`, or `"mid_turn"` for the last block actually injected.
+    pub last_context_event: Option<&'static str>,
+    pub last_delivery_ms: Option<u64>,
     pub runs: BTreeMap<String, ContextRunState>,
+}
+
+/// Read-only view of what the coordinator session has already been shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ContextDeliveryStatus {
+    pub last_context_event: Option<&'static str>,
+    pub last_delivery_ms: Option<u64>,
+    pub recovery_pending: bool,
+    pub pending_mid_turn_notice: bool,
 }
 
 #[derive(Default)]
@@ -151,6 +163,88 @@ fn priority(run: &Run) -> u8 {
     }
 }
 
+fn describe(store: &Store, cfg: &DroveConfig, local: &str, run: &Run) -> Option<RunData> {
+    if !qualifies(run, local) {
+        return None;
+    }
+    let snap = store.wait_snapshot(&run.id, None, Some(cfg))?;
+    if !qualifies(&snap.run, local) {
+        return None;
+    }
+    let settled = wait::settled_snapshot(&snap.run, &snap.tasks, &snap.pending, snap.recovering);
+    let (_, needs_attention) =
+        wait::recap_actions(&snap.run, &snap.tasks, &snap.pending, &snap.failures, snap.recovering, settled);
+    let fingerprint = run_fingerprint(&snap);
+    Some(RunData { snap, fingerprint, settled, needs_attention })
+}
+
+fn load_owned(store: &Store, cfg: &DroveConfig, local: &str) -> Vec<RunData> {
+    let mut data: Vec<RunData> =
+        store.list_runs().into_iter().filter_map(|run| describe(store, cfg, local, &run)).collect();
+    data.sort_by(|a, b| {
+        (!a.needs_attention, priority(&a.snap.run), std::cmp::Reverse(a.snap.run.updated_at.as_str()), &a.snap.run.id)
+            .cmp(&(
+                !b.needs_attention,
+                priority(&b.snap.run),
+                std::cmp::Reverse(b.snap.run.updated_at.as_str()),
+                &b.snap.run.id,
+            ))
+    });
+    data
+}
+
+fn tracked_run(d: &RunData) -> (String, ContextRunState) {
+    (
+        d.snap.run.id.clone(),
+        ContextRunState {
+            generation: d.snap.run.coordinator.generation,
+            fingerprint: d.fingerprint.clone(),
+            status: d.snap.run.status,
+            counts: task_counts(&d.snap.tasks),
+        },
+    )
+}
+
+fn changed_since(prev: Option<&ContextRunState>, d: &RunData) -> bool {
+    prev.is_none_or(|prev| prev.generation != d.snap.run.coordinator.generation || prev.fingerprint != d.fingerprint)
+}
+
+fn bounded_change(
+    changed: &[&RunData],
+    existing_runs: Option<&BTreeMap<String, ContextRunState>>,
+    removed: &[String],
+) -> String {
+    let shown = changed.len().min(MAX_CHANGED_RUNS);
+    let per_budget = (CHANGE_HINT_BUDGET_BYTES / shown.max(1)).max(256);
+    let changed_json: Vec<Value> = changed
+        .iter()
+        .take(shown)
+        .map(|d| {
+            let mut recap = wait::recap_snapshot(
+                &d.snap.run,
+                &d.snap.tasks,
+                &d.snap.pending,
+                &d.snap.failures,
+                d.snap.recovering,
+                &d.snap.extras,
+                d.settled,
+                0,
+                MAX_CHANGE_RECAP_ITEMS,
+                per_budget,
+            );
+            recap["changed"] = json!(true);
+            if let Some(prev) = existing_runs.and_then(|runs| runs.get(&d.snap.run.id)) {
+                recap["previousStatus"] = json!(prev.status);
+                recap["previousTaskCounts"] = json!(prev.counts);
+            } else {
+                recap["new"] = json!(true);
+            }
+            recap
+        })
+        .collect();
+    render_change(&changed_json, removed, changed.len().saturating_sub(shown))
+}
+
 impl CoordinatorContextTracker {
     /// Consumes one real user message for `main_addr` and returns recovery/change context, if any.
     /// Auxiliary prompts, slash commands, static state, and stale generations return `None` without
@@ -192,47 +286,11 @@ impl CoordinatorContextTracker {
             return None;
         }
 
-        let runs: Vec<Run> = store.list_runs().into_iter().filter(|r| qualifies(r, local)).collect();
-        if runs.is_empty() {
-            self.sessions.remove(local);
-            return None;
-        }
-        let mut data: Vec<RunData> = runs
-            .iter()
-            .filter_map(|run| store.wait_snapshot(&run.id, None, Some(cfg)))
-            .filter(|snap| qualifies(&snap.run, local))
-            .map(|snap| {
-                let settled = wait::settled_snapshot(&snap.run, &snap.tasks, &snap.pending, snap.recovering);
-                let (_, needs_attention) = wait::recap_actions(
-                    &snap.run,
-                    &snap.tasks,
-                    &snap.pending,
-                    &snap.failures,
-                    snap.recovering,
-                    settled,
-                );
-                let fingerprint = run_fingerprint(&snap);
-                RunData { snap, fingerprint, settled, needs_attention }
-            })
-            .collect();
+        let data = load_owned(store, cfg, local);
         if data.is_empty() {
             self.sessions.remove(local);
             return None;
         }
-        data.sort_by(|a, b| {
-            (
-                !a.needs_attention,
-                priority(&a.snap.run),
-                std::cmp::Reverse(a.snap.run.updated_at.as_str()),
-                &a.snap.run.id,
-            )
-                .cmp(&(
-                    !b.needs_attention,
-                    priority(&b.snap.run),
-                    std::cmp::Reverse(b.snap.run.updated_at.as_str()),
-                    &b.snap.run.id,
-                ))
-        });
         if !snapshots_current(store, &data, local) {
             return None;
         }
@@ -281,11 +339,7 @@ impl CoordinatorContextTracker {
             let existing_runs = existing.as_ref().map(|s| &s.runs);
             let changed: Vec<&RunData> = data
                 .iter()
-                .filter(|d| {
-                    existing_runs.and_then(|runs| runs.get(&d.snap.run.id)).is_none_or(|prev| {
-                        prev.generation != d.snap.run.coordinator.generation || prev.fingerprint != d.fingerprint
-                    })
-                })
+                .filter(|d| changed_since(existing_runs.and_then(|runs| runs.get(&d.snap.run.id)), d))
                 .collect();
             let mut removed: Vec<String> = existing_runs
                 .map(|runs| runs.keys().filter(|id| !data.iter().any(|d| &d.snap.run.id == *id)).cloned().collect())
@@ -294,35 +348,7 @@ impl CoordinatorContextTracker {
             if changed.is_empty() && removed.is_empty() {
                 return None;
             }
-            let shown = changed.len().min(MAX_CHANGED_RUNS);
-            let per_budget = (CHANGE_HINT_BUDGET_BYTES / shown.max(1)).max(256);
-            let changed_json: Vec<Value> = changed
-                .iter()
-                .take(shown)
-                .map(|d| {
-                    let mut recap = wait::recap_snapshot(
-                        &d.snap.run,
-                        &d.snap.tasks,
-                        &d.snap.pending,
-                        &d.snap.failures,
-                        d.snap.recovering,
-                        &d.snap.extras,
-                        d.settled,
-                        0,
-                        MAX_CHANGE_RECAP_ITEMS,
-                        per_budget,
-                    );
-                    recap["changed"] = json!(true);
-                    if let Some(prev) = existing_runs.and_then(|runs| runs.get(&d.snap.run.id)) {
-                        recap["previousStatus"] = json!(prev.status);
-                        recap["previousTaskCounts"] = json!(prev.counts);
-                    } else {
-                        recap["new"] = json!(true);
-                    }
-                    recap
-                })
-                .collect();
-            render_change(&changed_json, &removed, changed.len().saturating_sub(shown))
+            bounded_change(&changed, existing_runs, &removed)
         };
 
         if !snapshots_current(store, &data, local) {
@@ -334,24 +360,98 @@ impl CoordinatorContextTracker {
             SessionContextState {
                 session_id: clean_sid.map(str::to_string).or(prev_sid),
                 needs_full: false,
-                runs: data
-                    .into_iter()
-                    .map(|d| {
-                        let counts = task_counts(&d.snap.tasks);
-                        (
-                            d.snap.run.id.clone(),
-                            ContextRunState {
-                                generation: d.snap.run.coordinator.generation,
-                                fingerprint: d.fingerprint,
-                                status: d.snap.run.status,
-                                counts,
-                            },
-                        )
-                    })
-                    .collect(),
+                last_context_event: Some(if full { "recovery" } else { "changed" }),
+                last_delivery_ms: Some(super::now_ms_u64()),
+                runs: data.iter().map(tracked_run).collect(),
             },
         );
         Some(rendered)
+    }
+
+    /// One bounded `<h2-drove event="changed">` notice at a tool boundary.
+    /// Never creates a session, never clears `needs_full`, and never claims a different session id.
+    pub(crate) fn take_mid_turn_notice(
+        &mut self,
+        store: &Store,
+        cfg: &DroveConfig,
+        main_addr: &str,
+        session_id: Option<&str>,
+    ) -> Option<String> {
+        let local = local_session(main_addr);
+        if local.is_empty() || local == "coordinator" {
+            return None;
+        }
+        let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
+        {
+            let existing = self.sessions.get(local)?;
+            if existing.needs_full
+                || existing.session_id.as_deref().zip(clean_sid).is_some_and(|(prev, cur)| prev != cur)
+            {
+                return None;
+            }
+        }
+        let data = load_owned(store, cfg, local);
+        if data.is_empty() || !snapshots_current(store, &data, local) {
+            return None;
+        }
+        let existing = self.sessions.get(local)?;
+        if existing.needs_full {
+            return None;
+        }
+        let changed: Vec<&RunData> =
+            data.iter().filter(|d| d.needs_attention && changed_since(existing.runs.get(&d.snap.run.id), d)).collect();
+        if changed.is_empty() {
+            return None;
+        }
+        let previous = existing.runs.clone();
+        let rendered = bounded_change(&changed, Some(&previous), &[]);
+        if !snapshots_current(store, &data, local) {
+            return None;
+        }
+        let state = self.sessions.get_mut(local)?;
+        if state.needs_full {
+            return None;
+        }
+        for d in changed {
+            let (id, tracked) = tracked_run(d);
+            state.runs.insert(id, tracked);
+        }
+        state.last_context_event = Some("mid_turn");
+        state.last_delivery_ms = Some(super::now_ms_u64());
+        Some(rendered)
+    }
+
+    /// True when this session already observed the live generation and fingerprint and still
+    /// owes no full recovery. Used to skip a redundant deferred terminal reminder.
+    pub(crate) fn fingerprint_delivered(&self, store: &Store, cfg: &DroveConfig, run: &Run) -> bool {
+        let local = local_session(&run.coordinator.host_session);
+        let Some(state) = self.sessions.get(local) else { return false };
+        if state.needs_full {
+            return false;
+        }
+        let Some(prev) = state.runs.get(&run.id) else { return false };
+        if prev.generation != run.coordinator.generation {
+            return false;
+        }
+        describe(store, cfg, local, run).is_some_and(|live| prev.fingerprint == live.fingerprint)
+    }
+
+    /// Projects delivery telemetry without mutating the tracker or the store.
+    pub(crate) fn delivery_status(&self, store: &Store, cfg: &DroveConfig, run: &Run) -> ContextDeliveryStatus {
+        let local = local_session(&run.coordinator.host_session);
+        let existing = self.sessions.get(local);
+        let recovery_pending = qualifies(run, local) && existing.is_none_or(|s| s.needs_full || s.runs.is_empty());
+        let pending_mid_turn_notice = existing.is_some_and(|state| {
+            !state.needs_full
+                && describe(store, cfg, local, run)
+                    .is_some_and(|live| live.needs_attention && changed_since(state.runs.get(&run.id), &live))
+        });
+        ContextDeliveryStatus {
+            last_context_event: existing.and_then(|s| s.last_context_event),
+            last_delivery_ms: existing.and_then(|s| s.last_delivery_ms),
+            recovery_pending,
+            pending_mid_turn_notice,
+        }
     }
 
     /// Marks the next real user message in the already-injected session as requiring a full
@@ -407,6 +507,28 @@ impl DroveRuntime {
     pub(crate) fn note_coordinator_post_compact(&self, main_addr: &str, session_id: Option<&str>) -> bool {
         let mut tracker = self.coordinator_context.lock().unwrap_or_else(|p| p.into_inner());
         tracker.note_post_compact(main_addr, session_id)
+    }
+
+    /// One tool-boundary change notice for runs owned by `main_addr`. `None` when nothing
+    /// qualifies, including before the first recovery and while `needs_full` is set.
+    pub(crate) fn take_mid_turn_notice(&self, main_addr: &str, session_id: Option<&str>) -> Option<String> {
+        let cfg = self.config_snapshot();
+        let mut tracker = self.coordinator_context.lock().unwrap_or_else(|p| p.into_inner());
+        tracker.take_mid_turn_notice(&self.store, &cfg, main_addr, session_id)
+    }
+
+    /// Whether the hook path already delivered this run's live fingerprint.
+    pub(crate) fn current_fingerprint_delivered(&self, run: &Run) -> bool {
+        let cfg = self.config_snapshot();
+        let tracker = self.coordinator_context.lock().unwrap_or_else(|p| p.into_inner());
+        tracker.fingerprint_delivered(&self.store, &cfg, run)
+    }
+
+    /// Read-only coordinator delivery telemetry for `run`'s host session.
+    pub(crate) fn session_delivery_status(&self, run: &Run) -> ContextDeliveryStatus {
+        let cfg = self.config_snapshot();
+        let tracker = self.coordinator_context.lock().unwrap_or_else(|p| p.into_inner());
+        tracker.delivery_status(&self.store, &cfg, run)
     }
 }
 
@@ -603,6 +725,7 @@ mod tests {
                 integration_interrupted: None,
                 landed: None,
                 reverted: None,
+                prior_evidence: Vec::new(),
             });
         });
         let out = tracker.take(&store, &cfg, "t11", Some("sid-1"), Some("continue")).unwrap();
@@ -611,5 +734,57 @@ mod tests {
         assert!(out.contains("deadbeef"), "{out}");
         assert!(!out.contains("<script>"), "{out}");
         assert!(out.len() < 6144, "recovery must stay budgeted: {} bytes", out.len());
+    }
+
+    #[test]
+    fn mid_turn_notice_does_not_consume_recovery_and_fires_once_per_change() {
+        let store = temp_store();
+        let cfg = DroveConfig::default();
+        let mut tracker = CoordinatorContextTracker::default();
+        let run = create_run(&store, "t12", "Notice only after recovery");
+        let task = add_task(&store, &run, "impl", TaskStatus::Running);
+
+        assert_eq!(tracker.take_mid_turn_notice(&store, &cfg, "t12", Some("sid-1")), None);
+        assert_eq!(tracker.take_mid_turn_notice(&store, &cfg, "", Some("sid-1")), None);
+        assert_eq!(tracker.take_mid_turn_notice(&store, &cfg, "coordinator", Some("sid-1")), None);
+        let status = tracker.delivery_status(&store, &cfg, &run);
+        assert!(status.recovery_pending, "{status:?}");
+        assert!(!status.pending_mid_turn_notice, "{status:?}");
+        assert!(status.last_context_event.is_none());
+
+        let recovery = tracker.take(&store, &cfg, "t12", Some("sid-1"), Some("continue")).unwrap();
+        assert!(recovery.contains("event=\"recovery\""), "{recovery}");
+        let recovered = store.get_run(&run.id).unwrap();
+        assert!(tracker.fingerprint_delivered(&store, &cfg, &recovered));
+        let delivered = tracker.delivery_status(&store, &cfg, &recovered);
+        assert_eq!(delivered.last_context_event, Some("recovery"));
+        assert!(delivered.last_delivery_ms.is_some());
+        assert!(!delivered.recovery_pending, "{delivered:?}");
+        assert_eq!(tracker.take_mid_turn_notice(&store, &cfg, "t12", Some("sid-1")), None);
+
+        assert!(tracker.note_post_compact("t12", Some("sid-1")));
+        assert_eq!(tracker.take_mid_turn_notice(&store, &cfg, "t12", Some("sid-1")), None);
+        assert!(tracker.sessions.get("t12").unwrap().needs_full);
+        let after_compact = tracker.take(&store, &cfg, "t12", Some("sid-1"), Some("continue")).unwrap();
+        assert!(after_compact.contains("event=\"recovery\""), "{after_compact}");
+        assert!(!tracker.sessions.get("t12").unwrap().needs_full);
+
+        store.update_task(&task.id, |t| t.status = TaskStatus::AwaitingApproval);
+        let live = store.get_run(&run.id).unwrap();
+        let pending = tracker.delivery_status(&store, &cfg, &live);
+        assert!(pending.pending_mid_turn_notice, "{pending:?}");
+        assert!(!pending.recovery_pending);
+        assert_eq!(tracker.take_mid_turn_notice(&store, &cfg, "t12", Some("sid-other")), None);
+        assert!(tracker.delivery_status(&store, &cfg, &live).pending_mid_turn_notice);
+        let notice = tracker.take_mid_turn_notice(&store, &cfg, "t12", Some("sid-1")).unwrap();
+        assert!(notice.contains("<h2-drove event=\"changed\">"), "{notice}");
+        assert!(!notice.contains("event=\"recovery\""), "{notice}");
+        assert_eq!(tracker.sessions.get("t12").unwrap().last_context_event, Some("mid_turn"));
+        assert!(!tracker.sessions.get("t12").unwrap().needs_full);
+        assert_eq!(tracker.take_mid_turn_notice(&store, &cfg, "t12", Some("sid-1")), None);
+        assert_eq!(tracker.take_mid_turn_notice(&store, &cfg, "t12", None), None);
+        assert!(tracker.fingerprint_delivered(&store, &cfg, &store.get_run(&run.id).unwrap()));
+        assert!(!tracker.delivery_status(&store, &cfg, &live).pending_mid_turn_notice);
+        assert_eq!(tracker.take(&store, &cfg, "t12", Some("sid-1"), Some("next")), None);
     }
 }

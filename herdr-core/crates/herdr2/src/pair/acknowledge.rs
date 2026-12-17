@@ -28,6 +28,39 @@ impl LaunchSource {
     }
 }
 
+/// True when the terminal's own hook settings would replace Herdr2's injected hooks.
+/// Same predicate Pair uses before reporting `custom_settings`.
+pub(crate) fn custom_hook_settings(kind: crate::pty_adapters::PtyCliKind, args: &[String]) -> bool {
+    use crate::pty_adapters::PtyCliKind;
+    match kind {
+        PtyCliKind::Codex => args.iter().any(|arg| {
+            arg.contains("hooks.UserPromptSubmit=") && !arg.contains("checkpoint hook --source codex --phase pre")
+        }),
+        PtyCliKind::Claude | PtyCliKind::Codebuddy => args.iter().enumerate().any(|(i, arg)| {
+            let path =
+                if arg == "--settings" { args.get(i + 1).map(String::as_str) } else { arg.strip_prefix("--settings=") };
+            path.is_some_and(|v| !v.ends_with("claude-hooks.json") && !v.ends_with("codebuddy-hooks.json"))
+        }),
+        _ => false,
+    }
+}
+
+/// Milliseconds of a scoped hook-failure marker that is still newer than the last
+/// successful hook or context delivery. `None` when the launch scope does not match.
+pub(crate) fn hook_failure_newer(
+    paths: &crate::paths::Paths,
+    addr: &str,
+    scope: Option<&str>,
+    not_before_ms: u64,
+    last_hook_ms: Option<u64>,
+    delivered_ms: Option<u64>,
+) -> Option<u64> {
+    let scope = scope?;
+    let ms = paths.hook_failure_ms(addr, scope)?;
+    let seen = last_hook_ms.max(delivered_ms).unwrap_or(0);
+    (ms >= not_before_ms && ms > seen).then_some(ms)
+}
+
 fn project(st: &State, b: &PairBinding, incoming_sid: Option<&str>) -> PairAwareness {
     let (source, instance, sid, hook) = match TargetKey::parse(&b.main_addr) {
         Some(TargetKey::Terminal(id)) => st.pty_reg.terminals.get(&id).map(|t| {
@@ -81,25 +114,11 @@ pub(super) fn view(st: &State, b: &mut PairBinding) -> PairAwareness {
     if let Some(TargetKey::Terminal(id)) = TargetKey::parse(&b.main_addr)
         && let Some(t) = st.pty_reg.terminals.get(&id)
     {
-        use crate::pty_adapters::{PtyCliKind, detect_terminal_pair_cli_kind};
+        use crate::pty_adapters::detect_terminal_pair_cli_kind;
         let kind = detect_terminal_pair_cli_kind(st, id);
         current.cli_kind = Some(kind.as_str().to_owned());
         let args = t.saved_cli.as_ref().map_or(&t.argv, |c| &c.cli_argv);
-        let custom = match kind {
-            PtyCliKind::Codex => args.iter().any(|arg| {
-                arg.contains("hooks.UserPromptSubmit=") && !arg.contains("checkpoint hook --source codex --phase pre")
-            }),
-            PtyCliKind::Claude | PtyCliKind::Codebuddy => args.iter().enumerate().any(|(i, arg)| {
-                let path = if arg == "--settings" {
-                    args.get(i + 1).map(String::as_str)
-                } else {
-                    arg.strip_prefix("--settings=")
-                };
-                path.is_some_and(|v| !v.ends_with("claude-hooks.json") && !v.ends_with("codebuddy-hooks.json"))
-            }),
-            _ => false,
-        };
-        if custom && current.delivered_ms.is_none() {
+        if custom_hook_settings(kind, args) && current.delivered_ms.is_none() {
             current.hook_issue = Some("custom_settings".into());
         }
     }

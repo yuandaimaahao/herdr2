@@ -156,6 +156,9 @@ fn default_failure_suggestion(failure: Option<&AttemptFailure>) -> String {
             "Worker reported explicit failure; check reason and adjust task spec or hint."
         }
         Some(FailureKind::Cancelled) => "Task was cancelled.",
+        Some(FailureKind::ReviewerUnavailable) => {
+            "Reviewer infrastructure failed. Retry review after checking the reviewer role and agent availability. This is not an implementation defect."
+        }
         Some(FailureKind::QuotaExhausted) => {
             "Model quota/rate limit reached; switch role model or wait before retrying."
         }

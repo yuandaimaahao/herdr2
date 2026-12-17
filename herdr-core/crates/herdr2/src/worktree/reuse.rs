@@ -1,7 +1,7 @@
 //! State crossing a task boundary in a private Git checkout.
 use super::{
-    Candidate, git, git_head_of, git_z, inspect_discard, is_ephemeral_cache_path, ownership_marker_path,
-    require_hex_sha, snapshot, validate_owned_worktree,
+    Candidate, git, git_head_of, git_z, is_ephemeral_cache_path, ownership_marker_path, require_hex_sha, snapshot,
+    validate_owned_worktree,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -307,6 +307,7 @@ fn save_verified_impl(
 /// If `prev_base` has unexpected coverable edits, they are preserved in an immutable recovery ref
 /// first; if uncovered paths exist (ignored, sensitive, >16 MiB, symlink, staged split, unique
 /// HEAD commit), refresh is refused and the worktree stays untouched.
+#[cfg(test)]
 pub(crate) fn refresh_owned_worktree_safe(
     root: &Path,
     dir: &Path,
@@ -332,7 +333,7 @@ pub(crate) fn refresh_owned_worktree_safe(
         }
     };
     // Final TOCTOU recheck immediately prior to destructive reset.
-    let (live_fp, _) = inspect_discard(dir, prev_base)?;
+    let (live_fp, _) = super::inspect_discard(dir, prev_base)?;
     if live_fp != expected_fp {
         return Err(format!("refusing to clear worktree {}: contents changed after safety inspection", dir.display()));
     }

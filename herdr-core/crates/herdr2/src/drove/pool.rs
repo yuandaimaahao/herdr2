@@ -1967,6 +1967,8 @@ async fn try_in_place_model_failover(core: &Arc<Core>, worker: &Worker, attempt:
         worker_check: None,
         ai_diagnosis: None,
         spinning_detected_at: None,
+        acknowledged_spec_version: None,
+        unconfirmed_revisions: Vec::new(),
     };
     core.drove.store.insert_attempt(next_attempt);
 
@@ -2255,6 +2257,8 @@ fn build_attempt_record(
         worker_check: None,
         ai_diagnosis: None,
         spinning_detected_at: None,
+        acknowledged_spec_version: None,
+        unconfirmed_revisions: Vec::new(),
     }
 }
 

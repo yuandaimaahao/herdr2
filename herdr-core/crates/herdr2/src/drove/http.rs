@@ -49,14 +49,31 @@ pub(super) struct ApiErr {
     pub status: u16,
     pub code: String,
     pub message: String,
+    pub extra: Option<Value>,
 }
 
 impl ApiErr {
     pub fn new(status: u16, code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { status, code: code.into(), message: message.into() }
+        Self { status, code: code.into(), message: message.into(), extra: None }
     }
+
+    pub fn with_extra(mut self, extra: Value) -> Self {
+        self.extra = Some(extra);
+        self
+    }
+
     pub fn into_json_value(self) -> (u16, Value) {
-        (self.status, json!({ "error": self.code, "message": self.message }))
+        let mut body = json!({ "error": self.code, "message": self.message });
+        if let Some(Value::Object(extra)) = self.extra
+            && let Some(map) = body.as_object_mut()
+        {
+            for (k, v) in extra {
+                if k != "error" && k != "message" {
+                    map.insert(k, v);
+                }
+            }
+        }
+        (self.status, body)
     }
 }
 
@@ -417,7 +434,7 @@ async fn dispatch_http_inner(
     let candidates = matches!(segs.as_slice(), ["api", "runs", _, "candidates" | "ack" | "takeover"])
         || matches!(
             segs.as_slice(),
-            ["api", "tasks", _, "takeover" | "verify" | "revert-round" | "inspect-since" | "inspect-ack"]
+            ["api", "tasks", _, "takeover" | "verify" | "revert-round" | "rebase" | "inspect-since" | "inspect-ack"]
         );
     if candidates || (method == "GET" && segs.last() == Some(&"diff") && (live || segs.get(1) == Some(&"runs"))) {
         if header(&req.headers, "x-drove-worker-token", "x-co-worker-token").is_some() {
@@ -480,12 +497,16 @@ async fn dispatch_http_inner(
 
     let body = req.body.unwrap_or(Value::Null);
     match (method.as_str(), segs.as_slice()) {
-        ("GET", ["api", "health"]) => Ok(json!({
-            "ok": true,
-            "pid": std::process::id(),
-            "version": env!("CARGO_PKG_VERSION"),
-            "startedAt": core.drove.started_at,
-        })),
+        ("GET", ["api", "health"]) => {
+            let mut v = json!({
+                "ok": true,
+                "pid": std::process::id(),
+                "version": env!("CARGO_PKG_VERSION"),
+                "startedAt": core.drove.started_at,
+            });
+            v["worktreeGovernance"] = super::retention::health_summary(core);
+            Ok(v)
+        }
         ("POST", ["api", "preflight", "worktree"]) => preflight_worktree_http(core, &body).await,
         ("GET", ["api", "ai", "status"]) => Ok(json!(core.drove.ai_status())),
         ("PUT", ["api", "ai", "config"]) => {
@@ -816,6 +837,7 @@ async fn dispatch_http_inner(
             let session = header(&req.headers, "x-drove-coordinator", "x-co-coordinator");
             super::live::inspect(core, run, Some(id), session).await
         }
+        ("POST", ["api", "tasks", id, "rebase"]) => super::rebase::rebase_route(core, id, &req.headers, &body).await,
         ("POST", ["api", "tasks", id, action @ ("merge" | "merged" | "reject" | "rollback")])
         | ("GET", ["api", "tasks", id, action @ "diff"]) => {
             if let Some(session) = header(&req.headers, "x-drove-coordinator", "x-co-coordinator")
@@ -1217,6 +1239,7 @@ async fn build_snapshot(core: &Arc<Core>, id: &str) -> Result<Value, ApiErr> {
     let ai_tokens = run.ai_usage.as_ref().map(|u| u.input_tokens + u.output_tokens).unwrap_or(0);
     let ai_cost = run.ai_usage.as_ref().map(|u| u.cost).unwrap_or(0.0);
     let contracts = core.drove.store.list_contracts(id, None);
+    let awareness = super::awareness::snapshot(core, &run);
     let snap = RunSnapshot {
         run,
         tasks,
@@ -1235,7 +1258,9 @@ async fn build_snapshot(core: &Arc<Core>, id: &str) -> Result<Value, ApiErr> {
         stalls: Some(Vec::new()),
         contracts: (!contracts.is_empty()).then_some(contracts),
     };
-    Ok(json!(snap))
+    let mut body = json!(snap);
+    body["coordinatorAwareness"] = json!(awareness);
+    Ok(body)
 }
 
 fn sort_runs(runs: &mut [Run]) {

@@ -15,6 +15,7 @@ import type {
 } from "../types";
 import { mergeDaemonEventsChronological, sortDaemonEventsChronological, type CoordSection } from "../workbench";
 import { WorkbenchEmpty, WorkbenchHeader } from "./WorkbenchShell";
+import { WorktreeGovernanceCard } from "./WorktreeGovernanceCard";
 
 const EVENT_PAGE_SIZE = 60;
 
@@ -212,6 +213,8 @@ export function DaemonView({
             <p className="hint">{loading ? "…" : t("daemon.healthErr")}</p>
           )}
         </section>
+
+        {health?.worktreeGovernance && <WorktreeGovernanceCard summary={health.worktreeGovernance} />}
 
         <section className="wb-card daemon-card">
           <div className="daemon-card__head">

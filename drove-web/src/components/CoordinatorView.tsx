@@ -11,6 +11,7 @@ import { Estimate } from "./Estimate";
 import { HostTranscript } from "./HostTranscript";
 import { MessageThread, type MessageFocusRequest } from "./MessageThread";
 import { VerifyLogViewer } from "./VerifyLogViewer";
+import { CoordinatorAwarenessBar } from "./CoordinatorAwarenessBar";
 import { StatusBadge, Workbench, WorkbenchEmpty, WorkbenchHeader } from "./WorkbenchShell";
 
 function runStatusToken(status: Run["status"]): string {
@@ -215,6 +216,7 @@ export function CoordinatorView({
 
   const detail = (
     <div className="wb-detail-stack">
+      {snap.coordinatorAwareness && <CoordinatorAwarenessBar awareness={snap.coordinatorAwareness} />}
       <div className="wb-card wb-run-strip">
         <div className="wb-run-strip__main">
           <div className="wb-run-strip__top">

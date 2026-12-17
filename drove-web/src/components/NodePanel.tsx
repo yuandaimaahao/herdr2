@@ -23,6 +23,7 @@ import { HostTranscript } from "./HostTranscript";
 import { MessageThread } from "./MessageThread";
 import { ReviewRequirement } from "./ReviewRequirement";
 import { TaskAiDiagnosisPanel, TaskSummaryView } from "./TaskAiPanel";
+import { DeliveryMetaSection } from "./DeliveryMetaSection";
 import { TaskAttemptCard } from "./TaskAttemptCard";
 import { WorkerTranscript } from "./WorkerTranscript";
 import { StatusBadge } from "./WorkbenchShell";
@@ -360,6 +361,8 @@ function TaskPanel({
           )}
         </div>
       )}
+
+      <DeliveryMetaSection task={task} attempts={attempts} />
 
       <TaskAiDiagnosisPanel task={task} attempts={attempts} onRefresh={onRefresh} />
 

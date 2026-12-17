@@ -3,7 +3,7 @@
 use super::DroveRuntime;
 use super::http::ApiErr;
 use super::notify::notify_coordinator;
-use super::pool::{mark_worker_idle, send_to_task_worker, stop_run_workers, stop_worker};
+use super::pool::{mark_worker_idle, stop_run_workers, stop_worker};
 use super::roles::{diff_touched_paths, find_scope_violations};
 use super::store::{NewDaemonEvent, PostMessageInput};
 use super::types::*;
@@ -507,6 +507,7 @@ pub(super) async fn worker_done_http(
     let worker =
         core.drove.store.get_worker(&att.worker_id).ok_or_else(|| ApiErr::new(404, "not_found", "Worker not found"))?;
 
+    let spec_ack = super::spec_steer::parse_spec_revision(body, task.spec_version)?;
     let outcome_raw = body["outcome"].as_str().map(|s| s.trim().to_ascii_lowercase()).unwrap_or_else(|| "done".into());
     if !matches!(outcome_raw.as_str(), "done" | "succeeded" | "failed") {
         return Err(ApiErr::new(400, "bad_request", "outcome must be done or failed"));
@@ -630,7 +631,13 @@ pub(super) async fn worker_done_http(
         }
         super::ai::spawn_run_narrator(core.clone(), run.id.clone());
         core.drove.wake_scheduler();
-        return Ok(json!({ "ok": true, "attempt": upd_att, "task": core.drove.store.get_task(&task.id) }));
+        return Ok(json!({
+            "ok": true,
+            "attempt": upd_att,
+            "task": core.drove.store.get_task(&task.id),
+            "specVersion": task.spec_version,
+            "unconfirmedRevisions": super::types::revisions::unconfirmed_versions(&task.spec_revisions),
+        }));
     }
 
     let summary = body["summary"]
@@ -791,7 +798,7 @@ pub(super) async fn worker_done_http(
     let refreshed_task = core.drove.store.get_task(&task.id).unwrap_or(task);
 
     // M3 Gate 2: Adversarial read-only Review loop (round boundaries watch the cancel signal).
-    super::review::run_adversarial_review_gate(
+    if let Err(error) = super::review::run_adversarial_review_gate(
         core,
         &run,
         &refreshed_task,
@@ -801,7 +808,13 @@ pub(super) async fn worker_done_http(
         delivery.as_ref(),
         cancel_rx.clone(),
     )
-    .await?;
+    .await
+    {
+        if error.code == "reviewer_unavailable" {
+            super::reviewer_outage::preserve_pinned_ref(&mut candidate_guard.0);
+        }
+        return Err(error);
+    }
     if core.drove.is_task_cancel_fired(&refreshed_task.id) {
         return Err(ApiErr::new(409, "task_cancelled", "task was cancelled during review"));
     }
@@ -836,6 +849,11 @@ pub(super) async fn worker_done_http(
     let is_standalone_rev = super::review::is_standalone_reviewer_task(&refreshed_task);
     // ONE critical section settles the attempt and the task together, guarded by the observed
     // generation + live attempt: a cancellation mid-gate can never leave a split state.
+    let mut ack_revisions = refreshed_task.spec_revisions.clone();
+    if let Some(v) = spec_ack {
+        super::types::revisions::acknowledge_up_to(&mut ack_revisions, v);
+    }
+    let unconfirmed = super::types::revisions::unconfirmed_versions(&ack_revisions);
     let finalized = core.drove.store.finish_task_and_attempt_atomic(
         &refreshed_task.id,
         &refreshed_att.id,
@@ -844,8 +862,13 @@ pub(super) async fn worker_done_http(
             a.outcome = Some(Outcome::Succeeded);
             a.ended_at = Some(ended);
             a.result = Some(result.clone());
+            a.acknowledged_spec_version = spec_ack;
+            a.unconfirmed_revisions = unconfirmed.clone();
         },
         |t| {
+            if let Some(v) = spec_ack {
+                super::types::revisions::acknowledge_up_to(&mut t.spec_revisions, v);
+            }
             t.status = if pending { TaskStatus::AwaitingApproval } else { TaskStatus::Succeeded };
             t.delivery = delivery.clone().filter(|_| pending);
             t.exec_phase = None;
@@ -876,7 +899,14 @@ pub(super) async fn worker_done_http(
         mark_worker_idle(core, &worker.id);
         super::delivery::announce(core, &run, &refreshed_task, d).await;
         core.drove.wake_scheduler();
-        return Ok(json!({"ok":true,"task":upd_task,"attempt":upd_att,"awaitingApproval":true}));
+        return Ok(json!({
+            "ok": true,
+            "task": upd_task,
+            "attempt": upd_att,
+            "awaitingApproval": true,
+            "specVersion": refreshed_task.spec_version,
+            "unconfirmedRevisions": unconfirmed,
+        }));
     }
     if super::review::is_standalone_reviewer_task(&refreshed_task) {
         if let Some(verdict) = super::review::is_review_rejection_data(result.data.as_ref(), result.blockers.as_deref())
@@ -952,7 +982,13 @@ pub(super) async fn worker_done_http(
     });
     core.drove.wake_scheduler();
 
-    Ok(json!({ "ok": true, "attempt": upd_att, "task": upd_task }))
+    Ok(json!({
+        "ok": true,
+        "attempt": upd_att,
+        "task": upd_task,
+        "specVersion": refreshed_task.spec_version,
+        "unconfirmedRevisions": unconfirmed,
+    }))
 }
 
 /// All writers require isolation, including a single sequential writer.
@@ -1315,9 +1351,7 @@ pub(super) async fn retry_task_http(
                 t.result = None;
             }
             t.failures = 0;
-            if t.exec_phase != Some(TaskPhase::Rework) {
-                t.exec_phase = None;
-            }
+            t.exec_phase = super::reviewer_outage::exec_phase_after_retry(&task);
             t.review_state = None;
             if no_review_req {
                 t.review = None;
@@ -1786,14 +1820,7 @@ pub(super) async fn cancel_task_snapshot(
 }
 
 pub(super) async fn send_task_http(core: &Arc<Core>, id: &str, body: &Value) -> Result<Value, ApiErr> {
-    let task = core.drove.store.get_task(id).ok_or_else(|| ApiErr::new(404, "not_found", "Task not found"))?;
-    let text = body["text"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ApiErr::new(400, "bad_request", "text must be non-empty"))?;
-    let interrupt = body["interrupt"].as_bool() == Some(true);
-    send_to_task_worker(core, &task, text, interrupt).await.map_err(|e| ApiErr::new(409, "send_failed", e))
+    super::spec_steer::send_task(core, id, body).await
 }
 
 pub(super) fn post_message_http(drove: &DroveRuntime, body: &Value) -> Result<Value, ApiErr> {
@@ -1979,6 +2006,8 @@ mod tests {
             worker_check: None,
             ai_diagnosis: None,
             spinning_detected_at: None,
+            acknowledged_spec_version: None,
+            unconfirmed_revisions: Vec::new(),
         };
         drove.store.insert_attempt(mk_att("att_old", Some(now_iso()), Some(Outcome::Succeeded)));
         drove.store.insert_attempt(mk_att("att_new", None, None));

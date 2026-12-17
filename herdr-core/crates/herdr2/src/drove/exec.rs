@@ -44,6 +44,8 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
         worker_check: None,
         ai_diagnosis: None,
         spinning_detected_at: None,
+        acknowledged_spec_version: None,
+        unconfirmed_revisions: Vec::new(),
     };
     let (cwd, dir, _) = match worktree_for_task(&core, &run, &task, None, batch).await {
         Ok((cwd, Some(dir), notice)) => (cwd, dir, notice),
@@ -260,6 +262,7 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
                             "review_changes_requested" | "review_circuit_open" | "review_handoff_to_coordinator" => {
                                 FailureKind::ReviewRejected
                             }
+                            "reviewer_unavailable" => FailureKind::ReviewerUnavailable,
                             _ => FailureKind::AgentError,
                         };
                         let msg = if error.code == "verify_zero_tests" {
@@ -267,6 +270,29 @@ pub(super) async fn run_exec_task(core: Arc<Core>, run: Run, task: Task, batch: 
                         } else {
                             format!("{}: {}", error.code, error.message)
                         };
+                        if kind == FailureKind::ReviewerUnavailable
+                            && super::reviewer_outage::block_task_for_reviewer_outage(
+                                &core,
+                                &task,
+                                &attempt_id,
+                                Some(&delivery),
+                                &msg,
+                            )
+                            .is_ok()
+                        {
+                            // Pinned candidate and checkout stay. Do not charge the author
+                            // or advance the review circuit for a missing reviewer.
+                            super::reviewer_outage::announce_reviewer_outage(
+                                &core,
+                                &run,
+                                &task,
+                                &attempt_id,
+                                None,
+                                &msg,
+                            )
+                            .await;
+                            return;
+                        }
                         if let Some(c) = delivery.candidate.take() {
                             let _ = crate::worktree::drop_candidate_ref(std::path::Path::new(&run.cwd), &c);
                         }

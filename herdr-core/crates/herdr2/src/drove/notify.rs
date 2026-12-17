@@ -162,6 +162,11 @@ pub(super) fn retry_deferred(core: &Arc<Core>, run: &Run) {
     {
         return;
     }
+    // The tool-boundary hook already showed this exact fingerprint. Durable goal reminders
+    // keep their own ack-notice path above and are not affected.
+    if core.drove.current_fingerprint_delivered(&view.run) {
+        return;
+    }
     let core = core.clone();
     tokio::spawn(async move {
         let run = view.run;

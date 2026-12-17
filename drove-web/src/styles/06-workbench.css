@@ -1545,3 +1545,19 @@ button.rv-role:hover {
     padding: 12px 12px 24px;
   }
 }
+
+.gov-card--warn { border-color: color-mix(in srgb, var(--st-failed) 45%, var(--border)); }
+.gov-chips, .gov-cmds, .del-meta, .aware-bar { display: flex; flex-wrap: wrap; gap: 8px; }
+.gov-chip, .aware-bar__chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-2);
+}
+.gov-chip--hot { color: var(--st-failed); border-color: color-mix(in srgb, var(--st-failed) 42%, transparent); }
+.gov-list, .del-meta__list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.gov-list li, .del-meta__list li, .gov-cmd { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.gov-cmd__label { color: var(--text-3); }
+.aware-bar { align-items: center; padding: 8px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.aware-bar--warn { border-color: color-mix(in srgb, var(--st-running) 50%, var(--border)); }
+.aware-bar__note, .del-meta__change { margin: 0; flex-basis: 100%; }
+.del-meta { flex-direction: column; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.del-meta__head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }

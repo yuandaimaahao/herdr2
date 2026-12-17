@@ -250,3 +250,144 @@ fn retired_workspace_never_runs_legacy_tools_or_falls_back_to_git() {
     assert!(!base.join("called").exists());
     std::fs::remove_dir_all(base).unwrap();
 }
+
+fn git_ok(cwd: &std::path::Path, args: &[&str]) -> String {
+    let out = super::super::bg_std_command("git")
+        .args(["-C"])
+        .arg(cwd)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "test@local")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "test@local")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn write_ignored_caches(dir: &std::path::Path) {
+    for (rel, body) in [
+        ("node_modules/pkg/index.js", "dep-v1"),
+        ("target/debug/lib.rlib", "rust-artifact"),
+        ("dist/app.js", "bundle-v1"),
+        (".env", "SECRET=keep"),
+    ] {
+        let path = dir.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+}
+
+fn cache_hashes(dir: &std::path::Path) -> Vec<(String, String)> {
+    ["node_modules/pkg/index.js", "target/debug/lib.rlib", "dist/app.js", ".env"]
+        .into_iter()
+        .map(|rel| {
+            let bytes = std::fs::read(dir.join(rel)).unwrap();
+            (rel.to_string(), super::super::crypto::sha256_hex(&bytes))
+        })
+        .collect()
+}
+
+fn warm_repo(name: &str) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf, String) {
+    let base = std::env::temp_dir().join(format!("herdr2-warm-{name}-{}", super::super::crypto::rand_id("t")));
+    let repo = base.join("repo");
+    let parent = base.join("wts");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&parent).unwrap();
+    git_ok(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join(".gitignore"), "node_modules/\ntarget/\ndist/\n.env\n").unwrap();
+    std::fs::write(repo.join("src/lib.rs"), "pub fn value() -> i32 { 1 }\n").unwrap();
+    git_ok(&repo, &["add", ".gitignore", "src/lib.rs"]);
+    git_ok(&repo, &["commit", "-q", "-m", "base"]);
+    let head = git_ok(&repo, &["rev-parse", "HEAD"]);
+    (base, repo, parent, head)
+}
+
+#[test]
+fn warm_reuse_keeps_ignored_caches_and_updates_tracked_sources() {
+    let (base, repo, parent, prev) = warm_repo("keep");
+    let existing = crate::worktree::create_at(&repo, &parent, &prev).unwrap();
+    write_ignored_caches(&existing.dir);
+    let before = cache_hashes(&existing.dir);
+    std::fs::write(repo.join("src/lib.rs"), "pub fn value() -> i32 { 2 }\n").unwrap();
+    git_ok(&repo, &["add", "src/lib.rs"]);
+    git_ok(&repo, &["commit", "-q", "-m", "advance"]);
+    let next = git_ok(&repo, &["rev-parse", "HEAD"]);
+
+    let (dir, notice) =
+        super::super::warm_reuse::switch_warm_checkout(&repo, &existing.dir, &prev, &next, "warm-keep", None, &parent)
+            .unwrap();
+    assert_eq!(dir.canonicalize().unwrap(), existing.dir.canonicalize().unwrap(), "{notice}");
+    assert_eq!(git_ok(&dir, &["rev-parse", "HEAD"]), next);
+    assert_eq!(std::fs::read_to_string(dir.join("src/lib.rs")).unwrap(), "pub fn value() -> i32 { 2 }\n");
+    assert_eq!(cache_hashes(&dir), before, "ignored caches must survive with identical hashes");
+    assert!(!notice.contains("git clean"), "{notice}");
+    let _ = crate::worktree::discard_owned_worktree(&repo, &dir);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn warm_reuse_refuses_when_target_tracks_an_ignored_path_and_allocates_fresh() {
+    let (base, repo, parent, prev) = warm_repo("collide");
+    let existing = crate::worktree::create_at(&repo, &parent, &prev).unwrap();
+    write_ignored_caches(&existing.dir);
+    let before = cache_hashes(&existing.dir);
+    std::fs::create_dir_all(repo.join("dist")).unwrap();
+    std::fs::write(repo.join("dist/app.js"), "tracked-bundle").unwrap();
+    git_ok(&repo, &["add", "-f", "dist/app.js"]);
+    git_ok(&repo, &["commit", "-q", "-m", "track dist"]);
+    let next = git_ok(&repo, &["rev-parse", "HEAD"]);
+
+    let (dir, _) = super::super::warm_reuse::switch_warm_checkout(
+        &repo,
+        &existing.dir,
+        &prev,
+        &next,
+        "warm-collide",
+        None,
+        &parent,
+    )
+    .unwrap();
+    assert_ne!(dir.canonicalize().unwrap(), existing.dir.canonicalize().unwrap());
+    assert_eq!(git_ok(&existing.dir, &["rev-parse", "HEAD"]), prev);
+    assert_eq!(cache_hashes(&existing.dir), before);
+    assert_eq!(git_ok(&dir, &["rev-parse", "HEAD"]), next);
+    assert_eq!(std::fs::read_to_string(dir.join("dist/app.js")).unwrap(), "tracked-bundle");
+    let _ = crate::worktree::discard_owned_worktree(&repo, &existing.dir);
+    let _ = crate::worktree::discard_owned_worktree(&repo, &dir);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn warm_reuse_refuses_when_gitignore_drops_a_rule_and_allocates_fresh() {
+    let (base, repo, parent, prev) = warm_repo("expose");
+    let existing = crate::worktree::create_at(&repo, &parent, &prev).unwrap();
+    write_ignored_caches(&existing.dir);
+    let before = cache_hashes(&existing.dir);
+    std::fs::write(repo.join(".gitignore"), "node_modules/\ntarget/\n.env\n").unwrap();
+    git_ok(&repo, &["add", ".gitignore"]);
+    git_ok(&repo, &["commit", "-q", "-m", "drop dist ignore"]);
+    let next = git_ok(&repo, &["rev-parse", "HEAD"]);
+
+    let (dir, _) = super::super::warm_reuse::switch_warm_checkout(
+        &repo,
+        &existing.dir,
+        &prev,
+        &next,
+        "warm-expose",
+        None,
+        &parent,
+    )
+    .unwrap();
+    assert_ne!(dir.canonicalize().unwrap(), existing.dir.canonicalize().unwrap());
+    assert_eq!(git_ok(&existing.dir, &["rev-parse", "HEAD"]), prev);
+    assert_eq!(cache_hashes(&existing.dir), before);
+    assert_eq!(std::fs::read_to_string(existing.dir.join("dist/app.js")).unwrap(), "bundle-v1");
+    assert_eq!(git_ok(&dir, &["rev-parse", "HEAD"]), next);
+    assert!(!dir.join("dist/app.js").exists(), "fresh checkout must not inherit the ignored bundle");
+    let _ = crate::worktree::discard_owned_worktree(&repo, &existing.dir);
+    let _ = crate::worktree::discard_owned_worktree(&repo, &dir);
+    let _ = std::fs::remove_dir_all(&base);
+}

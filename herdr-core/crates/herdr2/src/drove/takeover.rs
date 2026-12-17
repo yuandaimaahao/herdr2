@@ -504,6 +504,8 @@ pub(super) async fn verify_task_http(
         worker_check: worker_check.clone(),
         ai_diagnosis: None,
         spinning_detected_at: None,
+        acknowledged_spec_version: None,
+        unconfirmed_revisions: Vec::new(),
     };
     core.drove.store.insert_attempt(attempt.clone());
     let version = task.execution_version.unwrap_or(0);
@@ -550,6 +552,7 @@ pub(super) async fn verify_task_http(
     let cancel = core.drove.task_cancel_rx(id);
 
     let mut candidate_guard = super::delivery::TemporaryRef::default();
+    let mut promoted_post_handoff = false;
     let gates = async {
         let files = super::delivery::pin(&run, &mut delivery)?;
         // Guard the fresh ref immediately: even a scope rejection below must not leak it.
@@ -584,7 +587,7 @@ pub(super) async fn verify_task_http(
         if task.review.is_some()
             && task.review_circuit.as_ref().is_some_and(|rc| rc.stage == ReviewCircuitStage::HandoffToCoordinator)
         {
-            let _ = core.drove.store.change_task(
+            promoted_post_handoff = core.drove.store.change_task(
                 &task.id,
                 |t| {
                     t.takeover.as_ref().map(|k| k.token.as_str()) == Some(hold.token.as_str())
@@ -599,7 +602,8 @@ pub(super) async fn verify_task_http(
                         rc.awaiting_user_decision = false;
                     }
                 },
-            );
+            )
+            .is_some();
         }
         let refreshed_att = core.drove.store.get_attempt(&attempt.id).unwrap_or(attempt.clone());
         let refreshed_task = core.drove.store.get_task(&task.id).unwrap_or_else(|| task.clone());
@@ -751,6 +755,7 @@ pub(super) async fn verify_task_http(
                 "review_changes_requested" | "review_circuit_open" | "review_handoff_to_coordinator" => {
                     FailureKind::ReviewRejected
                 }
+                "reviewer_unavailable" => FailureKind::ReviewerUnavailable,
                 _ => FailureKind::AgentError,
             };
             let message = format!("{}: {}", error.code, error.message);
@@ -762,6 +767,14 @@ pub(super) async fn verify_task_http(
             // Restore the held state unless the review circuit or a cancellation already
             // moved the task (their decisions stand). The hold itself always survives a
             // gate failure, so the coordinator can fix the checkout and verify again.
+            // A missing reviewer must not burn the single post-handoff review slot.
+            if error.code == "reviewer_unavailable" && promoted_post_handoff {
+                let _ = core.drove.store.update_task(&task.id, |t| {
+                    if let Some(rc) = t.review_circuit.as_mut() {
+                        super::reviewer_outage::restore_unburned_post_handoff(rc);
+                    }
+                });
+            }
             unclaim_verify(core, &task, &hold, &attempt.id, version);
             core.drove.cleanup_attempt(&attempt.id);
             hold_event(

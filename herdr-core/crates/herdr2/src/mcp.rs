@@ -417,6 +417,9 @@ fn dispatch_drove_worker_tool(params: &Value, worker_http: &impl Fn(&str, Value)
             if let Some(nc) = args.get("no_changes").and_then(Value::as_bool) {
                 req["noChanges"] = Value::Bool(nc);
             }
+            if let Some(v) = args.get("spec_revision").or_else(|| args.get("specRevision")).and_then(Value::as_u64) {
+                req["specRevision"] = json!(v);
+            }
             // Forward every alias verbatim: the daemon rejects conflicting duplicates
             // instead of letting this layer silently pick one.
             if let Some(wc) = args.get("worker_check").filter(|v| !v.is_null()) {
@@ -545,7 +548,8 @@ pub fn drove_worker_tool_definitions(output_schema: Option<&Value>) -> Value {
                         "status": { "type": "string", "enum": ["passed", "failed", "skipped"], "description": "`skipped` or a missing report never passes a worker/both mode; `failed` never passes any mode" },
                         "summary": { "type": "string", "description": "Commands run and their outcomes; required when status is passed" }
                     } },
-                    "no_changes": { "type": "boolean", "description": "Set true ONLY when zero files were modified; otherwise export your diff patch first via `h2 drove worker patch-export`" }
+                    "no_changes": { "type": "boolean", "description": "Set true ONLY when zero files were modified; otherwise export your diff patch first via `h2 drove worker patch-export`" },
+                    "spec_revision": { "type": "integer", "minimum": 0, "description": "Latest delivered drove revision version (vN) incorporated before finishing" }
                 }
             }
         },

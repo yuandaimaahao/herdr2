@@ -78,6 +78,8 @@ fn build_reviewer_candidates_orders_fallbacks_and_respects_different_agent() {
         verify_ai_digest: None,
         ai_diagnosis: None,
         spinning_detected_at: None,
+        acknowledged_spec_version: None,
+        unconfirmed_revisions: Vec::new(),
         worker_check: None,
     };
     let cands_after_fail = build_reviewer_candidates(

@@ -1,11 +1,13 @@
 // UI copy. Codes and JSON fields stay in English. `en` covers every `zh` key.
 
 import { useSyncExternalStore } from "react";
+import { enGovernance, zhGovernance } from "./i18n-governance";
 import { taskEn, taskZh } from "./i18n-tasks";
 import { STORAGE_KEYS, readStorageItem, writeStorageItem } from "./storage";
 
 const zh: Record<string, string> = {
   ...taskZh,
+  ...zhGovernance,
   "app.title": "Drove 编排",
   "app.subtitle": "编排与任务在同一张画布",
   "top.connected": "已连接",
@@ -303,6 +305,7 @@ const zh: Record<string, string> = {
   "fail.quota_exhausted": "额度耗尽",
   "fail.verification_failed": "校验未通过",
   "fail.review_rejected": "审查打回",
+  "fail.reviewer_unavailable": "审查员不可用",
   "fail.bucket.task": "任务本身失败",
   "fail.bucket.review": "审查未通过",
   "fail.bucket.other": "其他原因",
@@ -715,6 +718,7 @@ const zh: Record<string, string> = {
 
 const en: Record<string, string> = {
   ...taskEn,
+  ...enGovernance,
   "app.title": "Drove",
   "app.subtitle": "Coordinator and tasks on one canvas",
   "top.connected": "Connected",
@@ -1012,6 +1016,7 @@ const en: Record<string, string> = {
   "fail.quota_exhausted": "Quota exhausted",
   "fail.verification_failed": "Verification failed",
   "fail.review_rejected": "Review rejected",
+  "fail.reviewer_unavailable": "Reviewer unavailable",
   "fail.bucket.task": "The task itself failed",
   "fail.bucket.review": "Review did not pass",
   "fail.bucket.other": "Another cause",
