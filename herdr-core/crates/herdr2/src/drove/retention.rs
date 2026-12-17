@@ -676,6 +676,115 @@ fn inventory(core: &Core, filter: Option<&str>) -> Value {
     json!({"worktrees":rows.into_values().collect::<Vec<_>>()})
 }
 
+fn public_reason(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') {
+        return "unspecified".into();
+    }
+    trimmed.chars().take(120).collect()
+}
+
+fn public_refs(refs: &[String]) -> Vec<String> {
+    refs.iter().filter(|r| r.starts_with("refs/") && !r.contains('\\') && !r.contains("..")).take(8).cloned().collect()
+}
+
+fn attention_item(
+    state: &str,
+    run_id: &str,
+    reason: &str,
+    uncovered: usize,
+    attempts: u32,
+    next_retry_ms: u64,
+    refs: &[String],
+) -> Value {
+    json!({
+        "state": state,
+        "runId": run_id,
+        "reason": public_reason(reason),
+        "uncoveredCount": uncovered,
+        "attempts": attempts,
+        "nextRetryMs": next_retry_ms,
+        "recoveryRefs": public_refs(refs),
+    })
+}
+
+/// In-memory checkout counts for `GET /api/health`. Never canonicalizes paths or reads the disk.
+pub(super) fn health_summary(core: &Core) -> Value {
+    let mut occupied = std::collections::BTreeSet::new();
+    for worker in core.drove.store.list_workers(None) {
+        if matches!(worker.state, WorkerState::Closed | WorkerState::Dead) {
+            continue;
+        }
+        if let Some(path) = worker.worktree {
+            occupied.insert(path);
+        }
+    }
+    for run in core.drove.store.list_runs() {
+        for task in core.drove.store.list_tasks(&run.id) {
+            let active = task.delivery.is_some()
+                && (delivery::reserved(&task)
+                    || matches!(task.status, TaskStatus::Running | TaskStatus::Blocked | TaskStatus::AwaitingApproval)
+                    || task.exec_phase.is_some()
+                    || task.takeover.is_some());
+            if active && let Some(record) = task.delivery {
+                occupied.insert(record.worktree);
+            }
+        }
+    }
+    let mut retired_n = 0u32;
+    let mut quarantined = 0u32;
+    let mut retry = 0u32;
+    let mut unverified = 0u32;
+    let mut attention = Vec::new();
+    for row in core.drove.store.retired() {
+        match row.state.as_str() {
+            "quarantined" => quarantined += 1,
+            "retry" => retry += 1,
+            "unverified" => unverified += 1,
+            _ => retired_n += 1,
+        }
+        if matches!(row.state.as_str(), "quarantined" | "retry" | "unverified") {
+            attention.push((
+                match row.state.as_str() {
+                    "quarantined" => 0u8,
+                    "unverified" => 1,
+                    _ => 3,
+                },
+                row.run_id.clone(),
+                attention_item(
+                    &row.state,
+                    &row.run_id,
+                    &row.reason,
+                    row.uncovered.len(),
+                    row.attempts,
+                    row.retry_at_ms,
+                    &row.refs,
+                ),
+            ));
+        }
+    }
+    let orphan_rows = core.drove.store.orphans();
+    let orphans = orphan_rows.len() as u32;
+    for orphan in orphan_rows {
+        attention.push((
+            2,
+            orphan.run_id.clone(),
+            attention_item("orphan", &orphan.run_id, &orphan.reason, 0, 0, 0, &[]),
+        ));
+    }
+    attention.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    attention.truncate(16);
+    json!({
+        "occupied": occupied.len(),
+        "retired": retired_n,
+        "quarantined": quarantined,
+        "retry": retry,
+        "unverified": unverified,
+        "orphans": orphans,
+        "attentionItems": attention.into_iter().map(|(_, _, item)| item).collect::<Vec<_>>(),
+    })
+}
+
 pub(super) async fn report(core: &Arc<Core>, run: Option<String>, apply: bool) -> Result<Value, super::http::ApiErr> {
     if run.as_ref().is_some_and(|id| core.drove.store.get_run(id).is_none()) {
         return Err(super::http::ApiErr::new(404, "not_found", "Run not found"));
@@ -689,4 +798,98 @@ pub(super) async fn report(core: &Arc<Core>, run: Option<String>, apply: bool) -
     })
     .await
     .map_err(|e| super::http::ApiErr::new(500, "worktrees", e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drove::store::OrphanCheckout;
+    use crate::runtime::Core;
+    use crate::worktree::UncoveredPath;
+    use std::sync::Arc;
+
+    fn entry(run_id: &str, path: &str, state: &str, reason: &str, attempts: u32, retry_at_ms: u64) -> Checkout {
+        Checkout {
+            run_id: run_id.into(),
+            path: path.into(),
+            state: state.into(),
+            refs: vec!["refs/herdr2/recovery/keep".into(), path.into()],
+            marker: String::new(),
+            owner: None,
+            base: None,
+            provider_concluded: false,
+            attempts,
+            retry_at_ms,
+            reason: reason.into(),
+            last_attempt_ms: None,
+            uncovered: vec![UncoveredPath { path: "/var/secret/uncovered-file".into(), reason: "ignored".into() }],
+            fingerprint: None,
+            recovery_id: Some(path.into()),
+        }
+    }
+
+    #[test]
+    fn health_summary_counts_attention_without_filesystem_paths() {
+        let root = crate::test_tmp().join(format!("h2-gov-{}", crate::platform::random_hex()));
+        let paths = crate::paths::Paths {
+            socket: root.join("core.sock"),
+            holder_socket: root.join("holder.sock"),
+            state: root.join("state"),
+            config: root.join("config.toml"),
+        };
+        paths.create_dirs().unwrap();
+        let core =
+            Arc::new(Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap());
+        let secret = [
+            "/var/secret/qt-checkout",
+            "/var/secret/retry-checkout",
+            "/var/secret/unverified-checkout",
+            "/var/secret/waiting-checkout",
+            "/var/secret/orphan-dir",
+            "/var/secret/uncovered-file",
+        ];
+        for (path, state, reason, attempts, retry_at) in [
+            (secret[0], "quarantined", "coverage_gap", 2, 0),
+            (secret[1], "retry", "release_busy", 1, 5_000),
+            (secret[2], "unverified", "blocked /var/secret/reason", 0, 0),
+            (secret[3], "waiting", "idle", 0, 0),
+        ] {
+            core.drove.store.save_checkout(entry("run_a", path, state, reason, attempts, retry_at), false).unwrap();
+        }
+        core.drove
+            .store
+            .replace_orphans(vec![OrphanCheckout {
+                run_id: "run_b".into(),
+                path: secret[4].into(),
+                reason: "untracked_on_disk_orphan".into(),
+                discovered_at: "2026-01-01T00:00:00Z".into(),
+            }])
+            .unwrap();
+
+        let summary = health_summary(&core);
+        let text = summary.to_string();
+        for path in secret {
+            assert!(!text.contains(path), "{path} leaked: {text}");
+        }
+        assert!(!text.contains("\"path\""), "{text}");
+        assert_eq!(summary["occupied"], 0);
+        assert_eq!(summary["retired"], 1);
+        assert_eq!(summary["quarantined"], 1);
+        assert_eq!(summary["retry"], 1);
+        assert_eq!(summary["unverified"], 1);
+        assert_eq!(summary["orphans"], 1);
+        let items = summary["attentionItems"].as_array().unwrap();
+        assert_eq!(items.len(), 4, "{items:?}");
+        assert_eq!(items[0]["state"], "quarantined");
+        assert_eq!(items[0]["uncoveredCount"], 1);
+        assert_eq!(items[0]["attempts"], 2);
+        assert_eq!(items[0]["recoveryRefs"], json!(["refs/herdr2/recovery/keep"]));
+        assert_eq!(items[1]["state"], "unverified");
+        assert_eq!(items[1]["reason"], "unspecified");
+        assert_eq!(items[2]["state"], "orphan");
+        assert_eq!(items[2]["runId"], "run_b");
+        assert_eq!(items[3]["state"], "retry");
+        assert_eq!(items[3]["nextRetryMs"], 5_000);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

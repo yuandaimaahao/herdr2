@@ -1,11 +1,13 @@
 // UI copy. Codes and JSON fields stay in English. `en` covers every `zh` key.
 
 import { useSyncExternalStore } from "react";
+import { enGovernance, zhGovernance } from "./i18n-governance";
 import { taskEn, taskZh } from "./i18n-tasks";
 import { STORAGE_KEYS, readStorageItem, writeStorageItem } from "./storage";
 
 const zh: Record<string, string> = {
   ...taskZh,
+  ...zhGovernance,
   "app.title": "Drove 编排",
   "app.subtitle": "编排与任务在同一张画布",
   "top.connected": "已连接",
@@ -716,6 +718,7 @@ const zh: Record<string, string> = {
 
 const en: Record<string, string> = {
   ...taskEn,
+  ...enGovernance,
   "app.title": "Drove",
   "app.subtitle": "Coordinator and tasks on one canvas",
   "top.connected": "Connected",

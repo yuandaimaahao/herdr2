@@ -497,12 +497,16 @@ async fn dispatch_http_inner(
 
     let body = req.body.unwrap_or(Value::Null);
     match (method.as_str(), segs.as_slice()) {
-        ("GET", ["api", "health"]) => Ok(json!({
-            "ok": true,
-            "pid": std::process::id(),
-            "version": env!("CARGO_PKG_VERSION"),
-            "startedAt": core.drove.started_at,
-        })),
+        ("GET", ["api", "health"]) => {
+            let mut v = json!({
+                "ok": true,
+                "pid": std::process::id(),
+                "version": env!("CARGO_PKG_VERSION"),
+                "startedAt": core.drove.started_at,
+            });
+            v["worktreeGovernance"] = super::retention::health_summary(core);
+            Ok(v)
+        }
         ("POST", ["api", "preflight", "worktree"]) => preflight_worktree_http(core, &body).await,
         ("GET", ["api", "ai", "status"]) => Ok(json!(core.drove.ai_status())),
         ("PUT", ["api", "ai", "config"]) => {

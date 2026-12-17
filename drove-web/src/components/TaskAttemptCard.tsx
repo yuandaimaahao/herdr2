@@ -7,6 +7,7 @@ import { reviewerNodeId, type ReviewBoard } from "../review";
 import { resolveRoleMeta, roleDisplayName } from "../roles";
 import { clockTime, relTime } from "../time";
 import type { Attempt, Item, ReviewVerdict, RunSnapshot, Task, TaskResult } from "../types";
+import { DeliveryMetaSection } from "./DeliveryMetaSection";
 import { Estimate } from "./Estimate";
 import { TaskSummaryView } from "./TaskAiPanel";
 import { VerifyLogViewer } from "./VerifyLogViewer";
@@ -142,6 +143,10 @@ export function TaskAttemptCard({
           {relTime(attempt.startedAt)} · {fmtDuration(attempt.startedAt, attempt.endedAt)}
         </span>
       </div>
+
+      {(attempt.unconfirmedRevisions?.length ?? 0) > 0 && (
+        <DeliveryMetaSection task={task} attempts={[attempt]} variant="attempt" />
+      )}
 
       <div className="attempt-card__exec">
         {isExec ? (

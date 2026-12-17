@@ -351,11 +351,30 @@ export interface DaemonAiStatus {
     runNarrator?: boolean;
   };
 }
+export interface WorktreeGovernanceAttention {
+  state: "quarantined" | "retry" | "unverified" | "orphan" | string;
+  runId: string;
+  reason: string;
+  uncoveredCount: number;
+  attempts: number;
+  nextRetryMs: number;
+  recoveryRefs: string[];
+}
+export interface WorktreeGovernanceSummary {
+  occupied: number;
+  retired: number;
+  quarantined: number;
+  retry: number;
+  unverified: number;
+  orphans: number;
+  attentionItems: WorktreeGovernanceAttention[];
+}
 export interface DaemonHealth {
   ok: boolean;
   pid: number;
   startedAt: string;
   version?: string;
+  worktreeGovernance?: WorktreeGovernanceSummary;
 }
 export interface DaemonAiProbeResult {
   ok: boolean;
@@ -392,6 +411,16 @@ export type WorkerCheckStatus = "passed" | "failed" | "skipped";
 export interface WorkerCheckReport {
   status: WorkerCheckStatus;
   summary?: string;
+}
+export interface PriorEvidence {
+  oldCandidate: string;
+  oldBase: string;
+  oldTree: string;
+  supersededAt: string;
+  recoveryRef: string;
+  hadVerify: boolean;
+  hadReview: boolean;
+  superseded: boolean;
 }
 export interface Spec {
   target: string;
@@ -531,6 +560,7 @@ export interface Task {
     candidate?: { commit: string; targetBranch: string; baseCommit?: string; snapshotParent?: string } | null;
     providerHash?: string | null;
     providerBase?: string | null;
+    priorEvidence?: PriorEvidence[];
   };
   result?: TaskResult;
   failures: number; createdAt: string; updatedAt: string;
