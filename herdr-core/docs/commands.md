@@ -70,7 +70,9 @@ More
                               inspect, auto-install, or update managed ACP adapters
   ai status|settings-set|test manage shared Core AI assistant & cache stats
   im status|add|login|...     manage native IM bots (Feishu/Lark, WeChat, QQ, Telegram)
-  pair bind|dispatch|...      1-to-1 Master/Sub-Agent pairing & review
+  pair bind|dispatch|rebase|... 1-to-1 Master/Sub-Agent pairing & review
+  worktree preflight|merge <a|t>
+                              diagnose and merge isolated session worktrees back into origin
   schema                      print OpenRPC 1.3.2 JSON Schema
 
 <a> / <t> is an agent (`a1`), terminal (`t1`), remote (`machine/a7`), or unique name.
@@ -2497,6 +2499,7 @@ Options:
           - fork:         Branch off to explore or re-implement independently from a turn/state
           - side-chat:    Open a temporary side-channel discussion without replacing the main session
           - send-context: Forward recent session context directly into another currently live session
+          - session:      Run inside a daemon-owned session worktree isolated from the origin checkout (`agent.run --worktree` / `terminal.run --worktree`); merged back on demand
           
           [default: handoff]
 
@@ -4212,32 +4215,88 @@ Start an ACP agent preset, command, or template: `h2 run claude "fix tests"`
 Usage: h2 run [OPTIONS] [ARGV]...
 
 Arguments:
-  [ARGV]...  Preset/command and arguments, or a template name and its task
+  [ARGV]...
+          Preset/command and arguments, or a template name and its task
 
 Options:
-      --agent <AGENT>                 ACP preset name (`claude`, `codex`, `agy`, ...) or explicit command line
-      --json                          JSON output even in a terminal
-      --prompt <TEXT>                 Initial prompt queued right after ACP session setup
-      --system-prompt <TEXT>          System prompt appended via `_meta.systemPrompt` on session creation
-      --model <MODEL>                 Model override passed to `session/set_config_option` (`model`)
-      --effort <EFFORT>               Reasoning effort override passed to `session/set_config_option` (`reasoning_effort` / `thought_level`)
-      --mode <MODE>                   Session mode override passed to `session/set_mode`
-      --permissions <MODE>            Permission policy (`approve-all`, `approve-reads`, `deny-all`, `ask`, `dangerously-skip-permissions`) [possible values: approve-all, approve-reads, deny-all, ask]
-      --dangerously-skip-permissions  Skip all permission checks (`approve-all` policy plus `bypassPermissions` session mode when supported)
-      --no-mcp                        Disable injecting the built-in `herdr2` MCP server into `mcpServers`
-      --name <NAME>                   Name, unique among live agents: 1-32 of a-z 0-9 - _ 
-      --cwd <CWD>                     Working directory (default: where h2 runs; through the API, the core's; with --on, that machine's home)
-      --on <MACHINE>                  Run it on another machine (see `h2 machine ls`); its address is `machine/a7`
-      --label <K=V>                   Labels, key=value (repeatable)
-      --parent <PARENT>               Parent agent (default: the agent it is started from)
-      --no-parent                     No parent, even when started from an agent
-      --no-notify                     Don't send automated notes about it to its parent
-      --outlive-parent                Keep it running when its parent finishes (by default it ends too)
-      --rm                            Remove it right after it exits (once a waiting parent has seen it)
-      --keep                          Keep recovering via `session/load` (if supported) after crash or restart
-      --bg                            Start it and return immediately
-      --timeout <TIMEOUT>             Seconds before a wait checks in, leaving it running (default: config `wait_timeout`, else 180)
-  -h, --help                          Print help
+      --agent <AGENT>
+          ACP preset name (`claude`, `codex`, `agy`, ...) or explicit command line
+
+      --json
+          JSON output even in a terminal
+
+      --prompt <TEXT>
+          Initial prompt queued right after ACP session setup
+
+      --system-prompt <TEXT>
+          System prompt appended via `_meta.systemPrompt` on session creation
+
+      --model <MODEL>
+          Model override passed to `session/set_config_option` (`model`)
+
+      --effort <EFFORT>
+          Reasoning effort override passed to `session/set_config_option` (`reasoning_effort` / `thought_level`)
+
+      --mode <MODE>
+          Session mode override passed to `session/set_mode`
+
+      --permissions <MODE>
+          Permission policy (`approve-all`, `approve-reads`, `deny-all`, `ask`, `dangerously-skip-permissions`)
+          
+          [possible values: approve-all, approve-reads, deny-all, ask]
+
+      --dangerously-skip-permissions
+          Skip all permission checks (`approve-all` policy plus `bypassPermissions` session mode when supported)
+
+      --no-mcp
+          Disable injecting the built-in `herdr2` MCP server into `mcpServers`
+
+      --name <NAME>
+          Name, unique among live agents: 1-32 of a-z 0-9 - _ 
+
+      --cwd <CWD>
+          Working directory (default: where h2 runs; through the API, the core's; with --on, that machine's home)
+
+      --on <MACHINE>
+          Run it on another machine (see `h2 machine ls`); its address is `machine/a7`
+
+      --label <K=V>
+          Labels, key=value (repeatable)
+
+      --parent <PARENT>
+          Parent agent (default: the agent it is started from)
+
+      --no-parent
+          No parent, even when started from an agent
+
+      --no-notify
+          Don't send automated notes about it to its parent
+
+      --outlive-parent
+          Keep it running when its parent finishes (by default it ends too)
+
+      --rm
+          Remove it right after it exits (once a waiting parent has seen it)
+
+      --keep
+          Keep recovering via `session/load` (if supported) after crash or restart
+
+      --bg
+          Start it and return immediately
+
+      --timeout <TIMEOUT>
+          Seconds before a wait checks in, leaving it running (default: config `wait_timeout`, else 180)
+
+      --worktree <MODE>
+          Isolate this session in a daemon-owned Git worktree (`auto` only when the checkout is busy or dirty, `always`, or `off`); merge back with `h2 worktree merge <TARGET>`
+
+          Possible values:
+          - auto:   Isolate only when the origin checkout is occupied: dirty, another live session working in it, or the repository sets `herdr2.sessionWorktree=always`
+          - always: Always isolate into a fresh session worktree
+          - off:    Never isolate; run in the requested checkout
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## h2 schema
@@ -4517,4 +4576,55 @@ Options:
       --timeout <TIMEOUT>    Seconds before it checks in (default: config `wait_timeout`, else 180)
       --no-timeout           Wait indefinitely until status, exit, output, or message (for background runners)
   -h, --help                 Print help
+```
+
+## h2 worktree
+
+```text
+Preflight or merge a session worktree back into its origin checkout
+
+Usage: h2 worktree [OPTIONS] <COMMAND>
+
+Commands:
+  preflight  Diagnose a session worktree merge-back: dirty files, origin ahead commits, trial-merge conflicts
+  merge      Merge a session worktree back into its origin checkout (fast-forward or in-worktree auto-rebase; never deletes unmerged work)
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 worktree merge
+
+```text
+Merge a session worktree back into its origin checkout (fast-forward or in-worktree auto-rebase; never deletes unmerged work)
+
+Usage: h2 worktree merge [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  Session address or name whose worktree merges back
+
+Options:
+      --json             JSON output even in a terminal
+      --no-cleanup       Keep the worktree even after a successful merge
+      --no-auto-resolve  Never hand conflict resolution to the live session
+      --on <MACHINE>     Merge a session on another machine
+  -h, --help             Print help
+```
+
+## h2 worktree preflight
+
+```text
+Diagnose a session worktree merge-back: dirty files, origin ahead commits, trial-merge conflicts
+
+Usage: h2 worktree preflight [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  Session address or name (`a7`, `t3`, or a label name)
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  Diagnose a session on another machine
+  -h, --help          Print help
 ```

@@ -3,7 +3,7 @@
 use super::*;
 use crate::pair::types::*;
 
-async fn forward_if_remote<T: serde::de::DeserializeOwned>(
+pub(super) async fn forward_if_remote<T: serde::de::DeserializeOwned>(
     core: Ctx<'_>,
     on: Option<&str>,
     method: &str,

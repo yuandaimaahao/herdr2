@@ -233,6 +233,10 @@ pub(crate) fn pair_tool_definition() -> Value {
         "dry_run": { "type": "boolean", "description": "Preview rollback mode/affectedFiles/conflicts/warnings without side effects" },
         "kill_sub": { "type": "boolean" }
     });
+    props["delegate_conflicts"] = json!({
+        "type": "boolean",
+        "description": "rebase only. On conflicts keep the rebase paused in the isolated worktree and let the bound worker resolve it"
+    });
     props["revision"] = json!({"type":"object","description":"Steer task-record revision. kind append (default), correct or replace; targetVersion names the revision version rewritten (0 = original goal); mismatch refuses so a stale client never overwrites a newer requirement.","properties":{"kind":{"type":"string","enum":["append","correct","replace"]},"target_version":{"type":"integer","minimum":0},"task_id":{"type":"string"}}});
     props["wake_main"] = json!({ "type": "boolean", "description": "Allow one automatic ACP Main turn on completion. Requires wait=false." });
     props["risk"] = json!({"type":"string","enum":["low","normal","high","unknown"],"description":"Ignored legacy plan option. Main assesses risk from the task and code."});

@@ -1353,7 +1353,9 @@ async fn handoff_to_new_acp(
                     )
                 }
             }
-            LineageKind::Handoff | LineageKind::Fork | LineageKind::SendContext => {
+            // A session worktree reads its own checkout like a fork: read the incoming
+            // context, no mutations on the intro turn.
+            LineageKind::Handoff | LineageKind::Fork | LineageKind::SendContext | LineageKind::Session => {
                 if is_zh {
                     format!(
                         "[来自 {} 的{}] 请先阅读并消化上述携带的交接上下文。本轮仅读取交接的上下文，不要做任何修改、不要编辑文件或执行变更类命令，简短确认已理解后等待用户的下一步指令。",

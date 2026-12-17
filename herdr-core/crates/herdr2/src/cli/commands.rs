@@ -22,6 +22,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("config", "agent.config"),
     ("read", "agent.read"),
     ("handoff", "agent.handoff"),
+    ("worktree preflight", "worktree.preflight"),
+    ("worktree merge", "worktree.merge"),
     ("attach", "terminal.attach"),
     ("keys", "terminal.keys"),
     ("put", "agent.put"),

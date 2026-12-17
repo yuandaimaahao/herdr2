@@ -29,6 +29,10 @@ pub enum LineageKind {
     #[serde(alias = "send_context")]
     #[value(name = "send-context", alias = "send_context")]
     SendContext,
+    /// Run inside a daemon-owned session worktree isolated from the origin checkout
+    /// (`agent.run --worktree` / `terminal.run --worktree`); merged back on demand.
+    #[serde(rename = "session")]
+    Session,
 }
 
 impl LineageKind {
@@ -38,6 +42,7 @@ impl LineageKind {
             Self::Fork => "fork",
             Self::SideChat => "side-chat",
             Self::SendContext => "send-context",
+            Self::Session => "session",
         }
     }
 
@@ -47,6 +52,7 @@ impl LineageKind {
             Self::Fork => "Fork",
             Self::SideChat => "Side Chat",
             Self::SendContext => "Shared Context",
+            Self::Session => "Session Worktree",
         }
     }
 
@@ -56,6 +62,7 @@ impl LineageKind {
             Self::Fork => "会话分叉",
             Self::SideChat => "旁路讨论",
             Self::SendContext => "发送上下文",
+            Self::Session => "会话工作树",
         }
     }
 }
@@ -78,6 +85,7 @@ impl From<LineageKind> for ContextMode {
             LineageKind::Fork => Self::Fork,
             LineageKind::SideChat => Self::SideChat,
             LineageKind::SendContext => Self::SendContext,
+            LineageKind::Session => Self::Fork,
         }
     }
 }

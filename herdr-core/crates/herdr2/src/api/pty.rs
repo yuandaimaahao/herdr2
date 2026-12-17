@@ -191,22 +191,37 @@ pub(super) async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<Remo
     // Notify Pair runtime BEFORE removing the record so `pair.role` / `pair.main` / `created_ms`
     // are still readable when unbinding an already-finished CLI sub-agent or reviewer.
     core.pair.on_session_closed(core.core, &addr);
-    let cleanup_wt: Option<(String, String, Option<String>)> = {
+    let cleanup_wt: Option<(String, String, Option<String>, bool, bool)> = {
         let mut st = core.lock();
         let wt = st.pty_reg.terminals.get(&id).and_then(|t| {
             let lin = t.lineage.as_ref()?;
-            Some((lin.worktree_origin.clone()?, lin.worktree_path.clone()?, lin.worktree_branch.clone()))
+            Some((
+                lin.worktree_origin.clone()?,
+                lin.worktree_path.clone()?,
+                lin.worktree_branch.clone(),
+                lin.kind == crate::handoff::LineageKind::Session,
+                lin.worktree_merged,
+            ))
         });
         core.pty_remove(&mut st, id);
         wt
     };
-    if let Some((origin, wt_path, wt_branch)) = cleanup_wt {
+    if let Some((origin, wt_path, wt_branch, is_session, merged)) = cleanup_wt {
         let _ = tokio::task::spawn_blocking(move || {
-            crate::drove::integrate::cleanup_fork_worktree(
-                &origin,
-                std::path::Path::new(&wt_path),
-                wt_branch.as_deref(),
-            );
+            if is_session {
+                crate::worktree::session::cleanup_session_worktree_safe(
+                    &origin,
+                    std::path::Path::new(&wt_path),
+                    wt_branch.as_deref(),
+                    merged,
+                );
+            } else {
+                crate::drove::integrate::cleanup_fork_worktree(
+                    &origin,
+                    std::path::Path::new(&wt_path),
+                    wt_branch.as_deref(),
+                );
+            }
         })
         .await;
     }

@@ -889,6 +889,8 @@ features:
         - pair.merged
         - pair.reject
         - pair.rebase
+        - worktree.preflight
+        - worktree.merge
         - pair.rollback
         - pair.rollback.preview
         - pair.rollback.confirmed

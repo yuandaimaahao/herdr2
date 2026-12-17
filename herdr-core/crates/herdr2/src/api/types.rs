@@ -316,6 +316,11 @@ pub struct RunParams {
     /// Who is calling (`H2_AGENT_ID` inside an agent).
     #[arg(skip)]
     pub caller: Option<String>,
+    /// Isolate this session in a daemon-owned Git worktree (`auto` only when the checkout is
+    /// busy or dirty, `always`, or `off`); merge back with `h2 worktree merge <TARGET>`.
+    #[arg(long, value_enum, value_name = "MODE")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<crate::worktree::session::SessionWorktreeMode>,
     /// Optional parent lineage attached by `agent.handoff`.
     #[arg(skip)]
     #[serde(skip)]
@@ -960,6 +965,10 @@ pub struct TerminalRunParams {
     pub timeout: Option<f64>,
     #[serde(default)]
     pub caller: Option<String>,
+    /// Isolate this session in a daemon-owned Git worktree (`auto` only when the checkout is
+    /// busy or dirty, `always`, or `off`); merge back with `h2 worktree merge <TARGET>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<crate::worktree::session::SessionWorktreeMode>,
     /// Optional parent lineage attached by `agent.handoff`.
     #[serde(skip)]
     #[schemars(skip)]

@@ -25,6 +25,7 @@ pub enum EventKind {
     Usage,
     Transcript,
     Checkpoint,
+    Lineage,
     Doc,
 }
 
@@ -49,6 +50,7 @@ impl EventKind {
             Self::Usage => "usage",
             Self::Transcript => "transcript",
             Self::Checkpoint => "checkpoint",
+            Self::Lineage => "lineage",
             Self::Doc => "doc",
         }
     }
@@ -73,6 +75,7 @@ impl EventKind {
             "usage" => Some(Self::Usage),
             "transcript" => Some(Self::Transcript),
             "checkpoint" => Some(Self::Checkpoint),
+            "lineage" => Some(Self::Lineage),
             "doc" => Some(Self::Doc),
             _ => None,
         }
@@ -342,6 +345,7 @@ impl EventLines {
             EventKind::Digest => set(&["semantic_title", "micro_summary"]),
             EventKind::Labels => set(&["labels"]),
             EventKind::Keep => set(&["keep"]),
+            EventKind::Lineage => set(&["lineage"]),
             EventKind::Size => set(&["cols", "rows"]),
             EventKind::Foreground => t["foreground"] = data.clone(),
             EventKind::Config if is_agent => {

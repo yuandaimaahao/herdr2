@@ -168,6 +168,7 @@ impl PairRuntime {
                 main_addr,
                 target_branch,
                 status: "up_to_date".into(),
+                old_base,
                 new_base: target_head,
                 old_candidate: Some(old_candidate),
                 hint: Some("already at the target tip; run `h2 pair merge --id <id> --candidate <sha>`".into()),
@@ -431,9 +432,9 @@ impl PairRuntime {
                 false,
                 files,
                 format!(
-                    "worker did not conclude the rebase cleanly; it is still paused in the isolated worktree — re-delegate \
-                     with `h2 pair rebase --id {dispatch_id} --delegate`, take over with `h2 pair takeover --id {dispatch_id}`, \
-                     or run `git rebase --abort` there to return to the old tip"
+                    "worker did not conclude the rebase cleanly; it is still paused in the isolated worktree — \
+                     take over with `h2 pair takeover --id {dispatch_id}` and resolve there, or run \
+                     `git -C <worktree> rebase --abort` to return to the old tip"
                 ),
             ));
         };

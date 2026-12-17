@@ -324,6 +324,12 @@ pub(crate) fn unmerged_files_in(dir: &Path) -> Result<Vec<String>, String> {
     conflicted_files(dir)
 }
 
+/// Repo-relative dirty paths (staged, unstaged and untracked) of a checkout, for callers
+/// outside the worktree module (session isolation, merge-back preflight).
+pub(crate) fn dirty_files_in(repo_root: &Path) -> Result<Vec<String>, String> {
+    Ok(super::dirty_paths(repo_root)?.iter().cloned().collect())
+}
+
 /// Reduces a caller-supplied tag to a safe single ref component (no separators, no `..`,
 /// no `.lock` suffix, bounded length).
 fn sanitize_recovery_tag(tag: &str) -> Result<String, String> {

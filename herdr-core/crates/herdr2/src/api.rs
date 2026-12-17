@@ -62,7 +62,7 @@ use pair::*;
 use pty::*;
 pub(crate) use pty::{prepare_windows_pty_env, pty_child_env, terminal_env};
 mod waiting;
-use run::*;
+mod worktree;
 pub(crate) use run::{agent_env, child_env, not_stopping, tail_address};
 pub use types::*;
 use waiting::*;
@@ -104,7 +104,7 @@ methods! { Ctx<'_>;
     "server.restart" => server_restart, RestartParams => StopResult,
         "Planned restart (e.g. after an update): live ACP sessions stop cleanly and kept agents resume on startup.",
         errors ["invalid_params"];
-    "agent.run" => agent_run, RunParams => RunResult,
+    "agent.run" => worktree::agent_run_prepared, RunParams => RunResult,
         "Start an ACP agent (preset, command, or template) with no PTY or terminal info, optionally queue its initial prompt, and return once the ACP session is ready.",
         errors ["invalid_params", "name_taken", "spawn_failed", "unavailable", "invalid_template", "not_found", "machine_unknown", "config"];
     "templates.list" => templates_list, Empty => TemplatesResult,
@@ -176,7 +176,7 @@ methods! { Ctx<'_>;
     "agent.review" => review::agent_review, ReviewParams => ReviewResult,
         "Deliver structured line-level diff review comments to a live ACP agent or PTY terminal.",
         errors ["not_found", "machine_unknown", "finished", "invalid_params", "blocked", "stopping"];
-    "terminal.run" => terminal_run, TerminalRunParams => TerminalRunResult,
+    "terminal.run" => worktree::terminal_run_prepared, TerminalRunParams => TerminalRunResult,
         "Start a program in a pseudo-terminal (`shell`, command, or template). With `wait`, wait for it to finish and return its screen.",
         errors ["invalid_params", "name_taken", "spawn_failed", "unavailable", "invalid_template", "not_found", "machine_unknown", "config"];
     "terminal.list" => terminal_list, ListParams => TerminalListResult,
@@ -548,6 +548,12 @@ methods! { Ctx<'_>;
     "pair.gc" => pair_gc, crate::pair::types::PairGcParams => crate::pair::types::PairGcResult,
         "Preview or safely clean up eligible retired Pair worktrees without touching active bindings or unverified data.",
         errors ["not_found", "busy", "invalid_params", "invalid_state", "stale_digest", "machine_unknown", "unavailable"];
+    "worktree.preflight" => worktree::worktree_preflight, crate::api::worktree::WorktreePreflightParams => crate::api::worktree::WorktreePreflightResult,
+        "Diagnose a session worktree merge-back: dirty files, origin ahead commits, fast-forward eligibility and trial-merge conflicts.",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "worktree.merge" => worktree::worktree_merge, crate::api::worktree::WorktreeMergeParams => crate::api::worktree::WorktreeMergeResult,
+        "Merge a session worktree back into its origin checkout: fast-forward or in-worktree auto-rebase, live-session conflict delegation, and safe cleanup that never deletes unmerged work.",
+        errors ["not_found", "busy", "invalid_params", "internal", "machine_unknown", "unavailable"];
     "pair.recovery.list" => pair_recovery_list, crate::pair::types::PairRecoveryListParams => crate::pair::types::PairRecoveryListResult,
         "List immutable Pair recovery snapshot refs (`refs/herdr2/recovery/*`) in a repository (read-only).",
         errors ["invalid_params", "machine_unknown", "unavailable"];
@@ -780,22 +786,37 @@ async fn agent_rm(core: Ctx<'_>, p: AgentParams) -> Result<RemoveResult, RpcErro
             // Notify Pair runtime BEFORE removing the record so `pair.role` / `pair.main` / `created_ms`
             // are still readable when unbinding an already-finished sub-agent or reviewer.
             core.pair.on_session_closed(core.core, &addr);
-            let cleanup_wt: Option<(String, String, Option<String>)> = {
+            let cleanup_wt: Option<(String, String, Option<String>, bool, bool)> = {
                 let mut st = core.lock();
                 let wt = st.reg.agents.get(&id).and_then(|a| {
                     let lin = a.lineage.as_ref()?;
-                    Some((lin.worktree_origin.clone()?, lin.worktree_path.clone()?, lin.worktree_branch.clone()))
+                    Some((
+                        lin.worktree_origin.clone()?,
+                        lin.worktree_path.clone()?,
+                        lin.worktree_branch.clone(),
+                        lin.kind == crate::handoff::LineageKind::Session,
+                        lin.worktree_merged,
+                    ))
                 });
                 core.remove(&mut st, id);
                 wt
             };
-            if let Some((origin, wt_path, wt_branch)) = cleanup_wt {
+            if let Some((origin, wt_path, wt_branch, is_session, merged)) = cleanup_wt {
                 let _ = tokio::task::spawn_blocking(move || {
-                    crate::drove::integrate::cleanup_fork_worktree(
-                        &origin,
-                        std::path::Path::new(&wt_path),
-                        wt_branch.as_deref(),
-                    );
+                    if is_session {
+                        crate::worktree::session::cleanup_session_worktree_safe(
+                            &origin,
+                            std::path::Path::new(&wt_path),
+                            wt_branch.as_deref(),
+                            merged,
+                        );
+                    } else {
+                        crate::drove::integrate::cleanup_fork_worktree(
+                            &origin,
+                            std::path::Path::new(&wt_path),
+                            wt_branch.as_deref(),
+                        );
+                    }
                 })
                 .await;
             }

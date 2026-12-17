@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) mod provider;
 pub mod rebase;
+pub(crate) mod session;
 pub(crate) mod visibility;
 pub(crate) use visibility::live_diff;
 pub(crate) mod retention;

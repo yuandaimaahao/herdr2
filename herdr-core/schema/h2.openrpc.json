@@ -5852,6 +5852,11 @@
             "const": "send-context",
             "description": "Forward recent session context directly into another currently live session.",
             "type": "string"
+          },
+          {
+            "const": "session",
+            "description": "Run inside a daemon-owned session worktree isolated from the origin checkout\n(`agent.run --worktree` / `terminal.run --worktree`); merged back on demand.",
+            "type": "string"
           }
         ]
       },
@@ -10721,6 +10726,26 @@
         ],
         "type": "object"
       },
+      "SessionWorktreeMode": {
+        "description": "When a session should run inside a daemon-owned isolated worktree.",
+        "oneOf": [
+          {
+            "const": "auto",
+            "description": "Isolate only when the origin checkout is occupied: dirty, another live session\nworking in it, or the repository sets `herdr2.sessionWorktree=always`.",
+            "type": "string"
+          },
+          {
+            "const": "always",
+            "description": "Always isolate into a fresh session worktree.",
+            "type": "string"
+          },
+          {
+            "const": "off",
+            "description": "Never isolate; run in the requested checkout.",
+            "type": "string"
+          }
+        ]
+      },
       "StateLoadStatus": {
         "description": "Outcome of loading `<state>/pair/state.json` on startup.\nAny non-clean status (`Corrupt` / `Unreadable`) places orphan GC in read-only protection mode.",
         "enum": [
@@ -11837,6 +11862,157 @@
             "type": "object"
           }
         ]
+      },
+      "WorktreeMergeResult": {
+        "description": "`worktree.merge` result.",
+        "properties": {
+          "cleanupDeferred": {
+            "default": false,
+            "description": "True when cleanup was requested but deferred because the session is still live.",
+            "type": "boolean"
+          },
+          "files": {
+            "default": [],
+            "description": "Blocking or conflicted paths, depending on the status.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "landedCommit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originPath": {
+            "type": "string"
+          },
+          "preflight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MergePreflight"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "promptSent": {
+            "default": false,
+            "description": "True when a conflict-resolution prompt was sent to the live session.",
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rebased": {
+            "default": false,
+            "description": "True when the session branch was auto-rebased onto the origin tip before merging.",
+            "type": "boolean"
+          },
+          "recoveryRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "`\"merged\" | \"up_to_date\" | \"dirty_worktree\" | \"manual_required\" | \"conflict\" | \"conflict_delegated\"`.",
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "targetBranch": {
+            "type": "string"
+          },
+          "worktreeBranch": {
+            "type": "string"
+          },
+          "worktreeCleaned": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "target",
+          "status",
+          "originPath",
+          "targetBranch",
+          "worktreeBranch"
+        ],
+        "type": "object"
+      },
+      "WorktreePreflightResult": {
+        "description": "`worktree.preflight` result.",
+        "properties": {
+          "aheadCommits": {
+            "default": [],
+            "description": "Commits the origin gained since the merge base (newest first).",
+            "items": {
+              "$ref": "#/components/schemas/AheadCommit"
+            },
+            "type": "array"
+          },
+          "canFastForward": {
+            "description": "True when the session tip can be fast-forwarded right now.",
+            "type": "boolean"
+          },
+          "dirtyFiles": {
+            "default": [],
+            "description": "Uncommitted paths inside the session worktree.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "originPath": {
+            "type": "string"
+          },
+          "preflight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MergePreflight"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Full trial-merge diagnostics (overlaps and textual conflicts)."
+          },
+          "target": {
+            "type": "string"
+          },
+          "targetBranch": {
+            "description": "Branch the origin checkout is currently on (the merge target).",
+            "type": "string"
+          },
+          "worktreeBranch": {
+            "type": "string"
+          },
+          "worktreePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "worktreePath",
+          "worktreeBranch",
+          "originPath",
+          "targetBranch",
+          "canFastForward"
+        ],
+        "type": "object"
       }
     }
   },
@@ -12349,6 +12525,22 @@
             "default": false,
             "description": "Then wait until it is not working, like `agent.wait`, and return its\ntranscript (the CLI waits unless --bg).",
             "type": "boolean"
+          }
+        },
+        {
+          "description": "Isolate this session in a daemon-owned Git worktree (`auto` only when the checkout is\nbusy or dirty, `always`, or `off`); merge back with `h2 worktree merge <TARGET>`.",
+          "name": "worktree",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionWorktreeMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Isolate this session in a daemon-owned Git worktree (`auto` only when the checkout is\nbusy or dirty, `always`, or `off`); merge back with `h2 worktree merge <TARGET>`."
           }
         }
       ],
@@ -14824,6 +15016,22 @@
           "schema": {
             "default": false,
             "type": "boolean"
+          }
+        },
+        {
+          "description": "Isolate this session in a daemon-owned Git worktree (`auto` only when the checkout is\nbusy or dirty, `always`, or `off`); merge back with `h2 worktree merge <TARGET>`.",
+          "name": "worktree",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionWorktreeMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Isolate this session in a daemon-owned Git worktree (`auto` only when the checkout is\nbusy or dirty, `always`, or `off`); merge back with `h2 worktree merge <TARGET>`."
           }
         }
       ],
@@ -27250,6 +27458,164 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PairGcResult"
+        }
+      }
+    },
+    {
+      "description": "Diagnose a session worktree merge-back: dirty files, origin ahead commits, fast-forward eligibility and trial-merge conflicts.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "worktree.preflight",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Session address or name (`a7`, `t3`, a label name, or `machine/t3`).",
+          "name": "target",
+          "required": true,
+          "schema": {
+            "description": "Session address or name (`a7`, `t3`, a label name, or `machine/t3`).",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/WorktreePreflightResult"
+        }
+      }
+    },
+    {
+      "description": "Merge a session worktree back into its origin checkout: fast-forward or in-worktree auto-rebase, live-session conflict delegation, and safe cleanup that never deletes unmerged work.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "internal"
+          },
+          "message": "internal"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "worktree.merge",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "On conflicts, keep the rebase paused in the worktree and hand resolution to the\nlive session (default). Without a live session this is ignored.",
+          "name": "autoResolve",
+          "required": false,
+          "schema": {
+            "default": true,
+            "description": "On conflicts, keep the rebase paused in the worktree and hand resolution to the\nlive session (default). Without a live session this is ignored.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Remove the worktree after a successful merge (default). A live session keeps it;\nclose (`agent.rm` / `terminal.rm`) then GCs it.",
+          "name": "cleanup",
+          "required": false,
+          "schema": {
+            "default": true,
+            "description": "Remove the worktree after a successful merge (default). A live session keeps it;\nclose (`agent.rm` / `terminal.rm`) then GCs it.",
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Session address or name whose worktree merges back.",
+          "name": "target",
+          "required": true,
+          "schema": {
+            "description": "Session address or name whose worktree merges back.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/WorktreeMergeResult"
         }
       }
     },

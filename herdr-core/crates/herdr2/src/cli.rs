@@ -26,6 +26,7 @@ mod server;
 mod session;
 pub(crate) mod skill;
 mod update;
+mod worktree;
 use file::*;
 use machine::*;
 use output::*;
@@ -307,6 +308,8 @@ enum Cmd {
     Im(im::ImCli),
     /// 1-to-1 Master/Sub-Agent pairing (`bind`, `unbind`, `status`, `ls`, `dispatch`, `steer`, `diff`, `rollback`, `reset`, `config`, `config-set`).
     Pair(pair::PairCli),
+    /// Preflight or merge a session worktree back into its origin checkout.
+    Worktree(worktree::WorktreeCli),
     /// Swap this h2 for another build and restart core.
     Update {
         /// A herdr2 binary to use (default: download the latest release).
@@ -879,6 +882,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
         Cmd::Cron(p) => cron::execute(&paths, p)?,
         Cmd::Im(p) => im::run(&paths, p, json)?,
         Cmd::Pair(p) => pair::execute(&paths, p)?,
+        Cmd::Worktree(p) => worktree::execute(&paths, p)?,
         Cmd::Wait(mut p) => {
             if p.children.is_none() {
                 p.agent = Some(target(p.agent)?);
