@@ -1235,6 +1235,7 @@ async fn build_snapshot(core: &Arc<Core>, id: &str) -> Result<Value, ApiErr> {
     let ai_tokens = run.ai_usage.as_ref().map(|u| u.input_tokens + u.output_tokens).unwrap_or(0);
     let ai_cost = run.ai_usage.as_ref().map(|u| u.cost).unwrap_or(0.0);
     let contracts = core.drove.store.list_contracts(id, None);
+    let awareness = super::awareness::snapshot(core, &run);
     let snap = RunSnapshot {
         run,
         tasks,
@@ -1253,7 +1254,9 @@ async fn build_snapshot(core: &Arc<Core>, id: &str) -> Result<Value, ApiErr> {
         stalls: Some(Vec::new()),
         contracts: (!contracts.is_empty()).then_some(contracts),
     };
-    Ok(json!(snap))
+    let mut body = json!(snap);
+    body["coordinatorAwareness"] = json!(awareness);
+    Ok(body)
 }
 
 fn sort_runs(runs: &mut [Run]) {

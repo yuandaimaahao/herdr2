@@ -828,6 +828,20 @@ export interface StatsEntry {
   estimated?: UsageEstimate;
 }
 export type StatsTable = Record<string, StatsEntry>;
+/** Read-only coordinator launch and hook diagnostics. No prompts or raw commands. */
+export interface CoordinatorAwareness {
+  hostSession: string;
+  launchSource: "managed" | "managed_resume" | "shell" | "fresh_fallback" | "acp" | "unknown";
+  cliKind?: string;
+  hookIssue?: "core_unreachable" | "custom_settings";
+  lastHook?: string;
+  lastHookMs?: number;
+  lastContextEvent?: "recovery" | "changed" | "mid_turn";
+  lastDeliveryMs?: number;
+  recoveryPending: boolean;
+  pendingMidTurnNotice: boolean;
+  generation: number;
+}
 export interface RunSnapshot {
   run: Run; tasks: Task[]; workers: Worker[]; attempts: Attempt[];
   pendingMessages: Message[]; messages?: Message[]; stats: { tokens: number; cost: number; workerTokens?: number; workerCost?: number; aiTokens?: number; aiCost?: number };
@@ -835,6 +849,8 @@ export interface RunSnapshot {
   stalls?: StallSignal[];
   /** Shared contract board entries for this Run. */
   contracts?: ContractPost[];
+  /** Present on GET /api/runs/:id. Omitted by local mocks. */
+  coordinatorAwareness?: CoordinatorAwareness;
 }
 
 /** One message as a hop on the canvas: which node sent it, which received it. */

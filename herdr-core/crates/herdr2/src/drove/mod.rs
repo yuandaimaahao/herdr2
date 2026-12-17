@@ -2,6 +2,7 @@
 
 pub mod ai;
 mod approval;
+mod awareness;
 pub(crate) mod cancel;
 pub(crate) mod child;
 pub mod cli;

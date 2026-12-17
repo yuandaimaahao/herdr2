@@ -62,6 +62,17 @@ pub(super) fn has_captured_session_turn(
     })
 }
 
+/// Pair's mid-turn bind notice and Drove's attention notice, joined when both exist.
+fn mid_turn_context(core: &Core, addr: &str, sid: Option<&str>) -> Option<String> {
+    let pair = core.pair.take_mid_turn_bind_context(core, addr, sid);
+    let drove = core.drove.take_mid_turn_notice(addr, sid);
+    match (pair, drove) {
+        (Some(pair), Some(drove)) => Some(format!("{pair}\n\n{drove}")),
+        (Some(text), None) | (None, Some(text)) => Some(text),
+        (None, None) => None,
+    }
+}
+
 /// Processes a synchronous CLI hook invocation (`claude`, `codex-notify`, `agy`, `zcode`) and returns JSON output for stdout.
 pub async fn handle_checkpoint_hook(
     core: &Arc<Core>,
@@ -175,7 +186,7 @@ pub async fn handle_checkpoint_hook(
             }
             if phase == Some("guard") {
                 record("PreToolUse");
-                if let Some(bound) = core.pair.take_mid_turn_bind_context(core, &addr, sid.as_deref()) {
+                if let Some(bound) = mid_turn_context(core, &addr, sid.as_deref()) {
                     return json!({
                         "injectSteps": [{
                             "hookSpecificOutput": {
@@ -450,7 +461,7 @@ pub async fn handle_checkpoint_hook(
                     }
                 }
                 record("PostToolUse");
-                if let Some(bound) = core.pair.take_mid_turn_bind_context(core, &addr, sid) {
+                if let Some(bound) = mid_turn_context(core, &addr, sid) {
                     return json!({
                         "injectSteps": [{
                             "hookSpecificOutput": {
@@ -484,7 +495,7 @@ pub async fn handle_checkpoint_hook(
                 return json!({});
             }
             if phase == Some("guard") {
-                if let Some(bound) = core.pair.take_mid_turn_bind_context(core, &addr, None) {
+                if let Some(bound) = mid_turn_context(core, &addr, None) {
                     return json!({
                         "injectSteps": [{
                             "hookSpecificOutput": {
