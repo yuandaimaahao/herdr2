@@ -46,6 +46,7 @@ type HarnessOpts = {
   h2?: (args: string[], options?: any) => Promise<any>;
   agents?: any[];
   terminals?: any[];
+  shared?: Record<string, any>;
   language?: string;
 };
 
@@ -71,6 +72,7 @@ function harness(focusedMachine: string | null = null, raw: string | null = null
     panes: () => { reads.panes++; return structuredClone(paneList); },
     agents: () => structuredClone(opts.agents ?? []),
     terminals: () => structuredClone(opts.terminals ?? []),
+    shared: (key: string) => structuredClone(opts.shared?.[key] ?? null),
     normalizePath,
     resolveWorktreeAgents,
     samePath,
@@ -727,4 +729,69 @@ test("Remove worktree handles localized Chinese unmerged branch error on branch 
   expect(h.worktree.worktreeRemoved).toBe(true);
   expect(h.worktree.branchUnmerged).toBe(true);
   expect(await h.worktree.remove()).toBe("");
+});
+
+test("Remove worktree skips agent.purge when agent already vanished after kill and runs agent.purge before h2 rm otherwise", async () => {
+  const wtDir = "/home/user/.local/state/herdr2/default/worktrees/sessions/herdr2-toast-check";
+  const branch = "herdr2/session/herdr2-toast-check";
+  const agentList: any[] = [
+    { address: "t11", space: "sp-main", acp: false, title: "CLI session" },
+    { address: "a12", space: "sp-main", acp: true, title: "ACP session" },
+  ];
+  const terminalList: any[] = [
+    { address: "t11", state: "live", acp: false, cwd: wtDir, lineage: { worktree_path: wtDir }, labels: {} },
+    { address: "a12", state: "live", acp: true, cwd: wtDir, lineage: { worktree_path: wtDir }, labels: {} },
+  ];
+  const events: string[] = [];
+  const h = harness(null, null, {
+    language: "zh-CN",
+    props: { action: "remove", folder: wtDir, deleteBranch: true, removeAgents: true },
+    agents: agentList,
+    terminals: terminalList,
+    h2: async (args) => {
+      events.push(`h2:${args[0]}:${args[1]}`);
+      // Simulate PTY agent `t11` exiting on kill and disappearing from live UI immediately.
+      if (args[0] === "kill" && args[1] === "t11") {
+        agentList.splice(agentList.findIndex((a) => a.address === "t11"), 1);
+        terminalList.splice(terminalList.findIndex((t) => t.address === "t11"), 1);
+      }
+      // Verify `agent.purge` was already queued for `a12` before `h2 rm a12` ran.
+      if (args[0] === "rm" && args[1] === "a12") {
+        expect(h.writes).toContainEqual(["agent.purge", { terminal: "a12", confirmed: true }]);
+      }
+      return { code: 0, stdout: "{}", stderr: "" };
+    },
+    exec: async (_cmd, args) => {
+      if (args.includes("--show-toplevel")) return { code: 0, stdout: `${wtDir}\n`, stderr: "" };
+      if (args.includes("--git-common-dir")) return { code: 0, stdout: "/repo/.git\n", stderr: "" };
+      if (args.includes("--absolute-git-dir")) return { code: 0, stdout: "/repo/.git/worktrees/toast\n", stderr: "" };
+      if (args[0] === "symbolic-ref") return { code: 0, stdout: `${branch}\n`, stderr: "" };
+      if (args[0] === "show-ref") return { code: 0, stdout: "", stderr: "" };
+      if (args[0] === "merge-base") return { code: 0, stdout: "", stderr: "" };
+      if (args[0] === "worktree" && args[1] === "remove") events.push("git:worktree-remove");
+      return { code: 0, stdout: "", stderr: "" };
+    },
+  });
+  const tasks: Promise<unknown>[] = [];
+  const cx = {
+    focus_handle: () => ({ focus() {} }),
+    notify() {},
+    timer: { after() {} },
+    spawn(fn: (acx: any) => Promise<unknown>) { tasks.push(fn(cx)); },
+  };
+  h.worktree.init({}, cx);
+  await Promise.all(tasks);
+
+  expect(await h.worktree.remove()).toBe("");
+  // `t11` already disappeared from UI after `h2 kill`, so `agent.purge` must NOT be sent for `t11`.
+  expect(h.writes).not.toContainEqual(["agent.purge", { terminal: "t11", confirmed: true }]);
+  // `a12` is still present in UI, so `agent.purge` runs for `a12`, and `h2 rm` runs for both.
+  expect(h.writes).toContainEqual(["agent.purge", { terminal: "a12", confirmed: true }]);
+  expect(events).toEqual([
+    "h2:kill:a12",
+    "h2:kill:t11",
+    "git:worktree-remove",
+    "h2:rm:a12",
+    "h2:rm:t11",
+  ]);
 });
