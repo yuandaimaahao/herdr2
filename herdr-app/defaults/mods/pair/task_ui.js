@@ -212,13 +212,13 @@ function copyBindingCheckPill(d) {
   });
 }
 
-function cliDeliveryHint(b, a) {
+function cliDeliveryHint(a) {
   if (a?.launchSource === "acp") return null;
   const kind = a?.cliKind;
   if (kind === "codex") {
     return tr(
-      "Codex: if Pair is still waiting after a new message, check trust in /hooks (UserPromptSubmit and PostCompact) or copy the binding check.",
-      "Codex：若发送新消息后仍在等待，请在 /hooks 中核对信任与 UserPromptSubmit / PostCompact，或复制绑定检查。",
+      "Codex: if Pair is still waiting after a new message, check trust in /hooks (UserPromptSubmit, PostToolUse, and PostCompact) or copy the binding check.",
+      "Codex：若发送新消息后仍在等待，请在 /hooks 中核对信任与 UserPromptSubmit / PostToolUse / PostCompact，或复制绑定检查。",
     );
   }
   if (kind === "claude" || kind === "codebuddy") {
@@ -257,20 +257,20 @@ function hookIssueText(a, stamp) {
   if (a?.hookIssue === "custom_settings") {
     if (a.cliKind === "codex") {
       return tr(
-        "Custom Codex hook config detected, so Pair hooks did not deliver. Keep Herdr2's hooks.UserPromptSubmit hook (or remove the override), check /hooks trust, or run the read-only binding check.",
-        "检测到自定义 Codex Hook 配置，Pair 规则未投递。请保留 Herdr2 的 hooks.UserPromptSubmit 钩子（或移除覆盖项）、在 /hooks 中确认信任，或运行只读绑定检查。",
+        "Custom Codex hook config detected and Pair delivery has not been observed yet. If a prompt was already sent, verify whether Herdr2's hooks.UserPromptSubmit hook is retained and trusted in /hooks, or run the read-only binding check.",
+        "检测到自定义 Codex Hook 配置，且尚未观察到本轮投递。若已发送过消息，请核对是否保留了 Herdr2 的 hooks.UserPromptSubmit 钩子并在 /hooks 中受信任，或运行只读绑定检查。",
       );
     }
     if (a.cliKind === "claude" || a.cliKind === "codebuddy") {
       const label = a.cliKind === "codebuddy" ? "CodeBuddy" : "Claude";
       return tr(
-        `Custom ${label} --settings detected, so Pair hooks did not deliver. Merge Herdr2's UserPromptSubmit and PreToolUse hooks into your settings (or remove --settings), then run the read-only binding check.`,
-        `检测到自定义 ${label} --settings 配置，Pair 规则未投递。请将 Herdr2 的 UserPromptSubmit 与 PreToolUse 钩子合并到当前设置（或移除 --settings），再运行只读绑定检查。`,
+        `Custom ${label} --settings detected and Pair delivery has not been observed yet. If a prompt was already sent, check whether your settings include Herdr2's UserPromptSubmit and PreToolUse hooks, or run the read-only binding check.`,
+        `检测到自定义 ${label} --settings 配置，且尚未观察到本轮投递。若已发送过消息，请核对当前配置是否包含 Herdr2 的 UserPromptSubmit 与 PreToolUse 钩子，或运行只读绑定检查。`,
       );
     }
     return tr(
-      "Custom CLI settings detected, so Pair hooks did not deliver. Restore Herdr2's hook configuration or run the read-only binding check.",
-      "检测到自定义配置，Pair 规则未投递。请恢复 Herdr2 钩子配置，或运行只读绑定检查。",
+      "Custom CLI settings detected and Pair delivery has not been observed yet. If a prompt was already sent, verify whether Herdr2's hook configuration is active, or run the read-only binding check.",
+      "检测到自定义配置，且尚未观察到本轮投递。若已发送过消息，请核对 Herdr2 钩子配置是否生效，或运行只读绑定检查。",
     );
   }
   return null;
@@ -305,7 +305,7 @@ function awarenessCard(b, t, d = null, showStandaloneCheck = false) {
   if (issue) line(issue, "#f59e0b");
   if (a.lastHook && Number.isFinite(a.lastHookMs)) line(a.lastHook + " · " + stamp(a.lastHookMs));
   const waiting = validEpochs(b) && b.fullSpecInjectedEpoch < b.bindingEpoch;
-  if (b.bindNotice === "armed") line(tr("Waiting for a tool call or the next message (no callback opportunity yet)", "等待工具回调或下一条消息（尚无回调机会）"));
+  if (b.bindNotice === "armed" && !issue) line(tr("Waiting for a tool call or the next message", "等待工具回调或下一条消息"));
   if (b.bindNotice === "queued") line(tr("ACP reminder queued (attaches on next prompt)", "ACP 提醒已排队（将在下次提示时附带）"));
   if (validEpochs(b)) {
     if (b.fullSpecInjectedEpoch === b.bindingEpoch) {
@@ -319,7 +319,7 @@ function awarenessCard(b, t, d = null, showStandaloneCheck = false) {
   else line(tr("Confirmation unknown", "确认状态未知"));
   const needsCheck = Boolean(a.hookIssue || waiting || (a.noticeId && !Number.isFinite(a.acknowledgedMs)));
   if (showStandaloneCheck && waiting && !a.hookIssue) {
-    const hint = cliDeliveryHint(b, a);
+    const hint = cliDeliveryHint(a);
     if (hint) line(hint);
   }
   if (showStandaloneCheck && d && needsCheck) {
@@ -335,7 +335,7 @@ function firstDispatchCard(d, t) {
   const a = d.binding.awareness;
   const waiting = d.binding.fullSpecInjectedEpoch < d.binding.bindingEpoch;
   const showCheck = waiting || Boolean(a?.hookIssue) || Boolean(a?.noticeId && !Number.isFinite(a?.acknowledgedMs));
-  const hint = waiting && !a?.hookIssue ? cliDeliveryHint(d.binding, a) : null;
+  const hint = waiting && !a?.hookIssue ? cliDeliveryHint(a) : null;
   return v_flex().id("pair-first-dispatch").gap(6).p(10).rounded(8).bg(t.raised)
     .child(details || div().text_size(11.5).text_color(t.muted).child(tr("Confirmation unknown", "确认状态未知")))
     .child(div().text_size(12).child(waiting

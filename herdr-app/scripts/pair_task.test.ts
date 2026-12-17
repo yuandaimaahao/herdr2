@@ -424,7 +424,7 @@ for (const lang of ["en", "zh-CN"]) {
     const { d, binding, tree, calls } = await fixture(lang);
     d.mainLocal = "t4";
 
-    // 1. Codex waiting (no callback opportunity yet, not a fault) -> shows /hooks trust hint
+    // 1. Codex waiting (neutral waiting prompt, not a fault) -> shows /hooks trust hint with PostToolUse
     d.binding = {
       status: "ready", bindingEpoch: 1, fullSpecInjectedEpoch: 0, bindNotice: "armed", history: [],
       awareness: { launchSource: "managed", cliKind: "codex", noticeId: "n1" },
@@ -432,7 +432,9 @@ for (const lang of ["en", "zh-CN"]) {
     let txt = textOf(tree());
     expect(txt).toContain("Codex");
     expect(txt).toContain("/hooks");
-    expect(txt).toContain(zh ? "尚无回调机会" : "no callback opportunity yet");
+    expect(txt).toContain("PostToolUse");
+    expect(txt).toContain(zh ? "等待工具回调或下一条消息" : "Waiting for a tool call or the next message");
+    expect(txt).not.toContain(zh ? "尚无回调机会" : "no callback opportunity yet");
     expect(findById(tree(), "pair-copy-binding-check")).toBeTruthy();
 
     // 2. Claude / CodeBuddy / Agy -> no /hooks trust hint
@@ -443,11 +445,12 @@ for (const lang of ["en", "zh-CN"]) {
       expect(txt).not.toContain("/hooks");
     }
 
-    // 3. core_unreachable with historical task + prior confirmation -> still visible + copy-only check
+    // 3. core_unreachable coexisting with armed + historical task + prior confirmation -> no idle/armed prompt
     d.binding = {
       ...binding,
       bindingEpoch: 2,
       fullSpecInjectedEpoch: 1,
+      bindNotice: "armed",
       awareness: {
         launchSource: "managed_resume",
         cliKind: "claude",
@@ -461,21 +464,29 @@ for (const lang of ["en", "zh-CN"]) {
     expect(txt).toContain(zh ? "主 Agent 已确认绑定" : "Main confirmed binding");
     expect(txt).toContain("H2_SESSION");
     expect(txt).toContain("2023-11-14 22:13:20 UTC");
+    expect(txt).not.toContain(zh ? "等待工具回调或下一条消息" : "Waiting for a tool call or the next message");
+    expect(txt).not.toContain(zh ? "尚无回调机会" : "no callback opportunity yet");
     let copied = "";
     findById(tree(), "pair-copy-binding-check").click({}, { ...cx, write_to_clipboard: (s: string) => { copied = s; } });
     expect(copied).toContain("h2 pair status --compact");
     expect(copied).not.toContain("h2 pair dispatch");
     expect(calls).toEqual([]);
 
-    // 4. custom_settings for codex vs claude
+    // 4. custom_settings with armed for codex vs claude -> conditional check guidance, no overclaiming or armed line
     d.binding.awareness = { launchSource: "managed", cliKind: "codex", hookIssue: "custom_settings", noticeId: "n3" };
     txt = textOf(tree());
     expect(txt).toContain("hooks.UserPromptSubmit");
     expect(txt).toContain("/hooks");
+    expect(txt).toContain(zh ? "尚未观察到本轮投递" : "has not been observed yet");
+    expect(txt).not.toContain(zh ? "规则未投递" : "did not deliver");
+    expect(txt).not.toContain(zh ? "移除" : "remove");
+    expect(txt).not.toContain(zh ? "等待工具回调或下一条消息" : "Waiting for a tool call or the next message");
 
     d.binding.awareness = { launchSource: "managed", cliKind: "claude", hookIssue: "custom_settings", noticeId: "n3" };
     txt = textOf(tree());
     expect(txt).toContain("--settings");
+    expect(txt).toContain(zh ? "尚未观察到本轮投递" : "has not been observed yet");
+    expect(txt).not.toContain(zh ? "合并" : "Merge");
     expect(txt).not.toContain("/hooks");
 
     // 5. Delivered + confirmed + activeDispatchId -> shows deliveredMs timestamp
