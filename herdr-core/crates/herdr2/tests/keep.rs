@@ -394,6 +394,21 @@ while :; do sleep 1; done\n",
         std::fs::read_to_string(&log_file).ok().is_some_and(|txt| txt.lines().count() >= 3)
     });
 
+    // A CLI may be bound before its first real prompt. A read never acknowledges
+    // the notice, and a fallback confirmation never stands in for hook delivery.
+    let status = |addr: &str| s.json(&["pair", "status", "--main", addr, "--compact"])["binding"].clone();
+    let mut old = Vec::new();
+    for addr in &addrs[1..] {
+        s.json(&["pair", "bind", "--main", addr, "--agent", "claude", "--lazy", "--sandbox", "false"]);
+        let before = status(addr);
+        let id = before["awareness"]["noticeId"].as_str().unwrap();
+        assert_eq!(before["awareness"]["launchSource"], "managed");
+        let r = c.call(60, "pair.acknowledge", json!({"caller":addr,"noticeId":id}));
+        assert!(r["result"]["acknowledgedMs"].is_u64(), "{r}");
+        assert_eq!(status(addr)["fullSpecInjectedEpoch"], 0);
+        old.push(id.to_owned());
+    }
+
     // 1) Trash the first terminal `t1`: must immediately park its OS process!
     let tr_lbl = c.call(
         10,
@@ -461,6 +476,43 @@ while :; do sleep 1; done\n",
         let parked_cnt = [&g2, &g3].into_iter().filter(|g| g["reason"] == "parked" && g["pid"].is_null()).count();
         live_pids == 1 && parked_cnt == 1
     });
+
+    for (addr, prior) in addrs[1..].iter().zip(old) {
+        let wake = c2.call(50, "terminal.keep", json!({"terminal":addr,"keep":true}));
+        assert!(wake.get("error").is_none(), "{wake}");
+        wait_until("managed pair main resumed", || status(addr)["awareness"]["launchSource"] == "managed_resume");
+        let restored = status(addr);
+        assert_ne!(restored["awareness"]["noticeId"], prior);
+        assert!(restored["awareness"]["acknowledgedMs"].is_null());
+        assert_eq!(restored["totalDispatches"], 0);
+        let stale = c2.call(51, "pair.acknowledge", json!({"caller":addr,"noticeId":prior}));
+        assert!(stale.get("error").is_some(), "{stale}");
+        let delayed = c2.call(
+            52,
+            "checkpoint.hook",
+            json!({"terminal":addr,"source":"claude","phase":"pre",
+            "launch_id":"old-instance","payload":{"prompt":"late"}}),
+        );
+        assert!(delayed["result"]["injectSteps"].is_null(), "{delayed}");
+        assert_eq!(status(addr)["fullSpecInjectedEpoch"], 0);
+        for expected in ["event=\"bound\"", "<h2-pair sub="] {
+            let r = c2.call(
+                53,
+                "checkpoint.hook",
+                json!({"terminal":addr,"source":"claude","phase":"pre",
+                "payload":{"prompt":"continue"}}),
+            );
+            assert!(
+                r["result"]["injectSteps"][0]["hookSpecificOutput"]["additionalContext"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains(expected),
+                "{r}"
+            );
+        }
+        assert_eq!(status(addr)["fullSpecInjectedEpoch"], 1);
+        assert!(status(addr)["subAddr"].is_null());
+    }
 
     // Trashed `t1` must still be parked and NOT respawned on reboot!
     let g1 = c2.call(22, "terminal.get", json!({ "terminal": &addrs[0] }))["result"].clone();

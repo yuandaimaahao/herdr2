@@ -49,6 +49,7 @@ impl PairRuntime {
 
         let now = now_ms();
         let binding = PairBinding {
+            notice: Some(PairNoticeState::new()),
             receipt_verifier: None,
             takeover: None,
             main_addr: local.to_string(),
@@ -125,7 +126,9 @@ impl PairRuntime {
         }
         let views = || {
             let mut rows = core.drove.store.coordinator_views(local);
-            if let Some(row) = self.live_view(local) {
+            if let Some(row) = self.live_view(local)
+                && eligibility::check_worker_access(core, local).is_ok()
+            {
                 rows.insert(0, row);
             }
             rows
@@ -171,6 +174,19 @@ impl PairRuntime {
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
         let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
         let slash_cmd = raw_user_prompt.and_then(classify_session_slash_cmd);
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if !inner.state.bindings.contains_key(local) {
+                if slash_cmd.is_none() && inner.state.pending_unbind_notices.remove(local) {
+                    self.persist_state_locked(&inner.state);
+                    return Some(build_unbound_pair_notice());
+                }
+                return None;
+            }
+        }
+        if eligibility::check_worker_access(core, local).is_err() {
+            return None;
+        }
         // Any real prompt, slash command, session change, or unbind ends the one-shot
         // mid-turn tool-hook window opened by a new bind.
         self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
@@ -181,7 +197,7 @@ impl PairRuntime {
             {
                 let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(b) = inner.state.bindings.get_mut(local) {
-                    b.full_spec_injected_epoch = 0;
+                    b.renew_notice();
                     if cmd_kind == SessionSlashKind::Reset {
                         b.forget_completion();
                         b.injected_session_id = None;
@@ -220,10 +236,6 @@ impl PairRuntime {
         let mut updated_labels: Option<PairBinding> = None;
         let out = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            if inner.state.pending_unbind_notices.remove(local) {
-                self.persist_state_locked(&inner.state);
-                return Some(build_unbound_pair_notice());
-            }
             let b = inner.state.bindings.get_mut(local)?;
             let sid_changed =
                 matches!((b.injected_session_id.as_deref(), clean_sid), (Some(prev), Some(cur)) if prev != cur);
@@ -231,7 +243,7 @@ impl PairRuntime {
                 b.forget_completion();
                 // Main CLI/ACP started a brand-new conversation (`/clear` or fresh session):
                 // reset stale sub-agent context so old task state does not bleed across topics.
-                b.full_spec_injected_epoch = 0;
+                b.renew_notice();
                 b.context_synced = false;
                 b.last_synced_main_turn = 0;
                 b.pending_rollback_notices.clear();
@@ -245,9 +257,10 @@ impl PairRuntime {
                 }
             }
 
+            let current = b.current_notice(core, clean_sid);
             let completion = b.take_completion();
             let text = if b.full_spec_injected_epoch < b.binding_epoch {
-                b.full_spec_injected_epoch = b.binding_epoch;
+                b.record_delivery(&current);
                 if let Some(sid) = clean_sid {
                     b.injected_session_id = Some(sid.to_string());
                 }
@@ -268,6 +281,7 @@ impl PairRuntime {
                 }
                 anchor
             };
+            let text = acknowledge::remind(text, &current, is_acp);
             Some(match completion {
                 Some(note) => format!("{text}\n{note}"),
                 None => text,
@@ -284,10 +298,10 @@ impl PairRuntime {
         out
     }
 
-    /// Queues one full Pair-protocol re-injection for the currently bound Codex main session
-    /// that just reported `PostCompact`. Stale sessions, unbound terminals and child sessions are
+    /// Re-inject once after Codex PostCompact or Claude SessionStart(compact).
+    /// Stale sessions, unbound terminals and child sessions are
     /// ignored; the paired worker and any in-flight task are left untouched.
-    pub fn note_codex_post_compact(&self, main_addr: &str, session_id: Option<&str>) -> bool {
+    pub fn note_cli_compact(&self, main_addr: &str, session_id: Option<&str>) -> bool {
         let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) else { return false };
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -298,7 +312,7 @@ impl PairRuntime {
         // PostCompact reserves the next real prompt's full spec; never let a mid-turn tool hook consume it.
         self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
         if b.full_spec_injected_epoch >= b.binding_epoch {
-            b.full_spec_injected_epoch = 0;
+            b.renew_notice();
             b.updated_ms = now_ms();
             self.persist_state_locked(&inner.state);
         }
@@ -386,11 +400,12 @@ impl PairRuntime {
 
     /// Lightweight non-blocking PreToolUse reminder when a main CLI agent attempts to directly
     /// edit code files while a healthy paired sub-agent is bound with zero dispatches so far.
-    pub fn pre_tool_edit_reminder(&self, main_addr: &str) -> Option<String> {
+    pub fn pre_tool_edit_reminder(&self, core: &Core, main_addr: &str) -> Option<String> {
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
         let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let b = inner.state.bindings.get(local)?;
-        if b.status != PairStatus::Ready
+        if eligibility::check_worker_access(core, local).is_err()
+            || b.status != PairStatus::Ready
             || b.active_dispatch_id.is_some()
             || !b.history.is_empty()
             || b.takeover.is_some()
@@ -430,11 +445,18 @@ impl PairRuntime {
     /// (Codex `PostToolUse`, Claude/ZCode `PreToolUse`). Only an armed, newly bound/rebound
     /// epoch can fire; stale session ids cannot claim it and PostCompact/clear resets never
     /// reopen it. Consumes onboarding so the next `UserPromptSubmit` uses the compact anchor.
-    pub fn take_mid_turn_bind_context(&self, main_addr: &str, session_id: Option<&str>) -> Option<String> {
+    pub fn take_mid_turn_bind_context(&self, core: &Core, main_addr: &str, session_id: Option<&str>) -> Option<String> {
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
         let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let b = inner.state.bindings.get_mut(local)?;
+        if eligibility::check_worker_access(core, local).is_err() {
+            return None;
+        }
+        if b.injected_session_id.as_deref().zip(clean_sid).is_some_and(|(old, new)| old != new) {
+            return None;
+        }
+        let current = b.current_notice(core, clean_sid);
         if b.full_spec_injected_epoch >= b.binding_epoch {
             self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
             if b.injected_session_id.as_deref() != clean_sid {
@@ -444,10 +466,26 @@ impl PairRuntime {
             self.persist_state_locked(&inner.state);
             return Some(note);
         }
-        let mut pending = self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = pending.get(local).cloned()?;
+        let armed = self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner()).get(local).cloned();
+        // Core may have restarted with the holder still live. Restore a missed
+        // notice only on a tool event for the actual pinned session. Clear and
+        // compaction always reserve their full protocol for the next user turn.
+        let entry = armed.or_else(|| {
+            let sid = clean_sid?;
+            if b.notice.as_ref()?.wait_for_prompt {
+                return None;
+            }
+            let TargetKey::Terminal(id) = TargetKey::parse(local)? else { return None };
+            let st = core.lock();
+            let pinned = st
+                .pty_last_session_id
+                .get(&id)
+                .map(String::as_str)
+                .or_else(|| st.pty_reg.terminals.get(&id)?.saved_cli.as_ref()?.session_id.as_deref());
+            (pinned == Some(sid))
+                .then(|| MidTurnBindPending { binding_epoch: b.binding_epoch, expected_session_id: Some(sid.into()) })
+        })?;
         if entry.binding_epoch != b.binding_epoch {
-            pending.remove(local);
             return None;
         }
         if let Some(expected) = entry.expected_session_id.as_deref()
@@ -455,21 +493,15 @@ impl PairRuntime {
         {
             return None;
         }
-        if let (Some(prev), Some(cur)) = (b.injected_session_id.as_deref(), clean_sid)
-            && prev != cur
-        {
-            return None;
-        }
-        pending.remove(local);
-        drop(pending);
-        b.full_spec_injected_epoch = b.binding_epoch;
+        self.mid_turn_bind_pending.lock().unwrap_or_else(|p| p.into_inner()).remove(local);
+        b.record_delivery(&current);
         if let Some(sid) = clean_sid.or(entry.expected_session_id.as_deref()) {
             b.injected_session_id = Some(sid.to_string());
         }
         let snap = b.clone();
         self.persist_state_locked(&inner.state);
         drop(inner);
-        Some(build_mid_turn_bound_context(&snap, false))
+        Some(acknowledge::remind(build_mid_turn_bound_context(&snap, false), &current, false))
     }
 
     /// Queues one automatic notice prompt for a working ACP main agent whose binding was just

@@ -138,6 +138,9 @@ impl Attempt {
             b.tasks.insert(tid.clone(), task);
             task_record::prune_tasks(&mut b.tasks, &tid);
         }
+        if !record.by_main {
+            b.observe_dispatch(core, record.created_ms);
+        }
         b.history.push(record);
         let evicted = b.trim_history();
         let snapshot = b.clone();

@@ -549,6 +549,34 @@ fn codex_prompt_and_posttool_hooks_pin_sessions_and_clear_immediately() {
         assert_eq!(st.pty_reg.terminals[&id].turn, 1, "first session must not reset the turn");
     }
 
+    // Direct CLI launches can have a checkpoint pid but no separate foreground
+    // pid. Repeated unbound tool callbacks must leave the checkpoint untouched.
+    {
+        let mut st = core.lock();
+        let mut tc = core.target_checkpoints(&mut st, &addr);
+        tc.cli_fg_pid = Some(42);
+        core.save_target_checkpoints(&mut st, tc);
+    }
+    core.checkpoint_writer.flush_sync();
+    let path = core.checkpoint_path(&addr);
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000)).unwrap();
+    drop(file);
+    let before = path.metadata().unwrap().modified().unwrap();
+    for _ in 0..3 {
+        let hook = rt.block_on(handle_checkpoint_hook(
+            &core,
+            id,
+            "codex",
+            Some("posttool"),
+            None,
+            &json!({ "hook_event_name": "PostToolUse", "session_id": "sess-a" }),
+        ));
+        assert_eq!(hook, json!({}));
+    }
+    core.checkpoint_writer.flush_sync();
+    assert_eq!(before, path.metadata().unwrap().modified().unwrap());
+
     // A session switch (in-process `/new` -> new session id) resets at the next submit.
     {
         let mut st = core.lock();

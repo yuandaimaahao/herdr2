@@ -248,6 +248,34 @@ fn pair_codex_post_tool_use_mid_turn_bind_and_postcompact_regression() {
         "{first}"
     );
 
+    let status = || s.json(&["pair", "status", "--main", &main_t, "--compact"])["binding"].clone();
+    let current = status();
+    let id = current["awareness"]["noticeId"].as_str().unwrap();
+    assert!(first["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains(id));
+    assert_eq!(current["cwd"], repo.to_str().unwrap());
+    assert_eq!(current["awareness"]["lastHook"], "UserPromptSubmit");
+    assert!(current["awareness"]["acknowledgedMs"].is_null());
+    let confirm = |who: &str, id: &str| {
+        let out = s
+            .cmd()
+            .env("H2_TERMINAL_ID", who)
+            .args(["--json", "pair", "acknowledge", "--notice-id", id])
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(if out.status.success() { &out.stdout } else { &out.stderr }).unwrap()
+    };
+    let other = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
+    assert!(confirm(&other, id)["error"].is_object());
+    assert!(status()["awareness"]["acknowledgedMs"].is_null());
+    let ack = confirm(&main_t, id);
+    assert!(ack["acknowledgedMs"].is_u64(), "{ack}");
+    assert_eq!(ack, confirm(&main_t, id));
+    let checked = status();
+    assert_eq!(checked["awareness"]["acknowledgedMs"], ack["acknowledgedMs"]);
+    assert_eq!(checked["totalDispatches"], 0);
+    assert!(checked["subAddr"].is_null());
+    assert!(checked["activeDispatchId"].is_null());
+
     // PostCompact -> PostToolUse -> UserPromptSubmit: tool hook must not consume the full protocol.
     let post_compact = run_hook(
         &["--phase", "postcompact"],
@@ -255,6 +283,9 @@ fn pair_codex_post_tool_use_mid_turn_bind_and_postcompact_regression() {
     );
     assert_eq!(post_compact, serde_json::json!({}));
     assert_eq!(s.json(&["pair", "status", "--main", &main_t])["binding"]["fullSpecInjectedEpoch"], 0);
+    assert_ne!(status()["awareness"]["noticeId"], id);
+    assert_eq!(confirm(&main_t, id)["error"]["kind"], "stale_notice");
+    assert!(status()["awareness"]["acknowledgedMs"].is_null());
     assert_eq!(post_tool("sid-1"), serde_json::json!({}), "PostToolUse after PostCompact must stay silent");
     assert_eq!(
         s.json(&["pair", "status", "--main", &main_t])["binding"]["fullSpecInjectedEpoch"],
@@ -290,6 +321,7 @@ fn pair_codex_post_tool_use_mid_turn_bind_and_postcompact_regression() {
         1,
         "stale session must not consume mid-turn eligibility"
     );
+    assert_eq!(status()["awareness"]["noticeId"], before["awareness"]["noticeId"]);
     let mid = post_tool("sid-1");
     assert_eq!(mid["hookSpecificOutput"]["hookEventName"], "PostToolUse", "{mid}");
     let mid_ctx = mid["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("");
@@ -334,4 +366,121 @@ fn pair_codex_post_tool_use_mid_turn_bind_and_postcompact_regression() {
             .contains("<h2-pair event=\"bound\""),
         "{after_clear}"
     );
+}
+
+#[test]
+fn pair_rebinding_the_same_worker_after_unbind_rejects_previous_confirmation() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo = s.root.join("repo-rebind-notice");
+    init_git_repo(&repo);
+    let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
+    let bind = || {
+        s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
+        s.json(&["pair", "status", "--main", &main, "--compact"])["binding"].clone()
+    };
+    let confirm = |id: &str, role: &str| {
+        s.cmd()
+            .env("H2_TERMINAL_ID", &main)
+            .env("H2_PAIR_ROLE", role)
+            .args(["--json", "pair", "acknowledge", "--notice-id", id])
+            .output()
+            .unwrap()
+    };
+    let first = bind();
+    let prior = first["awareness"]["noticeId"].as_str().unwrap();
+    assert!(!confirm(prior, "reviewer").status.success());
+    let original = confirm(prior, "main");
+    assert!(original.status.success());
+    // Core restarts while the holder keeps the same process and conversation.
+    s.json(&["server", "restart"]);
+    let retried = confirm(prior, "main");
+    assert!(retried.status.success(), "{}", String::from_utf8_lossy(&retried.stderr));
+    assert_eq!(original.stdout, retried.stdout);
+    s.json(&["pair", "unbind", "--main", &main]);
+    assert!(!confirm(prior, "main").status.success());
+    let second = bind();
+    assert_eq!(first["bindingEpoch"], second["bindingEpoch"]);
+    assert_ne!(second["awareness"]["noticeId"], prior);
+    let stale = confirm(prior, "main");
+    assert!(!stale.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&stale.stderr).unwrap()["error"]["kind"], "stale_notice");
+    let current = s.json(&["pair", "status", "--main", &main, "--compact"]);
+    assert_eq!(current["binding"], second);
+    assert_eq!(second["totalDispatches"], 0);
+    assert!(second["subAddr"].is_null());
+    assert!(second["awareness"]["acknowledgedMs"].is_null());
+    assert_eq!(second["fullSpecInjectedEpoch"], 0);
+
+    // Claude also reports automatic compaction via SessionStart without
+    // submitting a slash command. Reserve one new full notice for the next turn.
+    let hook = |phase: &str, payload: Value| {
+        rpc_ok(
+            &s,
+            "checkpoint.hook",
+            serde_json::json!({"terminal":main,"source":"claude","phase":phase,"payload":payload}),
+        )
+    };
+    let submit = || {
+        let result = hook("pre", serde_json::json!({"session_id":"same","prompt":"continue"}));
+        result["injectSteps"][0]["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_owned()
+    };
+    assert!(submit().contains("event=\"bound\""));
+    let b = s.json(&["pair", "status", "--main", &main, "--compact"]);
+    let id = b["binding"]["awareness"]["noticeId"].as_str().unwrap();
+    assert!(confirm(id, "main").status.success());
+    hook("session-start", serde_json::json!({"session_id":"same","source":"compact"}));
+    assert!(!confirm(id, "main").status.success());
+    assert!(submit().contains("event=\"bound\""));
+    assert!(submit().contains("<h2-pair sub="));
+}
+
+#[test]
+fn claude_guard_checks_worktree_before_delivering_a_mid_turn_notice() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo = s.root.join("repo-guard");
+    init_git_repo(&repo);
+    let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
+    let guard = |source: &str, file: &str| {
+        let mut child = s
+            .cmd()
+            .env("H2_TERMINAL_ID", &main)
+            .env("H2_WORKTREE_ORIGIN", s.root.join("owner"))
+            .env("H2_WORKTREE_PATH", &repo)
+            .args(["checkpoint", "hook", "--source", source, "--phase", "guard"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let payload = serde_json::json!({"session_id":"guard-id","hook_event_name":"PreToolUse","tool_name":"Read",
+            "tool_input":{"file_path":s.root.join(file)}});
+        child.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for source in ["claude", "codebuddy"] {
+        rpc_ok(
+            &s,
+            "checkpoint.hook",
+            serde_json::json!({"terminal":main,"source":source,"phase":"session-start",
+            "payload":{"session_id":"guard-id","source":"startup"}}),
+        );
+        s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
+        assert_eq!(guard(source, "owner/file").status.code(), Some(2));
+        let out = guard(source, "repo-guard/file");
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(
+            reply["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default().contains("bound-midturn"),
+            "{source}: {reply} {:?}",
+            s.json(&["pair", "status", "--main", &main, "--compact"])
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&guard(source, "repo-guard/file").stdout).unwrap(),
+            serde_json::json!({})
+        );
+        s.json(&["pair", "unbind", "--main", &main]);
+    }
 }

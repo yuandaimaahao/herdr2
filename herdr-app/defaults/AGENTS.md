@@ -116,6 +116,8 @@ cannot add or launch a Pair worker. Click **+ (New agent or terminal)** in
 Herdr2's tab bar and choose an agent so Herdr2 can load the Pair hooks. Add
 the worker in that session. Existing bindings remain visible and can be unbound.
 
+The Pair dialog shows the launch source, most recent hook and binding confirmation separately from task progress. The main confirms the current notice with `h2 pair acknowledge --notice-id ID` after checking `h2 pair status --compact`. This never dispatches work. A restored process needs a new confirmation. If the original conversation could not be restored, inspect outstanding work before unbinding and adding the worker again.
+
 Before a managed CLI main dispatches its first task, the Pair dialog shows
 whether Core returned the Pair instructions. If a new message leaves the
 hook waiting, review the Herdr2 UserPromptSubmit, PostCompact, and PostToolUse

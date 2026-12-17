@@ -178,6 +178,26 @@ fn collaboration(records: &[&Value], task: &Value) -> Value {
     })
 }
 
+// A quiet binding is not a delivery failure. Only count notice IDs with at
+// least one independently observed event. Intent requires labeled QA samples.
+fn awareness_metrics(b: &Value) -> Value {
+    let Some(samples) = b["awarenessSamples"].as_array() else { return Value::Null };
+    let n = samples.len();
+    let count = |key: &str| samples.iter().filter(|s| s[key].is_u64()).count();
+    let elapsed = |start: &str, end: &str| {
+        samples.iter().filter_map(|s| s[end].as_u64()?.checked_sub(s[start].as_u64()?)).collect::<Vec<_>>()
+    };
+    let delivered = count("deliveredMs");
+    let confirmed = count("acknowledgedMs");
+    json!({"observedNotices":n, "delivered":delivered,"confirmed":confirmed,
+        "deliveryRate":(n>0).then(||delivered as f64/n as f64),
+        "confirmationRate":(n>0).then(||confirmed as f64/n as f64),
+        "confirmedBeforeDelivery":samples.iter().filter(|s|s["confirmedBeforeDelivery"]==true).count(),
+        "withDispatch":count("firstDispatchMs"),
+        "deliveryToConfirmationMs":elapsed("deliveredMs","acknowledgedMs"),
+        "confirmationToFirstDispatchMs":elapsed("acknowledgedMs","firstDispatchMs")})
+}
+
 fn binding_metrics(binding: &Value, tasks: &[Value], selected: bool, trimmed: bool) -> Value {
     let explorations = binding["explorations"].as_array().map(Vec::as_slice).unwrap_or_default();
     let usage: Vec<_> = explorations.iter().map(|sample| &sample["usage"]).collect();
@@ -199,7 +219,7 @@ fn binding_metrics(binding: &Value, tasks: &[Value], selected: bool, trimmed: bo
             + explorations.iter().filter_map(|s| s["usage"]["costUsd"].as_f64()).sum::<f64>())
             / accepted as f64
     });
-    json!({"acceptedTasks":accepted,"firstRoundDecisions":decisions,"firstRoundAccepted":first,
+    json!({"awarenessAcrossBinding":awareness_metrics(binding),"acceptedTasks":accepted,"firstRoundDecisions":decisions,"firstRoundAccepted":first,
         "firstRoundAcceptanceRate":(decisions>0).then(||first as f64/decisions as f64),
         "tasksWithCompleteDispatchCost":measured,"taskCostCoverage":(!tasks.is_empty()).then(||measured as f64/tasks.len() as f64),
         "retainedCostPerAcceptedTaskUsd":unit_cost,
@@ -257,12 +277,27 @@ pub(crate) fn stats(resp: &Value, selected: Option<&str>) -> Result<Value, Strin
     Ok(json!({"mainAddr":resp["mainAddr"],"tasks":result,"metrics":metrics,
         "historyTrimmed":b["totalDispatches"].as_u64().unwrap_or(0)>completed,
         "sharedMainAcrossBinding":role(&shared_usage.into_values().collect::<Vec<_>>()),
-        "coverage":"Retained dispatches. Explore samples cover the binding and are not attributed to individual tasks. Decision latency includes idle time. Main covers dispatching ACP turns or terminal dispatch windows. Counts are reported subtotals. Null and missing counts include ambiguous zeroes."}))
+        "coverage":"Retained dispatches. Awareness rates cover up to 32 notices with observed delivery, confirmation or dispatch. Missing callbacks without other evidence are unobservable. Confirmation is not authorization. Explore samples cover the binding and are not attributed to individual tasks. Decision latency includes idle time. Main covers dispatching ACP turns or terminal dispatch windows. Counts are reported subtotals. Null and missing counts include ambiguous zeroes."}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notice_stats_keep_confirmation_without_delivery_and_missing_times_distinct() {
+        assert_eq!(awareness_metrics(&json!({})), Value::Null);
+        let m = awareness_metrics(&json!({"awarenessSamples":[
+            {"deliveredMs":100,"acknowledgedMs":110,"firstDispatchMs":135},
+            {"acknowledgedMs":200,"confirmedBeforeDelivery":true},
+            {"deliveredMs":300}
+        ]}));
+        assert_eq!(m["delivered"], 2);
+        assert_eq!(m["confirmed"], 2);
+        assert_eq!(m["confirmedBeforeDelivery"], 1);
+        assert_eq!(m["deliveryToConfirmationMs"], json!([10]));
+        assert_eq!(m["confirmationToFirstDispatchMs"], json!([25]));
+    }
 
     #[test]
     fn stats_separate_worker_reports_from_owner_acceptance_and_unknowns() {

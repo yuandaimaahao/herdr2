@@ -3252,39 +3252,53 @@ Options:
 Usage: h2 pair [OPTIONS] <COMMAND>
 
 Commands:
-  config      Read global and per-workspace default Pair Mode configuration
-  config-set  Update global Pair Mode default sub-agent configuration (`pair.json`)
-  bind        Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an ID immediately unless `--lazy`)
-  unbind      Unbind the paired sub-agent from a main session (optionally keeping its process alive)
-  status      Show the paired sub-agent status, config, and recent dispatch history for a main session [alias: get]
-  plan        Compatibility alias for status --compact. Legacy planning options are ignored
-  stats       Report retained task attempts, usage coverage, cost and verification outcomes
-  result      Read one section of a retained dispatch without rerunning the task
-  ls          List all active 1-to-1 pair bindings and default Pair Mode configuration [alias: list]
-  worktrees   Inspect all active, hibernated, retired, quarantined, and on-disk orphan Pair worktrees (read-only)
-  gc          Preview or safely clean up retired Pair worktrees (defaults to read-only dry-run)
-  recovery    Inspect, restore, or explicitly delete immutable Pair recovery snapshot refs (`refs/herdr2/recovery/*`)
-  refs        Read-only cross-session aware inventory of hidden `refs/herdr2/*` refs in a repository
-  explore     Investigate code read-only: default reuses the bound worker and its isolated checkout; restricted starts a fresh read-only ACP process (Linux bwrap and sandbox required)
-  receipt     Submit a version 1 completion report as JSON on stdin. Only for the assigned local Pair worker
-  dispatch    Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and reported checks
-  steer       Send mid-turn steering guidance to the paired sub-agent
-  inspect     Show changes since the last recorded read. Does not approve or merge
-  diff        Inspect the pinned diff for the latest or specified dispatch, or its live worktree with `--live`
-  takeover    Take over a failed or rejected dispatch in its original isolated checkout
-  finish      Finish the active Main takeover and integrate the checkout directly
-  merge       Accept a pending candidate by fast-forward or apply its snapshot delta to the working tree
-  merged      Owner-only: record the real commit produced by a manual integration of a pending candidate
-  reject      Owner-only: return a pending candidate to the worker for edits (rework, nothing discarded)
-  rebase      Rebase a pinned task-branch candidate onto the current target branch tip (owner only, inside the isolated worktree)
-  rollback    Discard unmerged edits, undo an applied delta or revert an isolated commit. Legacy records use saved patches
-  reset       Terminate the live paired sub-agent and clear its context while keeping the binding
-  patch       Sub-agent-authored per-dispatch `.patch` recorder & scoped exporter (zero-RPC local Git helper)
-  help        Print this message or the help of the given subcommand(s)
+  acknowledge  Confirm the current main's binding notice without authorizing or starting work
+  config       Read global and per-workspace default Pair Mode configuration
+  config-set   Update global Pair Mode default sub-agent configuration (`pair.json`)
+  bind         Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an ID immediately unless `--lazy`)
+  unbind       Unbind the paired sub-agent from a main session (optionally keeping its process alive)
+  status       Show the paired sub-agent status, config, and recent dispatch history for a main session [alias: get]
+  plan         Compatibility alias for status --compact. Legacy planning options are ignored
+  stats        Report retained task attempts, usage coverage, cost and verification outcomes
+  result       Read one section of a retained dispatch without rerunning the task
+  ls           List all active 1-to-1 pair bindings and default Pair Mode configuration [alias: list]
+  worktrees    Inspect all active, hibernated, retired, quarantined, and on-disk orphan Pair worktrees (read-only)
+  gc           Preview or safely clean up retired Pair worktrees (defaults to read-only dry-run)
+  recovery     Inspect, restore, or explicitly delete immutable Pair recovery snapshot refs (`refs/herdr2/recovery/*`)
+  refs         Read-only cross-session aware inventory of hidden `refs/herdr2/*` refs in a repository
+  explore      Investigate code read-only: default reuses the bound worker and its isolated checkout; restricted starts a fresh read-only ACP process (Linux bwrap and sandbox required)
+  receipt      Submit a version 1 completion report as JSON on stdin. Only for the assigned local Pair worker
+  dispatch     Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and reported checks
+  steer        Send mid-turn steering guidance to the paired sub-agent
+  inspect      Show changes since the last recorded read. Does not approve or merge
+  diff         Inspect the pinned diff for the latest or specified dispatch, or its live worktree with `--live`
+  takeover     Take over a failed or rejected dispatch in its original isolated checkout
+  finish       Finish the active Main takeover and integrate the checkout directly
+  merge        Accept a pending candidate by fast-forward or apply its snapshot delta to the working tree
+  merged       Owner-only: record the real commit produced by a manual integration of a pending candidate
+  reject       Owner-only: return a pending candidate to the worker for edits (rework, nothing discarded)
+  rebase       Rebase a pinned task-branch candidate onto the current target branch tip (owner only, inside the isolated worktree)
+  rollback     Discard unmerged edits, undo an applied delta or revert an isolated commit. Legacy records use saved patches
+  reset        Terminate the live paired sub-agent and clear its context while keeping the binding
+  patch        Sub-agent-authored per-dispatch `.patch` recorder & scoped exporter (zero-RPC local Git helper)
+  help         Print this message or the help of the given subcommand(s)
 
 Options:
       --json  JSON output even in a terminal
   -h, --help  Print help
+```
+
+## h2 pair acknowledge
+
+```text
+Confirm the current main's binding notice without authorizing or starting work
+
+Usage: h2 pair acknowledge [OPTIONS] --notice-id <NOTICE_ID>
+
+Options:
+      --json                   JSON output even in a terminal
+      --notice-id <NOTICE_ID>  Current binding.awareness.noticeId from pair status --compact
+  -h, --help                   Print help
 ```
 
 ## h2 pair bind

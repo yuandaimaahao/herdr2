@@ -15,6 +15,7 @@ const current = (b) => {
 
 function worker(b) {
   if (b?.takeover) return { label: tr("Main in control", "主会话已接管"), color: "#06b6d4" };
+  if (b && !b.subAddr && !b.subLive && b.status === "ready") return { label: tr("Worker on demand", "副手按需启动"), color: "#94a3b8" };
   if (!b?.subLive) return { label: tr("Worker offline", "副手未运行"), color: "#94a3b8" };
   if (b.pendingPermission || b.pendingQuestion) return { label: tr("Worker waiting", "副手等待回复"), color: "#f59e0b" };
   if (b.subState === "working") return { label: tr("Worker busy", "副手执行中"), color: "#3b82f6" };
@@ -182,21 +183,68 @@ async function act(d, cx, rec, action) {
   }
 }
 
+function unavailable(b) {
+  return ["shell", "fresh_fallback"].includes(b?.awareness?.launchSource);
+}
+
+function validEpochs(b) {
+  return Number.isSafeInteger(b.bindingEpoch) && b.bindingEpoch > 0 &&
+    Number.isSafeInteger(b.fullSpecInjectedEpoch) && b.fullSpecInjectedEpoch >= 0 &&
+    b.fullSpecInjectedEpoch <= b.bindingEpoch;
+}
+
 function awaitingFirstDispatch(main, b) {
   // Terminal addresses are `t` + a digit 1-9 + consonants/digits (e.g. t1, t1b, t6p).
   return /^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$/.test(main) && b?.status === "ready" && !b.activeDispatchId &&
-    !b.takeover && !b.history?.length && !b.totalDispatches && b.bindingEpoch > 0 &&
-    Number.isFinite(b.fullSpecInjectedEpoch);
+    !b.takeover && !b.history?.length && !b.totalDispatches && !unavailable(b) && validEpochs(b);
+}
+
+// Keep delivery, confirmation and dispatch independent. A status check can
+// lead to a confirmation even when the CLI has never run a hook.
+function awarenessCard(b, t) {
+  const a = b?.awareness;
+  if (!a) return null;
+  const card = v_flex().id("pair-awareness").gap(4).min_w(0);
+  const line = (text, color = t.muted) => card.child(div().text_size(11.5).text_color(color).child(text));
+  const source = {
+    managed: tr("Managed launch", "托管启动"), managed_resume: tr("Managed resume", "托管恢复"),
+    fresh_fallback: tr("New conversation", "已新建对话"), shell: tr("Shell", "普通终端"), acp: "ACP",
+  }[a.launchSource] || tr("Unknown launch", "启动来源未知");
+  const stamp = ms => new Date(ms).toISOString().replace("T", " ").slice(0, 19) + " UTC";
+  line([source, Number.isSafeInteger(b.bindingEpoch) && tr("Binding ", "绑定轮次 ") + b.bindingEpoch, b.activeDispatchId].filter(Boolean).join(" · "));
+  if (a.launchSource === "shell") {
+    line(tr("Launch an agent with + before adding a worker.", "请通过「+」启动智能体，再添加副手。"), "#f59e0b");
+    return card;
+  }
+  if (a.launchSource === "fresh_fallback") {
+    line(tr("Resume failed. Check the prior task before unbinding and adding the worker again.",
+      "原对话恢复失败。请先核对旧任务，再解绑并重新添加副手。"), "#f59e0b");
+    return card;
+  }
+  if (a.lastHook && Number.isFinite(a.lastHookMs)) line(a.lastHook + " · " + stamp(a.lastHookMs));
+  if (b.bindNotice === "armed") line(tr("Waiting for a tool call or the next message", "等待工具回调或下一条消息"));
+  if (b.bindNotice === "queued") line(tr("ACP reminder queued", "ACP 提醒已排队"));
+  if (validEpochs(b)) {
+    if (b.fullSpecInjectedEpoch === b.bindingEpoch) line(tr("Pair instructions returned", "已返回协作规则"));
+    else if (b.fullSpecInjectedEpoch < b.bindingEpoch) line(tr("Waiting for Pair instructions", "等待投递协作规则"));
+  } else line(tr("Delivery unknown", "投递状态未知"));
+  if (Number.isFinite(a.acknowledgedMs)) {
+    line(tr("Main confirmed binding", "主 Agent 已确认绑定") + " · " + stamp(a.acknowledgedMs), t.foreground);
+  } else if (a.noticeId) line(tr("Awaiting main confirmation", "等待主 Agent 确认"), t.foreground);
+  else line(tr("Confirmation unknown", "确认状态未知"));
+  return card;
 }
 
 function firstDispatchCard(d, t) {
-  if (!awaitingFirstDispatch(d.mainLocal, d.binding)) return null;
+  const details = awarenessCard(d.binding, t);
+  if (!awaitingFirstDispatch(d.mainLocal, d.binding)) return details;
   const waiting = d.binding.fullSpecInjectedEpoch < d.binding.bindingEpoch;
   const bindingCheck = tr(
     "Run h2 pair status --compact to verify the Pair binding for this session and report any existing task. Do not edit files or dispatch work; this check does not authorize implementation.",
     "请运行 h2 pair status --compact 核实当前会话的 Pair 绑定，并报告是否已绑定副手及已有任务。请勿修改文件或派单；这项检查不构成实施授权。",
   );
   return v_flex().id("pair-first-dispatch").gap(6).p(10).rounded(8).bg(t.raised)
+    .child(details || div().text_size(11.5).text_color(t.muted).child(tr("Confirmation unknown", "确认状态未知")))
     .child(div().text_size(12).child(waiting
       ? tr("Waiting for the next prompt hook", "已绑定，等待主会话的下一次提交钩子")
       : tr("Pair instructions returned to the CLI · Awaiting first dispatch", "已向 CLI 返回 Pair 提示，等待首次派单")))
@@ -233,6 +281,7 @@ function render(d, t) {
   const field = (input, id) => Input.new(input).id(id).w_full().h(27).px(7).rounded(5).border_1().border_color(t.border).text_color(t.foreground);
   const button = (id, label, action, primary = false) => d.pill(id, label, primary, (_e, cx) => act(d, cx, rec, action));
   const card = v_flex().id("pair-task").gap(6).p(10).min_w(0).rounded(8).border_1().border_color(t.border).bg(t.raised);
+  if (!d.manualCliMain && b.awareness) card.child(awarenessCard(b, t));
   const title = rec.taskTitle || rec.id;
   card.child(h_flex().items_center().gap(7)
     .child(div().text_size(13).font_semibold().text_color(meta.color).child(meta.label))
@@ -240,7 +289,12 @@ function render(d, t) {
     .child(d.pill("pair-task-refresh", tr("Refresh", "刷新"), false, (_e, cx) => {
       if (!d.busy && !d.loading) refresh(d, cx);
     })));
-  const verify = rec.verify;
+  const staleVerify = rec.verify?.verifiedCommit && rec.candidate?.commit && rec.verify.verifiedCommit !== rec.candidate.commit;
+  const verify = staleVerify ? null : rec.verify;
+  if (staleVerify || (rec.receiptState === "superseded" && rec.status === "pending")) {
+    card.child(line(tr("Candidate changed. Recheck the current SHA before merging.",
+      "候选提交已变化，请重新验收当前 SHA 后再合入。"), "#f59e0b"));
+  }
   const running = rec.status === "dispatching";
   const elapsed = Number.isFinite(rec.elapsedMs) && rec.elapsedMs >= 0
     ? (rec.elapsedMs < 1000 ? rec.elapsedMs + " ms" : (rec.elapsedMs / 1000).toFixed(1) + " s") : "";
@@ -254,6 +308,7 @@ function render(d, t) {
     not_submitted: tr("Prompt not sent", "任务未发送"),
     received: tr("Receipt received", "已收回执"),
     invalid: tr("Invalid receipt", "回执无效"),
+    superseded: tr("Previous evidence archived", "旧候选证据已归档"),
     stale: tr("Stale receipt", "回执不属本次派单"),
     echo: tr("Template echo", "仅回显了回执模板"),
     missing: tr("Missing receipt", "未收到回执"),
@@ -358,8 +413,8 @@ function render(d, t) {
   const actions = row();
   if (allowed("merge")) actions.child(button("pair-merge", tr("Confirm merge", "确认合入"), "merge", true));
   if (allowed("rebase") || mp) actions.child(button("pair-rebase", tr("Rebase to latest", "变基到最新"), "rebase"));
-  if (!d.manualCliMain && (rc || mp?.preflight?.cleanMergeable === false)) actions.child(button("pair-rebase-delegate", tr("Delegate conflicts", "交给副手解冲突"), "rebase_delegate"));
-  if (!d.manualCliMain && allowed("reject")) actions.child(button("pair-reject", tr("Request edits", "退回修改"), "reject"));
+  if (!d.manualCliMain && !unavailable(b) && (rc || mp?.preflight?.cleanMergeable === false)) actions.child(button("pair-rebase-delegate", tr("Delegate conflicts", "交给副手解冲突"), "rebase_delegate"));
+  if (!d.manualCliMain && !unavailable(b) && allowed("reject")) actions.child(button("pair-reject", tr("Request edits", "退回修改"), "reject"));
   if (allowed("takeover")) actions.child(button("pair-takeover", tr("Take over checkout", "接管隔离工作区"), "takeover", true));
   if (allowed("rollback")) actions.child(d.pill("pair-task-rollback", tr("Preview rollback", "预览回滚"), false, (_e, cx) => d.doRollbackDispatch(cx, rec.id)));
 
@@ -411,4 +466,4 @@ async function expand(d, cx, rec) {
     }
   }
 
-export const taskUi = { unbind, expand, worker, install, refresh, render, act, latest, current, awaitingFirstDispatch, resultText };
+export const taskUi = { unavailable, unbind, expand, worker, install, refresh, render, act, latest, current, awaitingFirstDispatch, resultText };

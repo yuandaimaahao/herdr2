@@ -395,13 +395,36 @@ pub fn main() -> i32 {
         _ => {}
     }
     let piped = !std::io::stdout().is_terminal();
-    let cli = match Cli::try_parse_from(std::env::args_os().take(1).chain(args.iter().cloned())) {
-        Ok(cli) => cli,
-        Err(e) if !e.use_stderr() || !(piped || args.iter().any(|a| a == "--json")) => e.exit(),
-        Err(e) => return fail(&RpcError::new("usage", usage_message(&e), "see `h2 --help`"), true),
+    // The injected hot path has a fixed spelling. All other forms still go
+    // through clap, and both paths share the local guard and RPC handling.
+    let mut cli = match args.iter().map(|s| s.to_str()).collect::<Vec<_>>().as_slice() {
+        [
+            Some("checkpoint"),
+            Some("hook"),
+            Some("--source"),
+            Some(source @ ("codex" | "claude" | "codebuddy" | "zcode")),
+            Some("--phase"),
+            Some(phase @ ("posttool" | "guard")),
+        ] => Cli {
+            json: false,
+            cmd: Some(Cmd::Checkpoint(checkpoint::CheckpointCli {
+                sub: checkpoint::CheckpointSub::Hook {
+                    source: source.to_string(),
+                    phase: Some(phase.to_string()),
+                    event: None,
+                    extra: Vec::new(),
+                    guard_payload: None,
+                },
+            })),
+        },
+        _ => match Cli::try_parse_from(std::env::args_os().take(1).chain(args.iter().cloned())) {
+            Ok(cli) => cli,
+            Err(e) if !e.use_stderr() || !(piped || args.iter().any(|a| a == "--json")) => e.exit(),
+            Err(e) => return fail(&RpcError::new("usage", usage_message(&e), "see `h2 --help`"), true),
+        },
     };
     let (cmd, asked) = match cli.cmd {
-        Some(Cmd::Checkpoint(ref c)) if matches!(c.sub, checkpoint::CheckpointSub::Hook { .. }) => {
+        Some(Cmd::Checkpoint(ref mut c)) if matches!(c.sub, checkpoint::CheckpointSub::Hook { .. }) => {
             if let Some((code, msg)) = checkpoint::worktree_guard_hook(c) {
                 if let Some(m) = msg {
                     if code == 0 {

@@ -311,6 +311,19 @@ fn pair_acp_main_calls_h2_pair_mcp_and_blocks_recursion() {
         assert!(!s.json(&["pair", "status", "--main", &main_a])["binding"]["activeDispatchId"].is_string());
     }
 
+    let status = || s.json(&["pair", "status", "--main", &main_a, "--compact"])["binding"].clone();
+    let b = status();
+    let notice = &b["awareness"]["noticeId"];
+    assert!(notice.is_string(), "{b}");
+    assert_eq!(b["awareness"]["launchSource"], "acp");
+    assert!(b["awareness"]["acknowledgedMs"].is_null());
+    let confirm = format!("MCP_CALL:h2_pair:{}", serde_json::json!({"action":"acknowledge","notice_id":notice}));
+    s.json(&["send", "--wait", &main_a, &confirm]);
+    let checked = status();
+    assert!(checked["awareness"]["acknowledgedMs"].is_u64(), "{checked}");
+    assert_eq!(checked["totalDispatches"], 0);
+    assert!(checked["activeDispatchId"].is_null());
+
     // Main ACP agent delegates coding work through MCP `h2_pair(action="dispatch")`.
     let dispatch_call = format!(
         "MCP_CALL:h2_pair:{}",

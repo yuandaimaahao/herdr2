@@ -170,6 +170,7 @@ export default class PairDialog extends View {
       const hasLiveWork = Boolean(
         this.binding.activeDispatchId
         || (!this.manualCliMain && taskUi.awaitingFirstDispatch(this.mainLocal, this.binding))
+        || (!this.manualCliMain && !taskUi.unavailable(this.binding) && this.binding.awareness?.noticeId && !this.binding.awareness.acknowledgedMs)
         || this.binding.pendingPermission
         || this.binding.pendingQuestion
         || this.binding.takeover
@@ -393,7 +394,7 @@ export default class PairDialog extends View {
   }
 
   async doBind(cx, saveMode = "bind") {
-    if (this.busy || this.loading || this.manualCliMain) return;
+    if (this.busy || this.loading || this.manualCliMain || taskUi.unavailable(this.binding)) return;
     this.busy = saveMode;
     this.error = null;
     this.notice = null;
@@ -431,7 +432,7 @@ export default class PairDialog extends View {
         const res = await this.callPair(bindArgs, 60000);
         const subTag = res?.subAddr ? ` [${res.subAddr}]` : "";
         const hookHint = taskUi.awaitingFirstDispatch(this.mainLocal, res) && res.fullSpecInjectedEpoch < res.bindingEpoch
-          ? tr(" · If the next message misses Pair, check the Pair panel for hook status.", " · 下一轮若未派单，可在 Pair 面板查看钩子状态。")
+          ? tr(" · If the next message misses Pair, check the Pair panel for hook status.", " · 若下一轮未收到协作提示，可在 Pair 面板查看钩子状态。")
           : "";
         if (typeof notify === "function") {
           notify({
@@ -738,6 +739,7 @@ export default class PairDialog extends View {
     const winH = rawWinH > 200 ? rawWinH : 740;
     const chromeH = 170 + (this.error ? 42 : 0) + (this.notice ? 42 : 0);
     const maxBodyH = Math.max(220, Math.floor(winH * 0.85) - chromeH);
+    const blocked = this.manualCliMain || taskUi.unavailable(this.binding);
     const scrollViewportH = this.manualCliMain && !this.bound ? 90 : Math.min(maxBodyH, 580);
 
     return v_flex()
@@ -868,8 +870,8 @@ export default class PairDialog extends View {
               .when(Boolean(this.rollbackPreview), (el) => el.child(renderRollbackPreview(this, t)))
               .when(Boolean(worktreeAlerts), (el) => el.child(worktreeAlerts))
               .when(Boolean(taskCard), (el) => el.child(taskCard))
-              .when(!this.manualCliMain, (el) => el.child(renderSubConfigFields(this, t, caps)))
-              .when(!this.manualCliMain && this.reviewerEnabled, (el) => el.child(renderReviewerConfigCard(this, t)))
+              .when(!blocked, (el) => el.child(renderSubConfigFields(this, t, caps)))
+              .when(!blocked && this.reviewerEnabled, (el) => el.child(renderReviewerConfigCard(this, t)))
               .when(usageRow !== null, (el) => el.child(usageRow))
               .when(historySection !== null, (el) => el.child(historySection))
           )
@@ -919,7 +921,7 @@ export default class PairDialog extends View {
                   }, "#ef4444"),
                 ),
               )
-              .when(this.bound && !this.manualCliMain, (el) =>
+              .when(this.bound && !blocked, (el) =>
                 el.child(
                   this.pill("pair-act-reset", tr("Reset", "重置上下文"), false, (_e, cx) => {
                     this.doSimpleAction(cx, "reset", ["reset", "--main", this.mainLocal], tr("Sub-agent context reset.", "已重置副手上下文。"));
@@ -934,10 +936,10 @@ export default class PairDialog extends View {
                 ),
               ),
           )
-          .when(this.manualCliMain, (el) =>
+          .when(blocked, (el) =>
             el.child(this.pill("pair-act-close", tr("Close", "关闭"), false, () => closeOverlay(props()?.overlay))),
           )
-          .when(!this.manualCliMain, (el) => el.child(
+          .when(!blocked, (el) => el.child(
             h_flex()
               .flex_wrap()
               .gap(6)

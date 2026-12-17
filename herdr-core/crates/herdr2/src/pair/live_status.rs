@@ -119,6 +119,12 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
     let mut binding = binding;
     apply_live_elapsed(&mut binding, crate::runtime::now_ms());
     let st = core.lock();
+    let awareness_samples = binding.notice.as_ref().map(|n| n.samples.clone()).unwrap_or_default();
+    let mut awareness = super::acknowledge::view(&st, &mut binding);
+    let launch = match TargetKey::parse(&binding.main_addr) {
+        Some(TargetKey::Terminal(id)) => st.pty_reg.terminals.get(&id).and_then(|t| t.scope.clone()),
+        _ => None,
+    };
     let main_live = match TargetKey::parse(&binding.main_addr) {
         Some(TargetKey::Agent(id)) => st.reg.agents.get(&id).is_some_and(|a| a.is_live()),
         Some(TargetKey::Terminal(id)) => st.pty_reg.terminals.get(&id).is_some_and(|t| t.is_live()),
@@ -189,6 +195,14 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
     let reviewer_context_size =
         rev_ctx.as_ref().map(|c| c.size).filter(|&s| s > 0).unwrap_or(binding.reviewer_total_usage.context_size);
     drop(st);
+    if let Some(scope) = launch
+        && let Some(ms) = core.paths.hook_failure_ms(&binding.main_addr, &scope)
+        && ms >= binding.bound_ms
+        && ms > awareness.last_hook_ms.max(awareness.delivered_ms).unwrap_or_default()
+    {
+        awareness.hook_issue = Some("core_unreachable".into());
+        awareness.last_hook_failure_ms = Some(ms);
+    }
     // Undelivered binding reminder (armed hook window or queued ACP notice prompt). Probed
     // only while the onboarding protocol has not been delivered; a delivered reminder is None
     // and never implies a dispatch (see `activeDispatchId` / `totalDispatches`). The queued
@@ -222,6 +236,8 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
         .flatten();
 
     let mut view = PairBindingView {
+        awareness_samples,
+        awareness: Some(awareness),
         active_task: None,
         binding,
         main_live,

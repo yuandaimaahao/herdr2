@@ -15,6 +15,26 @@ pub struct Paths {
 }
 
 impl Paths {
+    // One bounded diagnostic per terminal, scoped to its launch. Never persist
+    // the socket, raw scope, working directory, tool arguments or prompt.
+    fn hook_failure_file(&self, terminal: &str) -> Option<PathBuf> {
+        (terminal.starts_with('t') && terminal.len() <= 16 && terminal.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .then(|| self.state.join(format!("hook-failure-{terminal}.json")))
+    }
+
+    pub(crate) fn note_hook_failure(&self, terminal: &str, launch: &str) {
+        if let Some(path) = self.hook_failure_file(terminal) {
+            let marker = serde_json::json!([launch, crate::runtime::now_ms()]);
+            let _ = write_atomic(&path, marker.to_string().as_bytes());
+        }
+    }
+
+    pub(crate) fn hook_failure_ms(&self, terminal: &str, scope: &str) -> Option<u64> {
+        let path = self.hook_failure_file(terminal)?;
+        let (digest, ms): (String, u64) = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        (digest == crate::drove::crypto::sha256_hex(scope.as_bytes())).then_some(ms)
+    }
+
     pub fn from_env() -> Result<Paths, RpcError> {
         let session = session(std::env::var("H2_SESSION").ok())?;
         let xdg = |var: &str, fallback: PathBuf| {

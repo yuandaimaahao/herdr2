@@ -53,6 +53,11 @@ fn count(value: &Value) -> usize {
     value.as_array().map_or(0, Vec::len)
 }
 
+fn verification_mismatch(r: &Value) -> bool {
+    matches!((r["verify"]["verifiedCommit"].as_str(), r["candidate"]["commit"].as_str()),
+        (Some(checked), Some(current)) if checked != current)
+}
+
 /// Accept both PairDispatchResult and a saved PairDispatchRecord (id, no reply).
 pub(crate) fn summary(r: &Value) -> Value {
     let mut out = select(
@@ -106,7 +111,7 @@ pub(crate) fn summary(r: &Value) -> Value {
         }
     }
     // Explicit null distinguishes missing checks from successful checks.
-    let v = &r["verify"];
+    let v = if verification_mismatch(r) { &Value::Null } else { &r["verify"] };
     out["verify"] = if v.is_object() {
         let mut check = select(v, &["ok", "reason", "verifiedCommit", "exitCode", "autoRetried", "truncated"]);
         if v["cmd"].is_string() {
@@ -184,7 +189,7 @@ pub(crate) fn acceptance(r: &Value) -> Value {
             select(&r["submittedReceipt"]["ack"], &["dispatchId", "taskRev", "receivedMs", "digest"]);
     }
     let wc = r["workerCheck"].as_object();
-    let verify = r["verify"].as_object();
+    let verify = r["verify"].as_object().filter(|_| !verification_mismatch(r));
     out["checks"] = json!({
         // Worker's own structured report — self-report only, never command evidence.
         "selfReport": wc.map(|c| json!({
@@ -226,7 +231,10 @@ pub(crate) fn acceptance(r: &Value) -> Value {
     // The owner's recorded decision, when one has been made.
     out["ownerDecision"] = json!(if taken_over {
         json!("taken_over")
-    } else if r["byMain"].as_bool().unwrap_or(false) {
+    } else if r["byMain"].as_bool().unwrap_or(false)
+        && !verification_mismatch(r)
+        && receipt_state.as_deref() != Some("superseded")
+    {
         json!("verified_by_main")
     } else if status == "merged" {
         json!(if r["landed"].is_object() { "landed" } else { "merged" })
@@ -238,6 +246,9 @@ pub(crate) fn acceptance(r: &Value) -> Value {
         Value::Null
     });
     let mut blockers = Vec::<&str>::new();
+    if !concluded && (verification_mismatch(r) || receipt_state.as_deref() == Some("superseded")) {
+        blockers.push("candidate_requires_recheck");
+    }
     if status == "blocked" {
         blockers.push("worker_awaiting_input");
     }
@@ -297,6 +308,8 @@ pub(crate) fn acceptance(r: &Value) -> Value {
     }
     if awaiting_main && conflict {
         next.push("reconcile worker reports and inspect all claimed paths before proceeding".into());
+    } else if awaiting_main && receipt_state.as_deref() == Some("superseded") {
+        next.insert(0, "Recheck the new SHA. Older checks are archived in the evidence section.".into());
     } else if awaiting_main && !receipt_received {
         next.push(
             "receipt missing: verify via `h2 pair diff --id ID`, or ask the worker to resend only the <pair-result> line with this dispatchId".into(),
@@ -331,6 +344,8 @@ pub(crate) fn status(r: &Value) -> Value {
                 "bindingEpoch",
                 "fullSpecInjectedEpoch",
                 "bindNotice",
+                "cwd",
+                "awareness",
                 "totalDispatches",
                 "reviewerAddr",
                 "reviewerState",
@@ -390,7 +405,7 @@ pub(crate) fn result(r: &Value, id: &str, section: Section) -> Result<Value, Str
     match section {
         Section::Summary => return Ok(summary(record)),
         Section::Verify => {
-            out["verify"] = record["verify"].clone();
+            out["verify"] = if verification_mismatch(record) { Value::Null } else { record["verify"].clone() };
             out["workerCheck"] = record["workerCheck"].clone();
         }
         Section::Review => {
@@ -403,7 +418,7 @@ pub(crate) fn result(r: &Value, id: &str, section: Section) -> Result<Value, Str
             }
         }
         Section::Evidence => {
-            for key in ["externalRepos", "externalFiles", "externalPatches", "evidenceIssues"] {
+            for key in ["externalRepos", "externalFiles", "externalPatches", "evidenceIssues", "priorEvidence"] {
                 out[key] = record.get(key).cloned().unwrap_or_else(|| json!([]));
             }
         }
@@ -419,7 +434,7 @@ pub(crate) fn result(r: &Value, id: &str, section: Section) -> Result<Value, Str
                 .filter(|a| a["taskId"] == task_id || a["id"] == id)
                 .map(|a| {
                     json!({"dispatchId":a["id"],"status":a["status"],"byMain":a["byMain"]==true,
-                    "workerCheck":a["workerCheck"]["status"],"verifyOk":a["verify"]["ok"],
+                    "workerCheck":a["workerCheck"]["status"],"verifyOk":(!verification_mismatch(a)).then_some(&a["verify"]["ok"]),
                     "review":a["review"]["verdict"],"findings":count(&a["review"]["findings"]),
                     "filesChanged":count(&a["files"]),"candidate":a["candidate"]["commit"]})
                 })

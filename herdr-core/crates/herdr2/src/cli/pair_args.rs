@@ -8,6 +8,12 @@ pub struct PairCli {
 
 #[derive(Subcommand)]
 pub enum PairSub {
+    /// Confirm the current main's binding notice without authorizing or starting work.
+    Acknowledge {
+        /// Current binding.awareness.noticeId from pair status --compact.
+        #[arg(long)]
+        notice_id: String,
+    },
     /// Read global and per-workspace default Pair Mode configuration.
     Config {
         /// Target remote machine (`h2 machine ls`).

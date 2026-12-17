@@ -170,6 +170,13 @@ fn rpc_call(paths: &Paths, method: &str, params: Value) -> Result<Value, RpcErro
 pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
     let caller = current_caller();
     match cli.sub {
+        PairSub::Acknowledge { notice_id } => {
+            if crate::pair::is_pair_child_role(std::env::var("H2_PAIR_ROLE").ok().as_deref()) {
+                return Err(RpcError::invalid_params("only the main can acknowledge a Pair notice"));
+            }
+            let caller = caller.ok_or_else(|| RpcError::invalid_params("run inside the bound main session"))?;
+            Ok(report_output(rpc_call(paths, "pair.acknowledge", json!({"caller":caller, "noticeId":notice_id}))?))
+        }
         PairSub::Receipt => {
             use std::io::{IsTerminal, Read};
             if std::io::stdin().is_terminal() {

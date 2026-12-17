@@ -134,6 +134,7 @@ fn reboot_reconcile_clears_dead_kept_cli_sub_and_reviewer_while_preserving_main_
     spec.model = Some("sonnet".into());
     spec.reviewer = Some(rev_spec);
     let binding = PairBinding {
+        notice: Some(PairNoticeState::new()),
         receipt_verifier: None,
         main_addr: "t1".into(),
         sub_addr: Some("t2".into()),
@@ -191,8 +192,8 @@ fn reboot_reconcile_clears_dead_kept_cli_sub_and_reviewer_while_preserving_main_
         assert_eq!(main.labels.get("pair.model").map(String::as_str), Some("sonnet"));
         assert_eq!(main.labels.get("pair.reviewer.agent").map(String::as_str), Some("codex"));
         assert_eq!(main.labels.get("pair.reviewer.model").map(String::as_str), Some("gpt-5.4"));
-        assert!(main.labels.get("pair.sub").is_none(), "stale pair.sub address must be cleared after reboot");
-        assert!(main.labels.get("pair.reviewer").is_none(), "stale pair.reviewer address must be cleared after reboot");
+        assert!(!main.labels.contains_key("pair.sub"), "stale pair.sub address must be cleared after reboot");
+        assert!(!main.labels.contains_key("pair.reviewer"), "stale pair.reviewer address must be cleared after reboot");
         assert!(
             !st.pty_reg.terminals.contains_key(&sub_id),
             "dead kept CLI sub-agent must be removed so recover_kept_pty never resurrects it as a shell"

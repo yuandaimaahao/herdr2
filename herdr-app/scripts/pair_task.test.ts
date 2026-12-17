@@ -369,3 +369,51 @@ test("unbinding a pending checkout previews affected files without discarding", 
   expect(seen).toEqual(["dp2"]);
   expect(d.error).toContain("--keep-sub");
 });
+
+test("binding confirmation is independent of hook delivery, fallback and a live dispatch", async () => {
+  const { d, binding, tree, calls } = await fixture("zh-CN");
+  d.mainLocal = "t7b";
+  const awareness: any = { launchSource: "managed_resume", noticeId: "n1" };
+  d.binding = { awareness, bindingEpoch: 1, fullSpecInjectedEpoch: 0, bindNotice: "armed", status: "ready" };
+  expect(textOf(tree())).toContain("托管恢复");
+  expect(textOf(tree())).toContain("等待主 Agent 确认");
+  awareness.acknowledgedMs = 1700000000000;
+  expect(textOf(tree())).toContain("主 Agent 已确认绑定");
+  expect(textOf(tree())).toContain("等待投递协作规则");
+  expect(textOf(tree())).not.toContain("已返回协作规则");
+  awareness.lastHook = "PostToolUse";
+  awareness.lastHookMs = 1700000000001;
+  d.binding = { ...binding, awareness, bindingEpoch: 1, fullSpecInjectedEpoch: 1, activeDispatchId: "dp2" };
+  expect(textOf(tree())).toContain("PostToolUse");
+  expect(textOf(tree())).toContain("已返回协作规则");
+  expect(textOf(tree())).toContain("dp2");
+  d.binding = { awareness: { launchSource: "fresh_fallback" }, status: "ready", bindingEpoch: 1, fullSpecInjectedEpoch: 0 };
+  expect(textOf(tree())).toContain("原对话恢复失败");
+  expect(findById(tree(), "pair-copy-dispatch")).toBeNull();
+  d.mainLocal = "t7b";
+  d.binding.awareness.launchSource = "shell";
+  expect(textOf(tree())).toContain("请通过「+」");
+  expect(findById(tree(), "pair-copy-dispatch")).toBeNull();
+  d.binding.awareness.launchSource = "managed";
+  d.binding.fullSpecInjectedEpoch = 2;
+  expect(textOf(tree())).toContain("投递状态未知");
+  expect(findById(tree(), "pair-copy-dispatch")).toBeNull();
+  d.binding.fullSpecInjectedEpoch = 0;
+  d.mainLocal = "a2";
+  d.binding.awareness = { launchSource: "acp", noticeId: "n2" };
+  d.binding.bindNotice = "queued";
+  expect(textOf(tree())).toContain("ACP 提醒已排队");
+  expect(textOf(tree())).not.toContain("/hooks");
+  expect(calls).toEqual([]);
+});
+
+test("a different candidate never inherits the earlier check", async () => {
+  const { rec, tree } = await fixture("zh-CN");
+  rec.verify = { ok: true, verifiedCommit: "previous" };
+  rec.candidate = { commit: "next" };
+  expect(textOf(tree())).not.toContain("验证通过");
+  expect(textOf(tree())).toContain("重新验收");
+  rec.verify = null;
+  rec.receiptState = "superseded";
+  expect(textOf(tree())).toContain("旧候选证据已归档");
+});

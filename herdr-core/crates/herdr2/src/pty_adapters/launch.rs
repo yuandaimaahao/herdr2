@@ -457,6 +457,22 @@ pub(super) fn extract_codex_resume_id(argv: &[String]) -> Option<String> {
     crate::pty_transcript::parse_codex_resume_id(argv)
 }
 
+/// Bound the metadata read even for a large rollout. An arbitrary filename is
+/// not sufficient evidence to contradict an explicit session ID.
+pub(super) fn codex_transcript_id(path: &Path) -> Option<String> {
+    use std::io::{BufRead, BufReader, Read};
+    let file = std::fs::File::open(path).ok()?;
+    for line in BufReader::new(file.take(256 * 1024)).lines().take(12).map_while(Result::ok) {
+        if let Ok(v) = serde_json::from_str::<Value>(line.trim())
+            && v.get("type").and_then(Value::as_str) == Some("session_meta")
+            && let Some(sid) = v.pointer("/payload/id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+        {
+            return Some(sid.to_owned());
+        }
+    }
+    None
+}
+
 /// Extracts a stable CLI session ID from a discovered transcript file path.
 pub(crate) fn session_id_from_transcript(cli_kind: &str, path: &Path) -> Option<String> {
     match cli_kind {
@@ -465,16 +481,8 @@ pub(crate) fn session_id_from_transcript(cli_kind: &str, path: &Path) -> Option<
             (!stem.is_empty()).then_some(stem)
         }
         "codex" => {
-            if let Ok(raw) = std::fs::read_to_string(path) {
-                for line in raw.lines().take(12) {
-                    if let Ok(v) = serde_json::from_str::<Value>(line.trim())
-                        && v.get("type").and_then(Value::as_str) == Some("session_meta")
-                        && let Some(sid) =
-                            v.pointer("/payload/id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-                    {
-                        return Some(sid.to_string());
-                    }
-                }
+            if let Some(id) = codex_transcript_id(path) {
+                return Some(id);
             }
             let stem = path.file_stem()?.to_string_lossy();
             if stem.len() >= 36 {

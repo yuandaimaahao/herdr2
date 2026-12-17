@@ -191,6 +191,17 @@ impl PairRuntime {
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
         let (main_addr, main_cwd) =
             resolve_main_target_checked(core, p.main.as_deref(), p.caller.as_deref(), true, true)?;
+        if let Some(TargetKey::Terminal(id)) = TargetKey::parse(&main_addr) {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.state.bindings.contains_key(&main_addr) {
+                eligibility::check_worker_access(core, &main_addr)?;
+            } else if let Some(t) = core.lock().pty_reg.terminals.get_mut(&id)
+                && t.origin() == crate::terminals::LaunchSource::FreshFallback
+            {
+                t.launch_source = Some(crate::terminals::LaunchSource::Managed);
+                core.save_pty_soon();
+            }
+        }
         let reviewer_only = is_reviewer_only_bind(&p);
         // A reviewer-only update on an existing binding must NEVER interrupt an active worker
         // turn or wake up a lazy worker (#4). Only acquire the main lifecycle lock when the
@@ -366,6 +377,9 @@ impl PairRuntime {
                 }
                 if spec_changed {
                     prev.binding_epoch = prev.binding_epoch.saturating_add(1).max(1);
+                    if let Some(n) = prev.notice.as_mut() {
+                        n.wait_for_prompt = false;
+                    }
                 }
                 prev.cwd = effective_cwd;
                 prev.spec = spec;
@@ -378,6 +392,7 @@ impl PairRuntime {
                 prev
             } else {
                 PairBinding {
+                    notice: Some(PairNoticeState::new()),
                     receipt_verifier: None,
                     takeover: None,
                     main_addr: main_addr.clone(),

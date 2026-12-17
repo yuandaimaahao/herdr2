@@ -749,6 +749,15 @@ pub fn verify_cli_session_exists(
         let p = Path::new(tp);
         if non_empty_file(p) {
             if let Some(s) = clean_sid {
+                let recorded = match kind {
+                    PtyCliKind::Codex => codex_transcript_id(p),
+                    PtyCliKind::Claude => session_id_from_transcript("claude", p),
+                    PtyCliKind::Agy => crate::pty_transcript::agy_cid_from_path(p),
+                    _ => None,
+                };
+                if recorded.as_deref().is_some_and(|actual| actual != s) {
+                    return None;
+                }
                 return Some(s.to_string());
             }
             if let Some(inferred) = session_id_from_transcript(kind.as_str(), p) {
@@ -770,6 +779,108 @@ pub fn verify_cli_session_exists(
         PtyCliKind::Generic | PtyCliKind::Zcode | PtyCliKind::Dsh => None,
     };
     found.filter(|p| non_empty_file(p)).map(|_| sid_str.to_string())
+}
+
+/// Keep launch options, never replay the original interactive user turn on a cold start.
+/// The rollback builder owns its notification target. A normal resume instead honors
+/// explicit caller overrides just as prepare_pty_launch does.
+fn recovery_input(kind: PtyCliKind, argv: &[String]) -> Vec<String> {
+    let value_flags: &[&str] = match kind {
+        PtyCliKind::Codex => crate::pty_transcript::CODEX_RESUME_VALUE_FLAGS,
+        PtyCliKind::Claude | PtyCliKind::Codebuddy => &[
+            "--session-id",
+            "--settings",
+            "--resume",
+            "-r",
+            "--model",
+            "--permission-mode",
+            "--agent",
+            "--add-dir",
+            "--mcp-config",
+            "--system-prompt",
+            "--append-system-prompt",
+            "--allowedTools",
+            "--disallowedTools",
+            "--tools",
+            "--effort",
+            "--agents",
+            "--plugin-dir",
+            "--setting-sources",
+            "--output-format",
+            "--input-format",
+            "--fallback-model",
+            "--name",
+            "-n",
+            "--debug-file",
+        ],
+        _ => return argv.to_vec(),
+    };
+    let mut args = argv.first().cloned().into_iter().collect::<Vec<_>>();
+    let mut it = argv.iter().skip(1);
+    while let Some(flag) = it.next() {
+        if flag == "--" {
+            break;
+        }
+        if !flag.starts_with('-') {
+            continue;
+        }
+        if kind == PtyCliKind::Codex && matches!(flag.as_str(), "--last" | "--image" | "-i") {
+            if flag != "--last" {
+                it.next();
+            }
+            continue;
+        }
+        if kind == PtyCliKind::Codex
+            && let Some(value) = flag.strip_prefix("--config=")
+        {
+            args.extend(["-c".into(), value.to_owned()]);
+            continue;
+        }
+        if flag == "--config" && kind == PtyCliKind::Codex {
+            args.push("-c".into());
+        } else {
+            args.push(flag.clone());
+        }
+        if value_flags.contains(&flag.as_str())
+            && let Some(value) = it.next()
+        {
+            args.push(value.clone());
+        }
+    }
+    args
+}
+
+fn restore_custom_option(kind: PtyCliKind, input: &[String], output: &mut Vec<String>, hooks: &Path) {
+    let (flag, key) = match kind {
+        PtyCliKind::Claude | PtyCliKind::Codebuddy => ("--settings", ""),
+        PtyCliKind::Codex => ("-c", "notify="),
+        _ => return,
+    };
+    let mut it = input.iter();
+    while let Some(arg) = it.next() {
+        let value = if arg == flag {
+            it.next().map(String::as_str)
+        } else if flag == "-c" {
+            arg.strip_prefix("-c")
+        } else {
+            arg.strip_prefix("--settings=")
+        };
+        let Some(value) = value.filter(|s| s.starts_with(key)) else { continue };
+        if flag == "-c" {
+            if value.contains("codex-notify") && value.contains("checkpoint") {
+                continue;
+            }
+        } else if Path::new(value) == hooks.join("claude-hooks.json")
+            || Path::new(value) == hooks.join("codebuddy-hooks.json")
+        {
+            continue;
+        }
+        if let Some(i) = output.windows(2).position(|args| args[0] == flag && args[1].starts_with(key)) {
+            output[i + 1] = value.to_owned();
+        } else {
+            output.extend([flag.into(), value.into()]);
+        }
+    }
 }
 
 /// Builds the recovery command for a kept PTY terminal that was running a CLI agent before reboot/restart.
@@ -803,28 +914,29 @@ pub fn build_recovery_argv(
         .unwrap_or("/bin/sh")
         .to_string();
 
-    let (cli_argv, resumed_existing, final_sid) = match kind {
+    let input = recovery_input(kind, &saved.cli_argv);
+    let (mut cli_argv, resumed_existing, final_sid) = match kind {
         PtyCliKind::Claude | PtyCliKind::Codebuddy => {
             if let Some(sid) = resolved_sid {
-                let built = build_direct_cli_argv(kind, &saved.cli_argv, hooks_dir, h2_exe, 1, Some(&sid));
+                let built = build_direct_cli_argv(kind, &input, hooks_dir, h2_exe, 1, Some(&sid));
                 (built, true, Some(sid))
             } else {
                 let fresh_sid = random_uuid_v4();
-                let built = build_direct_cli_argv(kind, &saved.cli_argv, hooks_dir, h2_exe, 0, Some(&fresh_sid));
+                let built = build_direct_cli_argv(kind, &input, hooks_dir, h2_exe, 0, Some(&fresh_sid));
                 (built, false, Some(fresh_sid))
             }
         }
         PtyCliKind::Codex => {
             if let Some(sid) = resolved_sid {
-                let built = build_direct_cli_argv(PtyCliKind::Codex, &saved.cli_argv, hooks_dir, h2_exe, 1, Some(&sid));
+                let built = build_direct_cli_argv(PtyCliKind::Codex, &input, hooks_dir, h2_exe, 1, Some(&sid));
                 (built, true, Some(sid))
             } else {
-                let built = build_direct_cli_argv(PtyCliKind::Codex, &saved.cli_argv, hooks_dir, h2_exe, 0, None);
+                let built = build_direct_cli_argv(PtyCliKind::Codex, &input, hooks_dir, h2_exe, 0, None);
                 (built, false, None)
             }
         }
         PtyCliKind::Agy => {
-            let mut built = build_direct_cli_argv(PtyCliKind::Agy, &saved.cli_argv, hooks_dir, h2_exe, 0, None);
+            let mut built = build_direct_cli_argv(PtyCliKind::Agy, &input, hooks_dir, h2_exe, 0, None);
             if let Some(cid) = resolved_sid {
                 built.push("--conversation".into());
                 built.push(cid.clone());
@@ -834,7 +946,7 @@ pub fn build_recovery_argv(
             }
         }
         PtyCliKind::Zcode | PtyCliKind::Dsh => {
-            let mut built = build_direct_cli_argv(kind, &saved.cli_argv, hooks_dir, h2_exe, 0, None);
+            let mut built = build_direct_cli_argv(kind, &input, hooks_dir, h2_exe, 0, None);
             if let Some(sid) = resolved_sid {
                 built.push("--resume".into());
                 built.push(sid.clone());
@@ -846,6 +958,7 @@ pub fn build_recovery_argv(
         PtyCliKind::Generic => return None,
     };
 
+    restore_custom_option(kind, &input, &mut cli_argv, hooks_dir);
     let login = cfg!(target_os = "macos") || shell_flags_use_login(default_shell);
     let argv = wrap_cli_in_shell_with_login(&wrapper_shell, cli_argv.clone(), login);
     Some(RecoveredCliPlan { argv, cli_argv, wrapper_shell, resumed_existing, session_id: final_sid })

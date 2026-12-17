@@ -912,6 +912,7 @@ pub(super) async fn finalize_dispatch(
             final_summary.push_str(&format!("\n{note}"));
         }
         let rec = PairDispatchRecord {
+            prior_evidence: Vec::new(),
             delivery: b.history.last().and_then(|r| r.delivery.clone()),
             submitted_receipt: posted.clone(),
             async_notice_epoch: b.history.last().and_then(|r| r.async_notice_epoch),

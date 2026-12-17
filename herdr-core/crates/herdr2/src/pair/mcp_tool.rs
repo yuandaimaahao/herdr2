@@ -89,6 +89,7 @@ pub(crate) fn route_with_role(
     }
     // Accept snake_case aliases for ergonomics in LLM tool calls.
     for (snake, camel) in [
+        ("notice_id", "noticeId"),
         ("files_hint", "filesHint"),
         ("check_cmd", "checkCmd"),
         ("verify_cmd", "verifyCmd"),
@@ -139,6 +140,14 @@ pub(crate) fn route_with_role(
         return Err("dispatch is writable. For a read-only investigation use action=explore".into());
     }
     let method = match action.as_str() {
+        "acknowledge" => {
+            let caller = me.ok_or("acknowledge requires a bound main session")?;
+            if obj.contains_key("main") || obj.contains_key("on") {
+                return Err("acknowledge only applies to the calling main".into());
+            }
+            let id = obj.get("noticeId").and_then(Value::as_str).ok_or("acknowledge requires notice_id")?;
+            return Ok(("pair.acknowledge", json!({"caller":caller,"noticeId":id})));
+        }
         "status" | "get" | "plan" | "stats" => "pair.get",
         "list" | "ls" => "pair.list",
         "bind"
@@ -179,7 +188,7 @@ pub(crate) fn route_with_role(
         "config" => "pair.config.get",
         other => {
             return Err(format!(
-                "unknown h2_pair action {other:?} (use status, result, plan, stats, explore, inspect, list, bind, unbind, dispatch, steer, diff, takeover, finish, merge, merged, reject, rebase, rollback, reset, config)"
+                "unknown h2_pair action {other:?} (use status, acknowledge, result, plan, stats, explore, inspect, list, bind, unbind, dispatch, steer, diff, takeover, finish, merge, merged, reject, rebase, rollback, reset, config)"
             ));
         }
     };
@@ -191,7 +200,7 @@ pub(crate) fn pair_tool_definition() -> Value {
     let mut props = json!({
         "action": {
             "type": "string",
-            "enum": ["status", "result", "plan", "stats", "explore", "inspect", "list", "bind", "unbind", "dispatch", "steer", "diff", "takeover", "finish", "merge", "merged", "reject", "rebase", "rollback", "reset", "config"]
+            "enum": ["status", "acknowledge", "result", "plan", "stats", "explore", "inspect", "list", "bind", "unbind", "dispatch", "steer", "diff", "takeover", "finish", "merge", "merged", "reject", "rebase", "rollback", "reset", "config"]
         },
         "main": { "type": "string" },
         "agent": { "type": "string", "description": "ACP preset (codex, claude, agy, qwen, ...); omit for default" },
@@ -238,6 +247,7 @@ pub(crate) fn pair_tool_definition() -> Value {
         "description": "rebase only. On conflicts keep the rebase paused in the isolated worktree and let the bound worker resolve it"
     });
     props["revision"] = json!({"type":"object","description":"Steer task-record revision. kind append (default), correct or replace; targetVersion names the revision version rewritten (0 = original goal); mismatch refuses so a stale client never overwrites a newer requirement.","properties":{"kind":{"type":"string","enum":["append","correct","replace"]},"target_version":{"type":"integer","minimum":0},"task_id":{"type":"string"}}});
+    props["notice_id"] = json!({ "type":"string", "description":"For acknowledge, copy the current binding.awareness.noticeId after checking the workspace and worker. No authorization or dispatch." });
     props["wake_main"] = json!({ "type": "boolean", "description": "Allow one automatic ACP Main turn on completion. Requires wait=false." });
     props["risk"] = json!({"type":"string","enum":["low","normal","high","unknown"],"description":"Ignored legacy plan option. Main assesses risk from the task and code."});
     props["compact"] = json!({"type":"boolean","description":"Prefer true for status and coding dispatches. Omits history, worker reply, diff and logs. Inspect diff before merge."});

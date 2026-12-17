@@ -735,6 +735,10 @@ impl Core {
             // exits back to the interactive shell (`zsh -li`), replace stale wrapper `t.argv` with the live shell
             // argv so old `--resume` flags cannot linger after exit.
             if now_is_shell_root {
+                if !respawning {
+                    t.launch_source = Some(crate::terminals::LaunchSource::Shell);
+                    t.last_pair_hook = None;
+                }
                 if !f.argv.is_empty()
                     && crate::pty_adapters::PtyCliKind::detect(&t.argv) != crate::pty_adapters::PtyCliKind::Generic
                 {

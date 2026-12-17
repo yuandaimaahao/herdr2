@@ -127,6 +127,11 @@ pub async fn handle_checkpoint_hook(
         return json!({});
     }
 
+    let record = |event| {
+        if let Some(t) = core.lock().pty_reg.terminals.get_mut(&id) {
+            t.last_pair_hook = Some((event, crate::runtime::now_ms()));
+        }
+    };
     match source {
         // ZCode and CodeBuddy speak Claude Code's hook protocol; where ZCode differs, `zcode` says.
         "claude" | "zcode" | "codebuddy" => {
@@ -140,6 +145,9 @@ pub async fn handle_checkpoint_hook(
 
             if phase == Some("session-start") || event == Some("SessionStart") {
                 let hook_source = payload.get("source").and_then(Value::as_str);
+                if hook_source == Some("compact") {
+                    core.pair.note_cli_compact(&addr, sid.as_deref());
+                }
                 let mut st = core.lock();
                 if hook_source == Some("clear") {
                     core.reset_pty_session_for_clear(&mut st, id, crate::runtime::now_ms(), sid.as_deref());
@@ -166,7 +174,8 @@ pub async fn handle_checkpoint_hook(
                 return json!({});
             }
             if phase == Some("guard") {
-                if let Some(bound) = core.pair.take_mid_turn_bind_context(&addr, sid.as_deref()) {
+                record("PreToolUse");
+                if let Some(bound) = core.pair.take_mid_turn_bind_context(core, &addr, sid.as_deref()) {
                     return json!({
                         "injectSteps": [{
                             "hookSpecificOutput": {
@@ -178,7 +187,7 @@ pub async fn handle_checkpoint_hook(
                 }
                 let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("");
                 if matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
-                    && let Some(reminder) = core.pair.pre_tool_edit_reminder(&addr)
+                    && let Some(reminder) = core.pair.pre_tool_edit_reminder(core, &addr)
                 {
                     return json!({
                         "injectSteps": [{
@@ -304,6 +313,7 @@ pub async fn handle_checkpoint_hook(
                     let _ = capture_target_checkpoint(core, TargetKey::Terminal(id), Some(0), None, None, true, false)
                         .await;
                 }
+                record("UserPromptSubmit");
                 let pair_ctx = core
                     .pair
                     .take_turn_context(core, &addr, active_sid.as_deref(), false, prompt.as_deref(), prompt.is_some())
@@ -410,12 +420,37 @@ pub async fn handle_checkpoint_hook(
                 // post-tool hook of the new session arrives, instead of waiting for `codex-notify`.
                 if let Some(s) = sid {
                     let mut st = core.lock();
-                    reset_if_new_cli_session(core, &mut st, id, &addr, &cwd, "codex", Some(s));
-                    sync_tc_session_affinity(&mut st, core, id, &addr, "codex", Some(s), |sid| {
-                        find_codex_rollout_by_sid(&cwd, sid)
-                    });
+                    // A late tool result must not switch a pinned conversation. A
+                    // real submit or /clear changes or detaches that pin first.
+                    if st.pty_session_resets.get(&id).is_some_and(|r| r.excluded_sids.contains(s))
+                        || st
+                            .checkpoints
+                            .get(&addr)
+                            .and_then(|tc| tc.cli_session_id.as_deref())
+                            .is_some_and(|active| active != s)
+                    {
+                        return json!({});
+                    }
+                    let pid = terminal_cli_fg_pid(&st, id);
+                    // The prompt and notify paths still resolve missing transcripts. Avoid
+                    // looking them up or queuing identical checkpoint files on every tool.
+                    let unchanged = st.pty_last_session_id.get(&id).is_some_and(|old| old == s)
+                        && st.checkpoints.get(&addr).is_some_and(|tc| {
+                            tc.cli_kind.as_deref() == Some("codex")
+                                && tc.cli_session_id.as_deref() == Some(s)
+                                // A direct CLI can be the PTY leader. In that case
+                                // sync_tc_session_affinity preserves the existing pid.
+                                && (pid.is_none() || tc.cli_fg_pid == pid)
+                        });
+                    if !unchanged {
+                        reset_if_new_cli_session(core, &mut st, id, &addr, &cwd, "codex", Some(s));
+                        sync_tc_session_affinity(&mut st, core, id, &addr, "codex", Some(s), |sid| {
+                            find_codex_rollout_by_sid(&cwd, sid)
+                        });
+                    }
                 }
-                if let Some(bound) = core.pair.take_mid_turn_bind_context(&addr, sid) {
+                record("PostToolUse");
+                if let Some(bound) = core.pair.take_mid_turn_bind_context(core, &addr, sid) {
                     return json!({
                         "injectSteps": [{
                             "hookSpecificOutput": {
@@ -443,12 +478,13 @@ pub async fn handle_checkpoint_hook(
                     .or_else(|| payload.get("session-id"))
                     .or_else(|| payload.get("thread-id"))
                     .and_then(Value::as_str);
-                core.pair.note_codex_post_compact(&addr, sid);
+                record("PostCompact");
+                core.pair.note_cli_compact(&addr, sid);
                 core.drove.note_coordinator_post_compact(&addr, sid);
                 return json!({});
             }
             if phase == Some("guard") {
-                if let Some(bound) = core.pair.take_mid_turn_bind_context(&addr, None) {
+                if let Some(bound) = core.pair.take_mid_turn_bind_context(core, &addr, None) {
                     return json!({
                         "injectSteps": [{
                             "hookSpecificOutput": {
@@ -460,7 +496,7 @@ pub async fn handle_checkpoint_hook(
                 }
                 let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("");
                 if matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
-                    && let Some(reminder) = core.pair.pre_tool_edit_reminder(&addr)
+                    && let Some(reminder) = core.pair.pre_tool_edit_reminder(core, &addr)
                 {
                     return json!({
                         "injectSteps": [{
@@ -504,6 +540,7 @@ pub async fn handle_checkpoint_hook(
                         });
                     }
                 }
+                record(if source == "dsh" { "RuntimeContext" } else { "UserPromptSubmit" });
                 let real_user_message = source == "dsh" || prompt.is_some();
                 if let Some(pair_ctx) =
                     core.pair.take_turn_context(core, &addr, sid, false, prompt.as_deref(), real_user_message).await
@@ -664,6 +701,7 @@ pub async fn handle_checkpoint_hook(
                     json!({})
                 }
                 "PreInvocation" => {
+                    record("PreInvocation");
                     let pre_tpath = {
                         let mut st = core.lock();
                         reset_if_new_cli_session(core, &mut st, id, &addr, &cwd, "agy", cid.as_deref());

@@ -107,6 +107,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("pair config-set", "pair.config.set"),
     ("pair bind", "pair.bind"),
     ("pair unbind", "pair.unbind"),
+    ("pair acknowledge", "pair.acknowledge"),
     ("pair status", "pair.get"),
     ("pair ls", "pair.list"),
     ("pair explore", "pair.explore"),

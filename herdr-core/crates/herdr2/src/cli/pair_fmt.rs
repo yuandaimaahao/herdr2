@@ -86,7 +86,15 @@ pub(super) fn first_turn_hint(b: &Value) -> Option<&'static str> {
     {
         return None;
     }
-    let injected = b["fullSpecInjectedEpoch"].as_u64()? >= b["bindingEpoch"].as_u64()?;
+    if matches!(b["awareness"]["launchSource"].as_str(), Some("fresh_fallback" | "shell")) {
+        return Some("Original conversation unavailable. Review the previous task before using a new binding.");
+    }
+    let epoch = b["bindingEpoch"].as_u64()?;
+    let returned = b["fullSpecInjectedEpoch"].as_u64()?;
+    if epoch == 0 || returned > epoch {
+        return None;
+    }
+    let injected = returned == epoch;
     Some(if injected {
         "Pair instructions returned to the CLI. Awaiting first dispatch."
     } else {
@@ -126,6 +134,20 @@ pub(super) fn format_status(r: &Value) -> String {
         lines.push(crate::pair::MANUAL_CLI_MESSAGE.into());
     } else if let Some(hint) = first_turn_hint(b) {
         lines.push(hint.into());
+    }
+    if let Some(source) = b["awareness"]["launchSource"].as_str() {
+        let evidence = &b["awareness"];
+        lines.push(format!("Launch: {source}"));
+        if let (Some(event), Some(ms)) = (evidence["lastHook"].as_str(), evidence["lastHookMs"].as_u64()) {
+            lines.push(format!("Last hook: {event} at {ms} ms"));
+        }
+        if !manual && !matches!(source, "shell" | "fresh_fallback") {
+            if let Some(ms) = evidence["acknowledgedMs"].as_u64() {
+                lines.push(format!("Main confirmed binding at {ms} ms."));
+            } else if let Some(id) = evidence["noticeId"].as_str() {
+                lines.push(format!("Awaiting main confirmation (notice {id})."));
+            }
+        }
     }
     if let Some(exec_cwd) = b["execCwd"].as_str().filter(|s| !s.is_empty())
         && b["cwd"].as_str() != Some(exec_cwd)

@@ -77,32 +77,39 @@ pub enum CheckpointSub {
         event: Option<String>,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         extra: Vec<String>,
+        // The worktree guard reads stdin before any IPC. Forward only event metadata.
+        #[arg(skip)]
+        guard_payload: Option<Value>,
     },
 }
 
-/// Fast zero-RPC PreToolUse guard for forked worktree sessions (`--phase guard`).
-///
-/// Returns `Some((exit_code, message))` whenever `phase == "guard"`:
-/// - `exit_code == 0`: tool call allowed (or not a worktree session).
-/// - `exit_code == 2`: tool call targets `H2_WORKTREE_ORIGIN` outside `H2_WORKTREE_PATH`; Claude Code
-///   blocks the call and feeds `stderr` back to the model so it retries inside `H2_WORKTREE_PATH`.
-pub fn worktree_guard_hook(cli: &CheckpointCli) -> Option<(i32, Option<String>)> {
-    let CheckpointSub::Hook { source, phase, extra, .. } = &cli.sub else {
+/// PreToolUse isolation runs before any Pair logic, including for external processes.
+/// A denied tool never consumes a reminder. A main may claim it after local checks.
+pub fn worktree_guard_hook(cli: &mut CheckpointCli) -> Option<(i32, Option<String>)> {
+    let CheckpointSub::Hook { source, phase, extra, guard_payload, .. } = &mut cli.sub else {
         return None;
     };
     if phase.as_deref() != Some("guard") {
         return None;
     }
-    let origin = std::env::var("H2_WORKTREE_ORIGIN").ok().map(|s| s.trim().to_string()).unwrap_or_default();
-    let wt_path = std::env::var("H2_WORKTREE_PATH").ok().map(|s| s.trim().to_string()).unwrap_or_default();
-    if origin.is_empty() || wt_path.is_empty() || normalize_path(&origin) == normalize_path(&wt_path) {
-        return Some((0, Some("{}".to_string())));
-    }
+    let origin = std::env::var("H2_WORKTREE_ORIGIN").unwrap_or_default();
+    let wt_path = std::env::var("H2_WORKTREE_PATH").unwrap_or_default();
     let payload = read_hook_payload(source, extra);
-    if let Some(reason) = check_worktree_guard(&payload, &origin, &wt_path) {
+    if !origin.trim().is_empty()
+        && !wt_path.trim().is_empty()
+        && normalize_path(&origin) != normalize_path(&wt_path)
+        && let Some(reason) = check_worktree_guard(&payload, origin.trim(), wt_path.trim())
+    {
         return Some((2, Some(reason)));
     }
-    Some((0, Some("{}".to_string())))
+    if crate::pair::is_pair_child_role(std::env::var("H2_PAIR_ROLE").ok().as_deref())
+        || payload.get("hook_event_name").and_then(Value::as_str).is_some_and(|s| s != "PreToolUse")
+        || payload["tool_name"].as_str().is_none_or(|s| s.trim().is_empty())
+    {
+        return Some((0, Some("{}".into())));
+    }
+    *guard_payload = Some(json!({"tool_name":payload["tool_name"], "session_id":payload["session_id"].as_str()}));
+    None
 }
 
 fn normalize_path(p: &str) -> String {
@@ -327,11 +334,11 @@ pub fn execute(paths: &Paths, cli: CheckpointCli) -> Result<Out, RpcError> {
                 human: format!("suspect T{suspect} ({conf}%) -> recommend rollback to T{safe}: {reason}"),
             })
         }
-        CheckpointSub::Hook { source, phase, event, extra } => {
+        CheckpointSub::Hook { source, phase, event, extra, guard_payload } => {
             let Some(terminal) = std::env::var("H2_TERMINAL_ID").ok().filter(|s| !s.trim().is_empty()) else {
                 return Ok(Out { json: json!({}), human: "{}".into() });
             };
-            let payload = read_hook_payload(&source, &extra);
+            let payload = guard_payload.unwrap_or_else(|| read_hook_payload(&source, &extra));
             let mut hook_paths = Paths {
                 socket: paths.socket.clone(),
                 holder_socket: paths.holder_socket.clone(),
@@ -345,7 +352,15 @@ pub fn execute(paths: &Paths, cli: CheckpointCli) -> Result<Out, RpcError> {
                 hook_paths.holder_socket = p.with_extension("holder.sock");
                 hook_paths.socket = p;
             }
+            let launch_id =
+                std::env::var(crate::sweep::VAR).ok().map(|v| crate::drove::crypto::sha256_hex(v.as_bytes()));
+            let failed = || {
+                if let Some(id) = &launch_id {
+                    hook_paths.note_hook_failure(&terminal, id);
+                }
+            };
             let Some(stream) = crate::client::connect_existing(&hook_paths) else {
+                failed();
                 return Ok(Out { json: json!({}), human: "{}".into() });
             };
             let resp = crate::client::call(
@@ -353,16 +368,20 @@ pub fn execute(paths: &Paths, cli: CheckpointCli) -> Result<Out, RpcError> {
                 "checkpoint.hook",
                 json!({
                     "terminal": terminal,
+                    "launch_id": launch_id,
                     "source": source,
                     "phase": phase,
                     "event": event,
                     "payload": payload,
                 }),
             )
-            .unwrap_or_else(|_| json!({}));
+            .unwrap_or_else(|_| {
+                failed();
+                json!({})
+            });
             // `agy` reads `injectSteps` directly. Claude Code, Codex CLI, ZCode, and DeepSeek Harness (`dsh`)
             // read `{ "hookSpecificOutput": { ... } }` at the top level.
-            let printed = if matches!(source.as_str(), "claude" | "codex" | "zcode" | "dsh") {
+            let printed = if matches!(source.as_str(), "claude" | "codebuddy" | "codex" | "zcode" | "dsh") {
                 resp.pointer("/injectSteps/0/hookSpecificOutput")
                     .cloned()
                     .map(|out| json!({ "hookSpecificOutput": out }))

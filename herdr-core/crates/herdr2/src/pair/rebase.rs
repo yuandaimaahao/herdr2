@@ -242,7 +242,7 @@ impl PairRuntime {
                     &wt,
                     &target_head,
                     &new_candidate,
-                    preflight.as_ref(),
+                    (&recovery_ref, preflight.as_ref()),
                 )?;
                 let hint = Some(format!(
                     "re-review with `h2 pair diff --id {dispatch_id}`, then merge with `h2 pair merge --id {dispatch_id} --candidate {}`",
@@ -448,7 +448,7 @@ impl PairRuntime {
             &wt,
             &target_head,
             &new_candidate,
-            preflight.as_ref(),
+            (&recovery_ref, preflight.as_ref()),
         )?;
         let hint = Some(format!(
             "worker resolved the conflicts; re-review with `h2 pair diff --id {dispatch_id}`, then merge with \
@@ -484,8 +484,9 @@ impl PairRuntime {
         worktree_dir: &Path,
         target_head: &str,
         new_candidate: &crate::worktree::Candidate,
-        preflight: Option<&crate::worktree::rebase::MergePreflight>,
+        evidence: (&str, Option<&crate::worktree::rebase::MergePreflight>),
     ) -> Result<(), RpcError> {
+        let (recovery_ref, preflight) = evidence;
         let overlap = preflight.is_some_and(|p| !p.overlapping_files.is_empty());
         let summary = format!(
             "rebased onto {target_head}; re-verify before merge{}",
@@ -493,6 +494,28 @@ impl PairRuntime {
         );
         let saved = self.try_update_binding_state(core, main_addr, |b| {
             if let Some(rec) = b.history.iter_mut().rev().find(|r| r.id == dispatch_id) {
+                if let Some(old) = rec.candidate.as_ref()
+                    && (old.commit != new_candidate.commit || old.base_commit != new_candidate.base_commit)
+                {
+                    rec.prior_evidence.push(PairPriorEvidence {
+                        commit: old.commit.clone(),
+                        base_commit: old.base_commit.clone(),
+                        recovery_ref: recovery_ref.into(),
+                        worker_check: rec.worker_check.take(),
+                        verify: rec.verify.take(),
+                        review: rec.review.take(),
+                        review_skipped_reason: rec.review_skipped_reason.take(),
+                        receipt_state: rec.receipt_state.replace("superseded".into()),
+                        submitted_receipt: rec.submitted_receipt.take(),
+                        inspection: rec.inspection.take(),
+                    });
+                    rec.patch_file = None;
+                    rec.patch_hash = None;
+                    rec.patch_truncated = false;
+                    b.review_base_ref = None;
+                    b.review_round = 0;
+                    // Keep an outstanding mandatory handoff until the main settles it.
+                }
                 rec.candidate = Some(new_candidate.clone());
                 rec.post_ref = Some(new_candidate.commit.clone());
                 rec.files = isolation::candidate_file_stats(new_candidate);
@@ -730,6 +753,21 @@ mod tests {
         let target = commit_all(&owner, "h.txt", "main h\n", "main adds h");
         let (core, main) = test_core("clean", &owner, &wt, &base, &cand).await;
 
+        {
+            let mut inner = core.pair.inner.lock().unwrap();
+            let b = inner.state.bindings.get_mut(&main).unwrap();
+            b.review_round = 1;
+            let r = b.history.last_mut().unwrap();
+            r.worker_check = Some(PairWorkerCheck { status: PairCheckStatus::Passed, summary: "old".into() });
+            r.verify =
+                Some(PairVerifyResult { ok: true, verified_commit: Some(cand.commit.clone()), ..Default::default() });
+            r.receipt_state = Some("received".into());
+            r.review = Some(
+                serde_json::from_value(json!({"reviewerAddr":"a4","verdict":"approved","round":1,
+                "maxRounds":2,"summary":"old","durationMs":12}))
+                .unwrap(),
+            );
+        }
         // A stale-base merge is refused with diagnostics and leaves the record usable.
         let merge_view = core
             .pair
@@ -763,8 +801,36 @@ mod tests {
             let rec = b.history.last().unwrap();
             assert_eq!(rec.status, "pending");
             assert_eq!(rec.post_ref.as_deref(), res.new_candidate.as_deref());
+            assert_eq!(b.review_round, 0);
+            assert!(rec.verify.is_none() && rec.worker_check.is_none() && rec.review.is_none());
+            let old = &rec.prior_evidence[0];
+            assert_eq!(old.commit, cand.commit);
+            assert_eq!(old.recovery_ref, res.recovery_ref.as_deref().unwrap());
+            assert_eq!(old.review.as_ref().unwrap().verdict, "approved");
+            assert!(old.verify.as_ref().unwrap().ok);
+            assert_eq!(old.receipt_state.as_deref(), Some("received"));
+            let summary = report::summary(&serde_json::to_value(rec).unwrap());
+            assert!(summary["verify"].is_null() && summary["review"].is_null());
+            assert_eq!(summary["acceptance"]["receipt"]["state"], "superseded");
+            assert!(
+                summary["acceptance"]["blockers"].as_array().unwrap().contains(&json!("candidate_requires_recheck"))
+            );
             rec.candidate.clone().unwrap()
         };
+        let denied = core
+            .pair
+            .merge(
+                &core,
+                PairMergeParams {
+                    main: Some(main.clone()),
+                    dispatch_id: Some("dp_test1".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(denied.message.contains("--candidate"));
+        assert_eq!(run(&owner, &["rev-parse", "HEAD"]), target);
         assert_eq!(new_cand.base_commit, target);
         assert_ne!(new_cand.commit, cand.commit);
         // The worktree HEAD is the re-pinned tip; the recovery ref holds the old tip.

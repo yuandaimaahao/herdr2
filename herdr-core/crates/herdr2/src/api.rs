@@ -485,6 +485,9 @@ methods! { 'a => Ctx<'a>;
     "pair.unbind" => pair_unbind, crate::pair::types::PairUnbindParams => crate::pair::types::PairUnbindResult,
         "Unbind the paired sub-agent from a main session and optionally terminate it.",
         errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.acknowledge" => pair_acknowledge, crate::pair::types::PairAcknowledgeParams => crate::pair::types::PairAcknowledgement,
+        "Record a confirmation for the current main binding without starting a worker.",
+        errors ["not_found", "invalid_params", "stale_notice", "manual_cli_main"];
     "pair.get" => pair_get, crate::pair::types::PairGetParams => crate::pair::types::PairGetResult,
         "Inspect the paired ACP sub-agent binding, live status, and recent dispatch history for a main session.",
         errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
@@ -2477,6 +2480,19 @@ async fn checkpoint_hook(core: Ctx<'_>, p: CheckpointHookParams) -> Result<Check
     let TargetKey::Terminal(id) = tk else {
         return Err(RpcError::invalid_params(format!("{} is not a terminal", p.terminal)));
     };
+    if let Some(launch_id) = p.launch_id {
+        let st = core.lock();
+        let active = st
+            .pty_reg
+            .terminals
+            .get(&id)
+            .filter(|t| t.is_live() && t.holder.is_some())
+            .and_then(|t| t.scope.as_deref())
+            .map(|s| crate::drove::crypto::sha256_hex(s.as_bytes()));
+        if active.as_deref() != Some(&launch_id) {
+            return Ok(CheckpointHookResult::default());
+        }
+    }
     let val = crate::pty_adapters::handle_checkpoint_hook(
         core,
         id,

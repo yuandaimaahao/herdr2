@@ -144,6 +144,9 @@ impl PairRuntime {
         expected: Option<String>,
     ) -> Result<PairMergeResult, RpcError> {
         self.check_external(core, &main_addr, &record).await?;
+        if !record.prior_evidence.is_empty() && expected.as_deref().is_none_or(|sha| sha.trim().is_empty()) {
+            return Err(RpcError::invalid_params("re-check the rebased candidate and pass its SHA with --candidate"));
+        }
         let dispatch_id = record.id;
         let worktree_dir = record.worktree.unwrap_or_default();
         let candidate = record.candidate.expect("validated candidate");

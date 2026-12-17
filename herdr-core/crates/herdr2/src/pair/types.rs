@@ -476,10 +476,29 @@ pub struct PairMeter {
     pub core_ai_usage: Option<PairTokenUsage>,
 }
 
+/// Evidence archived when the task branch moves to a different candidate.
+/// Never use this to approve the current tip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairPriorEvidence {
+    pub commit: String,
+    pub base_commit: String,
+    pub recovery_ref: String,
+    pub worker_check: Option<PairWorkerCheck>,
+    pub verify: Option<PairVerifyResult>,
+    pub review: Option<PairReviewResult>,
+    pub review_skipped_reason: Option<String>,
+    pub receipt_state: Option<String>,
+    pub submitted_receipt: Option<PairSubmittedReceipt>,
+    pub inspection: Option<PairReadReceipt>,
+}
+
 /// Historical record of one delegated task execution.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairDispatchRecord {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prior_evidence: Vec<PairPriorEvidence>,
     /// Delivery mode this task runs under: `commits` (task-branch) or `snapshots` (legacy).
     /// Persisted per task so rework, takeover and rollback keep the task's semantics even if
     /// the repository config changes mid-task; absent on records from older cores (snapshots).
@@ -610,6 +629,10 @@ pub struct PairExploreSample {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairBinding {
+    /// Internal evidence for this launch. Only the derived view goes to clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) notice: Option<PairNoticeState>,
     /// Digest of the worker-only receipt credential. The raw credential stays in the child environment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt_verifier: Option<String>,
@@ -757,6 +780,11 @@ pub struct PairModelView {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairBindingView {
+    /// Last 32 observed notice lifecycles. Omitted from compact status.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub awareness_samples: Vec<PairNoticeSample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awareness: Option<PairAwareness>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_task: Option<PairTaskView>,
     #[serde(flatten)]
@@ -866,4 +894,65 @@ mod tests {
         let usage = PairTokenUsage { context_used: 1024, ..PairTokenUsage::default() };
         assert!(!usage.is_empty());
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PairNoticeState {
+    #[serde(default)]
+    pub samples: Vec<PairNoticeSample>,
+    #[serde(default)]
+    pub wait_for_prompt: bool,
+    pub revision: String,
+    pub delivered: Option<String>,
+    pub ack: Option<PairAcknowledgement>,
+}
+
+/// An observed delivery, explicit confirmation or first worker dispatch.
+/// No prompt, file path, raw process identity or inferred user intent is retained.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairNoticeSample {
+    pub notice_id: String,
+    pub delivered_ms: Option<u64>,
+    pub acknowledged_ms: Option<u64>,
+    pub first_dispatch_ms: Option<u64>,
+    #[serde(default)]
+    pub confirmed_before_delivery: bool,
+}
+
+/// Current process only. Missing on older daemons. Independent of task status.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairAwareness {
+    pub launch_source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook_issue: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_hook_failure_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_ms: Option<u64>,
+    pub notice_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acknowledged_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_hook: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_hook_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairAcknowledgement {
+    pub notice_id: String,
+    pub acknowledged_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PairAcknowledgeParams {
+    pub caller: String,
+    pub notice_id: String,
 }

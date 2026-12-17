@@ -251,7 +251,7 @@ pub fn snapshot_from_terminal(t: &Terminal, sent_prompts: Option<&Vec<(u64, u64,
 }
 
 /// Options accepted by `codex resume` that consume a separate following value token.
-const CODEX_RESUME_VALUE_FLAGS: &[&str] = &[
+pub(crate) const CODEX_RESUME_VALUE_FLAGS: &[&str] = &[
     "-c",
     "--config",
     "--enable",

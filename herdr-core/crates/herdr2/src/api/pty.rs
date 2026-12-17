@@ -649,6 +649,7 @@ async fn start_pty(
             term.scope = Some(scope);
             term.osc7577_token = Some(osc7577_token);
             term.argv = argv.clone();
+            term.remember_origin();
             term.restart_env = p.env;
             term.holder = Some(instance);
             term.saved_cli = initial_saved_cli;
@@ -895,6 +896,7 @@ pub(crate) async fn spawn_pair_cli_pty(
             term.osc7577_token = Some(osc7577_token);
             term.argv = argv;
             term.title = title;
+            term.remember_origin();
             term.restart_env = extra_env;
             term.restart_env.remove("H2_PAIR_RECEIPT_KEY");
             term.holder = Some(instance);

@@ -830,6 +830,8 @@ pub async fn rollback_pty_terminal(
 
         if let Some(t) = st.pty_reg.terminals.get_mut(&id) {
             t.holder = Some(target_instance);
+            t.remember_origin();
+            t.last_pair_hook = None;
             t.argv = new_argv.clone();
             t.cwd = orig_cwd.clone();
             t.last_cwd = Some(orig_cwd.clone());

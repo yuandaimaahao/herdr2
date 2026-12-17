@@ -1279,6 +1279,9 @@ pub struct CheckpointRollbackParams {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct CheckpointHookParams {
+    /// Per-spawn scope digest from the CLI. Absent on legacy clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<String>,
     pub terminal: String,
     pub source: String,
     #[serde(default)]

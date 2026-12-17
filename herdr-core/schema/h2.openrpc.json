@@ -6218,6 +6218,89 @@
         ],
         "type": "object"
       },
+      "PairAcknowledgement": {
+        "properties": {
+          "acknowledgedMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "noticeId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "noticeId",
+          "acknowledgedMs"
+        ],
+        "type": "object"
+      },
+      "PairAwareness": {
+        "description": "Current process only. Missing on older daemons. Independent of task status.",
+        "properties": {
+          "acknowledgedMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cliKind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deliveredMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "hookIssue": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastHook": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastHookFailureMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "lastHookMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "launchSource": {
+            "type": "string"
+          },
+          "noticeId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "launchSource",
+          "noticeId"
+        ],
+        "type": "object"
+      },
       "PairBindingView": {
         "description": "Live enriched view returned by `pair.get` / `pair.list` / `pair.bind`.",
         "properties": {
@@ -6264,6 +6347,23 @@
               "string",
               "null"
             ]
+          },
+          "awareness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairAwareness"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "awarenessSamples": {
+            "description": "Last 32 observed notice lifecycles. Omitted from compact status.",
+            "items": {
+              "$ref": "#/components/schemas/PairNoticeSample"
+            },
+            "type": "array"
           },
           "bindNotice": {
             "description": "Undelivered automatic binding reminder: `\"armed\"` (mid-turn hook window open) or\n`\"queued\"` (ACP notice prompt waiting). A delivered reminder is `None` — which does\nNOT imply a dispatch happened (check `activeDispatchId` / `totalDispatches`).",
@@ -6829,6 +6929,12 @@
               "string",
               "null"
             ]
+          },
+          "priorEvidence": {
+            "items": {
+              "$ref": "#/components/schemas/PairPriorEvidence"
+            },
+            "type": "array"
           },
           "receiptState": {
             "description": "Structured completion-receipt state for this dispatch: `received`, `missing`, `stale`\n(named another dispatch), `echo` (the prompt's own template) or `invalid` (malformed or\nconflicting). `not_submitted` means setup stopped before the prompt was sent.\nLegacy records without it derive from `workerCheck` presence.",
@@ -7788,6 +7894,128 @@
         "required": [
           "model",
           "source"
+        ],
+        "type": "object"
+      },
+      "PairNoticeSample": {
+        "description": "An observed delivery, explicit confirmation or first worker dispatch.\nNo prompt, file path, raw process identity or inferred user intent is retained.",
+        "properties": {
+          "acknowledgedMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "confirmedBeforeDelivery": {
+            "default": false,
+            "type": "boolean"
+          },
+          "deliveredMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "firstDispatchMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "noticeId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "noticeId"
+        ],
+        "type": "object"
+      },
+      "PairPriorEvidence": {
+        "description": "Evidence archived when the task branch moves to a different candidate.\nNever use this to approve the current tip.",
+        "properties": {
+          "baseCommit": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "inspection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairReadReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "receiptState": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recoveryRef": {
+            "type": "string"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairReviewResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reviewSkippedReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "submittedReceipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSubmittedReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "verify": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairVerifyResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "workerCheck": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairWorkerCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "commit",
+          "baseCommit",
+          "recoveryRef"
         ],
         "type": "object"
       },
@@ -19798,6 +20026,18 @@
           }
         },
         {
+          "description": "Per-spawn scope digest from the CLI. Absent on legacy clients.",
+          "name": "launch_id",
+          "required": false,
+          "schema": {
+            "description": "Per-spawn scope digest from the CLI. Absent on legacy clients.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
           "name": "payload",
           "required": false,
           "schema": {
@@ -25150,6 +25390,63 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PairUnbindResult"
+        }
+      }
+    },
+    {
+      "description": "Record a confirmation for the current main binding without starting a worker.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "stale_notice"
+          },
+          "message": "stale_notice"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "manual_cli_main"
+          },
+          "message": "manual_cli_main"
+        }
+      ],
+      "name": "pair.acknowledge",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "noticeId",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairAcknowledgement"
         }
       }
     },

@@ -7,6 +7,7 @@
 //! An optional independent Reviewer agent (`spec.reviewer`) audits completed
 //! dispatches with an N-round circuit breaker before fixes hand off to the main agent.
 
+mod acknowledge;
 mod acp_turn;
 mod async_notice;
 mod attempt;

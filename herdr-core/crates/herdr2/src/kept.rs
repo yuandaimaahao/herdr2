@@ -117,6 +117,52 @@ fn is_permanent_missing_path_error(msg: &str) -> bool {
 }
 
 impl Core {
+    /// Eager restart and delayed attach must use identical identity checks. Falling
+    /// back to HOME is suitable for a shell, never for resuming a project agent.
+    fn pty_recovery_input(
+        &self,
+        st: &mut crate::runtime::State,
+        t: &Terminal,
+        restore: bool,
+        cfg: &crate::resume::ResumeConfig,
+        base: &std::collections::BTreeMap<String, String>,
+    ) -> (String, Option<SavedCliResume>) {
+        let Some(cwd) = t
+            .last_cwd
+            .as_ref()
+            .filter(|p| std::path::Path::new(p).is_dir())
+            .or_else(|| std::path::Path::new(&t.cwd).is_dir().then_some(&t.cwd))
+            .cloned()
+        else {
+            let home = base.get("HOME").or_else(|| base.get("USERPROFILE")).cloned().unwrap_or_else(|| "/".into());
+            return (home, None);
+        };
+        if !restore {
+            return (cwd, None);
+        }
+        let mut saved = t.saved_cli.clone();
+        if saved.as_ref().is_none_or(|s| s.session_id.is_none() || s.transcript_path.is_none()) {
+            let tc = self.target_checkpoints_ref(st, &t.address);
+            if let Some(sc) = saved.as_mut() {
+                if tc.cli_kind.as_ref().is_none_or(|kind| kind == &sc.kind)
+                    && sc.session_id.as_ref().zip(tc.cli_session_id.as_ref()).is_none_or(|(a, b)| a == b)
+                {
+                    sc.session_id = sc.session_id.take().or_else(|| tc.cli_session_id.clone());
+                    sc.transcript_path = sc.transcript_path.take().or_else(|| tc.cli_transcript_path.clone());
+                }
+            } else {
+                saved = crate::pty_adapters::extract_saved_cli_from_argv(
+                    &t.argv,
+                    None,
+                    tc.cli_session_id.clone(),
+                    tc.cli_transcript_path.clone(),
+                );
+            }
+        }
+        let saved = saved.filter(|sc| crate::resume::is_cli_kind_allowed(cfg, &sc.kind, &cwd));
+        (cwd, saved)
+    }
+
     /// Parks a live ACP agent when moved to the Recycle Bin (`herdr.trashed`),
     /// terminating its OS process and child MCP servers immediately while preserving its live record,
     /// transcript, and address so `agent.restore` can wake it seamlessly in place.
@@ -312,6 +358,7 @@ impl Core {
                 {
                     t.cwd = last_cwd.to_owned();
                 }
+                t.remember_origin();
                 if t.saved_cli.is_none() && extracted_cli.is_some() {
                     t.saved_cli = extracted_cli;
                 }
@@ -463,46 +510,8 @@ impl Core {
             } else {
                 st.pty_respawning.insert(id);
                 let t = st.pty_reg.terminals.get(&id).cloned().expect("checked");
-                let cwd = t
-                    .last_cwd
-                    .as_ref()
-                    .filter(|p| std::path::Path::new(p).is_dir())
-                    .or_else(|| std::path::Path::new(&t.cwd).is_dir().then_some(&t.cwd))
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        base_env
-                            .get("HOME")
-                            .or_else(|| base_env.get("USERPROFILE"))
-                            .cloned()
-                            .unwrap_or_else(|| "/".into())
-                    });
-                let mut saved_cli = if restore_cli_sessions { t.saved_cli.clone() } else { None };
-                if restore_cli_sessions && saved_cli.is_none() {
-                    let tc = self.target_checkpoints(&mut st, &t.address);
-                    if let Some(extracted) = crate::pty_adapters::extract_saved_cli_from_argv(
-                        &t.argv,
-                        None,
-                        tc.cli_session_id,
-                        tc.cli_transcript_path,
-                    ) {
-                        saved_cli = Some(extracted);
-                    }
-                } else if let Some(ref mut sc) = saved_cli
-                    && (sc.session_id.is_none() || sc.transcript_path.is_none())
-                {
-                    let tc = self.target_checkpoints(&mut st, &t.address);
-                    if sc.session_id.is_none() {
-                        sc.session_id = tc.cli_session_id;
-                    }
-                    if sc.transcript_path.is_none() {
-                        sc.transcript_path = tc.cli_transcript_path;
-                    }
-                }
-                if let Some(ref sc) = saved_cli
-                    && !crate::resume::is_cli_kind_allowed(&resume_cfg, &sc.kind, &cwd)
-                {
-                    saved_cli = None;
-                }
+                let (cwd, saved_cli) =
+                    self.pty_recovery_input(&mut st, &t, restore_cli_sessions, &resume_cfg, &base_env);
                 Some((cwd, saved_cli))
             }
         };
@@ -553,6 +562,7 @@ impl Core {
             let (mut env, scope, osc7577_token) = crate::api::terminal_env(&self, id, &cwd, env);
             let addr = t.address.clone();
             t.scope = Some(scope);
+            t.last_pair_hook = None;
             t.osc7577_token = Some(osc7577_token);
             t.holder = Some(instance);
             t.cwd = cwd.clone();
@@ -575,27 +585,8 @@ impl Core {
 
             let is_cli_recovery = cli_plan.is_some();
             let spawn = if let Some(plan) = cli_plan {
-                t.argv = plan.argv;
-                let kind_str =
-                    t.saved_cli.as_ref().map(|s| s.kind.clone()).unwrap_or_else(|| {
-                        crate::pty_adapters::PtyCliKind::detect(&plan.cli_argv).as_str().to_string()
-                    });
-                let prev_tp = t.saved_cli.as_ref().and_then(|s| s.transcript_path.clone());
-                t.saved_cli = Some(SavedCliResume {
-                    kind: kind_str.clone(),
-                    session_id: plan.session_id.clone(),
-                    transcript_path: if plan.resumed_existing { prev_tp } else { None },
-                    cli_argv: plan.cli_argv,
-                    wrapper_shell: Some(plan.wrapper_shell),
-                });
-                if !plan.resumed_existing {
-                    t.turn = 0;
-                    t.work_ms = None;
-                    t.total_work_ms = 0;
-                    t.semantic_title = None;
-                    t.micro_summary = None;
-                    t.title.clear();
-                }
+                let resumed = plan.resumed_existing;
+                let (kind_str, session_id) = t.recover_cli(plan);
                 if cfg!(windows) {
                     crate::api::prepare_windows_pty_env(&t.argv, &mut env);
                 }
@@ -608,12 +599,12 @@ impl Core {
                 let mut tc = self.target_checkpoints(&mut st, &addr);
                 tc.cli_kind = Some(kind_str);
                 tc.cli_fg_pid = None;
-                if let Some(sid) = plan.session_id {
+                if let Some(sid) = session_id {
                     tc.cli_session_id = Some(sid);
-                } else if !plan.resumed_existing {
+                } else if !resumed {
                     tc.cli_session_id = None;
                 }
-                if !plan.resumed_existing {
+                if !resumed {
                     tc.cli_transcript_path = None;
                 }
                 self.save_target_checkpoints(&mut st, tc);
@@ -621,6 +612,9 @@ impl Core {
             } else {
                 let (spawn_cwd, has_prog) =
                     crate::resume::prepare_fallback_spawn(t, &resume_cfg, cwd, &shell, &mut env);
+                if !has_prog {
+                    t.launch_source = Some(crate::terminals::LaunchSource::Shell);
+                }
                 t.turn = 0;
                 t.work_ms = None;
                 t.total_work_ms = 0;
@@ -1382,47 +1376,8 @@ impl Core {
             for id in ids {
                 let Some(t) = st.pty_reg.terminals.get(&id).cloned() else { continue };
                 let activity_ms = t.status_ms.or(t.seen_ms).unwrap_or(t.created_ms);
-                let cwd = t
-                    .last_cwd
-                    .as_ref()
-                    .filter(|p| std::path::Path::new(p).is_dir())
-                    .or_else(|| std::path::Path::new(&t.cwd).is_dir().then_some(&t.cwd))
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        base_env
-                            .get("HOME")
-                            .or_else(|| base_env.get("USERPROFILE"))
-                            .cloned()
-                            .unwrap_or_else(|| "/".into())
-                    });
-                let mut saved_cli = if restore_cli_sessions { t.saved_cli.clone() } else { None };
-                if restore_cli_sessions && saved_cli.is_none() {
-                    // Backfill from checkpoints/argv if `saved_cli` was absent in an older state file.
-                    let tc = self.target_checkpoints(&mut st, &t.address);
-                    if let Some(extracted) = crate::pty_adapters::extract_saved_cli_from_argv(
-                        &t.argv,
-                        None,
-                        tc.cli_session_id,
-                        tc.cli_transcript_path,
-                    ) {
-                        saved_cli = Some(extracted);
-                    }
-                } else if let Some(ref mut sc) = saved_cli
-                    && (sc.session_id.is_none() || sc.transcript_path.is_none())
-                {
-                    let tc = self.target_checkpoints(&mut st, &t.address);
-                    if sc.session_id.is_none() {
-                        sc.session_id = tc.cli_session_id;
-                    }
-                    if sc.transcript_path.is_none() {
-                        sc.transcript_path = tc.cli_transcript_path;
-                    }
-                }
-                if let Some(ref sc) = saved_cli
-                    && !crate::resume::is_cli_kind_allowed(&resume_cfg, &sc.kind, &cwd)
-                {
-                    saved_cli = None;
-                }
+                let (cwd, saved_cli) =
+                    self.pty_recovery_input(&mut st, &t, restore_cli_sessions, &resume_cfg, &base_env);
                 candidates.push((activity_ms, PendingPty { id, cwd, saved_cli }));
             }
             candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.id.cmp(&a.1.id)));
@@ -1436,6 +1391,7 @@ impl Core {
                         let mut parked_argv = serde_json::Value::Null;
                         let parked_cwd = item.cwd.clone();
                         if let Some(t) = st.pty_reg.terminals.get_mut(&id) {
+                            t.remember_origin();
                             t.saved_cli = item.saved_cli;
                             if let Some(ref sc) = t.saved_cli
                                 && let Some(wrapped) = crate::pty_adapters::parked_cli_argv(&t.argv, sc)
@@ -1528,6 +1484,7 @@ impl Core {
             let (mut env, scope, osc7577_token) = crate::api::terminal_env(&self, id, &cwd, env);
             let addr = t.address.clone();
             t.scope = Some(scope);
+            t.last_pair_hook = None;
             t.osc7577_token = Some(osc7577_token);
             t.holder = Some(instance);
             t.cwd = cwd.clone();
@@ -1546,26 +1503,8 @@ impl Core {
 
             let is_cli_recovery = cli_plan.is_some();
             if let Some(plan) = cli_plan {
-                t.argv = plan.argv;
-                let kind_str =
-                    t.saved_cli.as_ref().map(|s| s.kind.clone()).unwrap_or_else(|| {
-                        crate::pty_adapters::PtyCliKind::detect(&plan.cli_argv).as_str().to_string()
-                    });
-                let prev_tp = t.saved_cli.as_ref().and_then(|s| s.transcript_path.clone());
-                t.saved_cli = Some(SavedCliResume {
-                    kind: kind_str.clone(),
-                    session_id: plan.session_id.clone(),
-                    transcript_path: if plan.resumed_existing { prev_tp } else { None },
-                    cli_argv: plan.cli_argv,
-                    wrapper_shell: Some(plan.wrapper_shell),
-                });
-                if !plan.resumed_existing {
-                    t.turn = 0;
-                    t.total_work_ms = 0;
-                    t.semantic_title = None;
-                    t.micro_summary = None;
-                    t.title.clear();
-                }
+                let resumed = plan.resumed_existing;
+                let (kind_str, session_id) = t.recover_cli(plan);
                 if cfg!(windows) {
                     crate::api::prepare_windows_pty_env(&t.argv, &mut env);
                 }
@@ -1578,12 +1517,12 @@ impl Core {
                 let mut tc = self.target_checkpoints(&mut st, &addr);
                 tc.cli_kind = Some(kind_str);
                 tc.cli_fg_pid = None;
-                if let Some(sid) = plan.session_id {
+                if let Some(sid) = session_id {
                     tc.cli_session_id = Some(sid);
-                } else if !plan.resumed_existing {
+                } else if !resumed {
                     tc.cli_session_id = None;
                 }
-                if !plan.resumed_existing {
+                if !resumed {
                     tc.cli_transcript_path = None;
                 }
                 self.save_target_checkpoints(&mut st, tc);
@@ -1594,6 +1533,9 @@ impl Core {
             } else {
                 let (spawn_cwd, has_prog) =
                     crate::resume::prepare_fallback_spawn(t, &resume_cfg, cwd, &shell, &mut env);
+                if !has_prog {
+                    t.launch_source = Some(crate::terminals::LaunchSource::Shell);
+                }
                 t.turn = 0;
                 t.total_work_ms = 0;
                 t.semantic_title = None;

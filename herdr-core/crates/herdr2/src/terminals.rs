@@ -184,6 +184,12 @@ pub struct Terminal {
     /// One-sentence real-time progress micro-summary (<= 96 chars) for zero-click hover tooltips.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub micro_summary: Option<String>,
+    /// Original launch provenance survives rewriting argv for parking and recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub launch_source: Option<LaunchSource>,
+    #[serde(skip)]
+    pub last_pair_hook: Option<(&'static str, u64)>,
     /// Active CLI agent session metadata used to resume after host reboot/restart (private).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_cli: Option<SavedCliResume>,
@@ -206,7 +212,66 @@ pub struct Terminal {
     pub pending_perm_keys: Option<(Option<String>, Option<String>)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchSource {
+    Shell,
+    Managed,
+    ManagedResume,
+    FreshFallback,
+    Unknown,
+}
+
 impl Terminal {
+    pub(crate) fn origin(&self) -> LaunchSource {
+        self.launch_source.unwrap_or_else(|| {
+            use crate::pty_adapters::{PtyCliKind, extract_interactive_shell, pty_command_offset};
+            if pty_command_offset(&self.argv).and_then(|i| extract_interactive_shell(&self.argv[i..])).is_some() {
+                LaunchSource::Shell
+            } else if PtyCliKind::detect(&self.argv).supports_pair() {
+                LaunchSource::Managed
+            } else {
+                LaunchSource::Unknown
+            }
+        })
+    }
+
+    pub(crate) fn remember_origin(&mut self) {
+        self.launch_source = Some(self.origin());
+    }
+
+    pub(crate) fn recover_cli(&mut self, plan: crate::pty_adapters::RecoveredCliPlan) -> (String, Option<String>) {
+        let kind = self
+            .saved_cli
+            .as_ref()
+            .map(|s| s.kind.clone())
+            .unwrap_or_else(|| crate::pty_adapters::PtyCliKind::detect(&plan.cli_argv).as_str().to_owned());
+        let transcript = self.saved_cli.take().and_then(|s| s.transcript_path);
+        if matches!(self.origin(), LaunchSource::Managed | LaunchSource::ManagedResume) {
+            self.launch_source =
+                Some(if plan.resumed_existing { LaunchSource::ManagedResume } else { LaunchSource::FreshFallback });
+        } else {
+            self.remember_origin();
+        }
+        self.argv = plan.argv;
+        self.saved_cli = Some(SavedCliResume {
+            kind: kind.clone(),
+            session_id: plan.session_id.clone(),
+            transcript_path: transcript.filter(|_| plan.resumed_existing),
+            cli_argv: plan.cli_argv,
+            wrapper_shell: Some(plan.wrapper_shell),
+        });
+        if !plan.resumed_existing {
+            self.turn = 0;
+            self.work_ms = None;
+            self.total_work_ms = 0;
+            self.semantic_title = None;
+            self.micro_summary = None;
+            self.title.clear();
+        }
+        (kind, plan.session_id)
+    }
+
     pub fn id(&self) -> u32 {
         parse_id(&self.address).expect("addresses are t<number>")
     }
@@ -387,6 +452,8 @@ impl Registry {
                 lineage: new.lineage,
                 semantic_title: None,
                 micro_summary: None,
+                launch_source: None,
+                last_pair_hook: None,
                 saved_cli: None,
                 osc7577_token: None,
                 saved_resume: None,
@@ -535,6 +602,7 @@ const PRIVATE: &[&str] = &[
     "restart_after_ms",
     "restart_delay_ms",
     "program_started_ms",
+    "launch_source",
     "saved_cli",
     "osc7577_token",
     "saved_resume",

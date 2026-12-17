@@ -64,6 +64,11 @@ fn extract_and_build_recovery_argv_covers_claude_codex_agy_and_powershell() {
     assert_eq!(&codex_plan.cli_argv[..3], ["codex", "resume", "codex-sid-9"]);
     assert!(codex_plan.cli_argv.iter().any(|a| a == "--no-daemon"));
 
+    let mismatched = crate::terminals::SavedCliResume { session_id: Some("wrong".into()), ..saved_codex };
+    let plan = build_recovery_argv(&mismatched, &cwd, &["/bin/sh".into()], &hooks_dir, "/usr/bin/h2").unwrap();
+    assert!(!plan.resumed_existing);
+    assert!(!plan.argv.iter().any(|word| word == "wrong"));
+
     // 4. Agy with existing non-empty transcript -> `agy ... --conversation <cid>`
     let agy_tpath = root.join("agy-log.jsonl");
     std::fs::write(&agy_tpath, "{\"turn\":1}\n").unwrap();
@@ -826,5 +831,37 @@ fn claude_session_start_clear_and_pty_clear_reset_session_affinity() {
         assert!(!snap.excluded_session_ids.contains(new_sid));
     }
 
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn managed_recovery_keeps_custom_overrides_but_never_replays_the_launch_prompt() {
+    let root = crate::test_tmp().join(format!("h2-overrides-{}", crate::platform::random_hex()));
+    std::fs::create_dir_all(&root).unwrap();
+    let log = root.join("session.jsonl");
+    std::fs::write(&log, "{}\n").unwrap();
+    for argv in [
+        vec!["codex", "resume", "old", "--model", "custom", "-c", "notify=['custom']", "initial task"],
+        vec!["codex", "-cnotify=['custom']", "--model", "custom", "initial task"],
+        vec!["claude", "--settings", "custom.json", "--model", "custom", "initial task"],
+        vec!["codebuddy", "--settings=custom.json", "--model", "custom", "initial task"],
+    ] {
+        let args: Vec<_> = argv.iter().map(|x| x.to_string()).collect();
+        let saved =
+            extract_saved_cli_from_argv(&args, None, Some("session".into()), Some(log.to_string_lossy().into()))
+                .unwrap();
+        let plan = build_recovery_argv(&saved, root.to_str().unwrap(), &["/bin/sh".into()], &root, "/bin/h2").unwrap();
+        let actual = plan.cli_argv;
+        assert!(plan.resumed_existing);
+        assert!(actual.windows(2).any(|a| a == ["--model", "custom"]), "{actual:?}");
+        assert!(!actual.iter().any(|a| a == "initial task" || a == "old"), "{actual:?}");
+        if argv[0] == "codex" {
+            assert_eq!(actual.iter().filter(|a| a.starts_with("notify=")).count(), 1);
+            assert!(actual.contains(&"notify=['custom']".into()), "{actual:?}");
+            assert_eq!(actual.iter().filter(|a| a.starts_with("hooks.PostToolUse=")).count(), 1);
+        } else {
+            assert!(actual.windows(2).any(|a| a == ["--settings", "custom.json"]), "{actual:?}");
+        }
+    }
     let _ = std::fs::remove_dir_all(root);
 }
