@@ -1,9 +1,10 @@
-// Worktree dialog: { space, action: "new" | "open" | "remove" } or
+// Worktree dialog: { space, action: "new" | "open" | "remove" | "merge" } or
 // { folder, machine } for a repo without a space; optional { branch, tab, argv }.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
 import { run, props, closeOverlay, theme, spaces, panes, agents, focused, exec, h2, home, appHome, readTextFile, settings } from "herdr";
+import { WorktreeMergeController } from "./merge_dialog.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -211,6 +212,10 @@ async function isBranchUnmerged(repoMain, branch, on) {
 
 export default class Worktree extends View {
   init(_props, cx) {
+    if (props()?.action === "merge") {
+      this.mergeCtrl = new WorktreeMergeController(props() ?? {}, cx);
+      return;
+    }
     this.on = this.space()?.machine;
     this.userHome = this.on ? null : home();
     this.opening = props()?.action === "open";
@@ -783,6 +788,7 @@ export default class Worktree extends View {
   }
 
   render(cx) {
+    if (props()?.action === "merge") return this.mergeCtrl?.render(cx) ?? div();
     const t = theme();
     if (this.opening) return this.renderOpen(t);
     if (props()?.action === "remove") return this.renderRemove(t);

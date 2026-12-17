@@ -343,7 +343,7 @@ export default class Spaces extends View {
       );
       if (r.code !== 0 || common.code !== 0) {
         // Only git's own "no" is remembered as no repo; anything else is asked again.
-        if (!/not a git repository/i.test(r.code !== 0 ? r.stderr : common.stderr)) {
+        if (!/not a git repository|不是\s*git\s*仓库/i.test(r.code !== 0 ? r.stderr : common.stderr)) {
           this.unsure.add(key);
           this.git[key] ??= null;
         } else this.git[key] = null;
@@ -355,9 +355,10 @@ export default class Spaces extends View {
         exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd, on }),
         exec("git", ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], { cwd, on }),
       );
-      const name = repo.endsWith("/.git") ? base(repo.slice(0, -5)) : base(repo).replace(/\.git$/, "");
+      const mainFolder = repo.endsWith("/.git") ? repo.slice(0, -5) : repo;
+      const name = repo.endsWith("/.git") ? base(mainFolder) : base(repo).replace(/\.git$/, "");
       const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
-      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
+      const info = { name, top, mainFolder, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
       this.git[key] = info;
       if (!on) this.watch(repo, cx);
     } catch {
@@ -410,8 +411,34 @@ export default class Spaces extends View {
       if (!this.shown.has(w.id) && (skip || ready(w))) this.shown.add(w.id);
       if (!skip) list.push({ w, i, g: this.git[where(w, ps)] ?? null });
     }
-    const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.g.repo));
+    const mainByRepo = new Map();
+    for (const r of list) {
+      if (r.g && !r.g.linked && !mainByRepo.has(r.g.repo)) mainByRepo.set(r.g.repo, r.w);
+    }
+    const mains = new Set(mainByRepo.keys());
     const nested = (r) => r.g?.linked && mains.has(r.g.repo);
+    if (typeof setShared === "function") {
+      const wtMap = {};
+      for (const r of list) {
+        if (!r.g) continue;
+        const parent = r.g.linked ? (mainByRepo.get(r.g.repo) ?? null) : null;
+        wtMap[r.w.id] = {
+          repo: r.g.repo,
+          linked: Boolean(r.g.linked),
+          parentSpaceId: parent?.id ?? null,
+          mainFolder: r.g.mainFolder ?? "",
+          mainName: parent?.name || r.g.name || "",
+          worktreeFolder: r.g.top || place(r.w, ps) || r.w.folder || "",
+          branch: r.g.branch && r.g.branch !== "(detached)" ? r.g.branch : "",
+          machine: r.w.machine ?? null,
+        };
+      }
+      const sig = JSON.stringify(wtMap);
+      if (sig !== this._worktreesSig) {
+        this._worktreesSig = sig;
+        setShared("space.worktrees", wtMap);
+      }
+    }
     const out = [];
     const placed = new Set(); // repos whose worktrees are listed (under the first of its spaces)
     for (const r of list) {

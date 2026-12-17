@@ -971,3 +971,116 @@ fn agents_sidebar_scrolls_when_vertically_narrow(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn agents_worktree_nesting_and_merge_dialog_render_cleanly(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+    let claude = json!({
+        "key": "claude",
+        "name": "Claude Code",
+        "icon": null,
+        "tint": true,
+        "tile": "#d97757",
+        "color": "#ffffff",
+        "shell": false,
+        "agent": true
+    });
+    let mut vals = fixture(true, json!({}), updates("current", "current"));
+    vals.insert("settings".into(), json!({ "language": "zh-CN", "font_family": "JetBrains Mono" }));
+    vals.insert(
+        "spaces".into(),
+        json!([
+            { "id": "sp-main", "name": "herdr2", "folder": "/home/u/Project/herdr2", "machine": null, "active": true, "tabs": [{ "id": "tb1", "name": "1", "named": false }] },
+            { "id": "sp-wt1", "name": "feat-wt", "folder": "/home/u/.herdr/worktrees/herdr2/feat-wt", "machine": null, "branch": "feat-wt", "active": false, "tabs": [{ "id": "tb2", "name": "1", "named": false }] }
+        ]),
+    );
+    vals.insert(
+        "agents".into(),
+        json!([
+            { "address": "a1", "acp": true, "pane": "p1", "space": "sp-main", "space_name": "herdr2", "tab": "tb1", "tab_index": 1, "tab_name": "1", "status": "idle", "program": claude, "title": "Main Agent", "seq": 1, "focused": true },
+            { "address": "a2", "acp": true, "pane": "p2", "space": "sp-wt1", "space_name": "feat-wt", "tab": "tb2", "tab_index": 1, "tab_name": "1", "status": "working", "program": claude, "title": "WT Agent", "seq": 2, "focused": false }
+        ]),
+    );
+    vals.insert(
+        "terminals".into(),
+        json!([
+            { "address": "a1", "acp": true, "agent": "claude", "state": "live", "status": "idle", "program": claude, "cwd": "/home/u/Project/herdr2", "labels": {} },
+            { "address": "a2", "acp": true, "agent": "claude", "state": "live", "status": "working", "program": claude, "cwd": "/home/u/.herdr/worktrees/herdr2/feat-wt", "labels": {} }
+        ]),
+    );
+    vals.insert(
+        "panes".into(),
+        json!([
+            { "pane": "p1", "terminal": "a1", "tab": "tb1", "focused": true, "cwd": "/home/u/Project/herdr2" },
+            { "pane": "p2", "terminal": "a2", "tab": "tb2", "focused": false, "cwd": "/home/u/.herdr/worktrees/herdr2/feat-wt" }
+        ]),
+    );
+    let shared_map = json!({
+        "agents.sort": "grouped",
+        "space.worktrees": {
+            "sp-wt1": {
+                "repo": "[null,\"/home/u/Project/herdr2/.git\"]",
+                "linked": true,
+                "parentSpaceId": "sp-main",
+                "mainFolder": "/home/u/Project/herdr2",
+                "mainName": "herdr2",
+                "worktreeFolder": "/home/u/.herdr/worktrees/herdr2/feat-wt",
+                "branch": "feat-wt",
+                "machine": null
+            }
+        },
+        "new-menu.agents": {
+            "": [{ "key": "claude", "name": "Claude Code", "run": ["claude"], "installed": true }]
+        },
+        "handoff.agentCatalogByMachine": {
+            "": {
+                "claude": {
+                    "installed": true,
+                    "rawModels": ["claude-sonnet-4-6", "claude-opus-4-6"],
+                    "models": ["claude-sonnet-4-6", "claude-opus-4-6"],
+                    "defaultModel": "claude-sonnet-4-6",
+                    "efforts": ["low", "medium", "high"],
+                    "defaultEffort": "medium",
+                    "modelEfforts": {}
+                }
+            }
+        }
+    });
+    vals.insert("shared".into(), shared_map);
+
+    let agents_tree = describe_with_values(cx, &staged, "mods/agents", vals.clone(), None).unwrap();
+    assert!(
+        agents_tree.contains("wt-children-sp-sp-main") && agents_tree.contains("wt-merge-sp-wt1") && agents_tree.contains("合入"),
+        "agents sidebar must nest child worktree under main workspace with Merge button: {agents_tree}"
+    );
+
+    let mut merge_vals = vals;
+    merge_vals.insert("checking".into(), json!(true));
+    merge_vals.insert(
+        "props".into(),
+        json!({
+            "overlay": "ov-wt-merge",
+            "action": "merge",
+            "worktreeSpaceId": "sp-wt1",
+            "worktreeName": "feat-wt",
+            "worktreeFolder": "/home/u/.herdr/worktrees/herdr2/feat-wt",
+            "worktreeBranch": "feat-wt",
+            "mainSpaceId": "sp-main",
+            "mainSpaceName": "herdr2",
+            "mainFolder": "/home/u/Project/herdr2",
+            "machine": null
+        }),
+    );
+    let merge_tree = describe_with_values(cx, &staged, "mods/worktree", merge_vals, None).unwrap();
+    assert!(
+        merge_tree.contains("合入 Worktree")
+            && merge_tree.contains("主工作区新建智能体")
+            && merge_tree.contains("主工作区已有智能体")
+            && merge_tree.contains("wt-merge-preset-claude")
+            && merge_tree.contains("wt-merge-model-trigger")
+            && merge_tree.contains("wt-merge-eff-high"),
+        "worktree merge dialog must render cleanly in QuickJS with agent/model/effort and existing-agent switch: {merge_tree}"
+    );
+}
+
+

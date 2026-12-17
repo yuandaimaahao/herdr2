@@ -257,40 +257,49 @@ fn composition_commands_never_default_to_a_source_pane() {
 fn a_folder_is_asked_again_only_when_its_answer_could_have_changed() {
     use crate::window::{FOLDER_FALLBACK, FolderCheck, recheck};
     use std::time::{Duration, Instant};
-    let checked = |busy, repo, ago: Duration| FolderCheck {
+    let checked = |busy, agent, repo, ago: Duration| FolderCheck {
         at: Instant::now() - ago,
         cwd: "/src".into(),
         busy,
+        agent,
         repo,
     };
     let (now, later) = (Duration::ZERO, FOLDER_FALLBACK + Duration::from_secs(1));
-    assert!(recheck(None, "/src", false, false), "never asked");
+    assert!(recheck(None, "/src", false, false, false), "never asked");
     assert!(
-        !recheck(Some(&checked(false, true, now)), "/src", false, true),
+        !recheck(Some(&checked(false, false, true, now)), "/src", false, false, true),
         "nothing happened"
     );
     assert!(
-        recheck(Some(&checked(false, true, now)), "/elsewhere", false, false),
+        recheck(Some(&checked(false, false, true, now)), "/elsewhere", false, false, false),
         "it moved"
     );
     assert!(
-        recheck(Some(&checked(true, true, now)), "/src", false, false),
+        recheck(Some(&checked(true, false, true, now)), "/src", false, false, false),
         "a command or turn ended"
     );
     assert!(
-        !recheck(Some(&checked(false, true, now)), "/src", true, true),
+        !recheck(Some(&checked(false, false, true, now)), "/src", true, false, true),
         "one started"
     );
     assert!(
-        recheck(Some(&checked(false, true, later)), "/src", false, true),
+        recheck(Some(&checked(false, false, false, now)), "/src", false, true, true),
+        "an agent just started in a directory that may now be a git repo"
+    );
+    assert!(
+        !recheck(Some(&checked(false, true, false, now)), "/src", false, true, true),
+        "already checked after agent started"
+    );
+    assert!(
+        recheck(Some(&checked(false, false, true, later)), "/src", false, false, true),
         "a repo, a minute on, in front"
     );
     assert!(
-        !recheck(Some(&checked(false, true, later)), "/src", false, false),
+        !recheck(Some(&checked(false, false, true, later)), "/src", false, false, false),
         "not while the window is behind"
     );
     assert!(
-        !recheck(Some(&checked(false, false, later)), "/src", false, true),
+        !recheck(Some(&checked(false, false, false, later)), "/src", false, false, true),
         "not a repo: never on a timer"
     );
 }
