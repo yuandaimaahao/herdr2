@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <link rel="stylesheet" href="./xterm.css" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0e1117;
+    }
+    #viewport {
+      width: 100%;
+      height: 100%;
+      overflow-x: hidden;
+      overflow-y: hidden;
+      -webkit-overflow-scrolling: touch;
+      box-sizing: border-box;
+    }
+    #viewport.pan-mode {
+      overflow-x: auto;
+    }
+    #terminal {
+      width: 100%;
+      height: 100%;
+    }
+    .xterm {
+      padding: 4px 6px;
+      height: 100%;
+      box-sizing: border-box;
+    }
+  </style>
+</head>
+<body>
+  <div id="viewport"><div id="terminal"></div></div>
+  <script src="./xterm.js"></script>
+  <script src="./addon-fit.js"></script>
+  <script>
+    (function () {
+      const viewport = document.getElementById('viewport');
+      const container = document.getElementById('terminal');
+
+      const darkTheme = {
+        background: '#0e1117',
+        foreground: '#e6edf3',
+        cursor: '#7cc4ff',
+        selectionBackground: 'rgba(124, 196, 255, 0.30)',
+        black: '#484f58',
+        red: '#ff7b72',
+        green: '#3fb950',
+        yellow: '#d29922',
+        blue: '#58a6ff',
+        magenta: '#bc8cff',
+        cyan: '#39c5cf',
+        white: '#b1bac4',
+        brightBlack: '#6e7681',
+        brightRed: '#ffa198',
+        brightGreen: '#56d364',
+        brightYellow: '#e3b341',
+        brightBlue: '#79c0ff',
+        brightMagenta: '#d2a8ff',
+        brightCyan: '#56d4dd',
+        brightWhite: '#f0f6fc',
+      };
+
+      const term = new window.Terminal({
+        cursorBlink: true,
+        fontFamily: 'ui-monospace, "Cascadia Mono", "JetBrains Mono", Menlo, monospace',
+        fontSize: 13,
+        lineHeight: 1.15,
+        scrollback: 3000,
+        convertEol: false,
+        allowProposedApi: true,
+        theme: darkTheme,
+      });
+
+      const fitAddon = new window.FitAddon.FitAddon();
+      term.loadAddon(fitAddon);
+      term.open(container);
+
+      let panCols = 0; // 0 = fit viewport, >0 = fixed cols with horizontal pan
+
+      function utf8ToBase64(str) {
+        const bytes = new TextEncoder().encode(str);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin);
+      }
+
+      function base64ToUint8(b64) {
+        const bin = atob(b64);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return out;
+      }
+
+      function notifyResize() {
+        if (window.HerdrBridge && window.HerdrBridge.onResize) {
+          window.HerdrBridge.onResize(term.cols, term.rows);
+        }
+      }
+
+      function applyLayout() {
+        if (panCols > 0) {
+          viewport.classList.add('pan-mode');
+          const proposed = fitAddon.proposeDimensions();
+          const rows = Math.max(8, proposed ? proposed.rows : 24);
+          const cellW = (term._core && term._core._renderService && term._core._renderService.dimensions)
+            ? term._core._renderService.dimensions.css.cell.width
+            : (term.options.fontSize * 0.62);
+          container.style.width = Math.ceil(panCols * cellW + 20) + 'px';
+          term.resize(panCols, rows);
+        } else {
+          viewport.classList.remove('pan-mode');
+          container.style.width = '100%';
+          fitAddon.fit();
+        }
+        notifyResize();
+      }
+
+      term.onData(function (data) {
+        if (window.HerdrBridge && window.HerdrBridge.onInput) {
+          window.HerdrBridge.onInput(utf8ToBase64(data));
+        }
+      });
+
+      term.onBinary(function (data) {
+        if (window.HerdrBridge && window.HerdrBridge.onInput) {
+          let bin = '';
+          for (let i = 0; i < data.length; i++) bin += String.fromCharCode(data.charCodeAt(i) & 0xff);
+          window.HerdrBridge.onInput(btoa(bin));
+        }
+      });
+
+      let resizeTimer = null;
+      window.addEventListener('resize', function () {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(applyLayout, 60);
+      });
+
+      window.herdrTerm = {
+        writeBase64: function (b64) {
+          term.write(base64ToUint8(b64));
+        },
+        reset: function () {
+          term.reset();
+        },
+        focus: function () {
+          term.focus();
+        },
+        setFontSize: function (px) {
+          term.options.fontSize = Math.max(9, Math.min(24, px));
+          applyLayout();
+        },
+        setPanCols: function (cols) {
+          panCols = cols || 0;
+          applyLayout();
+        },
+        resizeFromRemote: function (cols, rows) {
+          if (panCols === 0 && cols > 0 && rows > 0) {
+            term.resize(cols, rows);
+          }
+        },
+      };
+
+      setTimeout(function () {
+        applyLayout();
+        if (window.HerdrBridge && window.HerdrBridge.onReady) {
+          window.HerdrBridge.onReady(term.cols, term.rows);
+        }
+      }, 30);
+    })();
+  </script>
+</body>
+</html>

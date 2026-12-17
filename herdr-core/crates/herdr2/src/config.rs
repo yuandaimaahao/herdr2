@@ -73,6 +73,9 @@ pub struct Config {
     /// Program Resume Protocol (`OSC 7577`) and declarative `[resume.rules.<name>]` settings.
     #[serde(default)]
     pub resume: crate::resume::ResumeConfig,
+    /// Remote HTTP/WebSocket gateway (`[gateway]`) for Android phone/tablet clients over frp or LAN.
+    #[serde(default)]
+    pub gateway: crate::gateway::GatewayConfig,
 }
 
 fn seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {

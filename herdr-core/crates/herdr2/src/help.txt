@@ -60,6 +60,8 @@ More
                               inspect, auto-install, or update managed ACP adapters
   ai status|settings-set|test manage shared Core AI assistant & cache stats
   im status|add|login|...     manage native IM bots (Feishu/Lark, WeChat, QQ, Telegram)
+  gateway status|enable|pair|...
+                              manage remote HTTP/WebSocket gateway for Android phone & tablet clients
   pair bind|dispatch|rebase|... 1-to-1 Master/Sub-Agent pairing & review
   worktree preflight|merge <a|t>
                               diagnose and merge isolated session worktrees back into origin

@@ -77,6 +77,7 @@ pub struct Core {
     pub ai: Arc<crate::ai::AiRuntime>,
     pub drove: Arc<crate::drove::DroveRuntime>,
     pub cron: Arc<crate::cron::CronRuntime>,
+    pub gateway: Arc<crate::gateway::GatewayRuntime>,
     pub im: Arc<crate::im::ImRuntime>,
     /// Whether `im.*` RPCs forward to the standalone im daemon (`server.rs`);
     /// false in `Core::start` so tests keep the in-proc runtime.
@@ -246,6 +247,7 @@ impl Core {
         let ai = crate::ai::AiRuntime::open(&paths)?;
         let drove = crate::drove::DroveRuntime::open(&paths, ai.clone())?;
         let cron = crate::cron::CronRuntime::open(&paths.state, &paths.config)?;
+        let gateway = crate::gateway::GatewayRuntime::open(&paths.state, &paths.config)?;
         let im = crate::im::ImRuntime::start(&paths);
         let pair = crate::pair::PairRuntime::open(&paths)?;
         let warm_pool = Arc::new(crate::acp::warm_pool::WarmPool::new(paths.state.clone()));
@@ -274,6 +276,7 @@ impl Core {
             ai,
             drove,
             cron,
+            gateway,
             im,
             pair,
             use_im_daemon: Default::default(),

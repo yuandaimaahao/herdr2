@@ -5029,6 +5029,178 @@
         ],
         "type": "object"
       },
+      "GatewayDevice": {
+        "properties": {
+          "connected": {
+            "type": "boolean"
+          },
+          "created_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_seen_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "platform",
+          "created_ms",
+          "last_seen_ms",
+          "connected"
+        ],
+        "type": "object"
+      },
+      "GatewayDevicesResult": {
+        "properties": {
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayDevice"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "devices"
+        ],
+        "type": "object"
+      },
+      "GatewayPairResult": {
+        "properties": {
+          "bound_addr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "expires_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "qr_payload": {
+            "type": "string"
+          },
+          "qr_terminal": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "ttl_secs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "expires_ms",
+          "ttl_secs",
+          "qr_payload",
+          "qr_terminal",
+          "running"
+        ],
+        "type": "object"
+      },
+      "GatewayRevokeResult": {
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "disconnected": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "revoked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revoked",
+          "device_id",
+          "disconnected"
+        ],
+        "type": "object"
+      },
+      "GatewayStatus": {
+        "properties": {
+          "active_connections": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bind": {
+            "type": "string"
+          },
+          "bound_addr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "device_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "protocol": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "public_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "running": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "protocol",
+          "enabled",
+          "running",
+          "bind",
+          "device_count",
+          "active_connections"
+        ],
+        "type": "object"
+      },
       "HandoffRecommendResult": {
         "properties": {
           "fromCache": {
@@ -28294,6 +28466,181 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PairRefsResult"
+        }
+      }
+    },
+    {
+      "description": "Show the remote HTTP/WebSocket gateway status, bind address, public URL, paired device count, and active connections.",
+      "errors": [],
+      "name": "gateway.status",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GatewayStatus"
+        }
+      }
+    },
+    {
+      "description": "Enable, disable, or reconfigure the remote HTTP/WebSocket gateway live without restarting core.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "gateway.config",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Override listen address (e.g. `127.0.0.1:7798` or `0.0.0.0:7798`).",
+          "name": "bind",
+          "required": false,
+          "schema": {
+            "default": null,
+            "description": "Override listen address (e.g. `127.0.0.1:7798` or `0.0.0.0:7798`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Enable or disable the remote WebSocket gateway live.",
+          "name": "enabled",
+          "required": false,
+          "schema": {
+            "default": null,
+            "description": "Enable or disable the remote WebSocket gateway live.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Public URL embedded in pairing QR codes (empty string clears it).",
+          "name": "public_url",
+          "required": false,
+          "schema": {
+            "default": null,
+            "description": "Public URL embedded in pairing QR codes (empty string clears it).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GatewayStatus"
+        }
+      }
+    },
+    {
+      "description": "Generate a single-use pairing code and QR code payload for authorizing a mobile or tablet client.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        }
+      ],
+      "name": "gateway.pair",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Pairing code validity in seconds (default 300, clamped to 30..=900).",
+          "name": "ttl_secs",
+          "required": false,
+          "schema": {
+            "default": null,
+            "description": "Pairing code validity in seconds (default 300, clamped to 30..=900).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Override public URL for this pairing QR code (e.g. `https://h2.example.com`).",
+          "name": "url",
+          "required": false,
+          "schema": {
+            "default": null,
+            "description": "Override public URL for this pairing QR code (e.g. `https://h2.example.com`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GatewayPairResult"
+        }
+      }
+    },
+    {
+      "description": "List authorized remote gateway devices and whether each is currently connected.",
+      "errors": [],
+      "name": "gateway.devices",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GatewayDevicesResult"
+        }
+      }
+    },
+    {
+      "description": "Revoke a paired remote gateway device token and immediately disconnect its active sessions.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        }
+      ],
+      "name": "gateway.revoke",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Device ID returned by `gateway.devices` (e.g. `dev_...`).",
+          "name": "device_id",
+          "required": true,
+          "schema": {
+            "description": "Device ID returned by `gateway.devices` (e.g. `dev_...`).",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GatewayRevokeResult"
         }
       }
     },

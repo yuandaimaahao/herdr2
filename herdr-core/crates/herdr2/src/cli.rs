@@ -16,6 +16,7 @@ mod adapter;
 mod checkpoint;
 mod cron;
 mod file;
+mod gateway;
 mod im;
 mod machine;
 mod output;
@@ -306,6 +307,8 @@ enum Cmd {
     Cron(cron::CronCli),
     /// Manage native IM Bots (Feishu/Lark, WeChat ClawBot, QQ Bot, Telegram) (`status`, `add`, `update`, `rm`, `start`, `stop`, `login`, `allowlist`, `test`, `send`, `logs`).
     Im(im::ImCli),
+    /// Manage the remote HTTP/WebSocket gateway for Android phone & tablet clients (`status`, `enable`, `disable`, `pair`, `devices`, `revoke`).
+    Gateway(gateway::GatewayCli),
     /// 1-to-1 Master/Sub-Agent pairing (`bind`, `unbind`, `status`, `ls`, `dispatch`, `steer`, `diff`, `rollback`, `reset`, `config`, `config-set`).
     Pair(pair::PairCli),
     /// Preflight or merge a session worktree back into its origin checkout.
@@ -904,6 +907,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
         Cmd::Session(p) => session::execute(&paths, p)?,
         Cmd::Cron(p) => cron::execute(&paths, p)?,
         Cmd::Im(p) => im::run(&paths, p, json)?,
+        Cmd::Gateway(p) => gateway::execute(&paths, p)?,
         Cmd::Pair(p) => pair::execute(&paths, p)?,
         Cmd::Worktree(p) => worktree::execute(&paths, p)?,
         Cmd::Wait(mut p) => {
