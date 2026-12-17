@@ -1,18 +1,32 @@
 # Changelog
 
-## Unreleased
+## v2.0.52
 
 ### 中文
 
-- **Pair** 分别提示 Hook 连接失败和自定义配置，统计绑定确认及首次派单。变基后保留原提交的验收记录，新候选需要重新核验。
-- **Pair** 面板分开展示启动来源、协作提示、主会话确认和派单记录。托管恢复后重新确认绑定，保留自定义通知和设置。
-- **Pair** 在普通终端中手动启动的主智能体无法添加或启动副手。请点击 Herdr2 标签栏的「+」（新建智能体或终端），选择智能体后在新会话中添加副手。已有绑定仍可查看和解绑。
+#### 新增功能
+
+- **智能体清单子 Worktree 嵌套与合入弹窗**：在智能体清单中将子 Worktree（含会话级 worktree）缩进挂载到对应主工作区下方，并为每个子 Worktree 提供「合入 / Merge」按钮；点击弹出合入对话框，支持在主工作区新建智能体（可选 ACP/CLI、智能体类型、模型与思考强度）或向已有主工作区智能体下发合入任务。
+- **Pair 托管恢复与派单/诊断增强**：分别提示 Hook 连接失败和自定义配置，统计绑定确认及首次派单；变基后保留原提交的验收记录，新候选需要重新核验。Pair 面板分开展示启动来源、协作提示、主会话确认和派单记录，托管恢复后重新确认绑定并保留自定义通知和设置。
+
+#### 问题修复
+
+- **新建空 Git 仓库工作区识别修复**：修复刚执行 `git init` 尚无任何提交（unborn HEAD）的新仓被误判为非 Git 仓库、从而在智能体清单中被父目录工作区吞并的 Bug，并在终端新启动智能体时自动重探测仓库状态。
+- **ACP Agent / 闪念编辑框文本选择修复**：修复编辑框在 AI 润色和撤销操作后无法正常选择文本的问题。
+- **Pair 手动终端主会话拦截**：在普通终端中手动启动的主智能体无法添加或启动副手，提示点击 Herdr2 标签栏的「+」新建智能体会话后再添加副手，已有绑定仍可查看和解绑。
 
 ### English
 
-- **Pair** distinguishes hook connection failures from custom settings and reports binding confirmations and first dispatches. Rebasing preserves checks for the old commit and requires a fresh assessment of the new candidate.
-- **Pair** shows launch source, instruction delivery, main confirmation and dispatch separately. Managed recovery renews confirmation and respects custom notifications and settings.
-- **Pair** blocks adding or starting workers from agents launched manually in an interactive shell. Click **+ (New agent or terminal)** in Herdr2, select an agent and add a worker in the new session. Existing bindings remain available for inspection and unbinding.
+#### New Features
+
+- **Nested Child Worktrees & Merge Dialog in Agents List**: Nest child worktrees (including session worktrees) under their parent workspace in the Agents list, and add a **Merge** button on each child worktree to open a merge dialog supporting either launching a new main-workspace agent (with ACP/CLI mode, agent, model, and reasoning effort selection) or dispatching the merge task to an existing main-workspace agent.
+- **Pair Managed Recovery, Dispatch Tracking & Diagnostics**: Distinguish hook connection failures from custom settings and report binding confirmations and first dispatches; rebasing preserves checks for the old commit and requires a fresh assessment of the new candidate. The Pair panel shows launch source, instruction delivery, main confirmation, and dispatch separately, renewing confirmation on managed recovery while respecting custom notifications and settings.
+
+#### Bug Fixes
+
+- **Unborn Git Repo Workspace Detection**: Fix `folder_info()` failing on newly initialized Git repositories with zero commits (unborn `HEAD`), which previously caused agents in new repos to be misattributed to a parent workspace, and re-probe repo status when an agent starts inside a terminal.
+- **Composer Text Selection After Polish & Undo**: Preserve and restore text selection behavior in the ACP Agent / Flash Note composer across AI polish and undo.
+- **Pair Manual Shell Main Guard**: Block adding or starting workers from agents launched manually in an interactive shell, directing users to click **+ (New agent or terminal)** in Herdr2 to start a managed agent session while keeping existing bindings inspectable and unbindable.
 
 ## v2.0.51
 
