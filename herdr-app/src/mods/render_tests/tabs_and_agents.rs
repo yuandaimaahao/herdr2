@@ -1026,7 +1026,8 @@ fn agents_worktree_nesting_and_merge_dialog_render_cleanly(cx: &mut TestAppConte
                 "mainName": "herdr2",
                 "worktreeFolder": "/home/u/.herdr/worktrees/herdr2/feat-wt",
                 "branch": "feat-wt",
-                "machine": null
+                "machine": null,
+                "mergeStatus": { "state": "unmerged", "dirtyCount": 0, "unmergedCommits": 2, "parentBranch": "main" }
             }
         },
         "new-menu.agents": {
@@ -1050,8 +1051,12 @@ fn agents_worktree_nesting_and_merge_dialog_render_cleanly(cx: &mut TestAppConte
 
     let agents_tree = describe_with_values(cx, &staged, "mods/agents", vals.clone(), None).unwrap();
     assert!(
-        agents_tree.contains("wt-children-sp-sp-main") && agents_tree.contains("wt-merge-sp-wt1") && agents_tree.contains("合入"),
-        "agents sidebar must nest child worktree under main workspace with Merge button: {agents_tree}"
+        agents_tree.contains("wt-children-sp-sp-main")
+            && agents_tree.contains("wt-status-sp-wt1")
+            && agents_tree.contains("未合入 +2")
+            && agents_tree.contains("wt-merge-sp-wt1")
+            && agents_tree.contains("合入"),
+        "agents sidebar must nest child worktree under main workspace with merge status and Merge button: {agents_tree}"
     );
 
     let mut merge_vals = vals;

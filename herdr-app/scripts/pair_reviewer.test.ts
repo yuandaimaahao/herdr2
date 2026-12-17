@@ -5,7 +5,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "../defaults/mods/agents/briefing_model.js";
-import { buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec } from "../defaults/mods/agents/worktree_tree.js";
+import { buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec, formatWorktreeMergeStatus } from "../defaults/mods/agents/worktree_tree.js";
 import { DEFAULT_ACP_ALIAS, filterCatalogModels, normalizeCatalogMap, extractLiveAcpCatalog, mergeAgentCatalogs, needsCatalogFullProbe } from "../defaults/shared/agent_catalog.js";
 
 // pair/main.js imports these from @herdr/shared/agent_catalog.js (stripped by the harness),
@@ -336,7 +336,7 @@ test("agents tree nests live reviewer under main and launches reviewer conversat
   const globals: Record<string, unknown> = {
     resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing,
     mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle,
-    buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec,
+    buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec, formatWorktreeMergeStatus,
     ...pairHelpers,
     checking: () => true,
     agents: () => curAgents,

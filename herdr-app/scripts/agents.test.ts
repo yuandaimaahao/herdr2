@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "../defaults/mods/agents/briefing_model.js";
-import { buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec } from "../defaults/mods/agents/worktree_tree.js";
+import { buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec, formatWorktreeMergeStatus } from "../defaults/mods/agents/worktree_tree.js";
 import { element, findById, textOf } from "./test_harness.ts";
 
 const source = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
@@ -38,6 +38,7 @@ function harness(pins: string[], globals: Record<string, unknown> = {}) {
     buildGroupedSpaceTree,
     worktreeMetaForAgent,
     buildWorktreeMergeOverlaySpec,
+    formatWorktreeMergeStatus,
     ...pairHelpers,
     checking: () => true,
     ...globals,

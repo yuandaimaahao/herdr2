@@ -65,6 +65,7 @@ export function resolveSpaceWorktreeMeta(spaceId, { spaceWorktrees, allSpaces, s
       branch,
       machine,
       repo: wtInfo.repo ?? null,
+      mergeStatus: wtInfo.mergeStatus ?? null,
     };
   }
 
@@ -83,6 +84,9 @@ export function resolveSpaceWorktreeMeta(spaceId, { spaceWorktrees, allSpaces, s
     const parentKey = parentSpace?.id
       ? `sp-${parentSpace.id}`
       : `wt-repo:${spMachine ?? "local"}:${wtOrigin}`;
+    const mergeStatus = rec?.lineage?.worktree_merged
+      ? { state: "merged", dirtyCount: 0, unmergedCommits: 0, parentBranch: parentSpace?.branch || "" }
+      : null;
     return {
       parentSpaceId: parentSpace?.id ?? null,
       parentKey,
@@ -92,6 +96,7 @@ export function resolveSpaceWorktreeMeta(spaceId, { spaceWorktrees, allSpaces, s
       branch: String(rec?.lineage?.worktree_branch || sp?.branch || "").trim(),
       machine: spMachine,
       repo: null,
+      mergeStatus,
     };
   }
 
@@ -106,11 +111,13 @@ export function resolveSessionWorktreeMeta(agent, rec, { spaceById } = {}) {
   const wtPath = normalizePath(rec?.lineage?.worktree_path);
   const wtOrigin = normalizePath(rec?.lineage?.worktree_origin);
   if (!wtPath || !wtOrigin || samePath(wtPath, wtOrigin)) return null;
-  if (rec?.lineage?.worktree_merged) return null;
   const sp = spaceById?.get(agent?.space) ?? null;
   const machine = spaceMachine(sp)
     ?? (typeof agent?.address === "string" && agent.address.includes("/") ? agent.address.split("/")[0].trim() : null);
   const branch = String(rec?.lineage?.worktree_branch || "").trim();
+  const mergeStatus = rec?.lineage?.worktree_merged
+    ? { state: "merged", dirtyCount: 0, unmergedCommits: 0, parentBranch: sp?.branch || "" }
+    : null;
   return {
     id: `wt-session:${wtPath}`,
     spaceId: null,
@@ -122,6 +129,7 @@ export function resolveSessionWorktreeMeta(agent, rec, { spaceById } = {}) {
     worktreeFolder: wtPath,
     branch,
     isSessionWorktree: true,
+    mergeStatus,
   };
 }
 
@@ -150,6 +158,7 @@ export function worktreeMetaForAgent(agent, rec, { spaceWorktrees, allSpaces, sp
       mainFolder: spaceMeta.mainFolder,
       machine: spaceMeta.machine,
       isSessionWorktree: false,
+      mergeStatus: spaceMeta.mergeStatus ?? null,
     };
   }
   const sessionMeta = resolveSessionWorktreeMeta(agent, rec, { spaceById });
@@ -164,6 +173,7 @@ export function worktreeMetaForAgent(agent, rec, { spaceWorktrees, allSpaces, sp
       mainFolder: sessionMeta.mainFolder,
       machine: sessionMeta.machine,
       isSessionWorktree: true,
+      mergeStatus: sessionMeta.mergeStatus ?? null,
     };
   }
   return null;
@@ -299,6 +309,7 @@ export function buildGroupedSpaceTree({
         worktreeFolder: wtMeta.worktreeFolder,
         branch: wtMeta.branch,
         isSessionWorktree: false,
+        mergeStatus: wtMeta.mergeStatus ?? null,
         members,
         _rank: rankOfSpace(spaceId),
       });
@@ -316,6 +327,70 @@ export function buildGroupedSpaceTree({
   }
 
   return { groups, orderedAgents };
+}
+
+/**
+ * Formats a child worktree's merge status relative to its parent workspace branch
+ * into badge label, colors, and explanatory tooltip.
+ */
+export function formatWorktreeMergeStatus(mergeStatus, tr = (en) => en) {
+  if (!mergeStatus || (mergeStatus.state !== "merged" && mergeStatus.state !== "unmerged")) {
+    return null;
+  }
+  const parentBranch = String(mergeStatus.parentBranch ?? "").trim();
+  const target = parentBranch || tr("parent branch", "上级分支");
+  if (mergeStatus.state === "merged") {
+    return {
+      state: "merged",
+      needsMerge: false,
+      badge: tr("Merged", "已合入"),
+      color: "#22c55e",
+      bg: "#22c55e1c",
+      border: "#22c55e55",
+      tooltip: tr(
+        `All changes are already merged into ${target} — no merge needed`,
+        `当前修改已全部合入上级分支 ${target}，无需执行合入`,
+      ),
+    };
+  }
+  const commits = Math.max(0, Number(mergeStatus.unmergedCommits) || 0);
+  const dirty = Math.max(0, Number(mergeStatus.dirtyCount) || 0);
+  let badge;
+  let tooltip;
+  if (commits > 0 && dirty > 0) {
+    badge = tr(`Unmerged +${commits}*`, `未合入 +${commits}*`);
+    tooltip = tr(
+      `${commits} unmerged commit(s) and ${dirty} uncommitted change(s) not yet in ${target} — merge needed`,
+      `有 ${commits} 个未合入提交与 ${dirty} 处未提交改动尚未合入上级分支 ${target}，需要执行合入`,
+    );
+  } else if (commits > 0) {
+    badge = tr(`Unmerged +${commits}`, `未合入 +${commits}`);
+    tooltip = tr(
+      `${commits} commit(s) ahead of ${target} — not yet merged`,
+      `领先上级分支 ${target} ${commits} 个提交，尚未合入，请执行合入`,
+    );
+  } else if (dirty > 0) {
+    badge = tr("Unmerged*", "未合入*");
+    tooltip = tr(
+      `${dirty} uncommitted change(s) in this worktree — not yet merged into ${target}`,
+      `子 Worktree 有 ${dirty} 处未提交改动，尚未合入上级分支 ${target}，请先提交或执行合入`,
+    );
+  } else {
+    badge = tr("Unmerged", "未合入");
+    tooltip = tr(
+      `Changes are not yet merged into ${target}`,
+      `当前修改尚未合入上级分支 ${target}，需要执行合入`,
+    );
+  }
+  return {
+    state: "unmerged",
+    needsMerge: true,
+    badge,
+    color: "#f59e0b",
+    bg: "#f59e0b1f",
+    border: "#f59e0b55",
+    tooltip,
+  };
 }
 
 /** Builds the `openOverlay` spec for the Worktree Merge dialog. */

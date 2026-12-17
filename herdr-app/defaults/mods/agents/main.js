@@ -5,7 +5,7 @@ import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, machines, run, h2, checking, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, notify, props, window, layout, settings, keys } from "herdr";
 import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "./briefing_model.js";
 import { qualifyPeerAddr, isPairChild, lineageBadgeInfo, synthesizePairPendingKids, openPairDialogFor, launchPendingPairSub, launchPendingPairReviewer } from "./pair_helpers.js";
-import { buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec } from "./worktree_tree.js";
+import { buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec, formatWorktreeMergeStatus } from "./worktree_tree.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -2712,20 +2712,28 @@ export default class Agents extends View {
     const worktreeHeader = (wt) => {
       const open = !this.folded.has(wt.id);
       const top = wt.members.reduce((m, a) => ((RANK[a.status] ?? 0) > (RANK[m] ?? 0) ? a.status : m), null);
+      const ms = formatWorktreeMergeStatus(wt.mergeStatus, tr);
+      const key = wt.spaceId || wt.id;
       return h_flex().id(wt.id).px(6).h(26).flex_none().gap(5).items_center().rounded(6).text_size(11).font_medium().cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click((_e, cx) => { open ? this.folded.add(wt.id) : this.folded.delete(wt.id); cx.notify(); })
-        .child(svg("mods/workspace-chrome/branch.svg").size(11.5).flex_none().text_color(t.dim))
+        .child(svg("mods/workspace-chrome/branch.svg").size(11.5).flex_none().text_color(ms?.needsMerge ? ms.color : t.dim))
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(wt.label))
         .when(!open, (el) => el
           .child(div().flex_none().text_color(t.dim).child(String(wt.members.length)))
           .when(Boolean(top && top !== "idle"), (el2) => el2.child(this.status(t, { status: top }, true)))
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(10.5).flex_none().text_color(t.dim)))
+        .when(Boolean(ms), (el) => el.child(
+          div().id(`wt-status-${key}`).h(18).px(5).flex().items_center().flex_none().rounded(4)
+            .bg(ms.bg).border_1().border_color(ms.border).text_size(9.5).font_semibold().text_color(ms.color)
+            .tooltip(ms.tooltip).child(ms.badge),
+        ))
         .child(
-          h_flex().id(`wt-merge-${wt.spaceId || wt.id}`).h(20).px(6).gap(3).flex_none().items_center().rounded(5)
-            .bg(t.raised).border_1().border_color(t.border).text_size(10).font_medium().text_color(t.muted).cursor_pointer()
+          h_flex().id(`wt-merge-${key}`).h(20).px(6).gap(3).flex_none().items_center().rounded(5)
+            .bg(ms?.needsMerge ? ms.bg : t.raised).border_1().border_color(ms?.needsMerge ? ms.border : t.border)
+            .text_size(10).font_medium().text_color(ms?.needsMerge ? ms.color : t.muted).cursor_pointer()
             .hover((s) => s.bg(t.selected ?? t.hover).border_color(t.accent ?? t.border).text_color(t.foreground))
-            .tooltip(tr(`Merge "${wt.label}" into ${wt.mainName || "main workspace"}`, `将子 Worktree「${wt.label}」合入到主工作区 ${wt.mainName || ""}`.trim()))
+            .tooltip(ms?.tooltip || tr(`Merge "${wt.label}" into ${wt.mainName || "main workspace"}`, `将子 Worktree「${wt.label}」合入到主工作区 ${wt.mainName || ""}`.trim()))
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .on_click((_e, cx) => { cx.stop_propagation(); this.openWorktreeMergeDialog(wt); })
             .child(tr("Merge", "合入")),
