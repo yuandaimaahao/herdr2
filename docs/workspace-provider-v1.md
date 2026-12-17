@@ -52,6 +52,18 @@ id、tree 和每仓的 base、commit、tree 为 40 或 64 位小写十六进制�
 
 外部提供者还可声明 `job.start`、`job.status`、`job.logs`。当前由适配器直接提供，以 id 和 batch 关联任务，启动时另传 command。Core 尚未提供通用任务调度或桌面进度。真实编译与设备操作单独授权。
 
+### 配对长期 Worktree 扩展（`paired.*`）
+
+当外部工作区本身是独立 Git 仓库（如强制 Git 化的 AOSP Harness）时，可在 `capabilities` 中声明 `paired.create`、`paired.status`、`paired.sync`、`paired.merge`、`paired.remove`，使 Herdr2 的会话 Worktree（`--worktree`）、分叉 Worktree（`handoff --worktree`）、`worktree.merge` 以及桌面端 Worktree UI（新建/打开/关闭/合入/移除与侧边栏合并状态）与普通本地 Git 项目保持一致，同时自动保持主仓与关联 AOSP 子仓 worktree 的状态同步。
+
+| op | 请求 | 响应与约束 |
+| --- | --- | --- |
+| paired.create | worktree、branch、可选 feature、reuseBranch | 创建主仓真 Git worktree 及匹配分支的关联子仓 worktree，物化本地派生配置 |
+| paired.status | worktree | 聚合主仓与所有关联子仓的脏文件、未合入提交、diff 摘要及 `repos.tsv` 同步状态（`synced`、`sync_issues`、`combined`） |
+| paired.sync | worktree | 按当前 `repos.tsv` 补建缺失子仓 worktree 并刷新派生配置 |
+| paired.merge | worktree、可选 strategy、cleanup、deleteBranch | 全仓预检后同步合入关联子仓与主仓分支，返回统一 `status` 与冲突/阻断文件清单 |
+| paired.remove | worktree、可选 force、deleteBranch、safeOnly | 按安全策略同步清理关联子仓与主仓 worktree 及分支；`safeOnly` 遇任一侧脏或未合入即拒绝 |
+
 ## 复验
 
 从 `herdr-core/` 执行以下命令。第一组使用独立测试提供者，覆盖信任、版本、能力、派单、审批和清理。第二组使用并列放置的 AOSP Harness 模板及临时 Git 子仓。

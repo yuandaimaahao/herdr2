@@ -18,7 +18,8 @@ import {
   availablePresets, catalogForPreset, presetSupportsAcp,
   resolveMainWorkspaceAgents, resolveWorktreeAgents, buildWorktreeMergePrompt, buildNewAgentTabArgs,
 } from "./merge_model.js";
-import { renderMergeSummaryCard, renderMergeCleanupToggle } from "./merge_summary_ui.js";
+import { renderMergeSummaryCard, renderMergeCleanupToggle, statusBadgeMeta as _statusBadgeMeta } from "./merge_summary_ui.js";
+import { enrichMergeGitInfoWithPaired, composePairedMergeExtraNote } from "@herdr/shared/harness_paired.js";
 
 const CATALOG_CACHE_KEY = "handoff.agentCatalogByMachine";
 const KNOWN_CACHE_KEY = "new-menu.agents";
@@ -43,14 +44,7 @@ async function runGit(cwd, args, on) {
   }
 }
 
-function statusBadgeMeta(t, status) {
-  switch (status) {
-    case "working": return { label: tr("Working", "运行中"), color: t.working ?? t.accent ?? "#3b82f6" };
-    case "blocked": return { label: tr("Needs you", "待确认"), color: t.blocked ?? "#f59e0b" };
-    case "done": return { label: tr("Done", "已完成"), color: t.done ?? "#22c55e" };
-    default: return { label: tr("Idle", "空闲"), color: t.muted ?? t.dim };
-  }
-}
+const statusBadgeMeta = (t, status) => _statusBadgeMeta(t, status, tr);
 
 export class WorktreeMergeController {
   constructor(initialProps, cx) {
@@ -105,6 +99,7 @@ export class WorktreeMergeController {
     this.cleanupAfterMerge = Boolean(this.props.cleanupAfterMerge);
     this.busy = false;
     this.error = "";
+    this.isPairedHarness = false;
 
     this.gitInfo = {
       loading: !checking(),
@@ -300,6 +295,9 @@ export class WorktreeMergeController {
               this.gitInfo.aheadCount = Number.parseInt(ahead.out, 10);
             }
           }
+          if (typeof enrichMergeGitInfoWithPaired === "function") {
+            this.isPairedHarness = await enrichMergeGitInfoWithPaired(this.gitInfo, this.mainFolder, this.worktreeFolder, this.machine, exec);
+          }
         }
       } catch {}
       this.gitInfo.loading = false;
@@ -400,6 +398,10 @@ export class WorktreeMergeController {
     const excludeAddrs = this.targetMode === "existing" && this.selectedExisting ? [this.selectedExisting] : [];
     const cleanupAgents = this.worktreeCleanupAgents(excludeAddrs);
 
+    const combinedExtraNote = typeof composePairedMergeExtraNote === "function"
+      ? composePairedMergeExtraNote({ isPairedHarness: this.isPairedHarness, mainFolder, worktreeFolder: this.worktreeFolder, cleanupAfterMerge: this.cleanupAfterMerge, rawExtraNote: this.extraInput?.value?.(), isZh: isZh() })
+      : String(this.extraInput?.value?.() ?? "");
+
     const prompt = buildWorktreeMergePrompt({
       worktreeBranch: wtBranch,
       worktreeFolder: this.worktreeFolder,
@@ -410,7 +412,7 @@ export class WorktreeMergeController {
       mainFolder,
       mainBranch,
       cleanupAfterMerge: this.cleanupAfterMerge,
-      extraNote: String(this.extraInput?.value?.() ?? ""),
+      extraNote: combinedExtraNote,
       isZh: isZh(),
     });
 

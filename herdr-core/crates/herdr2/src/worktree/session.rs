@@ -76,7 +76,9 @@ fn resolve_policy(requested_cwd: &str, mode: SessionWorktreeMode) -> Result<Opti
         Ok(n) => n,
         Err(e) => return refused(format!("not a usable Git checkout ({e})")),
     };
-    if super::provider::external(&norm.repo_root.to_string_lossy()) {
+    if super::provider::external(&norm.repo_root.to_string_lossy())
+        && !super::provider::paired_supported(&norm.repo_root)
+    {
         return refused(
             "external workspace providers manage their own isolation; session worktrees do not apply".into(),
         );
@@ -253,13 +255,22 @@ fn create_session_worktree(
     };
     let tag = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or(dir_name);
     super::require_hex_sha("session base", &norm.head)?;
-    git(&norm.repo_root, &["worktree", "add", "-b", &branch, &dir.to_string_lossy(), &norm.head], &[])?;
+    let paired = super::provider::paired_supported(&norm.repo_root);
+    if paired {
+        super::provider::paired_create(&norm.repo_root, &dir, &branch, None, false)?;
+    } else {
+        git(&norm.repo_root, &["worktree", "add", "-b", &branch, &dir.to_string_lossy(), &norm.head], &[])?;
+    }
     let marked = ownership_marker_path(&dir).and_then(|p| {
         std::fs::write(&p, format!("repo={}\nbase={}\ncreated={}\n", norm.repo_root.display(), norm.head, tag))
             .map_err(|e| format!("failed writing worktree ownership marker: {e}"))
     });
     if let Err(e) = marked {
-        let _ = git(&norm.repo_root, &["worktree", "remove", "--force", &dir.to_string_lossy()], &[]);
+        if paired {
+            let _ = super::provider::paired_remove(&norm.repo_root, &dir, true, true, false);
+        } else {
+            let _ = git(&norm.repo_root, &["worktree", "remove", "--force", &dir.to_string_lossy()], &[]);
+        }
         return Err(e);
     }
     if let Ok(marker) = ownership_marker_path(&dir) {
@@ -284,6 +295,9 @@ pub fn cleanup_session_worktree_safe(origin: &str, wt_path: &Path, branch: Optio
     let Ok(repo) = Path::new(origin).canonicalize() else { return false };
     if super::validate_owned_worktree(&repo, wt_path).is_err() {
         return false;
+    }
+    if super::provider::paired_supported(&repo) {
+        return super::provider::paired_remove(&repo, wt_path, false, true, true).map(|r| r.removed).unwrap_or(false);
     }
     if super::branch::clean_worktree_reason(wt_path).is_some() {
         return false;
@@ -368,6 +382,36 @@ pub(crate) fn merge_session_worktree(
     tag: &str,
     auto_resolve: bool,
 ) -> Result<SessionMergeOutcome, String> {
+    if super::provider::paired_supported(origin) {
+        let res = super::provider::paired_merge(origin, wt, false, false)?;
+        return match res.status.as_str() {
+            "up_to_date" => Ok(SessionMergeOutcome::UpToDate),
+            "merged" => Ok(SessionMergeOutcome::Merged {
+                landed_commit: res.landed_commit.unwrap_or_default(),
+                rebased: res.rebased,
+                recovery_ref: None,
+            }),
+            "conflict" => {
+                let target_head = git_head_of(origin).unwrap_or_default();
+                let files = res.files;
+                Ok(SessionMergeOutcome::Conflict {
+                    files: files.clone(),
+                    preflight: crate::worktree::rebase::MergePreflight {
+                        target_head,
+                        ahead_commits: Vec::new(),
+                        overlapping_files: files.clone(),
+                        clean_mergeable: false,
+                        conflict_files: files,
+                    },
+                    recovery_ref: None,
+                })
+            }
+            _ => Ok(SessionMergeOutcome::ManualRequired {
+                files: res.files,
+                reason: res.reason.unwrap_or_else(|| format!("paired merge status: {}", res.status)),
+            }),
+        };
+    }
     if super::rebase::refuse_in_progress_in(origin).is_err() {
         return Err("a Git operation is in progress in the origin checkout".into());
     }

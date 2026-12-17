@@ -88,6 +88,18 @@ fn drove_harness_commit_delivery() {
     assert!(s.program("cp").arg("-a").arg(template).arg(&owner).status().unwrap().success());
     workspace::trust(&s, &owner);
     std::fs::write(owner.join("features/dev-sidebar/repos.tsv"), "frameworks/base\tbase\n").unwrap();
+    for args in [&["init", "-b", "main"][..], &["add", "-A"][..], &["commit", "-m", "init harness"][..]] {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&owner)
+            .env("GIT_AUTHOR_NAME", "Drove Test")
+            .env("GIT_AUTHOR_EMAIL", "test@drove.local")
+            .env("GIT_COMMITTER_NAME", "Drove Test")
+            .env("GIT_COMMITTER_EMAIL", "test@drove.local")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    }
     delivery::init(&tree.join("frameworks/base"));
     let setup = s
         .program(owner.join("bin/harness"))

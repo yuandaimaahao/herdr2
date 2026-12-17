@@ -336,7 +336,16 @@ pub(super) async fn worktree_preflight(
         let session_head = crate::checkpoint::run_git_bytes(&wt, &["rev-parse", "HEAD"], &[], None)
             .map(|v| String::from_utf8_lossy(&v).trim().to_string())
             .unwrap_or_default();
-        let dirty = crate::worktree::rebase::dirty_files_in(&wt).unwrap_or_default();
+        let mut dirty = crate::worktree::rebase::dirty_files_in(&wt).unwrap_or_default();
+        if crate::worktree::provider::paired_supported(&origin)
+            && let Ok(st) = crate::worktree::provider::paired_status(&origin, &wt)
+        {
+            for f in st.combined.dirty_files {
+                if !dirty.contains(&f) {
+                    dirty.push(f);
+                }
+            }
+        }
         let target_branch = crate::worktree::rebase::checked_out_branch_of(&origin).unwrap_or_default();
         let merge_base = if origin_head.is_empty() || session_head.is_empty() {
             String::new()
@@ -396,7 +405,16 @@ pub(super) async fn worktree_merge(core: Ctx<'_>, p: WorktreeMergeParams) -> Res
         let wt = wt.clone();
         let origin = origin.clone();
         tokio::task::spawn_blocking(move || {
-            let dirty = crate::worktree::rebase::dirty_files_in(&wt).unwrap_or_default();
+            let mut dirty = crate::worktree::rebase::dirty_files_in(&wt).unwrap_or_default();
+            if crate::worktree::provider::paired_supported(&origin)
+                && let Ok(st) = crate::worktree::provider::paired_status(&origin, &wt)
+            {
+                for f in st.combined.dirty_files {
+                    if !dirty.contains(&f) {
+                        dirty.push(f);
+                    }
+                }
+            }
             let head = crate::checkpoint::run_git_bytes(&wt, &["rev-parse", "HEAD"], &[], None)
                 .map(|v| String::from_utf8_lossy(&v).trim().to_string())
                 .unwrap_or_default();

@@ -15,6 +15,7 @@ import {
   summarizeChildWorktreeDiff, buildMergeAndCloseOverlaySpec,
 } from "./close_model.js";
 import { resolveWorktreeAgents, samePath } from "./merge_model.js";
+import { isHarnessRepo, pairedStatus, closeDiffInputsFromPaired } from "@herdr/shared/harness_paired.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -139,47 +140,58 @@ export class WorktreeCloseController {
             this.mainSpaceName = folderBaseName(this.mainFolder);
           }
 
-          const dirtyFiles = wtStatusRes.ok ? parsePorcelainFiles(wtStatusRes.out) : [];
-          let parentBranch = "";
-          let commits = [];
-          let totalCommits = 0;
-          let diffFiles = [];
-          let diffSummary = "";
-
-          if (this.mainFolder) {
-            const [parentBranchRes, parentHeadRes, wtHeadRes] = await Promise.all([
-              runGit(this.mainFolder, ["symbolic-ref", "--short", "-q", "HEAD"], this.machine),
-              runGit(this.mainFolder, ["rev-parse", "--verify", "-q", "HEAD"], this.machine),
-              runGit(this.worktreeFolder, ["rev-parse", "--verify", "-q", "HEAD"], this.machine),
-            ]);
-            if (parentBranchRes.ok && parentBranchRes.out) parentBranch = parentBranchRes.out;
-            const parentHead = parentHeadRes.ok ? parentHeadRes.out : "";
-            const wtHead = wtHeadRes.ok ? wtHeadRes.out : "";
-            if (parentHead && wtHead && parentHead !== wtHead) {
-              const [countRes, logRes, statRes] = await Promise.all([
-                runGit(this.mainFolder, ["rev-list", "--count", `${parentHead}..${wtHead}`], this.machine),
-                runGit(this.mainFolder, ["log", "--format=%h%x09%s", "-n", "30", `${parentHead}..${wtHead}`], this.machine),
-                runGit(this.mainFolder, ["diff", "--stat=72", `${parentHead}...${wtHead}`], this.machine),
-              ]);
-              if (countRes.ok && /^\d+$/.test(countRes.out)) totalCommits = Number.parseInt(countRes.out, 10);
-              if (logRes.ok) commits = parseAheadCommits(logRes.out);
-              if (statRes.ok) {
-                const parsed = parseDiffStat(statRes.out);
-                diffFiles = parsed.files;
-                diffSummary = parsed.summary;
-              }
+          let pairedHandled = false;
+          if (this.mainFolder && typeof isHarnessRepo === "function" && await isHarnessRepo(this.mainFolder, this.machine, exec)) {
+            const pRes = await pairedStatus(this.mainFolder, this.worktreeFolder, this.machine, exec);
+            const pInputs = pRes.ok && pRes.data ? closeDiffInputsFromPaired(pRes.data, { wtBranch: this.worktreeBranch }) : null;
+            if (pInputs) {
+              this.diff = summarizeChildWorktreeDiff(pInputs);
+              pairedHandled = true;
             }
           }
+          if (!pairedHandled) {
+            const dirtyFiles = wtStatusRes.ok ? parsePorcelainFiles(wtStatusRes.out) : [];
+            let parentBranch = "";
+            let commits = [];
+            let totalCommits = 0;
+            let diffFiles = [];
+            let diffSummary = "";
 
-          this.diff = summarizeChildWorktreeDiff({
-            commits,
-            totalCommits,
-            diffFiles,
-            diffSummary,
-            dirtyFiles,
-            parentBranch,
-            wtBranch: this.worktreeBranch,
-          });
+            if (this.mainFolder) {
+              const [parentBranchRes, parentHeadRes, wtHeadRes] = await Promise.all([
+                runGit(this.mainFolder, ["symbolic-ref", "--short", "-q", "HEAD"], this.machine),
+                runGit(this.mainFolder, ["rev-parse", "--verify", "-q", "HEAD"], this.machine),
+                runGit(this.worktreeFolder, ["rev-parse", "--verify", "-q", "HEAD"], this.machine),
+              ]);
+              if (parentBranchRes.ok && parentBranchRes.out) parentBranch = parentBranchRes.out;
+              const parentHead = parentHeadRes.ok ? parentHeadRes.out : "";
+              const wtHead = wtHeadRes.ok ? wtHeadRes.out : "";
+              if (parentHead && wtHead && parentHead !== wtHead) {
+                const [countRes, logRes, statRes] = await Promise.all([
+                  runGit(this.mainFolder, ["rev-list", "--count", `${parentHead}..${wtHead}`], this.machine),
+                  runGit(this.mainFolder, ["log", "--format=%h%x09%s", "-n", "30", `${parentHead}..${wtHead}`], this.machine),
+                  runGit(this.mainFolder, ["diff", "--stat=72", `${parentHead}...${wtHead}`], this.machine),
+                ]);
+                if (countRes.ok && /^\d+$/.test(countRes.out)) totalCommits = Number.parseInt(countRes.out, 10);
+                if (logRes.ok) commits = parseAheadCommits(logRes.out);
+                if (statRes.ok) {
+                  const parsed = parseDiffStat(statRes.out);
+                  diffFiles = parsed.files;
+                  diffSummary = parsed.summary;
+                }
+              }
+            }
+
+            this.diff = summarizeChildWorktreeDiff({
+              commits,
+              totalCommits,
+              diffFiles,
+              diffSummary,
+              dirtyFiles,
+              parentBranch,
+              wtBranch: this.worktreeBranch,
+            });
+          }
         }
       } catch (e) {
         this.error = String(e?.message ?? e ?? "");

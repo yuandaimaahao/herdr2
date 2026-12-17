@@ -7,6 +7,7 @@ import { run, props, closeOverlay, theme, spaces, panes, agents, terminals, focu
 import { WorktreeMergeController } from "./merge_dialog.js";
 import { WorktreeCloseController } from "./close_dialog.js";
 import { normalizePath, resolveWorktreeAgents, samePath } from "./merge_model.js";
+import { isHarnessRepo, pairedCreate, pairedStatus, pairedRemove } from "@herdr/shared/harness_paired.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -283,6 +284,7 @@ export default class Worktree extends View {
     this.removeAgents = Boolean(props()?.removeAgents);
     this.branchUnmerged = false;
     this.worktreeRemoved = false;
+    this.isPairedHarness = false;
     cx.spawn(async (cx) => {
       try {
         if (this.on) {
@@ -303,6 +305,14 @@ export default class Worktree extends View {
             this.branch = await currentBranch(repo, this.on);
             if (this.branch) this.branchUnmerged = await isBranchUnmerged(repo.main, this.branch, this.on);
             else this.deleteBranch = false;
+            if (typeof isHarnessRepo === "function" && await isHarnessRepo(repo.main, this.on, exec)) {
+              this.isPairedHarness = true;
+              const st = await pairedStatus(repo.main, repo.top, this.on, exec);
+              if (st.ok && st.data?.combined) {
+                if ((st.data.combined.dirty_count ?? 0) > 0) this.dirty = true;
+                if ((st.data.combined.unmerged_commits ?? 0) > 0) this.branchUnmerged = true;
+              }
+            }
           }
         }
         if (repo && this.opening) this.list = await checkouts(repo, this.on);
@@ -379,9 +389,15 @@ export default class Worktree extends View {
     if (!branch) return "Type a branch name.";
     const path = `${this.root}/${this.repo.name}/${slug(branch)}`;
     const exists = (await git(this.repo.main, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], this.on)).ok;
-    const add = exists ? ["worktree", "add", path, branch] : ["worktree", "add", "-b", branch, path, "HEAD"];
-    const r = await git(this.repo.top, add, this.on, 600_000);
-    if (!r.ok) return r.err || "git worktree add failed.";
+    const harnessMode = typeof isHarnessRepo === "function" && await isHarnessRepo(this.repo.main, this.on, exec);
+    if (harnessMode) {
+      const r = await pairedCreate(this.repo.main, path, branch, { reuseBranch: exists }, this.on, exec);
+      if (!r.ok) return r.error || "paired worktree create failed.";
+    } else {
+      const add = exists ? ["worktree", "add", path, branch] : ["worktree", "add", "-b", branch, path, "HEAD"];
+      const r = await git(this.repo.top, add, this.on, 600_000);
+      if (!r.ok) return r.err || "git worktree add failed.";
+    }
     const p = props();
     // Leave spaces unnamed so they follow the checkout folder and nest under the repo.
     run("space.new", { folder: path, machine: this.on ?? "", tab: p.tab, argv: p.argv });
@@ -491,9 +507,23 @@ export default class Worktree extends View {
       }
       if (!alreadyRemoved) {
         const force = this.dirty || mods.length > 0;
-        const r = await git(this.repo.main, ["worktree", "remove", ...(force ? ["--force"] : []), this.repo.top], this.on, 600_000);
-        if (!r.ok && !(await isWorktreeAlreadyRemoved(this.repo.main, this.repo.top, this.on))) {
-          return r.err || tr("git worktree remove failed.", "git worktree remove 执行失败。");
+        if (this.isPairedHarness && typeof pairedRemove === "function") {
+          const r = await pairedRemove(
+            this.repo.main,
+            this.repo.top,
+            { force: force || (this.deleteBranch && this.branchUnmerged), deleteBranch: this.deleteBranch },
+            this.on,
+            exec,
+          );
+          if (!r.ok && !(await isWorktreeAlreadyRemoved(this.repo.main, this.repo.top, this.on))) {
+            return r.error || tr("paired worktree remove failed.", "配对工作树移除失败。");
+          }
+          this._pairedBranchHandled = true;
+        } else {
+          const r = await git(this.repo.main, ["worktree", "remove", ...(force ? ["--force"] : []), this.repo.top], this.on, 600_000);
+          if (!r.ok && !(await isWorktreeAlreadyRemoved(this.repo.main, this.repo.top, this.on))) {
+            return r.err || tr("git worktree remove failed.", "git worktree remove 执行失败。");
+          }
         }
       }
       this.worktreeRemoved = true;
@@ -511,7 +541,7 @@ export default class Worktree extends View {
       }
       this._pendingPurgeAgents = [];
     }
-    if (this.deleteBranch && this.branch) {
+    if (this.deleteBranch && this.branch && !this._pairedBranchHandled) {
       const flag = this.branchUnmerged ? "-D" : "-d";
       const del = await git(this.repo.main, ["branch", flag, "--", this.branch], this.on);
       if (!del.ok) {

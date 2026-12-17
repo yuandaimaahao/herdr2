@@ -673,6 +673,12 @@ pub(super) fn copy_breaker_tests_into_candidate(brk_cwd: &str, candidate_cwd: &s
 /// ONLY when no uncommitted edits exist and the branch has genuinely been merged into HEAD.
 /// Unmerged fork branches and dirty worktrees are preserved so user commits/edits are never lost.
 pub(crate) fn cleanup_fork_worktree(origin_cwd: &str, wt_dir: &Path, branch: Option<&str>) {
+    if provider::paired_supported(Path::new(origin_cwd)) {
+        if wt_dir.exists() {
+            let _ = provider::paired_remove(Path::new(origin_cwd), wt_dir, false, true, true);
+        }
+        return;
+    }
     if wt_dir.exists() {
         let dirty = super::bg_std_command("git")
             .args(["-C", &wt_dir.display().to_string(), "status", "--porcelain"])
@@ -1025,13 +1031,24 @@ pub fn check_drove_worktree_ready(origin_cwd: &str) -> Result<DroveWorktreePrefl
 /// Validates that `origin_cwd` is a clean Git repository with at least one commit and no in-progress
 /// merge/rebase/conflict before creating a forked worktree. Returns `HEAD` SHA when ready.
 pub(crate) fn check_fork_worktree_ready(origin_cwd: &str) -> Result<String, WorktreeBlocker> {
-    if is_external(origin_cwd) {
+    if is_external(origin_cwd) && !provider::paired_supported(Path::new(origin_cwd)) {
         return Err(WorktreeBlocker {
             code: "external_workspace",
             cwd: origin_cwd.to_string(),
             op: None,
             files: Vec::new(),
             total_dirty: 0,
+        });
+    }
+    if provider::paired_supported(Path::new(origin_cwd))
+        && let Err(msg) = provider::preflight(Path::new(origin_cwd))
+    {
+        return Err(WorktreeBlocker {
+            code: "aosp_harness",
+            cwd: origin_cwd.to_string(),
+            op: None,
+            files: vec![msg],
+            total_dirty: 1,
         });
     }
     if !is_git_repo(origin_cwd) {
@@ -1126,6 +1143,10 @@ pub(crate) fn create_fork_worktree(state_dir: &Path, origin_cwd: &str, tag: &str
     let wt_dir = wt_parent.join(format!("{repo_name}-{tag}"));
     let wt_str = wt_dir.display().to_string();
     let branch = format!("herdr/fork-{tag}");
+    if provider::paired_supported(Path::new(origin_cwd)) {
+        provider::paired_create(Path::new(origin_cwd), &wt_dir, &branch, None, false)?;
+        return Ok((wt_str, branch));
+    }
     let out = super::bg_std_command("git")
         .args(["-C", origin_cwd, "worktree", "add", "-b", &branch, &wt_str, &head_sha])
         .output()
@@ -1152,6 +1173,27 @@ pub(crate) fn inspect_fork_worktree(
     let mut summary =
         ForkWorktreeSummary { branch: fallback_branch.unwrap_or_default().trim().to_string(), ..Default::default() };
     if !Path::new(wt_dir).is_dir() {
+        return summary;
+    }
+    if provider::paired_supported(Path::new(origin_cwd))
+        && let Ok(st) = provider::paired_status(Path::new(origin_cwd), Path::new(wt_dir))
+    {
+        if !st.combined.wt_branch.is_empty() {
+            summary.branch = st.combined.wt_branch;
+        }
+        summary.dirty_files = st.combined.dirty_files.into_iter().take(40).collect();
+        summary.ahead_commits = st
+            .combined
+            .commits
+            .into_iter()
+            .take(20)
+            .filter_map(|v| {
+                let sha = v.get("hash").or_else(|| v.get("sha")).and_then(|s| s.as_str()).unwrap_or("");
+                let sub = v.get("subject").and_then(|s| s.as_str()).unwrap_or("");
+                let line = format!("{sha} {sub}").trim().to_string();
+                (!line.is_empty()).then_some(line)
+            })
+            .collect();
         return summary;
     }
     if let Ok(b) = git_stdout_trimmed(wt_dir, &["rev-parse", "--abbrev-ref", "HEAD"], None)

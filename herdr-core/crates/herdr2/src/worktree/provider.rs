@@ -413,6 +413,8 @@ pub(crate) struct ReleaseIfUnchanged {
     pub reason: Option<String>,
 }
 
+const PAIRED_REQUIRED: &[&str] = &["paired.create", "paired.status", "paired.merge", "paired.remove"];
+
 pub(crate) fn capabilities(root: &Path) -> Vec<String> {
     if !declared(root) {
         return Vec::new();
@@ -422,6 +424,139 @@ pub(crate) fn capabilities(root: &Path) -> Vec<String> {
         .and_then(|v| v["capabilities"].as_array().cloned())
         .map(|arr| arr.into_iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
         .unwrap_or_default()
+}
+
+pub(crate) fn paired_supported(root: &Path) -> bool {
+    if !declared(root) || trusted_hook(root).is_err() {
+        return false;
+    }
+    let caps = capabilities(root);
+    PAIRED_REQUIRED.iter().all(|req| caps.iter().any(|c| c == req))
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub(crate) struct PairedCreateResult {
+    #[serde(default)]
+    pub worktree: String,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default, alias = "aosp_branch")]
+    pub aosp_branch: String,
+    #[serde(default)]
+    pub feature: String,
+    #[serde(default)]
+    pub mode: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub(crate) struct PairedCombinedStatus {
+    #[serde(default)]
+    pub state: String,
+    #[serde(default, alias = "dirty_count")]
+    pub dirty_count: usize,
+    #[serde(default, alias = "unmerged_commits")]
+    pub unmerged_commits: usize,
+    #[serde(default, alias = "total_commits")]
+    pub total_commits: usize,
+    #[serde(default, alias = "dirty_files")]
+    pub dirty_files: Vec<String>,
+    #[serde(default)]
+    pub commits: Vec<Value>,
+    #[serde(default, alias = "parent_branch")]
+    pub parent_branch: String,
+    #[serde(default, alias = "wt_branch")]
+    pub wt_branch: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub(crate) struct PairedStatusResult {
+    #[serde(default)]
+    pub synced: bool,
+    #[serde(default, alias = "sync_issues")]
+    pub sync_issues: Vec<String>,
+    #[serde(default)]
+    pub combined: PairedCombinedStatus,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub(crate) struct PairedMergeResult {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default, alias = "origin_path")]
+    pub origin_path: String,
+    #[serde(default, alias = "target_branch")]
+    pub target_branch: String,
+    #[serde(default, alias = "worktree_branch")]
+    pub worktree_branch: String,
+    #[serde(default, alias = "landed_commit")]
+    pub landed_commit: Option<String>,
+    #[serde(default)]
+    pub rebased: bool,
+    #[serde(default, alias = "worktree_cleaned")]
+    pub worktree_cleaned: bool,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub(crate) struct PairedRemoveResult {
+    #[serde(default)]
+    pub removed: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+pub(crate) fn paired_create(
+    root: &Path,
+    dir: &Path,
+    branch: &str,
+    feature: Option<&str>,
+    reuse_branch: bool,
+) -> Result<PairedCreateResult, String> {
+    call(
+        root,
+        "paired.create",
+        json!({"worktree": dir, "branch": branch, "feature": feature, "reuseBranch": reuse_branch}),
+    )
+}
+
+pub(crate) fn paired_status(root: &Path, dir: &Path) -> Result<PairedStatusResult, String> {
+    call(root, "paired.status", json!({"worktree": dir}))
+}
+
+pub(crate) fn paired_merge(
+    root: &Path,
+    dir: &Path,
+    cleanup: bool,
+    delete_branch: bool,
+) -> Result<PairedMergeResult, String> {
+    call(root, "paired.merge", json!({"worktree": dir, "cleanup": cleanup, "deleteBranch": delete_branch}))
+}
+
+pub(crate) fn paired_remove(
+    root: &Path,
+    dir: &Path,
+    force: bool,
+    delete_branch: bool,
+    safe_only: bool,
+) -> Result<PairedRemoveResult, String> {
+    call(
+        root,
+        "paired.remove",
+        json!({"worktree": dir, "force": force, "deleteBranch": delete_branch, "safeOnly": safe_only}),
+    )
 }
 
 pub(crate) fn inspect_release(root: &Path, id: &str, dir: &Path) -> Result<ReleaseInspection, String> {
@@ -544,5 +679,45 @@ mod tests {
         assert!(managed(Path::new("herdr2-wt-harness-old")));
         assert!(!check_command("harness:check"));
         assert!(check_command("provider:check"));
+    }
+
+    #[test]
+    fn paired_provider_responses_decode_snake_and_camel_case() {
+        let created: PairedCreateResult = decode(
+            "paired.create",
+            br#"{"version":1,"op":"paired.create","ok":true,"worktree":"/wt/a","branch":"feat-a","aosp_branch":"feat-a","feature":"dev-sidebar","mode":"local"}"#,
+        )
+        .unwrap();
+        assert_eq!(created.branch, "feat-a");
+        assert_eq!(created.aosp_branch, "feat-a");
+        assert_eq!(created.feature, "dev-sidebar");
+
+        let status: PairedStatusResult = decode(
+            "paired.status",
+            br#"{"version":1,"op":"paired.status","ok":true,"synced":false,"sync_issues":["missing system/sepolicy"],"combined":{"state":"unmerged","dirty_count":2,"unmerged_commits":1,"total_commits":1,"dirty_files":["M frameworks/base/A.java"],"commits":[{"hash":"abc1234","subject":"fix"}],"parent_branch":"main","wt_branch":"feat-a"}}"#,
+        )
+        .unwrap();
+        assert!(!status.synced);
+        assert_eq!(status.sync_issues, vec!["missing system/sepolicy"]);
+        assert_eq!(status.combined.dirty_count, 2);
+        assert_eq!(status.combined.unmerged_commits, 1);
+        assert_eq!(status.combined.dirty_files, vec!["M frameworks/base/A.java"]);
+
+        let merged: PairedMergeResult = decode(
+            "paired.merge",
+            br#"{"version":1,"op":"paired.merge","ok":true,"status":"merged","origin_path":"/h","target_branch":"main","worktree_branch":"feat-a","landed_commit":"1111111111111111111111111111111111111111","rebased":true,"worktree_cleaned":false,"files":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(merged.status, "merged");
+        assert!(merged.rebased);
+        assert_eq!(merged.landed_commit.as_deref(), Some("1111111111111111111111111111111111111111"));
+
+        let removed: PairedRemoveResult = decode(
+            "paired.remove",
+            br#"{"version":1,"op":"paired.remove","ok":true,"removed":false,"reason":"dirty aosp repo"}"#,
+        )
+        .unwrap();
+        assert!(!removed.removed);
+        assert_eq!(removed.reason.as_deref(), Some("dirty aosp repo"));
     }
 }

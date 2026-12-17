@@ -7,6 +7,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, settings, keys } from "herdr";
 import { closeSpaceEntry } from "./close_helper.js";
+import { isHarnessRepo, pairedStatus, mergeStatusFromPaired } from "@herdr/shared/harness_paired.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -381,6 +382,13 @@ export default class Spaces extends View {
   // its parent checkout's current branch (`HEAD`), keeping concurrency <= 2 per space.
   async checkMergeStatus(top, mainFolder, on) {
     try {
+      if (typeof isHarnessRepo === "function" && await isHarnessRepo(mainFolder, on, exec)) {
+        const res = await pairedStatus(mainFolder, top, on, exec, { cacheMs: 10_000 });
+        if (res.ok && res.data) {
+          const merged = mergeStatusFromPaired(res.data);
+          if (merged) return merged;
+        }
+      }
       const [wtStatus, parentBranchRes] = await both(
         exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], { cwd: top, on }),
         exec("git", ["symbolic-ref", "--short", "-q", "HEAD"], { cwd: mainFolder, on }),

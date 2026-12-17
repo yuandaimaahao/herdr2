@@ -4,6 +4,15 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 
+export function statusBadgeMeta(t, status, tr) {
+  switch (status) {
+    case "working": return { label: tr("Working", "运行中"), color: t.working ?? t.accent ?? "#3b82f6" };
+    case "blocked": return { label: tr("Needs you", "待确认"), color: t.blocked ?? "#f59e0b" };
+    case "done": return { label: tr("Done", "已完成"), color: t.done ?? "#22c55e" };
+    default: return { label: tr("Idle", "空闲"), color: t.muted ?? t.dim };
+  }
+}
+
 /** Renders the single-worktree or batch-worktree target summary card. */
 export function renderMergeSummaryCard(t, {
   isBatch,

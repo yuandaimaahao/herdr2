@@ -543,6 +543,21 @@ fn reset_clears_steer_stage_so_the_next_dispatch_starts_clean() {
     assert!(rec["verify"].is_null());
 }
 
+fn init_harness_git_repo(dir: &Path) {
+    for args in [&["init", "-b", "main"][..], &["add", "-A"][..], &["commit", "-m", "init harness"][..]] {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "Herdr2 Test")
+            .env("GIT_AUTHOR_EMAIL", "test@herdr2.local")
+            .env("GIT_COMMITTER_NAME", "Herdr2 Test")
+            .env("GIT_COMMITTER_EMAIL", "test@herdr2.local")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
 /// Supply a clean Harness template to exercise the real Python protocol without a server.
 #[test]
 #[ignore = "set HARNESS_TEMPLATE_DIR to the sibling aosp-harness/harness template"]
@@ -556,6 +571,7 @@ fn aosp_harness_commit_delivery() {
     workspace::trust(&s, &owner);
     std::fs::write(owner.join("features/dev-sidebar/repos.tsv"), "frameworks/base\tbase\nsystem/sepolicy\tpolicy\n")
         .unwrap();
+    init_harness_git_repo(&owner);
     for name in ["frameworks/base", "system/sepolicy"] {
         init_git_repo(&tree.join(name));
     }
@@ -566,7 +582,7 @@ fn aosp_harness_commit_delivery() {
         .output()
         .unwrap();
     assert!(setup.status.success(), "{setup:?}");
-    assert!(!owner.join(".git").exists());
+    assert!(owner.join(".git").is_dir());
     let main = spawn_mock_claude_terminal(&s, owner.to_str().unwrap());
     s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let first = dispatch(

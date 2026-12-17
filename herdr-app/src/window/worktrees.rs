@@ -238,14 +238,39 @@ impl AppWindow {
                     }),
                 )
             }
-            "aosp_harness" => (
+            "aosp_harness" => {
+                let extra = files.first().map(String::as_str).unwrap_or("").trim();
+                (
+                    if zh {
+                        if extra.is_empty() {
+                            format!(
+                                "原因：当前 AOSP Harness 工作区未通过配对 Worktree 预检。\n工作目录：{cwd}\n请先运行 ./bin/harness check 确认 Git 仓库和 AOSP 分支一致后再重试。"
+                            )
+                        } else {
+                            format!(
+                                "原因：当前 AOSP Harness 工作区未通过配对 Worktree 预检。\n工作目录：{cwd}\n详情：{extra}"
+                            )
+                        }
+                    } else if extra.is_empty() {
+                        format!(
+                            "Reason: the AOSP harness workspace failed paired worktree preflight.\nDirectory: {cwd}\nRun `./bin/harness check` to verify the Git repo and AOSP branches, then retry."
+                        )
+                    } else {
+                        format!(
+                            "Reason: the AOSP harness workspace failed paired worktree preflight.\nDirectory: {cwd}\nDetail: {extra}"
+                        )
+                    },
+                    None,
+                )
+            }
+            "external_workspace" => (
                 if zh {
                     format!(
-                        "原因：当前工作目录属于 AOSP Harness 工作区，已禁用 Git Worktree 隔离。\n工作目录：{cwd}\n请取消勾选「独立 Git Worktree 隔离」，改为在共享工作区中分叉。"
+                        "原因：当前外部工作区尚未授权或未启用配对 Worktree 能力。\n工作目录：{cwd}\n请先确认目录已初始化 Git 仓库、升级至支持 paired.* 的 `.herdr2/workspace-provider`，并将目录物理路径加入 `workspace-providers.json`。"
                     )
                 } else {
                     format!(
-                        "Reason: worktree isolation is disabled for AOSP harness workspaces.\nDirectory: {cwd}\nUncheck \"Isolated Git Worktree\" to fork in the shared workspace instead."
+                        "Reason: this external workspace is not authorized or does not support paired worktrees yet.\nDirectory: {cwd}\nEnsure it is a Git repository with a `paired.*`-capable `.herdr2/workspace-provider` and authorize its canonical path in `workspace-providers.json`."
                     )
                 },
                 None,
