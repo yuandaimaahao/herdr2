@@ -1,9 +1,13 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   buildGroupedSpaceTree,
   worktreeMetaForAgent,
   buildWorktreeMergeOverlaySpec,
+  formatWorktreeMergeStatus,
 } from "../defaults/mods/agents/worktree_tree.js";
 import {
   availablePresets,
@@ -157,6 +161,7 @@ test("agents sidebar nests child worktree under main workspace and opens merge d
         worktreeFolder: "/home/u/.herdr/worktrees/herdr2/feat-wt",
         branch: "feat-wt",
         machine: null,
+        mergeStatus: { state: "unmerged", dirtyCount: 1, unmergedCommits: 2, parentBranch: "main" },
       },
     },
   };
@@ -176,6 +181,7 @@ test("agents sidebar nests child worktree under main workspace and opens merge d
     buildGroupedSpaceTree,
     worktreeMetaForAgent,
     buildWorktreeMergeOverlaySpec,
+    formatWorktreeMergeStatus,
     ...pairHelpers,
     checking: () => true,
     agents: () => [
@@ -223,6 +229,9 @@ test("agents sidebar nests child worktree under main workspace and opens merge d
   expect(wtContainer).not.toBeNull();
   const wtHeader = findById(wtContainer, "sp-sp-wt1");
   expect(wtHeader).not.toBeNull();
+  const statusBadge = findById(wtHeader, "wt-status-sp-wt1");
+  expect(statusBadge).not.toBeNull();
+  expect(textOf(statusBadge)).toContain("未合入 +2*");
   const mergeBtn = findById(wtHeader, "wt-merge-sp-wt1");
   expect(mergeBtn).not.toBeNull();
   expect(textOf(mergeBtn)).toContain("合入");
@@ -238,6 +247,35 @@ test("agents sidebar nests child worktree under main workspace and opens merge d
   expect(overlays[0].props.worktreeBranch).toBe("feat-wt");
   // Clicking Merge must not fold the worktree group.
   expect(view.folded.has("sp-sp-wt1")).toBe(false);
+});
+
+test("formatWorktreeMergeStatus covers merged, unmerged commits, uncommitted dirty, and unknown states", () => {
+  const zh = (_en: string, z: string) => z;
+  const en = (e: string) => e;
+
+  expect(formatWorktreeMergeStatus(null, zh)).toBeNull();
+  expect(formatWorktreeMergeStatus({ state: "unknown" }, zh)).toBeNull();
+
+  const mergedZh = formatWorktreeMergeStatus({ state: "merged", dirtyCount: 0, unmergedCommits: 0, parentBranch: "main" }, zh);
+  expect(mergedZh?.needsMerge).toBe(false);
+  expect(mergedZh?.badge).toBe("已合入");
+  expect(mergedZh?.tooltip).toContain("main");
+
+  const commitsOnly = formatWorktreeMergeStatus({ state: "unmerged", dirtyCount: 0, unmergedCommits: 3, parentBranch: "main" }, zh);
+  expect(commitsOnly?.needsMerge).toBe(true);
+  expect(commitsOnly?.badge).toBe("未合入 +3");
+  expect(commitsOnly?.tooltip).toContain("3 个提交");
+
+  const dirtyOnly = formatWorktreeMergeStatus({ state: "unmerged", dirtyCount: 2, unmergedCommits: 0, parentBranch: "main" }, zh);
+  expect(dirtyOnly?.needsMerge).toBe(true);
+  expect(dirtyOnly?.badge).toBe("未合入*");
+  expect(dirtyOnly?.tooltip).toContain("2 处未提交改动");
+
+  const bothEn = formatWorktreeMergeStatus({ state: "unmerged", dirtyCount: 1, unmergedCommits: 2, parentBranch: "main" }, en);
+  expect(bothEn?.needsMerge).toBe(true);
+  expect(bothEn?.badge).toBe("Unmerged +2*");
+  expect(bothEn?.tooltip).toContain("2 unmerged commit(s)");
+  expect(bothEn?.tooltip).toContain("1 uncommitted change(s)");
 });
 
 test("resolveMainWorkspaceAgents filters only main-workspace live primary agents", () => {
@@ -472,4 +510,117 @@ test("WorktreeMergeController launches new agent in main workspace or sends to e
   expect(ran).toEqual([["agent.focus", { terminal: "a10" }]]);
   expect(closedCount).toBe(2);
   expect(notifications).toHaveLength(2);
+});
+
+test("spaces check() tracks real git worktree mergeStatus across dirty, committed, and merged states", async () => {
+  const spacesSource = (await readFile(new URL("../defaults/mods/spaces/main.js", import.meta.url), "utf8"))
+    .replace(/^import .*;\n/gm, "")
+    .replace("export default class Spaces", "class Spaces")
+    .replace(/^export /gm, "");
+
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "herdr-wt-merge-status-")));
+  const git = (cwd: string, ...args: string[]) => {
+    const r = Bun.spawnSync(["git", ...args], {
+      cwd,
+      env: {
+        ...process.env,
+        LC_ALL: "C",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+      },
+    });
+    if (r.exitCode !== 0) throw new Error(r.stderr.toString());
+    return r.stdout.toString().trim();
+  };
+  const execGit = async (_command: string, args: string[], { cwd }: { cwd: string }) => {
+    const r = Bun.spawnSync(["git", ...args], { cwd, env: { ...process.env, LC_ALL: "C" } });
+    return { code: r.exitCode, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
+  };
+
+  try {
+    const mainDir = join(root, "repo");
+    const wtDir = join(root, "wt-topic");
+    mkdirSync(mainDir, { recursive: true });
+    git(mainDir, "init", "-b", "main");
+    writeFileSync(join(mainDir, "a.txt"), "init\n");
+    git(mainDir, "add", "a.txt");
+    git(mainDir, "commit", "-m", "initial");
+    git(mainDir, "worktree", "add", "-b", "topic", wtDir);
+
+    let publishedWorktrees: Record<string, any> = {};
+    const snap = [
+      { id: "sp-main", name: "repo", folder: mainDir, machine: null, tabs: [] },
+      { id: "sp-wt", name: "topic", folder: wtDir, machine: null, tabs: [] },
+    ];
+    const Spaces = new Function(
+      "View", "hc", "localStorage", "spaces", "panes", "terminals", "run",
+      "v_flex", "h_flex", "div", "svg", "shared", "machines", "exec",
+      "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared",
+      `${spacesSource}; return Spaces;`,
+    )(
+      class {}, async () => ({ code: 0, stdout: "{}" }), { getItem: () => null, setItem() {} },
+      () => snap, () => [], () => [], () => {},
+      element, element, element, element, () => null, () => [], execGit,
+      () => ({ active: true }), () => new Promise(() => {}), { new: () => ({ scroll_to_item() {} }) },
+      () => ({}), () => ({}), (k: string, v: any) => { if (k === "space.worktrees") publishedWorktrees = v; },
+    );
+
+    const view = new Spaces();
+    view.init({}, { timer: { every() {} }, notify() {}, spawn() {} });
+    view.watch = () => {};
+    const mainKey = JSON.stringify([null, mainDir]);
+    const wtKey = JSON.stringify([null, wtDir]);
+
+    // 1. Fresh clean worktree at main HEAD -> merged.
+    await view.check(mainKey, {});
+    await view.check(wtKey, {});
+    view.ordered();
+    expect(publishedWorktrees["sp-wt"].mergeStatus).toEqual({
+      state: "merged",
+      dirtyCount: 0,
+      unmergedCommits: 0,
+      parentBranch: "main",
+    });
+
+    // 2. Uncommitted edit in worktree -> unmerged (dirtyCount: 1).
+    writeFileSync(join(wtDir, "feature.txt"), "wip\n");
+    await view.check(wtKey, {});
+    view.ordered();
+    expect(publishedWorktrees["sp-wt"].mergeStatus).toEqual({
+      state: "unmerged",
+      dirtyCount: 1,
+      unmergedCommits: 0,
+      parentBranch: "main",
+    });
+
+    // 3. Committed in worktree (ahead of main) -> unmerged (unmergedCommits: 1).
+    git(wtDir, "add", "feature.txt");
+    git(wtDir, "commit", "-m", "feat: add feature");
+    await view.check(wtKey, {});
+    view.ordered();
+    expect(publishedWorktrees["sp-wt"].mergeStatus).toEqual({
+      state: "unmerged",
+      dirtyCount: 0,
+      unmergedCommits: 1,
+      parentBranch: "main",
+    });
+
+    // 4. Merged into parent main branch -> merged again!
+    git(mainDir, "merge", "--no-ff", "topic", "-m", "merge topic");
+    await view.check(mainKey, {});
+    await view.check(wtKey, {});
+    view.ordered();
+    expect(publishedWorktrees["sp-wt"].mergeStatus).toEqual({
+      state: "merged",
+      dirtyCount: 0,
+      unmergedCommits: 0,
+      parentBranch: "main",
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

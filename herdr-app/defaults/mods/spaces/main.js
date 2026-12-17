@@ -128,6 +128,9 @@ const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
+const LINKED_FALLBACK = 15000;
+const SHA_RE = /^[0-9a-f]{7,64}$/i;
+const PORCELAIN_RE = /^[ MADRCU?!]{2} /;
 // Places looked at together (two git runs each). All at once, a few hundred spaces
 // run out of the app's open files (256 when started from the Dock on macOS) or
 // past a machine core's 16 running execs, and those spaces wait for FALLBACK.
@@ -244,7 +247,8 @@ export default class Spaces extends View {
     if (window().active) {
       for (const k of keys) {
         const asks = this.git[k] || this.unsure.has(k);
-        if (asks && !this.folded.has(JSON.parse(k)[0]) && now - (this.checked[k] ?? 0) > FALLBACK) due.add(k);
+        const interval = this.git[k]?.linked ? LINKED_FALLBACK : FALLBACK;
+        if (asks && !this.folded.has(JSON.parse(k)[0]) && now - (this.checked[k] ?? 0) > interval) due.add(k);
       }
     }
     return due;
@@ -358,13 +362,60 @@ export default class Spaces extends View {
       const mainFolder = repo.endsWith("/.git") ? repo.slice(0, -5) : repo;
       const name = repo.endsWith("/.git") ? base(mainFolder) : base(repo).replace(/\.git$/, "");
       const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
-      const info = { name, top, mainFolder, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
+      const linked = repo !== `${top}/.git`;
+      const mergeStatus = linked ? await this.checkMergeStatus(top, mainFolder, on) : null;
+      const info = { name, top, mainFolder, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked, mergeStatus };
       this.git[key] = info;
       if (!on) this.watch(repo, cx);
     } catch {
       // Couldn't ask (the machine is away): keep what it showed, look again later.
       this.git[key] ??= null;
       this.unsure.add(key);
+    }
+  }
+
+  // Checks whether a linked worktree's working tree and commits are already merged into
+  // its parent checkout's current branch (`HEAD`), keeping concurrency <= 2 per space.
+  async checkMergeStatus(top, mainFolder, on) {
+    try {
+      const [wtStatus, parentBranchRes] = await both(
+        exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], { cwd: top, on }),
+        exec("git", ["symbolic-ref", "--short", "-q", "HEAD"], { cwd: mainFolder, on }),
+      );
+      const [parentHeadRes, wtHeadRes] = await both(
+        exec("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd: mainFolder, on }),
+        exec("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd: top, on }),
+      );
+      const dirtyCount = wtStatus.code === 0
+        ? wtStatus.stdout.split("\n").filter((l) => PORCELAIN_RE.test(l)).length
+        : null;
+      const parentBranch = parentBranchRes.code === 0 ? parentBranchRes.stdout.trim() : "";
+      const parentHead = parentHeadRes.code === 0 ? parentHeadRes.stdout.trim() : "";
+      const wtHead = wtHeadRes.code === 0 ? wtHeadRes.stdout.trim() : "";
+      if (!SHA_RE.test(parentHead) || !SHA_RE.test(wtHead)) {
+        if (typeof dirtyCount === "number" && dirtyCount > 0) {
+          return { state: "unmerged", dirtyCount, unmergedCommits: 0, parentBranch };
+        }
+        return null;
+      }
+      let unmergedCommits = 0;
+      if (parentHead !== wtHead) {
+        const countRes = await exec("git", ["rev-list", "--count", `${parentHead}..${wtHead}`], { cwd: mainFolder, on });
+        if (countRes.code !== 0 || !/^\d+$/.test(countRes.stdout.trim())) return null;
+        const ahead = Number.parseInt(countRes.stdout.trim(), 10);
+        unmergedCommits = ahead;
+        if (ahead > 0 && ahead <= 50) {
+          const cherryRes = await exec("git", ["cherry", parentHead, wtHead], { cwd: mainFolder, on });
+          if (cherryRes.code === 0) {
+            unmergedCommits = cherryRes.stdout.split("\n").filter((l) => l.startsWith("+ ")).length;
+          }
+        }
+      }
+      const dirty = typeof dirtyCount === "number" ? dirtyCount : 0;
+      const state = dirty === 0 && unmergedCommits === 0 ? "merged" : "unmerged";
+      return { state, dirtyCount: dirty, unmergedCommits, parentBranch };
+    } catch {
+      return null;
     }
   }
 
@@ -431,6 +482,7 @@ export default class Spaces extends View {
           worktreeFolder: r.g.top || place(r.w, ps) || r.w.folder || "",
           branch: r.g.branch && r.g.branch !== "(detached)" ? r.g.branch : "",
           machine: r.w.machine ?? null,
+          mergeStatus: r.g.mergeStatus ?? null,
         };
       }
       const sig = JSON.stringify(wtMap);
