@@ -43,7 +43,7 @@ For rework, run `h2 pair inspect --id ID`. Check `scope`, `reason`, `truncated`,
 
 ## 2. How to Call Pair Tools
 
-- **If you are an ACP Main Agent (`a*`)**: use the built-in MCP tool **`h2_pair`** (`action`: `status | result | bind | dispatch | steer | diff | takeover | finish | merge | merged | reject | rollback | reset | unbind`; supports `kind: "acp" | "cli"` and `argv`).
+- **If you are an ACP Main Agent (`a*`)**: use the built-in MCP tool **`h2_pair`** (`action`: `status | result | bind | dispatch | steer | diff | takeover | finish | merge | merged | reject | rebase | rollback | reset | unbind`; supports `kind: "acp" | "cli"` and `argv`).
 - **If you are a CLI Main Agent (`t*`)**: run `h2 pair ...` via shell (your `$H2_TERMINAL_ID` is detected automatically; **always single-quote `--title`/`--acceptance`/`--constraints`/`--verify` and use `<<'EOF'` so bash never expands backticks or `$VAR`**):
   ```bash
   h2 pair status --compact                         # Current task and latest summary
@@ -62,6 +62,7 @@ For rework, run `h2 pair inspect --id ID`. Check `scope`, `reason`, `truncated`,
   h2 pair diff --id ID --attempt                   # Rework delta when activeTask.nextActions includes attempt
   h2 pair steer --id ID 'Use token bucket instead of fixed window'
   h2 pair merge --id <dispatch_id> --candidate <sha>    # Confirm the reviewed candidate
+  h2 pair rebase --id <dispatch_id> [--delegate]        # Rebase onto moved target in isolated worktree (--delegate sends conflicts to worker)
   h2 pair merged --commit <landed_sha>                  # After manual conflict resolution
   h2 pair reject                                        # Keep this checkout for rework
   h2 pair rollback --dry-run                        # Inspect actual files, conflicts and warnings
@@ -82,7 +83,7 @@ Prefer `--compact` (MCP `compact: true`) for coding dispatches and status. For t
 
 1. **Prepare Main.** For ordinary Git dispatches, check the current branch and `git status`, including staged and untracked changes. Tell the user before committing reviewed local changes or adding known build outputs to `.gitignore`. Stage only identified paths. Stop for secrets, uncertain ownership, concurrent edits or split staging. Do not push. Core requires a clean branch with no Git operation in progress.
 2. **Deliver.** A new task starts at Main's HEAD on `herdr2/task/<taskId>` in the isolated worktree. Commit only task files, run checks, leave the worktree clean and include the full `git rev-parse HEAD` as `head` in the completion report. Core checks the branch, linear history, clean state and SHA. It never stages or commits on the worker's behalf.
-3. **Review and integrate.** The candidate is the worker's actual tip. Check worker evidence and independent review, inspect the cumulative diff (by path if truncated), then use `pair merge --id ID --candidate SHA`. Both checkouts must still be clean and at the expected commits. Integration fast-forwards the original branch. For a manual integration verify the result and register it with `pair merged --commit SHA`. For a blocked permission or question inspect the pending request before answering.
+3. **Review and integrate.** The candidate is the worker's actual tip. Check worker evidence and independent review, inspect the cumulative diff (by path if truncated), then use `pair merge --id ID --candidate SHA`. Both checkouts must still be clean and at the expected commits. Integration fast-forwards the original branch. If the target branch advanced since the candidate base, `pair merge` returns `manual_required` with read-only `preflight` diagnostics (`aheadCommits`, `overlappingFiles`, `cleanMergeable`, `conflictFiles`); use `pair rebase --id ID` (or `--delegate` to hand conflicts to the bound worker in the isolated worktree) to re-pin onto the latest target tip so `pair merge` fast-forwards cleanly and keeps automatic rollback safe, or integrate manually and register the commit with `pair merged --commit SHA`. For a blocked permission or question inspect the pending request before answering.
 4. **Return for fixes.** Use `pair reject` and dispatch again without `--new-task`. Append commits to the same branch. Never amend or rebase delivered history. The initial dispatch ID is the task ID. Each attempt gets a fresh dispatch ID. Inspect `diff --attempt` and the cumulative candidate before accepting. After two failures reassess retry versus takeover. An independent reviewer handoff still requires takeover for this task.
 5. **Switch tasks.** Resolve pending work first. Use `--new-task` for unrelated work after a failure or rejection. A clean worktree switches to a fresh task branch at Main's current HEAD without `git clean`. Prior branches remain available. Preserve ignored files. Resolve collisions or changed ignore rules before retrying.
 
