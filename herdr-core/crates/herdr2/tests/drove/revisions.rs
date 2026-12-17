@@ -27,6 +27,31 @@ fn task_of(show: &Value, key: &str) -> Value {
     show["tasks"].as_array().unwrap().iter().find(|t| t["key"] == key).unwrap().clone()
 }
 
+fn wait_worker_live(s: &Session, coord: &str, run_id: &str, key: &str) -> Value {
+    let mut last = Value::Null;
+    for _ in 0..100 {
+        let show = coord_json(s, coord, &["drove", "show", run_id, "--full"]);
+        let task = task_of(&show, key);
+        if task["status"] == "running" {
+            let tid = task["id"].as_str().unwrap_or("");
+            let wid = show["attempts"]
+                .as_array()
+                .and_then(|as_| as_.iter().rev().find(|a| a["taskId"] == tid))
+                .and_then(|a| a["workerId"].as_str());
+            if let Some(wid) = wid
+                && show["workers"].as_array().is_some_and(|ws| {
+                    ws.iter().any(|w| w["id"] == wid && w["h2Agent"].as_str().is_some_and(|a| !a.is_empty()))
+                })
+            {
+                return task;
+            }
+        }
+        last = task["status"].clone();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("task {key} did not attach a live worker agent (last status {last})");
+}
+
 fn wait_status(s: &Session, coord: &str, run_id: &str, key: &str, status: &str) -> Value {
     let mut last = Value::Null;
     for _ in 0..100 {
@@ -80,7 +105,7 @@ fn versioned_send_records_revisions_and_worker_receipt_reports_unconfirmed() {
     let flag = s.root.join("go-old");
     let done = s.root.join("done-old.json");
     let run_id = plan_waiting(&s, &coord, &repo, &flag, &done, "edit");
-    wait_status(&s, &coord, &run_id, "edit", "running");
+    wait_worker_live(&s, &coord, &run_id, "edit");
 
     let v1 = coord_json(&s, &coord, &["drove", "send", "edit", "--run", &run_id, "keep-alpha", "--kind", "append"]);
     assert_eq!(v1["specVersion"], 1, "{v1}");
@@ -119,7 +144,7 @@ fn versioned_send_records_revisions_and_worker_receipt_reports_unconfirmed() {
     let flag2 = s.root.join("go-new");
     let done2 = s.root.join("done-new.json");
     let run2 = plan_waiting(&s, &coord, &repo, &flag2, &done2, "edit2");
-    wait_status(&s, &coord, &run2, "edit2", "running");
+    wait_worker_live(&s, &coord, &run2, "edit2");
     let _ = coord_json(&s, &coord, &["drove", "send", "edit2", "--run", &run2, "keep-alpha", "--kind", "append"]);
     let _ = coord_json(
         &s,

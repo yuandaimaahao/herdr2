@@ -394,7 +394,7 @@ impl CoordinatorContextTracker {
         if data.is_empty() || !snapshots_current(store, &data, local) {
             return None;
         }
-        let Some(existing) = self.sessions.get(local) else { return None };
+        let existing = self.sessions.get(local)?;
         if existing.needs_full {
             return None;
         }

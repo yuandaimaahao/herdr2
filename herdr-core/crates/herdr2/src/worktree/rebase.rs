@@ -814,7 +814,7 @@ mod tests {
             tree: run(&wt, &["rev-parse", &format!("{new_head}^{{tree}}")]),
             target_branch: "main".into(),
             branch: None,
-            changed_files: changed_files.clone(),
+            changed_files,
         };
         crate::worktree::check_workspace(&wt, &onto, Some(&rebuilt)).unwrap();
     }

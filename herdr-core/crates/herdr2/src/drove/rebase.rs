@@ -163,6 +163,7 @@ pub(super) async fn rebase_task_http(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn finish_clean(
     core: &Arc<Core>,
     run: &Run,
@@ -247,6 +248,7 @@ async fn finish_clean(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_conflict(
     core: &Core,
     run: &Run,

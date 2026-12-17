@@ -1962,11 +1962,13 @@ Arguments:
   <TEXT>  
 
 Options:
-      --interrupt     
-      --json          JSON output even in a terminal
-      --run <RUN>     
-      --on <MACHINE>  
-  -h, --help          Print help
+      --interrupt                        
+      --json                             JSON output even in a terminal
+      --kind <KIND>                      
+      --target-version <TARGET_VERSION>  
+      --run <RUN>                        
+      --on <MACHINE>                     
+  -h, --help                             Print help
 ```
 
 ## h2 drove settings
@@ -2251,6 +2253,7 @@ Options:
       --check-status <CHECK_STATUS>    Self-reported check verdict (`passed`/`failed`/`skipped`); required by verifyMode `worker`/`both`
       --check-summary <CHECK_SUMMARY>  Commands run and their outcomes for the self-reported check (required when status is passed)
       --attempt <ATTEMPT>              Optional explicit attempt ID (defaults to worker's live active attempt)
+      --spec-revision <SPEC_REVISION>  
   -h, --help                           Print help
 ```
 

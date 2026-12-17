@@ -313,7 +313,11 @@ features:
       separating real-worker warm/cold reuse from unknown non-worker samples, retry usage, measured
       verification, coverage-aware acceptance averages and per-role token gaps, attributable control AI,
       estimated approval exposure (per-task sum plus union, non-causal), and explicitly plan-based
-      duplicate verify/build/investigation estimates.
+      duplicate verify/build/investigation estimates; versioned mid-flight steering (`specRevisions`,
+      `effectiveChange`, `specReceipt`, `unconfirmedRevisions`) with `drove_finish`/`worker done --spec-revision`
+      receipt alignment; read-only `coordinatorAwareness` diagnostics (`launchSource`, `hookStatus`) and
+      non-intrusive CLI tool-boundary `<h2-drove event="changed">` mid-turn notices with `pty_send` dedup;
+      and offline multi-task DAG evaluation harness (`scripts/qa/drove_eval.py`).
     tiers: [L1-core-isolated, L4-live-llm]
     source_globs:
       - "herdr-core/crates/herdr2/src/drove/mod.rs"
@@ -330,6 +334,10 @@ features:
       - "herdr-core/crates/herdr2/src/drove/notify.rs"
       - "herdr-core/crates/herdr2/src/drove/coordinator.rs"
       - "herdr-core/crates/herdr2/src/drove/context.rs"
+      - "herdr-core/crates/herdr2/src/drove/awareness.rs"
+      - "herdr-core/crates/herdr2/src/drove/spec_steer.rs"
+      - "herdr-core/crates/herdr2/src/drove/types/revisions.rs"
+      - "scripts/qa/drove_eval.py"
       - "herdr-core/crates/herdr2/src/drove/approval.rs"
       - "herdr-core/crates/herdr2/src/drove/explore.rs"
       - "herdr-core/crates/herdr2/src/drove/types/explore.rs"
@@ -761,8 +769,11 @@ features:
       (`drove-web/src/`): 7 pages (`dag`, `coordinator`, `tasks`, `workers`, `reviews`, `daemon`,
       `agents`), `Host` header & `window.__DROVE_TOKEN__` auth, `405 configured_in_app` enforcement
       on `PUT /api/agents` & `PUT /api/ai/config`, real-time SSE `/api/events`, `?on=<machine>` /
-      `<machine>/<id>` SSH proxy (`drove.http_proxy`, `drove.web.open`), DAG `normalizeSnapshot`
-      edge resolution, and `?mock=1` deterministic fallback.
+      `<machine>/<id>` SSH proxy (`drove.http_proxy`, `drove.web.open`), sanitized read-only Worktree
+      Governance summary via `GET /api/health` (keeping `/api/worktrees` & `/api/worktrees/gc`
+      `internal_admin`-only), Coordinator Awareness diagnostics bar (`coordinatorAwareness`),
+      `PriorEvidence` & `SpecRevision` task panels, DAG `normalizeSnapshot` edge resolution, and
+      `?mock=1` deterministic fallback.
     tiers: [L1-core-isolated, L3-web-e2e]
     source_globs:
       - "drove-web/src/**/*.ts"
