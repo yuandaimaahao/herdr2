@@ -199,9 +199,86 @@ function awaitingFirstDispatch(main, b) {
     !b.takeover && !b.history?.length && !b.totalDispatches && !unavailable(b) && validEpochs(b);
 }
 
+const BINDING_CHECK_PROMPT = () => tr(
+  "Run h2 pair status --compact to verify the Pair binding for this session and report any existing task. Do not edit files or dispatch work; this check does not authorize implementation.",
+  "请运行 h2 pair status --compact 核实当前会话的 Pair 绑定，并报告是否已绑定副手及已有任务。请勿修改文件或派单；这项检查不构成实施授权。",
+);
+
+function copyBindingCheckPill(d) {
+  return d.pill("pair-copy-binding-check", tr("Copy binding check", "复制绑定检查"), false, (_e, cx) => {
+    cx.write_to_clipboard(BINDING_CHECK_PROMPT());
+    d.notice = tr("Copied. Paste into the main session to verify the binding.", "已复制。请粘贴到主会话核实绑定。");
+    cx.notify();
+  });
+}
+
+function cliDeliveryHint(b, a) {
+  if (a?.launchSource === "acp") return null;
+  const kind = a?.cliKind;
+  if (kind === "codex") {
+    return tr(
+      "Codex: if Pair is still waiting after a new message, check trust in /hooks (UserPromptSubmit and PostCompact) or copy the binding check.",
+      "Codex：若发送新消息后仍在等待，请在 /hooks 中核对信任与 UserPromptSubmit / PostCompact，或复制绑定检查。",
+    );
+  }
+  if (kind === "claude" || kind === "codebuddy") {
+    const label = kind === "codebuddy" ? "CodeBuddy" : "Claude";
+    return tr(
+      `${label}: delivered on UserPromptSubmit or matching PreToolUse. If still waiting after a new message, copy the binding check.`,
+      `${label}：将在 UserPromptSubmit 或匹配的 PreToolUse 时投递；若发消息后仍在等待，可复制绑定检查。`,
+    );
+  }
+  if (kind === "agy") {
+    return tr(
+      "Agy: delivered on PreInvocation. If still waiting after a new message, copy the binding check.",
+      "Agy：将在 PreInvocation 时投递；若发消息后仍在等待，可复制绑定检查。",
+    );
+  }
+  if (!kind) {
+    return tr(
+      "If Pair is still waiting after a new message, copy the binding check or review UserPromptSubmit and PostCompact in /hooks.",
+      "若发送新消息后仍在等待，可复制绑定检查，或在 /hooks 中核对 UserPromptSubmit 与 PostCompact。",
+    );
+  }
+  return tr(
+    "If Pair is still waiting after a new message, copy the binding check to verify this session.",
+    "若发送新消息后仍在等待，可复制绑定检查核实当前会话。",
+  );
+}
+
+function hookIssueText(a, stamp) {
+  if (a?.hookIssue === "core_unreachable") {
+    const at = Number.isFinite(a.lastHookFailureMs) ? " (" + stamp(a.lastHookFailureMs) + ")" : "";
+    return tr(
+      `Hook could not reach Core${at}. Check that the Herdr2 Core daemon is running and H2_SESSION/socket matches, then send a new message or run the read-only binding check.`,
+      `回调未能连接 Core${at}。请确认 Herdr2 Core 守护进程正在运行且 H2_SESSION / 套接字一致，再发送新消息或运行只读绑定检查。`,
+    );
+  }
+  if (a?.hookIssue === "custom_settings") {
+    if (a.cliKind === "codex") {
+      return tr(
+        "Custom Codex hook config detected, so Pair hooks did not deliver. Keep Herdr2's hooks.UserPromptSubmit hook (or remove the override), check /hooks trust, or run the read-only binding check.",
+        "检测到自定义 Codex Hook 配置，Pair 规则未投递。请保留 Herdr2 的 hooks.UserPromptSubmit 钩子（或移除覆盖项）、在 /hooks 中确认信任，或运行只读绑定检查。",
+      );
+    }
+    if (a.cliKind === "claude" || a.cliKind === "codebuddy") {
+      const label = a.cliKind === "codebuddy" ? "CodeBuddy" : "Claude";
+      return tr(
+        `Custom ${label} --settings detected, so Pair hooks did not deliver. Merge Herdr2's UserPromptSubmit and PreToolUse hooks into your settings (or remove --settings), then run the read-only binding check.`,
+        `检测到自定义 ${label} --settings 配置，Pair 规则未投递。请将 Herdr2 的 UserPromptSubmit 与 PreToolUse 钩子合并到当前设置（或移除 --settings），再运行只读绑定检查。`,
+      );
+    }
+    return tr(
+      "Custom CLI settings detected, so Pair hooks did not deliver. Restore Herdr2's hook configuration or run the read-only binding check.",
+      "检测到自定义配置，Pair 规则未投递。请恢复 Herdr2 钩子配置，或运行只读绑定检查。",
+    );
+  }
+  return null;
+}
+
 // Keep delivery, confirmation and dispatch independent. A status check can
 // lead to a confirmation even when the CLI has never run a hook.
-function awarenessCard(b, t) {
+function awarenessCard(b, t, d = null, showStandaloneCheck = false) {
   const a = b?.awareness;
   if (!a) return null;
   const card = v_flex().id("pair-awareness").gap(4).min_w(0);
@@ -210,8 +287,11 @@ function awarenessCard(b, t) {
     managed: tr("Managed launch", "托管启动"), managed_resume: tr("Managed resume", "托管恢复"),
     fresh_fallback: tr("New conversation", "已新建对话"), shell: tr("Shell", "普通终端"), acp: "ACP",
   }[a.launchSource] || tr("Unknown launch", "启动来源未知");
+  const cli = {
+    codex: "Codex", claude: "Claude", codebuddy: "CodeBuddy", agy: "Agy", zcode: "ZCode",
+  }[a.cliKind];
   const stamp = ms => new Date(ms).toISOString().replace("T", " ").slice(0, 19) + " UTC";
-  line([source, Number.isSafeInteger(b.bindingEpoch) && tr("Binding ", "绑定轮次 ") + b.bindingEpoch, b.activeDispatchId].filter(Boolean).join(" · "));
+  line([source, cli, Number.isSafeInteger(b.bindingEpoch) && tr("Binding ", "绑定轮次 ") + b.bindingEpoch, b.activeDispatchId].filter(Boolean).join(" · "));
   if (a.launchSource === "shell") {
     line(tr("Launch an agent with + before adding a worker.", "请通过「+」启动智能体，再添加副手。"), "#f59e0b");
     return card;
@@ -221,37 +301,47 @@ function awarenessCard(b, t) {
       "原对话恢复失败。请先核对旧任务，再解绑并重新添加副手。"), "#f59e0b");
     return card;
   }
+  const issue = hookIssueText(a, stamp);
+  if (issue) line(issue, "#f59e0b");
   if (a.lastHook && Number.isFinite(a.lastHookMs)) line(a.lastHook + " · " + stamp(a.lastHookMs));
-  if (b.bindNotice === "armed") line(tr("Waiting for a tool call or the next message", "等待工具回调或下一条消息"));
-  if (b.bindNotice === "queued") line(tr("ACP reminder queued", "ACP 提醒已排队"));
+  const waiting = validEpochs(b) && b.fullSpecInjectedEpoch < b.bindingEpoch;
+  if (b.bindNotice === "armed") line(tr("Waiting for a tool call or the next message (no callback opportunity yet)", "等待工具回调或下一条消息（尚无回调机会）"));
+  if (b.bindNotice === "queued") line(tr("ACP reminder queued (attaches on next prompt)", "ACP 提醒已排队（将在下次提示时附带）"));
   if (validEpochs(b)) {
-    if (b.fullSpecInjectedEpoch === b.bindingEpoch) line(tr("Pair instructions returned", "已返回协作规则"));
-    else if (b.fullSpecInjectedEpoch < b.bindingEpoch) line(tr("Waiting for Pair instructions", "等待投递协作规则"));
+    if (b.fullSpecInjectedEpoch === b.bindingEpoch) {
+      const at = Number.isFinite(a.deliveredMs) ? " · " + stamp(a.deliveredMs) : "";
+      line(tr("Pair instructions returned", "已返回协作规则") + at);
+    } else if (waiting) line(tr("Waiting for Pair instructions", "等待投递协作规则"));
   } else line(tr("Delivery unknown", "投递状态未知"));
   if (Number.isFinite(a.acknowledgedMs)) {
     line(tr("Main confirmed binding", "主 Agent 已确认绑定") + " · " + stamp(a.acknowledgedMs), t.foreground);
   } else if (a.noticeId) line(tr("Awaiting main confirmation", "等待主 Agent 确认"), t.foreground);
   else line(tr("Confirmation unknown", "确认状态未知"));
+  const needsCheck = Boolean(a.hookIssue || waiting || (a.noticeId && !Number.isFinite(a.acknowledgedMs)));
+  if (showStandaloneCheck && waiting && !a.hookIssue) {
+    const hint = cliDeliveryHint(b, a);
+    if (hint) line(hint);
+  }
+  if (showStandaloneCheck && d && needsCheck) {
+    card.child(h_flex().gap(6).child(copyBindingCheckPill(d)));
+  }
   return card;
 }
 
 function firstDispatchCard(d, t) {
-  const details = awarenessCard(d.binding, t);
-  if (!awaitingFirstDispatch(d.mainLocal, d.binding)) return details;
+  const ready = awaitingFirstDispatch(d.mainLocal, d.binding);
+  const details = awarenessCard(d.binding, t, d, !ready);
+  if (!ready) return details;
+  const a = d.binding.awareness;
   const waiting = d.binding.fullSpecInjectedEpoch < d.binding.bindingEpoch;
-  const bindingCheck = tr(
-    "Run h2 pair status --compact to verify the Pair binding for this session and report any existing task. Do not edit files or dispatch work; this check does not authorize implementation.",
-    "请运行 h2 pair status --compact 核实当前会话的 Pair 绑定，并报告是否已绑定副手及已有任务。请勿修改文件或派单；这项检查不构成实施授权。",
-  );
+  const showCheck = waiting || Boolean(a?.hookIssue) || Boolean(a?.noticeId && !Number.isFinite(a?.acknowledgedMs));
+  const hint = waiting && !a?.hookIssue ? cliDeliveryHint(d.binding, a) : null;
   return v_flex().id("pair-first-dispatch").gap(6).p(10).rounded(8).bg(t.raised)
     .child(details || div().text_size(11.5).text_color(t.muted).child(tr("Confirmation unknown", "确认状态未知")))
     .child(div().text_size(12).child(waiting
       ? tr("Waiting for the next prompt hook", "已绑定，等待主会话的下一次提交钩子")
       : tr("Pair instructions returned to the CLI · Awaiting first dispatch", "已向 CLI 返回 Pair 提示，等待首次派单")))
-    .when(waiting, (el) => el.child(div().text_size(11.5).text_color(t.muted).child(tr(
-      "If Pair is still waiting after a new message, copy the binding check or review UserPromptSubmit and PostCompact in /hooks.",
-      "若发送新消息后仍在等待，可复制绑定检查，或在 /hooks 中核对 UserPromptSubmit 与 PostCompact。",
-    ))))
+    .when(Boolean(hint), (el) => el.child(div().text_size(11.5).text_color(t.muted).child(hint)))
     .child(h_flex().gap(6)
       .child(d.pill("pair-copy-dispatch", tr("Copy implementation request", "复制实施请求"), false, (_e, cx) => {
         cx.write_to_clipboard(tr(
@@ -261,11 +351,7 @@ function firstDispatchCard(d, t) {
         d.notice = tr("Copied. Paste into the main session when ready to implement.", "已复制。确认要实施时，粘贴到主会话并发送。");
         cx.notify();
       }))
-      .when(waiting, (el) => el.child(d.pill("pair-copy-binding-check", tr("Copy binding check", "复制绑定检查"), false, (_e, cx) => {
-        cx.write_to_clipboard(bindingCheck);
-        d.notice = tr("Copied. Paste into the main session to verify the binding.", "已复制。请粘贴到主会话核实绑定。");
-        cx.notify();
-      })))
+      .when(showCheck, (el) => el.child(copyBindingCheckPill(d)))
       .child(d.pill("pair-task-refresh", tr("Refresh", "刷新"), false, (_e, cx) => refresh(d, cx))));
 }
 
@@ -281,7 +367,7 @@ function render(d, t) {
   const field = (input, id) => Input.new(input).id(id).w_full().h(27).px(7).rounded(5).border_1().border_color(t.border).text_color(t.foreground);
   const button = (id, label, action, primary = false) => d.pill(id, label, primary, (_e, cx) => act(d, cx, rec, action));
   const card = v_flex().id("pair-task").gap(6).p(10).min_w(0).rounded(8).border_1().border_color(t.border).bg(t.raised);
-  if (!d.manualCliMain && b.awareness) card.child(awarenessCard(b, t));
+  if (!d.manualCliMain && b.awareness) card.child(awarenessCard(b, t, d, !unavailable(b)));
   const title = rec.taskTitle || rec.id;
   card.child(h_flex().items_center().gap(7)
     .child(div().text_size(13).font_semibold().text_color(meta.color).child(meta.label))

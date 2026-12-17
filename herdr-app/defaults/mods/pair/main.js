@@ -170,7 +170,10 @@ export default class PairDialog extends View {
       const hasLiveWork = Boolean(
         this.binding.activeDispatchId
         || (!this.manualCliMain && taskUi.awaitingFirstDispatch(this.mainLocal, this.binding))
-        || (!this.manualCliMain && !taskUi.unavailable(this.binding) && this.binding.awareness?.noticeId && !this.binding.awareness.acknowledgedMs)
+        || (!this.manualCliMain && !taskUi.unavailable(this.binding) && (
+          this.binding.awareness?.hookIssue
+          || (this.binding.awareness?.noticeId && !this.binding.awareness.acknowledgedMs)
+        ))
         || this.binding.pendingPermission
         || this.binding.pendingQuestion
         || this.binding.takeover
