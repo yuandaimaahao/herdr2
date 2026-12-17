@@ -373,6 +373,10 @@ fn since_read_human(res: &Value, target: &str) -> String {
             res["reason"].as_str().unwrap_or(mode)
         ),
     };
+    if let Some(summary) = navigation_summary(res) {
+        out.push('\n');
+        out.push_str(&summary);
+    }
     if mode != "unchanged" {
         if let Some(patch) = res["patch"].as_str().filter(|p| !p.is_empty()) {
             out.push('\n');
@@ -392,4 +396,93 @@ fn since_read_human(res: &Value, target: &str) -> String {
         }
     }
     out
+}
+
+/// One line for the highest-priority paths. Empty navigation adds nothing.
+fn navigation_summary(res: &Value) -> Option<String> {
+    let nav = res.get("navigation")?.as_array().filter(|items| !items.is_empty())?;
+    const SHOW: usize = 6;
+    let shown: Vec<String> = nav.iter().take(SHOW).map(navigation_item).collect();
+    let extra = nav.len().saturating_sub(SHOW);
+    let mut summary = format!("navigation ({}): {}", nav.len(), shown.join("; "));
+    if extra > 0 {
+        summary.push_str(&format!("; +{extra} more"));
+    }
+    Some(summary)
+}
+
+fn navigation_item(entry: &Value) -> String {
+    let path = entry["path"].as_str().unwrap_or("?");
+    let mut marks = entry["signals"]
+        .as_array()
+        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if entry["changedSinceRead"].as_bool() == Some(true) {
+        marks.push("changed".into());
+    }
+    let lines = entry["findingLines"]
+        .as_array()
+        .map(|items| items.iter().filter_map(Value::as_u64).map(|n| n.to_string()).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mut item = path.to_string();
+    if !marks.is_empty() {
+        item.push_str(" [");
+        item.push_str(&marks.join(", "));
+        item.push(']');
+    }
+    if !lines.is_empty() {
+        item.push_str(" line ");
+        item.push_str(&lines.join(","));
+    }
+    item
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn since_read_human_summarizes_nonempty_navigation() {
+        let res = json!({
+            "taskId": "t1",
+            "mode": "full",
+            "reason": "first read",
+            "candidate": "abc",
+            "patch": "diff --git a/src/a.rs\n",
+            "completeLocalPatch": true,
+            "navigation": [
+                {"path": "src/a.rs", "category": "source", "signals": ["review_finding"], "findingLines": [4, 9], "changedSinceRead": true},
+                {"path": "src/gone.rs", "category": "source", "signals": ["deletion"], "findingLines": [], "changedSinceRead": false}
+            ]
+        });
+        let human = since_read_human(&res, "fix");
+        assert!(human.starts_with("inspect t1: full patch (first read)\n"), "{human}");
+        assert!(
+            human.contains("navigation (2): src/a.rs [review_finding, changed] line 4,9; src/gone.rs [deletion]"),
+            "{human}"
+        );
+        assert!(human.contains("diff --git a/src/a.rs"), "{human}");
+        assert!(
+            human.contains("acknowledge this read with: h2 drove inspect fix --record-read --candidate abc"),
+            "{human}"
+        );
+    }
+
+    #[test]
+    fn since_read_human_skips_empty_navigation_and_caps_the_summary() {
+        let unchanged = json!({"taskId": "t1", "mode": "unchanged", "candidate": "abc", "patch": "", "navigation": []});
+        let human = since_read_human(&unchanged, "fix");
+        assert!(!human.contains("navigation"), "{human}");
+        assert!(human.contains("unchanged"), "{human}");
+
+        let nav: Vec<_> = (0..8)
+            .map(|n| json!({"path": format!("f{n}.rs"), "signals": [], "findingLines": [], "changedSinceRead": true}))
+            .collect();
+        let res = json!({"taskId": "t1", "mode": "delta", "candidate": "abc", "patch": "", "navigation": nav});
+        let human = since_read_human(&res, "fix");
+        assert!(human.contains("navigation (8):"), "{human}");
+        assert!(human.contains("f0.rs [changed]"), "{human}");
+        assert!(human.contains("; +2 more"), "{human}");
+        assert!(!human.contains("f6.rs"), "{human}");
+    }
 }

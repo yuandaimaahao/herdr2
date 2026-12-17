@@ -14,6 +14,7 @@ pub mod diagnose;
 mod exec;
 mod explore;
 pub mod http;
+mod inspect_nav;
 mod inspect_read;
 pub mod integrate;
 mod live;

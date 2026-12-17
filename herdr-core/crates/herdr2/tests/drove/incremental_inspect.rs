@@ -42,6 +42,9 @@ fn incremental_inspect_full_unchanged_delta_and_stale_guards() {
     let repo = s.root.join("incp_repo");
     std::fs::create_dir_all(&repo).unwrap();
     delivery::init(&repo);
+    std::fs::write(repo.join("keep.txt"), "keep\n").unwrap();
+    delivery::git(&repo, &["add", "keep.txt"]);
+    delivery::git(&repo, &["commit", "-m", "keep"]);
 
     let plan_path = s.root.join("incp-plan.yaml");
     std::fs::write(
@@ -85,6 +88,28 @@ fn incremental_inspect_full_unchanged_delta_and_stale_guards() {
     assert_eq!(first["mode"], "full", "{first}");
     assert_eq!(first["reason"], "first read", "{first}");
     assert!(first["patch"].as_str().unwrap_or("").contains("+author"), "{first}");
+    assert_eq!(first["completeLocalPatch"], true, "{first}");
+    let nav = first["navigation"].as_array().unwrap_or_else(|| panic!("navigation: {first}"));
+    let out_nav = nav.iter().find(|e| e["path"] == "out.txt").unwrap_or_else(|| panic!("{first}"));
+    assert_eq!(out_nav["category"], "source", "{out_nav}");
+    assert_eq!(out_nav["changedSinceRead"], true, "{out_nav}");
+    assert!(out_nav["signals"].as_array().unwrap().is_empty(), "{out_nav}");
+    assert!(out_nav["findingLines"].as_array().unwrap().is_empty(), "{out_nav}");
+
+    // Literal --path on a full Git read. A missing path is an empty patch, never a partial ack.
+    let filtered =
+        coord_json(&s, coord, &["drove", "inspect", "fix", "--run", &run_id, "--since-read", "--path", "out.txt"]);
+    assert_eq!(filtered["mode"], "full", "{filtered}");
+    assert_eq!(filtered["path"], "out.txt", "{filtered}");
+    assert_eq!(filtered["filtered"], true, "{filtered}");
+    assert_eq!(filtered["completeLocalPatch"], false, "{filtered}");
+    assert!(filtered["patch"].as_str().unwrap_or("").contains("+author"), "{filtered}");
+    let missing =
+        coord_json(&s, coord, &["drove", "inspect", "fix", "--run", &run_id, "--since-read", "--path", "missing.txt"]);
+    assert_eq!(missing["mode"], "full", "{missing}");
+    assert_eq!(missing["filtered"], true, "{missing}");
+    assert_eq!(missing["completeLocalPatch"], false, "{missing}");
+    assert_eq!(missing["patch"], "", "{missing}");
     let again = coord_json(&s, coord, &["drove", "inspect", "fix", "--run", &run_id, "--since-read"]);
     assert_eq!(again["mode"], "full", "no implicit receipt: {again}");
     let after = s.json(&["drove", "show", &run_id, "--full"]);
@@ -102,6 +127,13 @@ fn incremental_inspect_full_unchanged_delta_and_stale_guards() {
     // Acknowledgement guards: missing candidate, wrong candidate, then the real one.
     let (code, err) = coord_err(&s, coord, &["drove", "inspect", "fix", "--run", &run_id, "--record-read"]);
     assert_eq!(code, 6, "record-read without candidate: {err}");
+    assert_eq!(err["error"]["kind"], "invalid_params", "{err}");
+    let (code, err) = coord_err(
+        &s,
+        coord,
+        &["drove", "inspect", "fix", "--run", &run_id, "--record-read", "--candidate", &pinned, "--path", "out.txt"],
+    );
+    assert_eq!(code, 6, "record-read --path: {err}");
     assert_eq!(err["error"]["kind"], "invalid_params", "{err}");
     let (code, err) = coord_err(
         &s,
@@ -126,6 +158,8 @@ fn incremental_inspect_full_unchanged_delta_and_stale_guards() {
     assert_eq!(same["mode"], "unchanged", "{same}");
     assert_eq!(same["patch"], "", "{same}");
     assert_eq!(same["previousTree"], same["currentTree"], "{same}");
+    assert_eq!(same["completeLocalPatch"], false, "{same}");
+    assert!(same["navigation"].as_array().unwrap().iter().all(|e| e["changedSinceRead"] == false), "{same}");
 
     // Same-base rework: reject the candidate, let the exec task re-pin, then take over,
     // revert the author line and add a file, and verify as a new frozen candidate.
@@ -143,6 +177,7 @@ fn incremental_inspect_full_unchanged_delta_and_stale_guards() {
     let held = std::path::Path::new(&worktree);
     std::fs::write(held.join("out.txt"), "coordinator only\n").unwrap();
     std::fs::write(held.join("extra.txt"), "added line\n").unwrap();
+    std::fs::remove_file(held.join("keep.txt")).unwrap();
     let verified = coord_json(
         &s,
         coord,
@@ -159,8 +194,35 @@ fn incremental_inspect_full_unchanged_delta_and_stale_guards() {
     assert!(patch.contains("-author"), "delta must include the reversion: {delta}");
     assert!(patch.contains("+coordinator only"), "{delta}");
     assert!(patch.contains("+added line"), "{delta}");
+    assert!(patch.contains("keep.txt"), "delta must include the deletion: {delta}");
     assert_eq!(delta["base"], base, "{delta}");
     assert_ne!(delta["previousTree"], delta["currentTree"], "{delta}");
+    assert_eq!(delta["completeLocalPatch"], false, "{delta}");
+    let dnav = delta["navigation"].as_array().unwrap_or_else(|| panic!("navigation: {delta}"));
+    let gone = dnav.iter().find(|e| e["path"] == "keep.txt").unwrap_or_else(|| panic!("{delta}"));
+    assert!(gone["signals"].as_array().unwrap().iter().any(|s| s == "deletion"), "{gone}");
+    assert_eq!(gone["changedSinceRead"], true, "{gone}");
+    let extra = dnav.iter().find(|e| e["path"] == "extra.txt").unwrap_or_else(|| panic!("{delta}"));
+    assert_eq!(extra["category"], "source", "{extra}");
+    assert_eq!(extra["changedSinceRead"], true, "{extra}");
+    assert!(extra["findingLines"].as_array().unwrap().is_empty(), "{extra}");
+
+    let only_extra =
+        coord_json(&s, coord, &["drove", "inspect", "fix", "--run", &run_id, "--since-read", "--path", "extra.txt"]);
+    assert_eq!(only_extra["mode"], "delta", "{only_extra}");
+    assert_eq!(only_extra["path"], "extra.txt", "{only_extra}");
+    assert_eq!(only_extra["filtered"], true, "{only_extra}");
+    assert_eq!(only_extra["completeLocalPatch"], false, "{only_extra}");
+    let extra_patch = only_extra["patch"].as_str().unwrap_or("");
+    assert!(extra_patch.contains("+added line"), "{only_extra}");
+    assert!(!extra_patch.contains("keep.txt"), "{only_extra}");
+    assert!(!extra_patch.contains("coordinator only"), "{only_extra}");
+    let only_missing =
+        coord_json(&s, coord, &["drove", "inspect", "fix", "--run", &run_id, "--since-read", "--path", "missing.txt"]);
+    assert_eq!(only_missing["mode"], "delta", "{only_missing}");
+    assert_eq!(only_missing["filtered"], true, "{only_missing}");
+    assert_eq!(only_missing["completeLocalPatch"], false, "{only_missing}");
+    assert_eq!(only_missing["patch"], "", "{only_missing}");
 
     // Acknowledge the rework; the next read collapses again.
     let _ = coord_json(
@@ -301,6 +363,8 @@ fn incremental_inspect_provider_manifests_bind_evidence_and_filter_paths() {
     assert_eq!(first["reason"], "first read", "{first}");
     assert!(first["patch"].as_str().unwrap_or("").contains("+run-"), "{first}");
     assert_eq!(first["fileCounts"]["cumulative"], 1, "{first}");
+    assert_eq!(first["completeLocalPatch"], false, "provider full reads are not a Git patch: {first}");
+    assert!(first["navigation"].is_array(), "{first}");
     let digest1 = first["evidenceDigest"].as_str().unwrap().to_string();
 
     // Filtered first read respects --path and never exposes the ack digest.
@@ -309,6 +373,7 @@ fn incremental_inspect_provider_manifests_bind_evidence_and_filter_paths() {
     assert_eq!(ffirst["mode"], "full", "{ffirst}");
     assert_eq!(ffirst["path"], "doc/note", "{ffirst}");
     assert_eq!(ffirst["filtered"], true, "{ffirst}");
+    assert_eq!(ffirst["completeLocalPatch"], false, "{ffirst}");
     assert!(ffirst["evidenceDigest"].is_null(), "filtered reads must not expose the ack digest: {ffirst}");
 
     // Unsafe literal filters are rejected client-side by the shared validator.
@@ -380,6 +445,7 @@ fn incremental_inspect_provider_manifests_bind_evidence_and_filter_paths() {
     assert!(patch.contains("-run-") && patch.contains("+run-"), "delta must show previous->current: {delta}");
     assert_eq!(delta["fileCounts"]["delta"], 1, "{delta}");
     assert_eq!(delta["fileCounts"]["cumulative"], 1, "{delta}");
+    assert_eq!(delta["completeLocalPatch"], false, "{delta}");
     let digest2 = delta["evidenceDigest"].as_str().unwrap().to_string();
 
     // Literal path filter: matching file keeps the delta, foreign path empties it; the

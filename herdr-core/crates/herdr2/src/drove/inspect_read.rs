@@ -21,17 +21,69 @@ fn valid_tree_id(s: &str) -> bool {
 
 /// `git diff` between two tree objects of the same repository; reversions included.
 /// Byte-exact output: no trimming, no external diff drivers, no textconv rewrites.
-fn tree_delta(run: &Run, previous: &str, current: &str) -> Result<String, String> {
+/// `filter` is a literal path placed after `--`.
+fn tree_delta(run: &Run, previous: &str, current: &str, filter: Option<&str>) -> Result<String, String> {
     if !valid_tree_id(previous) || !valid_tree_id(current) {
         return Err("receipt tree is not a valid git object name".into());
     }
-    let out = crate::checkpoint::run_git_bytes(
-        Path::new(&run.cwd),
-        &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", previous, current, "--"],
-        &[],
-        None,
-    )?;
+    let mut args =
+        vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", previous, current, "--"];
+    if let Some(path) = filter {
+        args.push(path);
+    }
+    let out = crate::checkpoint::run_git_bytes(Path::new(&run.cwd), &args, &[], None)?;
     String::from_utf8(out).map_err(|e| e.to_string())
+}
+
+/// Paths and kinds between two trees. Deletions stay visible to navigation.
+fn changed_between(run: &Run, previous: &str, current: &str) -> Result<Vec<worktree::ChangedFile>, String> {
+    if !valid_tree_id(previous) || !valid_tree_id(current) {
+        return Err("receipt tree is not a valid git object name".into());
+    }
+    worktree::changed_files_between(Path::new(&run.cwd), previous, current)
+}
+
+fn candidate_files(d: &Delivery) -> Vec<worktree::ChangedFile> {
+    d.candidate.as_ref().map(|c| c.changed_files.clone()).unwrap_or_default()
+}
+
+/// Cumulative files, plus deletions that exist only in the delta (a full reversion is absent from the candidate).
+fn review_files(cumulative: &[worktree::ChangedFile], delta: &[worktree::ChangedFile]) -> Vec<worktree::ChangedFile> {
+    let mut files = cumulative.to_vec();
+    let mut seen: std::collections::BTreeSet<String> = files.iter().map(|f| f.path.clone()).collect();
+    for file in delta {
+        if file.change == worktree::FileChange::Deleted && seen.insert(file.path.clone()) {
+            files.push(file.clone());
+        }
+    }
+    files
+}
+
+fn attach_read(
+    core: &Arc<Core>,
+    task: &Task,
+    out: &mut Value,
+    files: &[worktree::ChangedFile],
+    changed: super::inspect_nav::ChangeSet,
+    filter: Option<&str>,
+    complete_local_patch: bool,
+) {
+    if let Some(path) = filter {
+        out["path"] = json!(path);
+        out["filtered"] = json!(true);
+    }
+    // True only for an unfiltered full Git patch. Filters, deltas, unchanged and provider reads stay false.
+    out["completeLocalPatch"] = json!(complete_local_patch && filter.is_none());
+    let attempts = core.drove.store.list_attempts(Some(&task.run_id), Some(&task.id), None);
+    out["navigation"] = json!(super::inspect_nav::build(files, changed, &super::inspect_nav::cites(task, &attempts)));
+}
+
+fn git_patch(run: &Run, d: &Delivery, filter: Option<&str>) -> Result<String, ApiErr> {
+    if let Some(c) = d.candidate.as_ref() {
+        let paths: Vec<&str> = filter.into_iter().collect();
+        return worktree::diff_patch(Path::new(&run.cwd), c, &paths).map_err(invalid);
+    }
+    candidate_patch(run, d)
 }
 
 fn base_of(d: &Delivery) -> String {
@@ -74,7 +126,7 @@ pub(in crate::drove) fn safe_filter_path(raw: &str) -> Result<&str, ApiErr> {
 /// Returns (cumulative file count, unfiltered patch, evidence digest). Truncated or
 /// failing diffs are rejected outright — degraded evidence must never authorize a
 /// receipt or an `unchanged`.
-fn provider_evidence(run: &Run, id: &str) -> Result<(usize, String, String), ApiErr> {
+fn provider_evidence(run: &Run, id: &str) -> Result<(Vec<worktree::ChangedFile>, String, String), ApiErr> {
     let diff = worktree::provider::diff(Path::new(&run.cwd), id, None, None)
         .map_err(|e| ApiErr::new(409, "invalid_state", format!("provider evidence unavailable: {e}")))?;
     if diff.truncated {
@@ -85,7 +137,7 @@ fn provider_evidence(run: &Run, id: &str) -> Result<(usize, String, String), Api
         ));
     }
     let digest = super::crypto::sha256_hex(json!([id, diff.files, diff.patch]).to_string().as_bytes());
-    Ok((diff.files.len(), diff.patch, digest))
+    Ok((diff.files, diff.patch, digest))
 }
 
 /// Incremental provider-manifest branch of `--since-read`. Git semantics stay in the
@@ -103,8 +155,9 @@ fn provider_since_read(
 ) -> Result<(), ApiErr> {
     let id = d.provider_hash.as_deref().ok_or_else(|| invalid("provider candidate is not pinned"))?;
     out["base"] = json!(d.provider_base);
-    let (cumulative, full_patch, digest) = provider_evidence(run, id)?;
-    out["fileCounts"] = json!({ "cumulative": cumulative });
+    let (cumulative_files, full_patch, digest) = provider_evidence(run, id)?;
+    out["fileCounts"] = json!({ "cumulative": cumulative_files.len() });
+    let nav_files = cumulative_files.clone();
     if filter.is_none() {
         // The digest authorizes acknowledgements; it is only shown to unfiltered reads.
         out["evidenceDigest"] = json!(digest);
@@ -131,6 +184,7 @@ fn provider_since_read(
         out["mode"] = json!("full");
         out["reason"] = json!(reason);
         out["patch"] = json!(display_patch(filter)?);
+        attach_read(core, task, out, &nav_files, super::inspect_nav::ChangeSet::All, filter, false);
         Ok(())
     };
     let Some(receipt) = core.drove.store.read_receipt(&task.id) else {
@@ -152,6 +206,15 @@ fn provider_since_read(
         if receipt_digest == digest {
             out["mode"] = json!("unchanged");
             out["patch"] = json!("");
+            attach_read(
+                core,
+                task,
+                out,
+                &cumulative_files,
+                super::inspect_nav::ChangeSet::Only(Vec::new()),
+                filter,
+                false,
+            );
             return Ok(());
         }
         // Same pinned manifest, different frozen evidence: drifted or tampered data.
@@ -164,20 +227,33 @@ fn provider_since_read(
     if !matches!(provider_evidence(run, &receipt.candidate), Ok((_, _, ref prev)) if prev == receipt_digest) {
         return full_with_reason(out, "previous candidate evidence drifted or unavailable", filter);
     }
-    match worktree::provider::diff(Path::new(&run.cwd), id, Some(receipt.candidate.as_str()), filter) {
+    // Navigation uses the unfiltered delta. A requested `--path` only narrows the displayed patch.
+    match worktree::provider::diff(Path::new(&run.cwd), id, Some(receipt.candidate.as_str()), None) {
         Ok(delta) if !delta.truncated => {
-            if let Some(f) = filter
-                && delta.files.iter().any(|file| file.path != f)
-            {
-                return Err(ApiErr::new(
-                    422,
-                    "filter_not_honored",
-                    "the provider did not honor the literal path filter; refusing to show unfiltered material",
-                ));
-            }
+            let (patch, delta_count) = if let Some(f) = filter {
+                match worktree::provider::diff(Path::new(&run.cwd), id, Some(receipt.candidate.as_str()), Some(f)) {
+                    Ok(shown) if !shown.truncated && shown.files.iter().all(|file| file.path == f) => {
+                        (shown.patch, shown.files.len())
+                    }
+                    Ok(shown) if !shown.truncated => {
+                        return Err(ApiErr::new(
+                            422,
+                            "filter_not_honored",
+                            "the provider did not honor the literal path filter; refusing to show unfiltered material",
+                        ));
+                    }
+                    Ok(_) => return full_with_reason(out, "delta truncated", filter),
+                    Err(_) => return full_with_reason(out, "delta unavailable", filter),
+                }
+            } else {
+                (delta.patch.clone(), delta.files.len())
+            };
             out["mode"] = json!("delta");
-            out["patch"] = json!(delta.patch);
-            out["fileCounts"]["delta"] = json!(delta.files.len());
+            out["patch"] = json!(patch);
+            out["fileCounts"]["delta"] = json!(delta_count);
+            let paths = delta.files.iter().map(|file| file.path.clone()).collect();
+            let files = review_files(&cumulative_files, &delta.files);
+            attach_read(core, task, out, &files, super::inspect_nav::ChangeSet::Only(paths), filter, false);
             Ok(())
         }
         Ok(_) => full_with_reason(out, "delta truncated", filter),
@@ -204,13 +280,6 @@ pub(super) async fn since_read_http(
     let filter = body["path"].as_str().map(str::trim).filter(|s| !s.is_empty());
     if let Some(f) = filter {
         safe_filter_path(f)?;
-        if d.provider_base.is_none() {
-            return Err(ApiErr::new(
-                400,
-                "invalid_params",
-                "--path filtering needs a provider manifest delivery; Git candidates always diff in full",
-            ));
-        }
     }
     if d.provider_base.is_some() && d.provider_hash.is_some() {
         let candidate = d.provider_hash.clone();
@@ -233,46 +302,60 @@ pub(super) async fn since_read_http(
         "currentTree": current_tree,
         "base": base_of(d),
     });
-    let full = |out: &mut Value, reason: &str, run: &Run, d: &Delivery| -> Result<(), ApiErr> {
+    let files = candidate_files(d);
+    let full_files = files.clone();
+    let full = |out: &mut Value, reason: &str| -> Result<(), ApiErr> {
         out["mode"] = json!("full");
         out["reason"] = json!(reason);
-        out["patch"] = json!(candidate_patch(run, d)?);
+        out["patch"] = json!(git_patch(&run, d, filter)?);
+        attach_read(core, &task, out, &full_files, super::inspect_nav::ChangeSet::All, filter, true);
         Ok(())
     };
     let Some(receipt) = core.drove.store.read_receipt(id) else {
         // First read: the full frozen patch, no receipt written.
-        full(&mut out, "first read", &run, d)?;
+        full(&mut out, "first read")?;
         return Ok(out);
     };
     out["previousTree"] = json!(receipt.tree);
     if receipt.session != run.coordinator.host_session || run.coordinator.generation != receipt.generation {
         // The coordinator identity moved (transfer or resume); the previous read is
         // not this reader's baseline anymore.
-        full(&mut out, "coordinator changed since the last read", &run, d)?;
+        full(&mut out, "coordinator changed since the last read")?;
         return Ok(out);
     }
     if base_of(d) != receipt.base {
         // A different base invalidates tree-to-tree comparison even when trees match.
-        full(&mut out, "base changed", &run, d)?;
+        full(&mut out, "base changed")?;
         return Ok(out);
     }
     if current_tree.is_empty() || receipt.tree.is_empty() {
-        full(&mut out, "unsupported delta (no comparable candidate tree)", &run, d)?;
+        full(&mut out, "unsupported delta (no comparable candidate tree)")?;
         return Ok(out);
     }
     if current_tree == receipt.tree {
         out["mode"] = json!("unchanged");
         out["patch"] = json!("");
+        attach_read(core, &task, &mut out, &files, super::inspect_nav::ChangeSet::Only(Vec::new()), filter, false);
         return Ok(out);
     }
-    match tree_delta(&run, &receipt.tree, &current_tree) {
+    let delta_files = match changed_between(&run, &receipt.tree, &current_tree) {
+        Ok(delta_files) => delta_files,
+        Err(_) => {
+            full(&mut out, "missing previous tree")?;
+            return Ok(out);
+        }
+    };
+    match tree_delta(&run, &receipt.tree, &current_tree, filter) {
         Ok(patch) => {
             out["mode"] = json!("delta");
             out["patch"] = json!(patch);
+            let paths = delta_files.iter().map(|file| file.path.clone()).collect();
+            let review = review_files(&files, &delta_files);
+            attach_read(core, &task, &mut out, &review, super::inspect_nav::ChangeSet::Only(paths), filter, false);
             Ok(out)
         }
         Err(_) => {
-            full(&mut out, "missing previous tree", &run, d)?;
+            full(&mut out, "missing previous tree")?;
             Ok(out)
         }
     }
