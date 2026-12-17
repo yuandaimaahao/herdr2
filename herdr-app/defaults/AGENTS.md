@@ -111,10 +111,14 @@ The Pair task card displays elapsed time, receipt state, worker-reported checks
 and independent Core checks separately. Model labels show the current request
 and a matching live worker's CLI status bar or ACP configuration. Neither
 confirms the backend model or cost.
-Before a CLI main dispatches its first task, the Pair dialog shows whether
-Core returned the Pair instructions. A manually started Codex (for example
-`codex resume` in a plain zsh) may lack Herdr2 hooks; if a new message leaves
-the hook waiting, review the Herdr2 UserPromptSubmit, PostCompact, and PostToolUse
+An agent started by typing a command in a shell (including `codex resume`)
+cannot add or launch a Pair worker. Click **+ (New agent or terminal)** in
+Herdr2's tab bar and choose an agent so Herdr2 can load the Pair hooks. Add
+the worker in that session. Existing bindings remain visible and can be unbound.
+
+Before a managed CLI main dispatches its first task, the Pair dialog shows
+whether Core returned the Pair instructions. If a new message leaves the
+hook waiting, review the Herdr2 UserPromptSubmit, PostCompact, and PostToolUse
 commands in `/hooks`. While waiting, **Copy binding check** copies a message
 asking the main session to run `h2 pair status --compact`, verify the binding
 and report any existing task without authorizing edits or dispatching. Binding or rebinding during an in-flight turn delivers

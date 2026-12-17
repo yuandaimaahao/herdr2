@@ -15,7 +15,7 @@
 
 ## Pair 主会话兜底检查
 
-在 Herdr2 主会话中（设置了 `H2_TERMINAL_ID`，且 `H2_PAIR_ROLE` 未设置或不是 `sub`/`reviewer`/`explorer` 等子角色），开工前以及会话中途绑定时主动运行 `h2 pair status --compact` 兜底，避免 hook 未触发或 `codex resume` 等场景漏掉注入而感知不到副手。核对绑定状态、已有任务和 `cwd`；精简结果不够时再读完整 `h2 pair status`。未绑定、命令不可用或调用失败时按正常工作继续，不自动绑定、不自动授权，也不重复派单。
+在 Herdr2 主会话中（设置了 `H2_TERMINAL_ID`，且 `H2_PAIR_ROLE` 未设置或不是 `sub`/`reviewer`/`explorer` 等子角色），开工前以及会话中途绑定时主动运行 `h2 pair status --compact` 兜底，避免 hook 未触发时漏掉绑定。若返回 `manualCliMain: true`，当前主会话不能添加或启动副手。需要使用 Pair 时，提示用户点击 Herdr2 标签栏「+」（新建智能体或终端），选择智能体，在新会话添加副手。核对绑定状态、已有任务和 `cwd`；精简结果不够时再读完整 `h2 pair status`。未绑定、命令不可用或调用失败时按正常工作继续，不自动绑定、不自动授权，也不重复派单。
 
 ## 同步接口和文档
 

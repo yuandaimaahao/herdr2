@@ -37,6 +37,16 @@ async function fixture(language = "en") {
   return { d, rec, task, binding, tree, click, calls, ui };
 }
 
+test("manual CLI keeps existing deliveries inspectable without sending new work", async () => {
+  const { d, binding, tree, ui, rec } = await fixture();
+  ui.install(d, { bound: true, binding, manualCliMain: true });
+  d.rebaseConflict = { id: rec.id, files: ["a.txt"] };
+  expect(findById(tree(), "pair-diff-candidate")).toBeTruthy();
+  expect(findById(tree(), "pair-task-rollback")).toBeTruthy();
+  expect(findById(tree(), "pair-rebase-delegate")).toBeNull();
+  expect(findById(tree(), "pair-reject")).toBeNull();
+});
+
 for (const lang of ["en", "zh-CN"]) {
   const zh = lang === "zh-CN";
   test(lang + " shows CLI hook progress and copies a first dispatch request without sending it", async () => {
@@ -59,7 +69,7 @@ for (const lang of ["en", "zh-CN"]) {
     expect(tree()).toBeUndefined();
   });
 
-  test(lang + " offers a copy-only binding check for manually started Codex sessions without hooks", async () => {
+  test(lang + " offers a copy-only binding check while a managed CLI is waiting for hooks", async () => {
     const { d, tree, calls, ui } = await fixture(lang);
     const first = { status: "ready", bindingEpoch: 2, fullSpecInjectedEpoch: 1, history: [] };
     for (const bad of ["a1", "t0", "t1a", "tmp", ""]) {
@@ -76,8 +86,8 @@ for (const lang of ["en", "zh-CN"]) {
     }
     d.mainLocal = "t6p";
     const card = textOf(tree());
-    expect(card).toContain(zh ? "手动启动的 Codex" : "Manually started Codex");
-    expect(card).toContain(zh ? "可能没有加载 Herdr2 钩子" : "may lack Herdr2 hooks");
+    expect(card).toContain(zh ? "可复制绑定检查" : "copy the binding check");
+    expect(card).toContain("/hooks");
     let copied = "";
     let notified = 0;
     findById(tree(), "pair-copy-binding-check").click({}, {
@@ -97,7 +107,7 @@ for (const lang of ["en", "zh-CN"]) {
     expect(request).toContain("h2 pair dispatch --stdin --compact");
     expect(calls).toEqual([]);
     d.binding.fullSpecInjectedEpoch = 2;
-    expect(textOf(tree())).not.toContain(zh ? "手动启动的 Codex" : "Manually started Codex");
+    expect(textOf(tree())).not.toContain("/hooks");
     expect(findById(tree(), "pair-copy-binding-check")).toBeNull();
     expect(findById(tree(), "pair-copy-dispatch")).not.toBeNull();
   });

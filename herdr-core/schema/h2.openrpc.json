@@ -7431,6 +7431,10 @@
           "mainAddr": {
             "type": "string"
           },
+          "manualCliMain": {
+            "description": "A supported CLI was started inside a plain interactive shell. Pair worker launches are unavailable.",
+            "type": "boolean"
+          },
           "suggestedDefault": {
             "anyOf": [
               {
@@ -12022,7 +12026,7 @@
       "name": "Apache-2.0"
     },
     "title": "herdr2",
-    "version": "2.0.50"
+    "version": "2.0.51"
   },
   "methods": [
     {

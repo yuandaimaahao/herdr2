@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### 中文
+
+- **Pair** 在普通终端中手动启动的主智能体无法添加或启动副手。请点击 Herdr2 标签栏的「+」（新建智能体或终端），选择智能体后在新会话中添加副手。已有绑定仍可查看和解绑。
+
+### English
+
+- **Pair** blocks adding or starting workers from agents launched manually in an interactive shell. Click **+ (New agent or terminal)** in Herdr2, select an agent and add a worker in the new session. Existing bindings remain available for inspection and unbinding.
+
 ## v2.0.51
 
 ### 中文

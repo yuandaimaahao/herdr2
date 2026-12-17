@@ -4,6 +4,7 @@
 // Props: { overlay, main }.
 
 import { taskUi } from "./task_ui.js";
+import { manualPairHint } from "@herdr/shared/pair.js";
 import { renderRollbackPreview } from "./rollback_ui.js";
 import { buildSubBindArgs, renderSubConfigFields } from "./form_ui.js";
 import { renderWorktreeAlerts } from "./worktrees_ui.js";
@@ -63,6 +64,7 @@ export default class PairDialog extends View {
     this.error = null;
     this.notice = null;
     this.bound = false;
+    this.manualCliMain = false;
     this.binding = null;
     this.worktreeReport = null;
     this.worktreeDiscardConfirmId = null;
@@ -167,7 +169,7 @@ export default class PairDialog extends View {
       const last = taskUi.latest(this.binding);
       const hasLiveWork = Boolean(
         this.binding.activeDispatchId
-        || taskUi.awaitingFirstDispatch(this.mainLocal, this.binding)
+        || (!this.manualCliMain && taskUi.awaitingFirstDispatch(this.mainLocal, this.binding))
         || this.binding.pendingPermission
         || this.binding.pendingQuestion
         || this.binding.takeover
@@ -252,6 +254,10 @@ export default class PairDialog extends View {
       if (!detail && res?.stderr) {
         try { detail = JSON.parse(res.stderr)?.error; } catch {}
       }
+      if (detail?.kind === "manual_cli_main") {
+        this.manualCliMain = true;
+        throw new Error(manualPairHint(tr));
+      }
       const err = new Error(detail?.message || String(res?.stderr || res?.stdout || "").trim() || tr("Command failed", "命令执行失败"));
       err.hint = String(detail?.hint || detail?.data?.hint || "");
       throw err;
@@ -267,13 +273,7 @@ export default class PairDialog extends View {
     this.catalog = mergeAgentCatalogs(this.catalog, extractLiveAcpCatalog(terminals(), this.machine, DEFAULT_ACP_ALIAS));
     cx?.notify?.();
     try {
-      let [statusData, cfgData, worktreesData, probeRes] = await Promise.all([
-        this.mainLocal ? this.callPair(["status", "--main", this.mainLocal]) : Promise.resolve({ bound: false }),
-        this.callPair(["config"]).catch(() => ({})),
-        this.callPair(["worktrees"]).catch(() => null),
-        h2(["drove", "probe", ...(this.machine ? ["--on", this.machine] : []), "--json"], { timeout: 15000 }).catch(() => null),
-      ]);
-      this.worktreeReport = worktreesData;
+      let statusData = this.mainLocal ? await this.callPair(["status", "--main", this.mainLocal]) : { bound: false };
 
       // If the user just closed the previous sub-agent and immediately clicked `+ Pair` while
       // `pair.unbind` is still finishing on Core, wait briefly until Core reflects the unbind so
@@ -290,6 +290,18 @@ export default class PairDialog extends View {
         }
       }
 
+      taskUi.install(this, statusData);
+      if (this.manualCliMain) {
+        this.worktreeReport = this.bound ? await this.callPair(["worktrees"]).catch(() => null) : null;
+        return;
+      }
+
+      const [cfgData, worktreesData, probeRes] = await Promise.all([
+        this.callPair(["config"]).catch(() => ({})),
+        this.callPair(["worktrees"]).catch(() => null),
+        h2(["drove", "probe", ...(this.machine ? ["--on", this.machine] : []), "--json"], { timeout: 15000 }).catch(() => null),
+      ]);
+      this.worktreeReport = worktreesData;
       let shouldRefreshProbe = false;
       if (probeRes?.code === 0 && probeRes.stdout) {
         try {
@@ -328,7 +340,6 @@ export default class PairDialog extends View {
         });
       }
 
-      taskUi.install(this, statusData);
       this.pairConfig = cfgData ?? {};
       this.autoBindNew = Boolean(cfgData?.autoBindNewSessions);
       const curTerm = terminals().find((x) => x.address === this.mainFull);
@@ -382,7 +393,7 @@ export default class PairDialog extends View {
   }
 
   async doBind(cx, saveMode = "bind") {
-    if (this.busy) return;
+    if (this.busy || this.loading || this.manualCliMain) return;
     this.busy = saveMode;
     this.error = null;
     this.notice = null;
@@ -727,7 +738,7 @@ export default class PairDialog extends View {
     const winH = rawWinH > 200 ? rawWinH : 740;
     const chromeH = 170 + (this.error ? 42 : 0) + (this.notice ? 42 : 0);
     const maxBodyH = Math.max(220, Math.floor(winH * 0.85) - chromeH);
-    const scrollViewportH = Math.min(maxBodyH, 580);
+    const scrollViewportH = this.manualCliMain && !this.bound ? 90 : Math.min(maxBodyH, 580);
 
     return v_flex()
       .id("pair-dialog")
@@ -775,7 +786,7 @@ export default class PairDialog extends View {
                       .text_size(14.5)
                       .font_semibold()
                       .child(
-                        this.kind === "cli"
+                        this.manualCliMain ? tr("Pair Mode", "主从协同") : this.kind === "cli"
                           ? tr("Pair Mode · CLI Sub-Agent", "主从双 Agent 协同（CLI 副手）")
                           : tr("Pair Mode · ACP Sub-Agent", "主从双 Agent 协同（ACP 副手）"),
                       ),
@@ -785,7 +796,7 @@ export default class PairDialog extends View {
                       .text_size(11.8)
                       .text_color(t.muted)
                       .child(
-                        this.kind === "cli"
+                        this.manualCliMain ? mainTitle : this.kind === "cli"
                           ? tr(`Main session: ${mainTitle} · Sub-agent runs in background CLI PTY`, `主会话：${mainTitle} · 副 Agent 运行于后台静默 CLI 终端`)
                           : tr(`Main session: ${mainTitle} · Sub-agent runs as headless ACP`, `主会话：${mainTitle} · 副 Agent 运行于无头 ACP 会话`),
                       ),
@@ -851,11 +862,14 @@ export default class PairDialog extends View {
               .px(16)
               .py(4)
               .gap(12)
+              .when(this.manualCliMain && !this.error, (el) =>
+                el.child(div().id("pair-manual-main").text_size(12.5).child(manualPairHint(tr))),
+              )
               .when(Boolean(this.rollbackPreview), (el) => el.child(renderRollbackPreview(this, t)))
               .when(Boolean(worktreeAlerts), (el) => el.child(worktreeAlerts))
               .when(Boolean(taskCard), (el) => el.child(taskCard))
-              .child(renderSubConfigFields(this, t, caps))
-              .when(this.reviewerEnabled, (el) => el.child(renderReviewerConfigCard(this, t)))
+              .when(!this.manualCliMain, (el) => el.child(renderSubConfigFields(this, t, caps)))
+              .when(!this.manualCliMain && this.reviewerEnabled, (el) => el.child(renderReviewerConfigCard(this, t)))
               .when(usageRow !== null, (el) => el.child(usageRow))
               .when(historySection !== null, (el) => el.child(historySection))
           )
@@ -905,7 +919,7 @@ export default class PairDialog extends View {
                   }, "#ef4444"),
                 ),
               )
-              .when(this.bound, (el) =>
+              .when(this.bound && !this.manualCliMain, (el) =>
                 el.child(
                   this.pill("pair-act-reset", tr("Reset", "重置上下文"), false, (_e, cx) => {
                     this.doSimpleAction(cx, "reset", ["reset", "--main", this.mainLocal], tr("Sub-agent context reset.", "已重置副手上下文。"));
@@ -920,7 +934,10 @@ export default class PairDialog extends View {
                 ),
               ),
           )
-          .child(
+          .when(this.manualCliMain, (el) =>
+            el.child(this.pill("pair-act-close", tr("Close", "关闭"), false, () => closeOverlay(props()?.overlay))),
+          )
+          .when(!this.manualCliMain, (el) => el.child(
             h_flex()
               .flex_wrap()
               .gap(6)
@@ -944,7 +961,7 @@ export default class PairDialog extends View {
               .child(
                 this.pill(
                   "pair-act-bind",
-                  this.busy === "bind"
+                  this.loading ? tr("Checking Pair…", "正在检查 Pair…") : this.busy === "bind"
                     ? tr("Binding…", "绑定中…")
                     : this.bound
                       ? tr("Update Pair", "更新副手")
@@ -955,7 +972,7 @@ export default class PairDialog extends View {
                   },
                 ),
               ),
-          ),
+          )),
       );
   }
 }

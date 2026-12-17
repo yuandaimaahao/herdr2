@@ -671,7 +671,14 @@ impl PairRuntime {
             (inner.state.bindings.get(&main_addr).cloned(), resolve_default_sub(&inner.config, &main_cwd))
         };
         let bound = binding.is_some();
-        Ok(PairGetResult { main_addr, bound, binding: binding.map(|b| enrich_binding(core, b)), suggested_default })
+        let manual_cli_main = eligibility::is_manual_main(core, &main_addr);
+        Ok(PairGetResult {
+            main_addr,
+            manual_cli_main,
+            bound,
+            binding: binding.map(|b| enrich_binding(core, b)),
+            suggested_default,
+        })
     }
 
     pub fn list(&self, core: &Core) -> PairListResult {
@@ -753,6 +760,7 @@ impl PairRuntime {
         core: &Arc<Core>,
         binding: &PairBinding,
     ) -> Result<(TargetKey, String, bool, bool), RpcError> {
+        eligibility::check_worker_access(core, &binding.main_addr)?;
         let custom_argv = !binding.spec.argv.is_empty();
         // v2 isolation: the sub-agent process always executes inside the daemon-owned detached
         // worktree (with the owner subdirectory mirrored into it) — never in the owner

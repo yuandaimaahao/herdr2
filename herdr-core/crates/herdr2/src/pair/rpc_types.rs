@@ -153,6 +153,9 @@ pub struct PairGetParams {
 #[serde(rename_all = "camelCase")]
 pub struct PairGetResult {
     pub main_addr: String,
+    /// A supported CLI was started inside a plain interactive shell. Pair worker launches are unavailable.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub manual_cli_main: bool,
     pub bound: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding: Option<PairBindingView>,

@@ -9,6 +9,7 @@ impl PairRuntime {
             return Err(RpcError::invalid_params("dispatch task cannot be empty"));
         }
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), true)?;
+        eligibility::check_worker_access(core, &main_addr)?;
         if p.wake_main && (p.wait || !matches!(TargetKey::parse(&main_addr), Some(TargetKey::Agent(_)))) {
             return Err(RpcError::invalid_params("wakeMain requires wait=false and an ACP main"));
         }

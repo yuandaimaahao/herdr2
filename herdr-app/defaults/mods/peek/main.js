@@ -7,6 +7,7 @@ import { h_flex, v_flex, Popup, TextareaState, Textarea, InputState, Input, Text
 import { agents, terminals, panes, spaces, focused, run, theme, settings, home, props, closeOverlay, openOverlay, checking, h2, exec, notify, shared, setShared, nextCommand, keys, window as appWindow, readImageDataUrl, pasteClipboardAttachments, prepareAttachments, pickAttachments } from "herdr";
 import { buildConversationItems, buildPtySessionBadges, detectPtySessionReset, summarizeActivityGroup, toolIconPath, isQuestionTool, formatTime, shortenPath, normalizeConfigOptions, filterConfigChoices, normalizeInboxItems, parseToolDetail, resolveEffortVisual, resolvePeerAddress, isImageAttachment, formatAttachmentBytes, attachmentDisplayName, extractTurnFilePatch, resolveChangedFilePath, isAbsoluteFilePath, extractTranscriptPromptHistory, mergePromptHistory, stepPromptHistory, isCodexAgentRecord, normalizeAvailableCommands, detectComposerTrigger, buildCompletionItems, applyComposerCompletion, parseTaskSlashCommand, parsePairSlashCommand, supportsPairMain, resolveAcpAuthErrorAction, normalizePendingQuestion, createQuestionDraft, getQuestionFocusIndex, stepQuestionFocus, buildQuestionSubmission, linkifyFilePaths, resolveLinkPaths, parseClickableFileLink } from "./acp_model.js";
 import { renderMermaidSvg } from "@herdr/shared/mermaid_svg.js";
+import { manualPairHint } from "@herdr/shared/pair.js";
 import { renderMathSvg, rewriteInlineMathInMarkdown } from "@herdr/shared/math_svg.js";
 import { escapeXml } from "@herdr/shared/svg_utils.js";
 import { renderAcpPredictBanner } from "./predict_banner.js";
@@ -1584,7 +1585,9 @@ export default class Peek extends View {
           let msg = String(res?.stderr || res?.stdout || "").trim();
           try {
             const parsed = JSON.parse(msg);
-            if (parsed?.error?.message) {
+            if (parsed?.error?.kind === "manual_cli_main") {
+              msg = manualPairHint(tr);
+            } else if (parsed?.error?.message) {
               msg = parsed.error.hint ? `${parsed.error.message} (${parsed.error.hint})` : parsed.error.message;
             }
           } catch {}
@@ -1618,9 +1621,11 @@ export default class Peek extends View {
                     ? tr(`${(parsed?.bindings || []).length} active pair binding(s)`, `当前共有 ${(parsed?.bindings || []).length} 个活跃副手绑定`)
                     : pairCmd.action === "config"
                       ? tr(`Default sub-agent: ${parsed?.defaultSub?.agent || "(none)"}${cfgKind}`, `默认副手：${parsed?.defaultSub?.agent || "未配置"}${cfgKind}`)
-                      : parsed?.bound
-                        ? tr(`Paired with ${parsed?.binding?.spec?.agent}${stKind} (${phase})`, `已绑定 ${parsed?.binding?.spec?.agent}${stKind}（${phase}）`)
-                        : tr("No paired sub-agent bound. Run /pair <agent>.", "当前未绑定副手，输入 /pair <agent> 绑定。");
+                      : parsed?.manualCliMain
+                        ? manualPairHint(tr)
+                        : parsed?.bound
+                          ? tr(`Paired with ${parsed?.binding?.spec?.agent}${stKind} (${phase})`, `已绑定 ${parsed?.binding?.spec?.agent}${stKind}（${phase}）`)
+                          : tr("No paired sub-agent bound. Run /pair <agent>.", "当前未绑定副手，输入 /pair <agent> 绑定。");
         if (typeof notify === "function") {
           notify({ title: tr("Pair Mode", "主从协同"), body, level: "info" });
         }

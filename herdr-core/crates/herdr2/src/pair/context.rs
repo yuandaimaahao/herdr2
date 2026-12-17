@@ -38,6 +38,7 @@ impl PairRuntime {
                         || is_pair_child_label(&t.labels)
                         || t.lineage.as_ref().is_some_and(|l| l.kind == crate::handoff::LineageKind::SideChat)
                         || !crate::pty_adapters::detect_terminal_pair_cli_kind(&st, id).supports_pair()
+                        || eligibility::manual_cli(&st, id)
                     {
                         return;
                     }

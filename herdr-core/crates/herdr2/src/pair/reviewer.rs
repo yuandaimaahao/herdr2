@@ -48,6 +48,7 @@ impl super::PairRuntime {
         core: &Arc<Core>,
         binding: &PairBinding,
     ) -> Result<(TargetKey, String, bool, bool), RpcError> {
+        super::eligibility::check_worker_access(core, &binding.main_addr)?;
         let rev = binding
             .spec
             .active_reviewer()

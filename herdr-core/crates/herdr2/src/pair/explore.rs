@@ -633,6 +633,7 @@ impl PairRuntime {
 
     async fn explore_restricted(&self, core: &Arc<Core>, p: PairExploreParams) -> Result<PairExploreResult, RpcError> {
         let (binding, guard) = self.owner_binding(core, p.main.as_deref(), p.caller.as_deref())?;
+        eligibility::check_worker_access(core, &binding.main_addr)?;
         if binding.spec.kind != PairSubKind::Acp
             || !binding.spec.sandbox
             || crate::drove::sandbox::sandbox_backend() != "bwrap"
@@ -658,6 +659,7 @@ impl PairRuntime {
     async fn explore_worker(&self, core: &Arc<Core>, p: PairExploreParams) -> Result<PairExploreResult, RpcError> {
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), true)?;
+        eligibility::check_worker_access(core, &main_addr)?;
         takeover::check_caller(core, &main_addr, p.caller.as_deref())?;
         let guard = self.dispatch_lock_for(&main_addr).try_lock_owned().map_err(|_| {
             RpcError::new(

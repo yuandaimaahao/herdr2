@@ -35,6 +35,7 @@ function install(d, data) {
     d.diffCache = {};
   }
   d.bound = Boolean(data.bound);
+  d.manualCliMain = data.manualCliMain === true;
   d.binding = data.binding ?? null;
   d.taskStale = false;
 }
@@ -200,8 +201,8 @@ function firstDispatchCard(d, t) {
       ? tr("Waiting for the next prompt hook", "已绑定，等待主会话的下一次提交钩子")
       : tr("Pair instructions returned to the CLI · Awaiting first dispatch", "已向 CLI 返回 Pair 提示，等待首次派单")))
     .when(waiting, (el) => el.child(div().text_size(11.5).text_color(t.muted).child(tr(
-      "Manually started Codex (for example codex resume in a plain zsh) may lack Herdr2 hooks. If a new message still waits, copy the binding check or review UserPromptSubmit and PostCompact in /hooks.",
-      "手动启动的 Codex（例如在普通 zsh 中执行 codex resume）可能没有加载 Herdr2 钩子。若发送新消息后仍在等待，可复制绑定检查，或在 /hooks 中核对 UserPromptSubmit 与 PostCompact。",
+      "If Pair is still waiting after a new message, copy the binding check or review UserPromptSubmit and PostCompact in /hooks.",
+      "若发送新消息后仍在等待，可复制绑定检查，或在 /hooks 中核对 UserPromptSubmit 与 PostCompact。",
     ))))
     .child(h_flex().gap(6)
       .child(d.pill("pair-copy-dispatch", tr("Copy implementation request", "复制实施请求"), false, (_e, cx) => {
@@ -222,7 +223,7 @@ function firstDispatchCard(d, t) {
 
 function render(d, t) {
   const b = d.binding, rec = latest(b);
-  if (!rec?.id) return firstDispatchCard(d, t);
+  if (!rec?.id) return d.manualCliMain ? null : firstDispatchCard(d, t);
   const task = current(b);
   const phase = task?.phase || (rec.status === "merged" && rec.landed?.worktreeApplied ? "applied" : rec.status);
   const meta = statusMeta(phase);
@@ -357,8 +358,8 @@ function render(d, t) {
   const actions = row();
   if (allowed("merge")) actions.child(button("pair-merge", tr("Confirm merge", "确认合入"), "merge", true));
   if (allowed("rebase") || mp) actions.child(button("pair-rebase", tr("Rebase to latest", "变基到最新"), "rebase"));
-  if (rc || mp?.preflight?.cleanMergeable === false) actions.child(button("pair-rebase-delegate", tr("Delegate conflicts", "交给副手解冲突"), "rebase_delegate"));
-  if (allowed("reject")) actions.child(button("pair-reject", tr("Request edits", "退回修改"), "reject"));
+  if (!d.manualCliMain && (rc || mp?.preflight?.cleanMergeable === false)) actions.child(button("pair-rebase-delegate", tr("Delegate conflicts", "交给副手解冲突"), "rebase_delegate"));
+  if (!d.manualCliMain && allowed("reject")) actions.child(button("pair-reject", tr("Request edits", "退回修改"), "reject"));
   if (allowed("takeover")) actions.child(button("pair-takeover", tr("Take over checkout", "接管隔离工作区"), "takeover", true));
   if (allowed("rollback")) actions.child(d.pill("pair-task-rollback", tr("Preview rollback", "预览回滚"), false, (_e, cx) => d.doRollbackDispatch(cx, rec.id)));
 

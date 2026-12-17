@@ -118,6 +118,9 @@ impl PairRuntime {
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
         super::takeover::check_caller(core, &main_addr, p.caller.as_deref())?;
+        if p.delegate_conflicts {
+            eligibility::check_worker_access(core, &main_addr)?;
+        }
         let _guard = integration::lock_pair(self, &main_addr)?;
 
         let (cwd, binding, record) = resolve_rebase_record(self, &main_addr, p.dispatch_id.as_deref())?;

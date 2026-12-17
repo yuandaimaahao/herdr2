@@ -312,7 +312,7 @@ pub(crate) fn acceptance(r: &Value) -> Value {
 }
 
 pub(crate) fn status(r: &Value) -> Value {
-    let mut out = select(r, &["mainAddr", "bound"]);
+    let mut out = select(r, &["mainAddr", "bound", "manualCliMain"]);
     let b = &r["binding"];
     if b.is_object() {
         let mut binding = select(

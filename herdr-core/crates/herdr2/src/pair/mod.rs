@@ -27,6 +27,8 @@ mod sessions;
 
 pub(crate) mod diff_parse;
 mod dispatch;
+mod eligibility;
+pub(crate) use eligibility::MANUAL_CLI_MESSAGE;
 mod evidence;
 mod explore;
 mod explore_env;
@@ -751,6 +753,9 @@ fn resolve_main_target_checked(
                     t.address
                 )));
             }
+            if eligibility::manual_cli(&st, id) {
+                return Err(eligibility::manual_cli_error());
+            }
             let cli_kind = crate::pty_adapters::detect_terminal_pair_cli_kind(&st, id);
             if !cli_kind.supports_pair() {
                 return Err(RpcError::new(
@@ -759,7 +764,7 @@ fn resolve_main_target_checked(
                         "terminal {} runs an unsupported CLI for Pair Mode (supported CLIs: claude, codebuddy, codex, agy, zcode, dsh-tui; or use an ACP session)",
                         t.address
                     ),
-                    "start Claude Code, CodeBuddy, Codex, Antigravity (agy), ZCode, or DeepSeek Harness (dsh-tui) in the terminal, or use an ACP agent",
+                    "click + (New agent or terminal) in Herdr2 and select a supported CLI or ACP agent",
                 ));
             }
         }

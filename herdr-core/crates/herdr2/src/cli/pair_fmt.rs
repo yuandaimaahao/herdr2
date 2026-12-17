@@ -96,7 +96,11 @@ pub(super) fn first_turn_hint(b: &Value) -> Option<&'static str> {
 
 pub(super) fn format_status(r: &Value) -> String {
     let main_a = r["mainAddr"].as_str().unwrap_or("?");
+    let manual = r["manualCliMain"] == true;
     if r["bound"].as_bool() != Some(true) {
+        if manual {
+            return format!("{main_a}: {}", crate::pair::MANUAL_CLI_MESSAGE);
+        }
         let hint = r
             .get("suggestedDefault")
             .filter(|v| !v.is_null())
@@ -118,7 +122,9 @@ pub(super) fn format_status(r: &Value) -> String {
         "{main_a} -> {}{model} [{kind}, sub={sub}, status={status}{phase_part}]",
         spec_display(&b["spec"])
     )];
-    if let Some(hint) = first_turn_hint(b) {
+    if manual {
+        lines.push(crate::pair::MANUAL_CLI_MESSAGE.into());
+    } else if let Some(hint) = first_turn_hint(b) {
         lines.push(hint.into());
     }
     if let Some(exec_cwd) = b["execCwd"].as_str().filter(|s| !s.is_empty())

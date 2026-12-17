@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { parsePairSlashCommand } from "../defaults/mods/peek/acp_model.js";
+import { manualPairHint } from "../defaults/shared/pair.js";
 
 async function loadPeekClass(overrides: Record<string, any> = {}) {
   const peekDir = resolve(import.meta.dir, "../defaults/mods/peek");
@@ -150,7 +152,8 @@ async function loadPeekClass(overrides: Record<string, any> = {}) {
     buildCompletionItems: () => [],
     applyComposerCompletion: () => ({ value: "" }),
     parseTaskSlashCommand: () => null,
-    parsePairSlashCommand: () => null,
+    parsePairSlashCommand,
+    manualPairHint,
     supportsPairMain: () => false,
     resolveAcpAuthErrorAction: () => null,
     normalizePendingQuestion: () => null,
@@ -167,6 +170,7 @@ async function loadPeekClass(overrides: Record<string, any> = {}) {
     escapeXml: (s: string) => s,
     renderAcpPredictBanner: () => makeEl(),
     renderAcpQuestionCard: () => makeEl(),
+    ...overrides.env,
   };
 
   const argNames = Object.keys(env);
@@ -206,6 +210,27 @@ async function loadPeekClass(overrides: Record<string, any> = {}) {
     },
   };
 }
+
+test("manual CLI /pair commands show New Agent guidance instead of recommending another bind", async () => {
+  let bound = false;
+  const notices: string[] = [];
+  const { inst } = await loadPeekClass({ env: {
+    supportsPairMain: () => true,
+    settings: () => ({ language: "zh-CN" }),
+    h2: async (args: string[]) => args[1] === "status"
+      ? { code: 0, stdout: JSON.stringify({ bound, manualCliMain: true }) }
+      : { code: 1, stderr: JSON.stringify({ error: { kind: "manual_cli_main", message: "CLI error" } }) },
+    notify: (note: any) => notices.push(note.body),
+  } });
+  inst.input.set_value("/pair codex");
+  await inst.sendPrompt(false);
+  expect(inst.error).toContain("新建智能体或终端");
+  for (bound of [false, true]) {
+    inst.input.set_value("/pair status");
+    await inst.sendPrompt(false);
+    expect(notices.pop()).toContain("新建智能体或终端");
+  }
+});
 
 describe("peek conversation view scroll preservation and warm retention", () => {
   test("syncAutoFollowFromScroll does not falsely re-enable autoFollow during remount layout shrink", async () => {

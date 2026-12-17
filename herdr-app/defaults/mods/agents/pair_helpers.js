@@ -3,6 +3,7 @@
 // pair sub-agent launcher, and the Pair dialog opener.
 
 import { run, h2, exec, notify, openOverlay, settings } from "herdr";
+import { manualPairHint } from "@herdr/shared/pair.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -188,7 +189,8 @@ function launchPendingPairChild(k, ctx, cx, isReviewer) {
         let errMsg = String(res?.stderr || res?.stdout || "").trim();
         try {
           const pErr = JSON.parse(errMsg);
-          if (pErr?.error?.message) errMsg = pErr.error.message;
+          if (pErr?.error?.kind === "manual_cli_main") errMsg = manualPairHint(tr);
+          else if (pErr?.error?.message) errMsg = pErr.error.message;
         } catch {}
         if (typeof notify === "function") {
           notify({
