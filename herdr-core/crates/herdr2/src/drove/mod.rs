@@ -46,6 +46,7 @@ pub mod types;
 pub mod verify;
 mod verify_policy;
 mod wait;
+mod warm_reuse;
 pub mod worker_patch;
 pub mod yaml;
 

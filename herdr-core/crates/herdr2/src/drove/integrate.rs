@@ -70,6 +70,10 @@ pub async fn prepare_task_worktree(
         })
         .filter(|d| core.drove.store.get_attempt(&d.attempt_id).is_some_and(|a| a.outcome == Some(Outcome::Failed)))
         .map(|d| d.attempt_id.clone());
+    let prior_deliveries: Vec<Delivery> =
+        core.drove.store.list_tasks(&run.id).into_iter().filter_map(|t| t.delivery).collect();
+    let landed_candidate =
+        reuse_wt.as_deref().and_then(|path| super::warm_reuse::prior_landed_candidate(&prior_deliveries, path));
     let reuse_core = core.clone();
     let mut hints: Vec<String> = Vec::new();
     if !task.spec.target.trim().is_empty() {
@@ -125,16 +129,19 @@ pub async fn prepare_task_worktree(
                 let recovery_id = reuse_recovery_id
                     .clone()
                     .unwrap_or_else(|| format!("drove_reuse_{}", crate::drove::crypto::rand_id("wt")));
-                if let Ok((notice, _)) = crate::worktree::refresh_owned_worktree_safe(
+                // Refusal leaves `existing` untouched and allocates a fresh checkout.
+                // Never `git clean` here: ignored build caches stay on the old tree.
+                let (dir, notice) = super::warm_reuse::switch_warm_checkout(
                     &owner.repo_root,
                     existing_path,
                     &prev_base,
                     &base_commit,
                     &recovery_id,
-                    None,
-                ) {
-                    return Ok((existing.to_string(), Some(existing.to_string()), notice));
-                }
+                    landed_candidate.as_ref(),
+                    &wt_parent,
+                )?;
+                let s = dir.to_string_lossy().into_owned();
+                return Ok((s.clone(), Some(s), notice));
             }
         }
         let owned = crate::worktree::create_at(&owner.repo_root, &wt_parent, &base_commit)?;
@@ -375,6 +382,8 @@ fn merge_worktree_blocking(run_cwd: &str, wt_dir: &str, keep_for_reuse: bool) ->
     }
 
     if keep_for_reuse {
+        // Legacy fork merge only. Warm Drove reuse goes through `switch_warm_checkout`
+        // and must not `git clean -fdx` ignored caches. Breaker trees reset themselves.
         reset_worktree_clean(wt_dir);
     } else {
         cleanup_worktree_dir(run_cwd, Path::new(wt_dir));
@@ -524,6 +533,8 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
+/// Throwaway reset for legacy fork merges and breaker worktrees. Wipes ignored files.
+/// Ordinary warm checkout reuse must not call this.
 pub(super) fn reset_worktree_clean(wt_dir: &str) {
     let _ = super::bg_std_command("git").args(["-C", wt_dir, "reset", "-q", "HEAD"]).output();
     let _ = super::bg_std_command("git").args(["-C", wt_dir, "checkout", "-f", "--", "."]).output();

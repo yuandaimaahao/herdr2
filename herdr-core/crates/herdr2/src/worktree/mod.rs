@@ -18,8 +18,8 @@ pub(crate) mod retention;
 pub(crate) mod reuse;
 pub mod snapshot;
 pub(crate) use reuse::{
-    RecoveryOutcome, UncoveredPath, refresh_owned_worktree, refresh_owned_worktree_keep_ignored,
-    refresh_owned_worktree_safe, save_verified, save_verified_keep_ignored,
+    RecoveryOutcome, UncoveredPath, refresh_owned_worktree, refresh_owned_worktree_keep_ignored, save_verified,
+    save_verified_keep_ignored,
 };
 
 pub use snapshot::{
