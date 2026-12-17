@@ -291,3 +291,122 @@ export function formatPrimaryRef(refs) {
   if (tagRef) return tagRef.slice("tag: ".length).trim();
   return refs[0];
 }
+
+/**
+ * Parse `git diff-tree --no-commit-id -r --root -m --first-parent -M --name-status -z <hash>`.
+ */
+export function parseCommitNameStatus(stdout, { limit = 1000 } = {}) {
+  const tokens = String(stdout ?? "").split("\0");
+  const files = [];
+  let total = 0;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const rawStatus = tokens[i];
+    if (!rawStatus) continue;
+    const code = rawStatus[0] || "M";
+    if (code === "R" || code === "C") {
+      const oldPath = tokens[i + 1] ?? "";
+      const newPath = tokens[i + 2] ?? "";
+      i += 2;
+      if (!newPath) continue;
+      total += 1;
+      if (files.length < limit) {
+        files.push({ path: newPath, oldPath: oldPath || null, status: code, rawStatus });
+      }
+    } else {
+      const path = tokens[i + 1] ?? "";
+      i += 1;
+      if (!path) continue;
+      total += 1;
+      if (files.length < limit) {
+        files.push({ path, oldPath: null, status: code, rawStatus });
+      }
+    }
+  }
+
+  return { files, total, limited: total > limit };
+}
+
+/**
+ * Parse `git diff-tree --no-commit-id -r --root -m --first-parent -M --numstat -z <hash>`.
+ */
+export function parseCommitNumstat(stdout) {
+  const tokens = String(stdout ?? "").split("\0");
+  const stats = new Map();
+
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i];
+    if (!entry) continue;
+    const t1 = entry.indexOf("\t");
+    if (t1 < 0) continue;
+    const t2 = entry.indexOf("\t", t1 + 1);
+    if (t2 < 0) continue;
+
+    const aStr = entry.slice(0, t1);
+    const dStr = entry.slice(t1 + 1, t2);
+    const rest = entry.slice(t2 + 1);
+    const binary = aStr === "-" || dStr === "-";
+    const add = binary ? 0 : (Number(aStr) || 0);
+    const del = binary ? 0 : (Number(dStr) || 0);
+
+    let path = rest;
+    if (!path) {
+      const oldPath = tokens[i + 1] ?? "";
+      const newPath = tokens[i + 2] ?? "";
+      i += 2;
+      path = newPath || oldPath;
+    }
+    if (!path) continue;
+
+    const prev = stats.get(path) ?? { add: 0, del: 0, binary: false };
+    stats.set(path, {
+      add: prev.add + add,
+      del: prev.del + del,
+      binary: prev.binary || binary,
+    });
+  }
+
+  return stats;
+}
+
+/**
+ * Combine commit `--name-status -z` and `--numstat -z` outputs into structured changed-file records.
+ */
+export function mergeCommitFiles(nameStatusStdout, numstatStdout, { limit = 1000 } = {}) {
+  const parsed = parseCommitNameStatus(nameStatusStdout, { limit });
+  const stats = parseCommitNumstat(numstatStdout);
+  const files = parsed.files.map((f) => {
+    const st = stats.get(f.path) ?? { add: 0, del: 0, binary: false };
+    return { ...f, add: st.add, del: st.del, binary: st.binary };
+  });
+  return { files, total: parsed.total, limited: parsed.limited };
+}
+
+/**
+ * Extract displayable diff lines from single-file `git show --format= -p <hash> -- <path>` output.
+ */
+export function formatCommitFileDiffLines(stdout, file = null, { tr = (en) => en } = {}) {
+  const raw = String(stdout ?? "").replace(/\r\n/g, "\n").replace(/\n$/, "");
+  if (raw) {
+    const all = raw.split("\n");
+    const first = all.findIndex((l) => l.startsWith("@@"));
+    if (first >= 0) return all.slice(first);
+    if (file?.binary || all.some((l) => l.startsWith("Binary files ") || l === "GIT binary patch")) {
+      return [tr("Binary file changed", "二进制文件已变更")];
+    }
+    if (file?.oldPath && file.oldPath !== file.path) {
+      return [tr(`Renamed: ${file.oldPath} → ${file.path} (no content changes)`, `重命名：${file.oldPath} → ${file.path}（内容无变更）`)];
+    }
+    const meta = all.filter((l) =>
+      /^(?:old mode |new mode |new file mode |deleted file mode |rename from |rename to |copy from |copy to |similarity index )/.test(l),
+    );
+    if (meta.length > 0) return meta;
+  }
+  if (file?.binary) return [tr("Binary file changed", "二进制文件已变更")];
+  if (file?.oldPath && file.oldPath !== file.path) {
+    return [tr(`Renamed: ${file.oldPath} → ${file.path} (no content changes)`, `重命名：${file.oldPath} → ${file.path}（内容无变更）`)];
+  }
+  if (file?.status === "A") return [tr("Empty file added", "新增空文件")];
+  if (file?.status === "D") return [tr("Empty file deleted", "删除空文件")];
+  return [tr("No text diff available", "无文本差异可展示")];
+}

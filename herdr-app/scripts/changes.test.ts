@@ -30,6 +30,10 @@ import {
   parseStashCount,
   formatPrimaryRef,
   formatCommitRefs,
+  parseCommitNameStatus,
+  parseCommitNumstat,
+  mergeCommitFiles,
+  formatCommitFileDiffLines,
 } from "../defaults/mods/changes/git_info.js";
 
 const source = await readFile(new URL("../defaults/mods/changes/main.js", import.meta.url), "utf8");
@@ -568,4 +572,69 @@ test("Changes git log supports upward boundary resize, full history pagination, 
   expect(source).toContain('"chg-git-log-list"');
   expect(source).toContain("ensureGitLogLoaded");
   expect(source).toContain("cleanBody");
+});
+
+test("mergeCommitFiles parses added, modified, deleted, renamed, binary, and spaced commit paths cleanly", () => {
+  const nameStatus = [
+    "M", "src/app.rs",
+    "A", "docs/new guide.md",
+    "D", "legacy/old.js",
+    "R085", "src/old_name.ts", "src/new_name.ts",
+    "M", "assets/logo.png",
+    "",
+  ].join("\0");
+  const numstat = [
+    "12\t4\tsrc/app.rs",
+    "40\t0\tdocs/new guide.md",
+    "0\t19\tlegacy/old.js",
+    "7\t3\t", "src/old_name.ts", "src/new_name.ts",
+    "-\t-\tassets/logo.png",
+    "",
+  ].join("\0");
+
+  const parsed = mergeCommitFiles(nameStatus, numstat);
+  expect(parsed.total).toBe(5);
+  expect(parsed.limited).toBe(false);
+  expect(parsed.files).toEqual([
+    { path: "src/app.rs", oldPath: null, status: "M", rawStatus: "M", add: 12, del: 4, binary: false },
+    { path: "docs/new guide.md", oldPath: null, status: "A", rawStatus: "A", add: 40, del: 0, binary: false },
+    { path: "legacy/old.js", oldPath: null, status: "D", rawStatus: "D", add: 0, del: 19, binary: false },
+    { path: "src/new_name.ts", oldPath: "src/old_name.ts", status: "R", rawStatus: "R085", add: 7, del: 3, binary: false },
+    { path: "assets/logo.png", oldPath: null, status: "M", rawStatus: "M", add: 0, del: 0, binary: true },
+  ]);
+
+  const limited = parseCommitNameStatus(nameStatus, { limit: 2 });
+  expect(limited.total).toBe(5);
+  expect(limited.limited).toBe(true);
+  expect(limited.files.length).toBe(2);
+  expect(parseCommitNumstat("").size).toBe(0);
+});
+
+test("formatCommitFileDiffLines extracts hunks and formats binary, pure-rename, and empty file diffs", () => {
+  const patch = [
+    "diff --git a/src/a.js b/src/a.js",
+    "index 1111111..2222222 100644",
+    "--- a/src/a.js",
+    "+++ b/src/a.js",
+    "@@ -1,2 +1,2 @@",
+    "-old",
+    "+new",
+  ].join("\n");
+  expect(formatCommitFileDiffLines(patch, { path: "src/a.js", status: "M", binary: false })).toEqual([
+    "@@ -1,2 +1,2 @@",
+    "-old",
+    "+new",
+  ]);
+  expect(formatCommitFileDiffLines("Binary files a/x.png and b/x.png differ\n", { path: "x.png", status: "M", binary: true })).toEqual([
+    "Binary file changed",
+  ]);
+  expect(formatCommitFileDiffLines(
+    "diff --git a/old.js b/new.js\nsimilarity index 100%\nrename from old.js\nrename to new.js\n",
+    { path: "new.js", oldPath: "old.js", status: "R", binary: false },
+  )).toEqual(["Renamed: old.js → new.js (no content changes)"]);
+  expect(formatCommitFileDiffLines("", { path: "empty.txt", status: "A", binary: false })).toEqual([
+    "Empty file added",
+  ]);
+  expect(source).toContain("loadCommitFiles");
+  expect(source).toContain("pickCommitFile");
 });

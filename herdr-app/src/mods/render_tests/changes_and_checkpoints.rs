@@ -835,7 +835,14 @@ fn changes_renders_git_branch_status_and_recent_log_without_errors(cx: &mut Test
             },
         ];
         this.selectedCommit = this.gitLog[0];
-        this.setLines(['commit 8962c59', '@@ -1,1 +1,2 @@', '-old', '+new']);
+        this.commitFiles = [
+            { path: 'src/pty.rs', oldPath: null, status: 'M', add: 14, del: 3, binary: false },
+            { path: 'src/renamed.rs', oldPath: 'src/old.rs', status: 'R', add: 2, del: 1, binary: false },
+            { path: 'assets/icon.png', oldPath: null, status: 'A', add: 0, del: 0, binary: true },
+        ];
+        this.commitFilesTotal = 3;
+        this.selectedCommitFile = 'src/renamed.rs';
+        this.setLines(['@@ -1,1 +1,2 @@', '-old', '+new']);
     "#;
     let preview_tree = describe_with_values(
         cx,
@@ -856,6 +863,34 @@ fn changes_renders_git_branch_status_and_recent_log_without_errors(cx: &mut Test
     assert!(
         preview_tree.contains("chg-commit-close"),
         "commit preview back button must render: {preview_tree}"
+    );
+    assert!(
+        preview_tree.contains("changes-commit-files-header"),
+        "commit changed files sidebar header must render: {preview_tree}"
+    );
+    assert!(
+        preview_tree.contains("change-commit-all"),
+        "commit all-files row must render in sidebar: {preview_tree}"
+    );
+    assert!(
+        preview_tree.contains("change-commit-src/pty.rs"),
+        "commit modified file row must render in sidebar: {preview_tree}"
+    );
+    assert!(
+        preview_tree.contains("change-commit-src/renamed.rs"),
+        "commit renamed file row must render in sidebar: {preview_tree}"
+    );
+    assert!(
+        preview_tree.contains("chg-commit-file-bar"),
+        "selected commit file sub-toolbar must render in detail pane: {preview_tree}"
+    );
+    assert!(
+        preview_tree.contains("src/old.rs → src/renamed.rs"),
+        "selected renamed commit file bar must display old -> new path: {preview_tree}"
+    );
+    assert!(
+        !preview_tree.contains("No uncommitted changes"),
+        "working tree empty placeholder must not obscure commit files in sidebar: {preview_tree}"
     );
 
     let calls = Rc::new(RefCell::new(Calls::default()));

@@ -32,7 +32,16 @@ import {
   parseStashCount,
   formatPrimaryRef,
   formatCommitRefs,
+  mergeCommitFiles,
+  formatCommitFileDiffLines,
 } from "./git_info.js";
+import {
+  renderGitInfo,
+  renderCommitBanner,
+  renderCommitFileBar,
+  renderCommitFilesHeader,
+  renderCommitFileRows,
+} from "./commit_ui.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -161,6 +170,13 @@ export default class Changes extends View {
     this.collapsedLogDrag = null;
     this.selectedCommit = null;
     this.commitLoading = false;
+    this.commitFiles = [];
+    this.commitFilesTotal = 0;
+    this.commitFilesLimited = false;
+    this.commitFilesLoading = false;
+    this.commitFilesError = null;
+    this.selectedCommitFile = null;
+    this.commitDiffSeq = 0;
     this.root = null;
     this.logicalRoot = null;
     this.cwd = null;
@@ -272,9 +288,20 @@ export default class Changes extends View {
     return { sameMachine: true, ...res };
   }
 
-  openInRepoFile(relPath, cx) {
+  resetCommitState() {
     this.selectedCommit = null;
     this.commitLoading = false;
+    this.commitFiles = [];
+    this.commitFilesTotal = 0;
+    this.commitFilesLimited = false;
+    this.commitFilesLoading = false;
+    this.commitFilesError = null;
+    this.selectedCommitFile = null;
+    this.commitDiffSeq = (this.commitDiffSeq ?? 0) + 1;
+  }
+
+  openInRepoFile(relPath, cx) {
+    this.resetCommitState();
     this.selectedExternal = null;
     this.externalLoading = false;
     this.open = relPath;
@@ -451,8 +478,7 @@ export default class Changes extends View {
         this.gitLogHeadOid = null;
         this.gitLogRoot = null;
         this.stashCount = 0;
-        this.selectedCommit = null;
-        this.commitLoading = false;
+        this.resetCommitState();
         this.externalFiles = [];
         this.selectedExternal = null;
         this.externalLoading = false;
@@ -491,8 +517,7 @@ export default class Changes extends View {
           this.gitLogHeadOid = null;
           this.gitLogRoot = null;
           this.stashCount = 0;
-          this.selectedCommit = null;
-          this.commitLoading = false;
+          this.resetCommitState();
           if (!this.selectedExternal) {
             this.setLines([]);
             this.open = null;
@@ -715,16 +740,48 @@ export default class Changes extends View {
     }
   }
 
-  async loadCommit(commit, context) {
+  async loadCommitFiles(commit, context) {
+    if (!commit?.hash || !this.root) return;
+    const baseArgs = [...READ, "diff-tree", "--no-commit-id", "-r", "--root", "-m", "--first-parent", "-M"];
+    const [nsRes, numRes] = await Promise.all([
+      exec("git", [...baseArgs, "--name-status", "-z", commit.hash], { cwd: this.root, on: this.on }),
+      exec("git", [...baseArgs, "--numstat", "-z", commit.hash], { cwd: this.root, on: this.on }).catch(() => ({ code: 1, stdout: "", stderr: "" })),
+    ]);
+    if (nsRes.code !== 0) throw new Error(nsRes.stderr || nsRes.stdout);
+    const parsed = mergeCommitFiles(nsRes.stdout, numRes.code === 0 ? numRes.stdout : "", { limit: 1000 });
+    if (this.viewKey() === context && this.selectedCommit?.hash === commit.hash) {
+      this.commitFiles = parsed.files;
+      this.commitFilesTotal = parsed.total;
+      this.commitFilesLimited = parsed.limited;
+      this.commitFilesError = null;
+    }
+  }
+
+  async loadCommit(commit, context, seq) {
     if (!commit?.hash || !this.root) return;
     const r = await exec(
       "git",
-      [...READ, "show", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "-p", commit.hash],
+      [...READ, "show", "-m", "--first-parent", "-M", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "-p", commit.hash],
       { cwd: this.root, on: this.on },
     );
     if (r.code !== 0) throw new Error(r.stderr || r.stdout);
     const lines = r.stdout ? r.stdout.replace(/\n$/, "").split("\n") : [tr("Empty commit", "空提交")];
-    if (this.viewKey() === context && this.selectedCommit?.hash === commit.hash) {
+    if (this.viewKey() === context && this.selectedCommit?.hash === commit.hash && !this.selectedCommitFile && this.commitDiffSeq === seq) {
+      this.setLines(lines.slice(0, 5000).map((line) => (line.length > 4000 ? line.slice(0, 4000) + "… (line truncated)" : line)));
+    }
+  }
+
+  async loadCommitFile(commit, file, context, seq) {
+    if (!commit?.hash || !file?.path || !this.root) return;
+    const pathspec = file.oldPath && file.oldPath !== file.path ? [file.oldPath, file.path] : [file.path];
+    const r = await exec(
+      "git",
+      [...READ, "show", "-m", "--first-parent", "-M", "--no-ext-diff", "--no-textconv", "--no-color", "--format=", "-p", commit.hash, "--", ...pathspec],
+      { cwd: this.root, on: this.on },
+    );
+    if (r.code !== 0) throw new Error(r.stderr || r.stdout);
+    const lines = formatCommitFileDiffLines(r.stdout, file, { tr });
+    if (this.viewKey() === context && this.selectedCommit?.hash === commit.hash && this.selectedCommitFile === file.path && this.commitDiffSeq === seq) {
       this.setLines(lines.slice(0, 5000).map((line) => (line.length > 4000 ? line.slice(0, 4000) + "… (line truncated)" : line)));
     }
   }
@@ -869,8 +926,7 @@ export default class Changes extends View {
   }
 
   pick(path, cx) {
-    this.selectedCommit = null;
-    this.commitLoading = false;
+    this.resetCommitState();
     this.selectedExternal = null;
     this.externalLoading = false;
     this.open = this.open === path ? null : path;
@@ -890,8 +946,7 @@ export default class Changes extends View {
 
   pickExternal(ext, cx) {
     if (!ext?.path) return;
-    this.selectedCommit = null;
-    this.commitLoading = false;
+    this.resetCommitState();
     this.open = null;
     this.selectedExternal = ext;
     this.externalLoading = true;
@@ -945,7 +1000,15 @@ export default class Changes extends View {
       return;
     }
     this.selectedCommit = commit;
+    this.selectedCommitFile = null;
+    this.commitFiles = [];
+    this.commitFilesTotal = 0;
+    this.commitFilesLimited = false;
+    this.commitFilesError = null;
+    this.commitFilesLoading = true;
     this.commitLoading = true;
+    const seq = (this.commitDiffSeq ?? 0) + 1;
+    this.commitDiffSeq = seq;
     this.selectedExternal = null;
     this.externalLoading = false;
     this.open = null;
@@ -956,13 +1019,56 @@ export default class Changes extends View {
     const context = this.context;
     cx.spawn(async (cx) => {
       try {
-        await this.loadCommit(commit, context);
+        await this.loadCommitFiles(commit, context);
       } catch (e) {
         if (this.viewKey() === context && this.selectedCommit?.hash === commit.hash) {
+          this.commitFilesError = tr(`Cannot load commit files: ${e}`, `无法加载提交文件列表：${e}`);
+        }
+      } finally {
+        if (this.selectedCommit?.hash === commit.hash) this.commitFilesLoading = false;
+        cx.notify();
+      }
+    });
+    cx.spawn(async (cx) => {
+      try {
+        await this.loadCommit(commit, context, seq);
+      } catch (e) {
+        if (this.viewKey() === context && this.selectedCommit?.hash === commit.hash && this.commitDiffSeq === seq) {
           this.setLines([tr(`Cannot load commit diff: ${e}`, `无法加载提交差异：${e}`)]);
         }
       } finally {
-        if (this.selectedCommit?.hash === commit.hash) this.commitLoading = false;
+        if (this.commitDiffSeq === seq) this.commitLoading = false;
+        cx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  pickCommitFile(path, cx) {
+    const commit = this.selectedCommit;
+    if (!commit?.hash) return;
+    const nextPath = path ? (this.selectedCommitFile === path ? null : path) : null;
+    if (nextPath === null && this.selectedCommitFile === null) return;
+    this.selectedCommitFile = nextPath;
+    this.commitLoading = true;
+    this.note = null;
+    this.setLines([]);
+    const seq = (this.commitDiffSeq ?? 0) + 1;
+    this.commitDiffSeq = seq;
+    const context = this.context;
+    const file = nextPath
+      ? (this.commitFiles.find((f) => f.path === nextPath) ?? { path: nextPath, oldPath: null, status: "M", binary: false })
+      : null;
+    cx.spawn(async (cx) => {
+      try {
+        if (file) await this.loadCommitFile(commit, file, context, seq);
+        else await this.loadCommit(commit, context, seq);
+      } catch (e) {
+        if (this.viewKey() === context && this.selectedCommit?.hash === commit.hash && this.commitDiffSeq === seq) {
+          this.setLines([tr(`Cannot load commit diff: ${e}`, `无法加载提交差异：${e}`)]);
+        }
+      } finally {
+        if (this.commitDiffSeq === seq) this.commitLoading = false;
         cx.notify();
       }
     });
@@ -970,8 +1076,7 @@ export default class Changes extends View {
   }
 
   closeCommitPreview(cx) {
-    this.selectedCommit = null;
-    this.commitLoading = false;
+    this.resetCommitState();
     this.setLines([]);
     this.note = null;
     const context = this.context;
@@ -1849,243 +1954,6 @@ export default class Changes extends View {
       );
   }
 
-  renderGitInfo(t, cx) {
-    const branch = this.gitBranch;
-    const st = this.gitStatus;
-    if (!this.root || (!branch && !st)) return null;
-    const accent = t.accent ?? "#3b82f6";
-    const mono = settings().font_family ?? "JetBrains Mono";
-    const branchLabel = branch
-      ? branch.detached
-        ? tr("Detached HEAD", "游离 HEAD")
-        : branch.name || tr("HEAD", "HEAD")
-      : tr("Repository", "仓库");
-    const branchTooltip = [
-      branch?.detached
-        ? tr(`Detached HEAD at ${branch.headShort || "unknown"}`, `游离 HEAD：${branch.headShort || "未知"}`)
-        : tr(`Branch: ${branchLabel}`, `当前分支：${branchLabel}`),
-      branch?.headOid ? `HEAD: ${branch.headOid}` : tr("No commits yet", "尚无提交"),
-      branch?.upstream
-        ? tr(
-            `Upstream: ${branch.upstream}${branch.upstreamGone ? " (gone)" : ""}`,
-            `上游分支：${branch.upstream}${branch.upstreamGone ? "（已删除）" : ""}`,
-          )
-        : tr("No upstream tracking branch", "未关联上游分支"),
-      branch?.ahead > 0 ? tr(`Ahead by ${branch.ahead} commit(s)`, `领先上游 ${branch.ahead} 个提交`) : "",
-      branch?.behind > 0 ? tr(`Behind by ${branch.behind} commit(s)`, `落后上游 ${branch.behind} 个提交`) : "",
-      this.stashCount > 0 ? tr(`Stashes: ${this.stashCount}`, `贮藏 (stash)：${this.stashCount} 项`) : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
-
-    const statusPill = (label, color, bgAlpha = "1e") =>
-      div()
-        .px(5)
-        .py(1)
-        .rounded(4)
-        .bg(withAlpha(color, bgAlpha) ?? t.background)
-        .text_size(10)
-        .font_medium()
-        .text_color(color)
-        .child(label);
-
-    return v_flex()
-      .id("chg-git-info")
-      .flex_none()
-      .px(12)
-      .py(7)
-      .gap(5)
-      .bg(t.raised)
-      .border_b(1)
-      .border_color(t.border)
-      .child(
-        h_flex()
-          .w_full()
-          .gap(6)
-          .items_center()
-          .tooltip(branchTooltip)
-          .child(svg("mods/workspace-chrome/git-branch.svg").size(12).flex_none().text_color(branch?.detached ? t.blocked : accent))
-          .child(
-            div()
-              .min_w(0)
-              .max_w(160)
-              .truncate()
-              .text_size(11.5)
-              .font_semibold()
-              .text_color(branch?.detached ? t.blocked : t.foreground)
-              .child(branchLabel),
-          )
-          .when(Boolean(branch?.headShort), (e) =>
-            e.child(
-              div()
-                .flex_none()
-                .px(4)
-                .py(1)
-                .rounded(4)
-                .bg(t.background)
-                .border_1()
-                .border_color(t.border)
-                .font_family(mono)
-                .text_size(10)
-                .text_color(t.muted)
-                .child(branch.headShort),
-            ),
-          )
-          .when(Boolean(branch && !branch.hasHead), (e) =>
-            e.child(statusPill(tr("unborn", "无提交"), t.dim, "20")),
-          )
-          .when(Boolean(branch?.upstream), (e) =>
-            e.child(
-              div()
-                .min_w(0)
-                .flex_1()
-                .truncate()
-                .text_size(10.5)
-                .text_color(branch.upstreamGone ? t.ansi1 : t.dim)
-                .child(`→ ${branch.upstream}${branch.upstreamGone ? tr(" (gone)", " (已失联)") : ""}`),
-            ),
-          )
-          .when(!branch?.upstream, (e) => e.child(div().flex_1()))
-          .when(Boolean(branch?.ahead > 0), (e) => e.child(statusPill(`↑${branch.ahead}`, t.ansi2)))
-          .when(Boolean(branch?.behind > 0), (e) => e.child(statusPill(`↓${branch.behind}`, t.blocked)))
-          .when(this.stashCount > 0, (e) =>
-            e.child(statusPill(tr(`stash ${this.stashCount}`, `贮藏 ${this.stashCount}`), t.muted, "22")),
-          )
-          .child(
-            div()
-              .id("chg-git-refresh")
-              .flex_none()
-              .px(5)
-              .py(1)
-              .rounded(4)
-              .text_size(11)
-              .text_color(this.loading ? t.dim : t.muted)
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover).text_color(t.foreground))
-              .tooltip(tr("Refresh Git status & log", "刷新 Git 状态与提交记录"))
-              .on_click((_e, clickCx) => this.refresh(clickCx, true))
-              .child("↻"),
-          ),
-      )
-      .when(Boolean(st), (el) =>
-        el.child(
-          h_flex()
-            .id("chg-git-status-bar")
-            .w_full()
-            .gap(5)
-            .items_center()
-            .flex_wrap()
-            .child(
-              div()
-                .flex_none()
-                .font_family(mono)
-                .text_size(10)
-                .text_color(t.dim)
-                .child("status"),
-            )
-            .when(st.clean, (e) =>
-              e.child(
-                h_flex()
-                  .px(6)
-                  .py(1)
-                  .gap(4)
-                  .items_center()
-                  .rounded(4)
-                  .bg(withAlpha(t.ansi2, "1c") ?? t.background)
-                  .text_size(10)
-                  .font_medium()
-                  .text_color(t.ansi2)
-                  .child(svg("mods/workspace-chrome/check.svg").size(10).flex_none().text_color(t.ansi2))
-                  .child(tr("Clean working tree", "工作区干净")),
-              ),
-            )
-            .when(!st.clean && st.conflicts > 0, (e) =>
-              e.child(statusPill(tr(`${st.conflicts} conflict${st.conflicts === 1 ? "" : "s"}`, `冲突 ${st.conflicts}`), t.ansi1, "24")),
-            )
-            .when(!st.clean && st.staged > 0, (e) =>
-              e.child(statusPill(tr(`${st.staged} staged`, `已暂存 ${st.staged}`), t.ansi2)),
-            )
-            .when(!st.clean && st.unstaged > 0, (e) =>
-              e.child(statusPill(tr(`${st.unstaged} modified`, `未暂存 ${st.unstaged}`), t.blocked)),
-            )
-            .when(!st.clean && st.untracked > 0, (e) =>
-              e.child(statusPill(tr(`${st.untracked} untracked`, `未跟踪 ${st.untracked}`), accent)),
-            ),
-        ),
-      );
-  }
-
-  renderCommitBanner(t, diffMode) {
-    const c = this.selectedCommit;
-    if (!c) return null;
-    const accent = t.accent ?? "#3b82f6";
-    const mono = settings().font_family ?? "JetBrains Mono";
-    return h_flex()
-      .id("chg-commit-banner")
-      .flex_none()
-      .w_full()
-      .min_w(0)
-      .px(10)
-      .py(6)
-      .gap(6)
-      .items_center()
-      .bg(withAlpha(accent, "14") ?? t.raised)
-      .border_b(1)
-      .border_color(withAlpha(accent, "44") ?? t.border)
-      .child(
-        div()
-          .flex_none()
-          .px(5)
-          .py(1)
-          .rounded(4)
-          .bg(withAlpha(accent, "24") ?? t.background)
-          .font_family(mono)
-          .text_size(10)
-          .font_semibold()
-          .text_color(accent)
-          .child(c.shortHash),
-      )
-      .child(
-        div()
-          .flex_1()
-          .min_w(0)
-          .truncate()
-          .text_size(11.5)
-          .font_medium()
-          .text_color(t.foreground)
-          .child(c.subject || tr("(no subject)", "(无提交说明)")),
-      )
-      .when(Boolean(c.author || c.relTime), (e) =>
-        e.child(
-          div()
-            .flex_none()
-            .max_w(120)
-            .truncate()
-            .text_size(10)
-            .text_color(t.dim)
-            .child([c.author, c.relTime].filter(Boolean).join(" · ")),
-        ),
-      )
-      .child(this.renderDiffModeToggle(t, diffMode))
-      .child(
-        div()
-          .id("chg-commit-close")
-          .flex_none()
-          .px(6)
-          .py(2)
-          .rounded(4)
-          .bg(t.background)
-          .border_1()
-          .border_color(t.border)
-          .text_size(10)
-          .text_color(t.muted)
-          .cursor_pointer()
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => this.closeCommitPreview(cx))
-          .child(tr("Back to changes", "返回变更")),
-      );
-  }
-
   renderExternalBanner(t, diffMode) {
     const ext = this.selectedExternal;
     if (!ext) return null;
@@ -2544,8 +2412,10 @@ export default class Changes extends View {
       if (anchor >= 0) commentedSet.add(anchor);
     }
     const accent = t.accent ?? "#3b82f6";
-    const gitInfoEl = this.renderGitInfo(t, cx);
-    const commitBannerEl = this.renderCommitBanner(t, diffMode);
+    const gitInfoEl = renderGitInfo(this, t, tr);
+    const commitBannerEl = renderCommitBanner(this, t, diffMode, tr);
+    const commitFileBarEl = renderCommitFileBar(this, t, tr);
+    const commitFilesHeaderEl = renderCommitFilesHeader(this, t, tr);
     const externalBannerEl = !commitBannerEl ? this.renderExternalBanner(t, diffMode) : null;
     const gitLogEl = this.renderGitLog(t);
     const openFileRec = !this.selectedCommit && !this.selectedExternal && this.open ? this.files.find((f) => f.path === this.open) : null;
@@ -2559,6 +2429,7 @@ export default class Changes extends View {
       .min_h(0)
       .border_r(1)
       .border_color(t.border)
+      .when(Boolean(commitFilesHeaderEl), (el) => el.child(commitFilesHeaderEl))
       .child(
         div()
           .flex_1()
@@ -2573,154 +2444,158 @@ export default class Changes extends View {
               .inset_0()
               .overflow_y_scroll()
               .p(6)
-              .children(this.files.map((f) => {
-                const parts = f.path.split("/"), name = parts.pop();
-                const cCount = countByFile.get(f.path) ?? 0;
-                return h_flex()
-                  .id(`change-${f.path}`)
-                  .h(28)
-                  .flex_none()
-                  .px(8)
-                  .gap(6)
-                  .items_center()
-                  .rounded(7)
-                  .cursor_pointer()
-                  .tooltip(f.path)
-                  .when(!this.selectedCommit && !this.selectedExternal && this.open === f.path, (e) => e.bg(t.selected))
-                  .hover((s) => s.bg(t.hover))
-                  .on_click((_e, cx) => this.pick(f.path, cx))
-                  .child(div().w(14).flex_none().text_size(11).text_color(f.status === "A" ? t.ansi2 : f.status === "D" ? t.ansi1 : f.status === "U" ? t.ansi1 : t.blocked).child(f.status))
-                  .child(
-                    h_flex()
-                      .flex_1()
-                      .min_w(0)
-                      .when(parts.length > 0, (e) => e.child(div().min_w(0).truncate().text_color(t.dim).child(parts.join("/") + "/")))
-                      .child(div().min_w(0).truncate().child(name)),
-                  )
-                  .when(Boolean(f.staged), (e) =>
-                    e.child(
-                      div()
-                        .flex_none()
-                        .px(4)
-                        .py(1)
-                        .rounded(4)
-                        .bg(withAlpha(t.ansi2, "1c") ?? t.raised)
-                        .text_size(9.5)
-                        .text_color(t.ansi2)
-                        .tooltip(tr("Staged in index", "已暂存到暂存区"))
-                        .child(tr("staged", "暂存")),
-                    ),
-                  )
-                  .when(cCount > 0, (e) =>
-                    e.child(
-                      div()
-                        .flex_none()
-                        .px(5)
-                        .py(1)
-                        .rounded(4)
-                        .bg(withAlpha(accent, "22") ?? t.raised)
-                        .text_size(10)
-                        .font_semibold()
-                        .text_color(accent)
-                        .child(String(cCount)),
-                    ),
-                  )
-                  .when(f.add > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${f.add}`)))
-                  .when(f.del > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${f.del}`)));
-              }))
-              .when(externalList.length > 0, (e) =>
-                e.child(
-                  v_flex()
-                    .id("changes-external-section")
-                    .w_full()
-                    .min_w(0)
-                    .when(this.files.length > 0, (x) => x.mt(8).pt(8).border_t(1).border_color(t.border))
-                    .gap(2)
-                    .child(
-                      h_flex()
-                        .w_full()
-                        .px(8)
-                        .py(2)
-                        .gap(6)
-                        .items_center()
-                        .child(
+              .when(Boolean(this.selectedCommit), (e) => e.children(renderCommitFileRows(this, t, tr)))
+              .when(!this.selectedCommit, (e) =>
+                e
+                  .children(this.files.map((f) => {
+                    const parts = f.path.split("/"), name = parts.pop();
+                    const cCount = countByFile.get(f.path) ?? 0;
+                    return h_flex()
+                      .id(`change-${f.path}`)
+                      .h(28)
+                      .flex_none()
+                      .px(8)
+                      .gap(6)
+                      .items_center()
+                      .rounded(7)
+                      .cursor_pointer()
+                      .tooltip(f.path)
+                      .when(!this.selectedCommit && !this.selectedExternal && this.open === f.path, (e) => e.bg(t.selected))
+                      .hover((s) => s.bg(t.hover))
+                      .on_click((_e, cx) => this.pick(f.path, cx))
+                      .child(div().w(14).flex_none().text_size(11).text_color(f.status === "A" ? t.ansi2 : f.status === "D" ? t.ansi1 : f.status === "U" ? t.ansi1 : t.blocked).child(f.status))
+                      .child(
+                        h_flex()
+                          .flex_1()
+                          .min_w(0)
+                          .when(parts.length > 0, (e) => e.child(div().min_w(0).truncate().text_color(t.dim).child(parts.join("/") + "/")))
+                          .child(div().min_w(0).truncate().child(name)),
+                      )
+                      .when(Boolean(f.staged), (e) =>
+                        e.child(
                           div()
-                            .flex_1()
-                            .min_w(0)
-                            .truncate()
-                            .text_size(10.5)
-                            .font_semibold()
-                            .text_color(t.blocked ?? t.muted)
-                            .child(tr(`External (${externalList.length})`, `项目外变更 (${externalList.length})`)),
-                        )
-                        .child(
-                          div()
-                            .id("chg-ext-clear-all")
                             .flex_none()
                             .px(4)
                             .py(1)
                             .rounded(4)
-                            .text_size(10)
-                            .text_color(t.dim)
-                            .cursor_pointer()
-                            .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                            .tooltip(tr("Clear external files", "清空项目外变更列表"))
-                            .on_click((_e, cx) => this.closeExternalPreview(cx, true))
-                            .child("×"),
+                            .bg(withAlpha(t.ansi2, "1c") ?? t.raised)
+                            .text_size(9.5)
+                            .text_color(t.ansi2)
+                            .tooltip(tr("Staged in index", "已暂存到暂存区"))
+                            .child(tr("staged", "暂存")),
                         ),
-                    )
-                    .children(externalList.map((ext) => {
-                      const norm = String(ext.path ?? "").replace(/\\/g, "/");
-                      const idx = norm.lastIndexOf("/");
-                      const dir = idx >= 0 ? norm.slice(0, idx + 1) : "";
-                      const name = idx >= 0 ? norm.slice(idx + 1) : norm;
-                      const cCount = countByFile.get(ext.path) ?? 0;
-                      const active = !this.selectedCommit && this.selectedExternal?.path === ext.path;
-                      return h_flex()
-                        .id(`change-ext-${ext.path}`)
-                        .h(28)
-                        .flex_none()
-                        .px(8)
-                        .gap(6)
-                        .items_center()
-                        .rounded(7)
-                        .cursor_pointer()
-                        .tooltip(ext.path)
-                        .when(active, (x) => x.bg(t.selected))
-                        .hover((s) => s.bg(t.hover))
-                        .on_click((_e, cx) => this.pickExternal(ext, cx))
-                        .child(div().w(14).flex_none().text_size(11).text_color(ext.status === "A" ? t.ansi2 : t.blocked).child(ext.status || "M"))
+                      )
+                      .when(cCount > 0, (e) =>
+                        e.child(
+                          div()
+                            .flex_none()
+                            .px(5)
+                            .py(1)
+                            .rounded(4)
+                            .bg(withAlpha(accent, "22") ?? t.raised)
+                            .text_size(10)
+                            .font_semibold()
+                            .text_color(accent)
+                            .child(String(cCount)),
+                        ),
+                      )
+                      .when(f.add > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${f.add}`)))
+                      .when(f.del > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${f.del}`)));
+                  }))
+                  .when(externalList.length > 0, (e) =>
+                    e.child(
+                      v_flex()
+                        .id("changes-external-section")
+                        .w_full()
+                        .min_w(0)
+                        .when(this.files.length > 0, (x) => x.mt(8).pt(8).border_t(1).border_color(t.border))
+                        .gap(2)
                         .child(
                           h_flex()
-                            .flex_1()
-                            .min_w(0)
-                            .when(Boolean(dir), (x) => x.child(div().min_w(0).truncate().text_color(t.dim).child(dir)))
-                            .child(div().min_w(0).truncate().child(name)),
+                            .w_full()
+                            .px(8)
+                            .py(2)
+                            .gap(6)
+                            .items_center()
+                            .child(
+                              div()
+                                .flex_1()
+                                .min_w(0)
+                                .truncate()
+                                .text_size(10.5)
+                                .font_semibold()
+                                .text_color(t.blocked ?? t.muted)
+                                .child(tr(`External (${externalList.length})`, `项目外变更 (${externalList.length})`)),
+                            )
+                            .child(
+                              div()
+                                .id("chg-ext-clear-all")
+                                .flex_none()
+                                .px(4)
+                                .py(1)
+                                .rounded(4)
+                                .text_size(10)
+                                .text_color(t.dim)
+                                .cursor_pointer()
+                                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                                .tooltip(tr("Clear external files", "清空项目外变更列表"))
+                                .on_click((_e, cx) => this.closeExternalPreview(cx, true))
+                                .child("×"),
+                            ),
                         )
-                        .when(cCount > 0, (x) =>
-                          x.child(
-                            div()
-                              .flex_none()
-                              .px(5)
-                              .py(1)
-                              .rounded(4)
-                              .bg(withAlpha(accent, "22") ?? t.raised)
-                              .text_size(10)
-                              .font_semibold()
-                              .text_color(accent)
-                              .child(String(cCount)),
-                          ),
-                        )
-                        .when(ext.add > 0, (x) => x.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${ext.add}`)))
-                        .when(ext.del > 0, (x) => x.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${ext.del}`)));
-                    })),
-                ),
-              )
-              .when(!this.files.length && !externalList.length, (e) => e.child(div().p(8).text_color(t.dim).whitespace_normal().child(this.error || (this.loading ? tr("Loading changes…", "正在加载变更…") : this.root ? tr("No uncommitted changes", "暂无未提交变更") : tr("No folder", "无工作目录"))))),
+                        .children(externalList.map((ext) => {
+                          const norm = String(ext.path ?? "").replace(/\\/g, "/");
+                          const idx = norm.lastIndexOf("/");
+                          const dir = idx >= 0 ? norm.slice(0, idx + 1) : "";
+                          const name = idx >= 0 ? norm.slice(idx + 1) : norm;
+                          const cCount = countByFile.get(ext.path) ?? 0;
+                          const active = !this.selectedCommit && this.selectedExternal?.path === ext.path;
+                          return h_flex()
+                            .id(`change-ext-${ext.path}`)
+                            .h(28)
+                            .flex_none()
+                            .px(8)
+                            .gap(6)
+                            .items_center()
+                            .rounded(7)
+                            .cursor_pointer()
+                            .tooltip(ext.path)
+                            .when(active, (x) => x.bg(t.selected))
+                            .hover((s) => s.bg(t.hover))
+                            .on_click((_e, cx) => this.pickExternal(ext, cx))
+                            .child(div().w(14).flex_none().text_size(11).text_color(ext.status === "A" ? t.ansi2 : t.blocked).child(ext.status || "M"))
+                            .child(
+                              h_flex()
+                                .flex_1()
+                                .min_w(0)
+                                .when(Boolean(dir), (x) => x.child(div().min_w(0).truncate().text_color(t.dim).child(dir)))
+                                .child(div().min_w(0).truncate().child(name)),
+                            )
+                            .when(cCount > 0, (x) =>
+                              x.child(
+                                div()
+                                  .flex_none()
+                                  .px(5)
+                                  .py(1)
+                                  .rounded(4)
+                                  .bg(withAlpha(accent, "22") ?? t.raised)
+                                  .text_size(10)
+                                  .font_semibold()
+                                  .text_color(accent)
+                                  .child(String(cCount)),
+                              ),
+                            )
+                            .when(ext.add > 0, (x) => x.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${ext.add}`)))
+                            .when(ext.del > 0, (x) => x.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${ext.del}`)));
+                        })),
+                    ),
+                  )
+                  .when(!this.files.length && !externalList.length, (e) => e.child(div().p(8).text_color(t.dim).whitespace_normal().child(this.error || (this.loading ? tr("Loading changes…", "正在加载变更…") : this.root ? tr("No uncommitted changes", "暂无未提交变更") : tr("No folder", "无工作目录"))))),
+              ),
           )
           .child(Scrollbar.vertical("changes-list").absolute().inset_0()),
       )
-      .when(this.limited, (el) => el.child(div().flex_none().px(10).py(4).text_size(11).text_color(t.dim).whitespace_normal().child(tr("Showing the first 1,000 changed files", "仅显示前 1,000 个变更文件"))));
+      .when(this.selectedCommit ? this.commitFilesLimited : this.limited, (el) => el.child(div().flex_none().px(10).py(4).text_size(11).text_color(t.dim).whitespace_normal().child(tr("Showing the first 1,000 changed files", "仅显示前 1,000 个变更文件"))));
 
     const diffDetailPane = v_flex()
       .id("changes-detail")
@@ -2728,6 +2603,7 @@ export default class Changes extends View {
       .min_w(0)
       .min_h(0)
       .when(Boolean(commitBannerEl), (el) => el.child(commitBannerEl))
+      .when(Boolean(commitFileBarEl), (el) => el.child(commitFileBarEl))
       .when(Boolean(externalBannerEl), (el) => el.child(externalBannerEl))
       .when(!commitBannerEl && !externalBannerEl, (el) =>
         el.child(
@@ -2874,7 +2750,11 @@ export default class Changes extends View {
             this.closeComposer(cx);
             cx.stop_propagation();
           } else if (this.selectedCommit) {
-            this.closeCommitPreview(cx);
+            if (this.selectedCommitFile) {
+              this.pickCommitFile(null, cx);
+            } else {
+              this.closeCommitPreview(cx);
+            }
             cx.stop_propagation();
           } else if (this.selectedExternal) {
             this.closeExternalPreview(cx);
