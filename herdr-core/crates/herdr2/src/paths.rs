@@ -126,6 +126,26 @@ fn session(raw: Option<String>) -> Result<String, RpcError> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn hook_failures_are_private_and_scoped_to_one_launch() {
+        let state = crate::test_tmp().join(format!("h2-hook-marker-{}", crate::platform::random_hex()));
+        let paths = super::Paths {
+            socket: state.join("core.sock"),
+            holder_socket: state.join("holder.sock"),
+            config: state.join("cfg"),
+            state: state.clone(),
+        };
+        paths.create_dirs().unwrap();
+        let id = crate::drove::crypto::sha256_hex(b"old-scope");
+        paths.note_hook_failure("t7b", &id);
+        assert!(paths.hook_failure_ms("t7b", "old-scope").is_some());
+        assert_eq!(paths.hook_failure_ms("t7b", "new-scope"), None);
+        assert_eq!(paths.hook_failure_ms("t7c", "old-scope"), None);
+        assert!(paths.hook_failure_file("t1/../x").is_none());
+        assert!(!std::fs::read_to_string(paths.hook_failure_file("t7b").unwrap()).unwrap().contains("old-scope"));
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
     fn only_a_missing_state_file_starts_fresh() {
         let dir = std::env::temp_dir().join(format!("h2-state-test-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("unreadable.json")).unwrap();

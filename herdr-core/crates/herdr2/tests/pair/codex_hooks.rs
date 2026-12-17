@@ -397,6 +397,13 @@ fn pair_rebinding_the_same_worker_after_unbind_rejects_previous_confirmation() {
     let retried = confirm(prior, "main");
     assert!(retried.status.success(), "{}", String::from_utf8_lossy(&retried.stderr));
     assert_eq!(original.stdout, retried.stdout);
+    let stats = s.json(&["pair", "stats", "--main", &main]);
+    let observed = &stats["metrics"]["awarenessAcrossBinding"];
+    assert_eq!(observed["confirmedBeforeDelivery"], 1);
+    assert_eq!(observed["observedNotices"], 1);
+    assert_eq!(observed["confirmed"], 1);
+    assert_eq!(observed["delivered"], 0);
+    assert_eq!(observed["withDispatch"], 0);
     s.json(&["pair", "unbind", "--main", &main]);
     assert!(!confirm(prior, "main").status.success());
     let second = bind();
@@ -470,6 +477,11 @@ fn claude_guard_checks_worktree_before_delivering_a_mid_turn_notice() {
         );
         s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
         assert_eq!(guard(source, "owner/file").status.code(), Some(2));
+        if source == "claude" {
+            // The original holder and its pinned session survive, while the
+            // in-memory mid-turn map is gone. A real tool hook can recover it.
+            s.json(&["server", "restart"]);
+        }
         let out = guard(source, "repo-guard/file");
         let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert!(

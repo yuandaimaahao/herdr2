@@ -89,6 +89,9 @@ pub(super) fn first_turn_hint(b: &Value) -> Option<&'static str> {
     if matches!(b["awareness"]["launchSource"].as_str(), Some("fresh_fallback" | "shell")) {
         return Some("Original conversation unavailable. Review the previous task before using a new binding.");
     }
+    if b["awareness"]["hookIssue"] == "core_unreachable" {
+        return None;
+    }
     let epoch = b["bindingEpoch"].as_u64()?;
     let returned = b["fullSpecInjectedEpoch"].as_u64()?;
     if epoch == 0 || returned > epoch {
@@ -97,8 +100,10 @@ pub(super) fn first_turn_hint(b: &Value) -> Option<&'static str> {
     let injected = returned == epoch;
     Some(if injected {
         "Pair instructions returned to the CLI. Awaiting first dispatch."
+    } else if b["awareness"]["cliKind"].as_str().is_some_and(|k| k != "codex") {
+        "Waiting for the next prompt hook. If still waiting after a new message, check the CLI hook configuration."
     } else {
-        "Waiting for the next prompt hook. If still waiting after a new message in Codex CLI, review the Herdr2 UserPromptSubmit and PostCompact commands in /hooks."
+        "Waiting for the next prompt hook. If still waiting after a new message in Codex CLI, check the Herdr2 UserPromptSubmit, PostToolUse and PostCompact commands and trust in /hooks."
     })
 }
 
@@ -142,6 +147,16 @@ pub(super) fn format_status(r: &Value) -> String {
             lines.push(format!("Last hook: {event} at {ms} ms"));
         }
         if !manual && !matches!(source, "shell" | "fresh_fallback") {
+            match evidence["hookIssue"].as_str() {
+                Some("core_unreachable") => lines.push(
+                    "A hook could not reach Core. Check the current session and retry status before sending more work."
+                        .into(),
+                ),
+                Some("custom_settings") => {
+                    lines.push("Custom hook settings detected. Check the prompt hook configuration in this CLI.".into())
+                }
+                _ => {}
+            }
             if let Some(ms) = evidence["acknowledgedMs"].as_u64() {
                 lines.push(format!("Main confirmed binding at {ms} ms."));
             } else if let Some(id) = evidence["noticeId"].as_str() {
@@ -521,6 +536,16 @@ mod tests {
             "history":[], "spec":{"agent":"fake"}
         }});
         assert!(format_status(&v).contains("/hooks"));
+        v["binding"]["awareness"] = json!({"cliKind":"claude","launchSource":"managed","hookIssue":"custom_settings"});
+        assert!(format_status(&v).contains("Custom hook settings"));
+        assert!(!format_status(&v).contains("/hooks"));
+        v["binding"]["awareness"]["hookIssue"] = json!("core_unreachable");
+        assert!(format_status(&v).contains("could not reach Core"));
+        assert!(!format_status(&v).contains("Waiting for the next prompt hook"));
+        v["binding"]["history"] = json!([{"status": "merged"}]);
+        assert!(format_status(&v).contains("could not reach Core"));
+        v["binding"]["history"] = json!([]);
+        v["binding"]["awareness"] = Value::Null;
         v["binding"]["fullSpecInjectedEpoch"] = json!(2);
         assert!(format_status(&v).contains("Awaiting first dispatch"));
         assert!(!format_status(&v).contains("/hooks"));
