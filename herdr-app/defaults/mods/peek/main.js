@@ -1853,6 +1853,7 @@ export default class Peek extends View {
           this.polishApplied = true;
           this.resetPromptHistoryNav();
           this.applyComposerText(polished, polished.length);
+          if (terminal) this.writeSavedDraft(terminal, polished);
           this.input?.focus?.();
         } else {
           const reason = String(parsed?.fallbackReason ?? "");
@@ -7113,6 +7114,7 @@ export default class Peek extends View {
           .flex_none()
           .items_center()
           .bg(withAlpha(t.canvas ?? t.background, isDark ? "dc" : "e8"))
+          .on_mouse_down("left", stopMouse)
           .when(Boolean(pausedPanel), (el) => el.child(pausedPanel))
           .when(Boolean(queuePanel), (el) => el.child(queuePanel))
           .child(qCard)
@@ -7134,6 +7136,7 @@ export default class Peek extends View {
       .flex_none()
       .items_center()
       .bg(withAlpha(t.canvas ?? t.background, isDark ? "dc" : "e8"))
+      .on_mouse_down("left", stopMouse)
       .when(Boolean(pausedPanel), (el) => el.child(pausedPanel))
       .when(Boolean(queuePanel), (el) => el.child(queuePanel))
       .when(Boolean(completionPopup), (el) => el.child(completionPopup))
@@ -7777,7 +7780,8 @@ export default class Peek extends View {
     const questionPad = activeQuestion
       ? 196 + Math.min(220, ((activeQStep?.options?.length ?? 0) + (activeQStep?.allow_custom ? 1 : 0)) * 46)
       : 0;
-    const overlayPadBottom = (activeQuestion ? questionPad : (perm || (isPty && st === "blocked") ? 244 : 172)) + queuePad;
+    const polishPad = this.polishUndoText != null && st !== "ended" && k?.state !== "finished" ? 32 : 0;
+    const overlayPadBottom = (activeQuestion ? questionPad : (perm || (isPty && st === "blocked") ? 244 : 172)) + queuePad + polishPad;
     threadChildren.push(div().id("acp-bottom-anchor").h(overlayPadBottom).flex_none());
 
     this.syncAutoFollowFromScroll();

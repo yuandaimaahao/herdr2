@@ -246,6 +246,7 @@ mod files_editor_and_actions;
 mod files_routing_and_split;
 mod changes_and_checkpoints;
 mod flash_note_and_side_chat;
+mod polish_selection;
 mod prompt_assist;
 mod peek_error_banner;
 mod pair_dialog;

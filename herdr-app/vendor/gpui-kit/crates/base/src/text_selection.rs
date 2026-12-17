@@ -774,7 +774,14 @@ impl SelectableTextState {
 
     fn focus(&self, window: &mut Window, cx: &mut App) {
         if let Some(callback) = self.on_focus.clone() {
-            window.defer(cx, move |window, cx| callback(window, cx));
+            window.defer(cx, move |window, cx| {
+                // HERDR: Do not let a deferred text-selection focus callback steal
+                // focus back after an input or control suppressed selection on the
+                // same mouse-down event.
+                if !GlobalState::is_text_selection_suppressed(cx) {
+                    callback(window, cx);
+                }
+            });
         }
     }
 
@@ -2436,10 +2443,13 @@ impl Global for PendingTextSelectionScopes {}
 #[derive(Default)]
 struct TextSelectionScopeStacks(HashMap<gpui::WindowId, Vec<TextSelectionContext>>);
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct TextSelectionContext {
     scope: Option<TextSelectionScopeId>,
     boundary: Option<EntityId>,
+    /// HERDR: Non-occluding hitbox of the active selection boundary (`ShellRoot`),
+    /// so a `TextSelectionLayer` in one surface does not preempt inputs in another.
+    boundary_hitbox: Option<Hitbox>,
 }
 
 impl Global for TextSelectionScopeStacks {}
@@ -2496,6 +2506,7 @@ fn with_text_selection_scope<T>(
         TextSelectionContext {
             scope: Some(scope),
             boundary: None,
+            boundary_hitbox: None,
         },
         cx,
         callback,
@@ -2509,6 +2520,22 @@ fn current_text_selection_boundary(window_id: gpui::WindowId, cx: &App) -> Optio
                 .0
                 .get(&window_id)
                 .and_then(|stack| stack.iter().rev().find_map(|context| context.boundary))
+        })
+        .flatten()
+}
+
+fn current_text_selection_boundary_hitbox(window_id: gpui::WindowId, cx: &App) -> Option<Hitbox> {
+    cx.has_global::<TextSelectionScopeStacks>()
+        .then(|| {
+            cx.global::<TextSelectionScopeStacks>()
+                .0
+                .get(&window_id)
+                .and_then(|stack| {
+                    stack
+                        .iter()
+                        .rev()
+                        .find_map(|context| context.boundary_hitbox.clone())
+                })
         })
         .flatten()
 }
@@ -2539,6 +2566,7 @@ impl TextSelection {
             context: TextSelectionContext {
                 scope: None,
                 boundary: Some(id),
+                boundary_hitbox: None,
             },
             element: element.into_element(),
         }
@@ -2707,6 +2735,7 @@ pub(crate) fn text_selection_scope(
         context: TextSelectionContext {
             scope: Some(scope),
             boundary: None,
+            boundary_hitbox: None,
         },
         element: element.into_element(),
     }
@@ -2745,7 +2774,7 @@ impl<E: Element> Element for TextSelectionScopeMarker<E> {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let window_id = window.window_handle().window_id();
-        with_text_selection_context(window_id, self.context, cx, |cx| {
+        with_text_selection_context(window_id, self.context.clone(), cx, |cx| {
             self.element.request_layout(id, inspector_id, window, cx)
         })
     }
@@ -2760,7 +2789,11 @@ impl<E: Element> Element for TextSelectionScopeMarker<E> {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let window_id = window.window_handle().window_id();
-        with_text_selection_context(window_id, self.context, cx, |cx| {
+        let mut context = self.context.clone();
+        if context.boundary.is_some() {
+            context.boundary_hitbox = Some(window.insert_hitbox(bounds, HitboxBehavior::Normal));
+        }
+        with_text_selection_context(window_id, context, cx, |cx| {
             self.element
                 .prepaint(id, inspector_id, bounds, request_layout, window, cx)
         })
@@ -2777,7 +2810,7 @@ impl<E: Element> Element for TextSelectionScopeMarker<E> {
         cx: &mut App,
     ) {
         let window_id = window.window_handle().window_id();
-        with_text_selection_context(window_id, self.context, cx, |cx| {
+        with_text_selection_context(window_id, self.context.clone(), cx, |cx| {
             self.element.paint(
                 id,
                 inspector_id,
@@ -2792,7 +2825,7 @@ impl<E: Element> Element for TextSelectionScopeMarker<E> {
 }
 
 #[doc(hidden)]
-pub struct TextSelectionLayerPrepaintState(Entity<WindowSelectionState>);
+pub struct TextSelectionLayerPrepaintState(Entity<WindowSelectionState>, Option<Hitbox>);
 
 impl IntoElement for TextSelectionLayer {
     type Element = Self;
@@ -2845,7 +2878,9 @@ impl Element for TextSelectionLayer {
         if state.read(cx).touch.painted_any() {
             state.update(cx, |state, _| state.touch.begin_frame());
         }
-        TextSelectionLayerPrepaintState(state)
+        let boundary_hitbox =
+            current_text_selection_boundary_hitbox(window.window_handle().window_id(), cx);
+        TextSelectionLayerPrepaintState(state, boundary_hitbox)
     }
 
     fn paint(
@@ -2858,7 +2893,7 @@ impl Element for TextSelectionLayer {
         window: &mut Window,
         cx: &mut App,
     ) {
-        paint_text_selection(&state.0, window, cx);
+        paint_text_selection(&state.0, state.1.as_ref(), window, cx);
     }
 }
 
@@ -2904,7 +2939,12 @@ fn retain_text_selection_state(
     state
 }
 
-fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Window, cx: &mut App) {
+fn paint_text_selection(
+    state: &Entity<WindowSelectionState>,
+    boundary_hitbox: Option<&Hitbox>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if state.read(cx).schedule_finish_frame() {
         let state = state.downgrade();
         window.defer(cx, move |window, cx| {
@@ -2940,6 +2980,7 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
     }
 
     let mouse_down_state = state.downgrade();
+    let mouse_down_boundary = boundary_hitbox.cloned();
     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
         if event.button != MouseButton::Left {
             return;
@@ -2973,6 +3014,16 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
                 });
             }
             dispatch_clear_handlers(handlers, cx);
+        } else if mouse_down_boundary
+            .as_ref()
+            .is_some_and(|hitbox| !hitbox.is_hovered(window))
+        {
+            // HERDR: When a window hosts multiple `ShellRoot` surfaces (e.g. a
+            // pane beside a status bar), each surface's `TextSelectionLayer` must
+            // only start bubble-phase selection for presses inside its own boundary;
+            // otherwise a later-painted sibling surface runs ahead of an earlier
+            // surface's `Input`/`Textarea` in reverse bubble order and steals focus.
+            return;
         } else if event.click_count == 1 {
             if GlobalState::is_text_selection_suppressed(cx) {
                 state.update(cx, |state, _| state.pending_extension_anchor = None);
@@ -3012,6 +3063,7 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
     // Touch panning remains scrolling until a long press actually hits text.
     // Claiming the gesture keeps subsequent moves out of the pan recognizer.
     let long_press_state = state.downgrade();
+    let long_press_boundary = boundary_hitbox.cloned();
     window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
         if !phase.bubble() {
             return;
@@ -3020,6 +3072,12 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
             return;
         };
         if event.phase == TouchPhase::Started {
+            if long_press_boundary
+                .as_ref()
+                .is_some_and(|hitbox| !hitbox.is_hovered(window))
+            {
+                return;
+            }
             if window.default_prevented()
                 || state.read(cx).touch.covers(event.start_position)
                 || !state.update(cx, |state, cx| {
