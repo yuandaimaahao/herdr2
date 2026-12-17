@@ -1,5 +1,31 @@
 # Changelog
 
+## v2.0.54
+
+### 中文
+
+#### 新增功能
+
+- **Core 远程网关与 Android 自适应客户端（M0–M5）**：新增 `h2 gateway` CLI/RPC 与 WebSocket 网关认证配对能力，并新增 `herdr-android` 手机/平板自适应客户端（支持扫码配对、会话/终端、Drove 仪表盘、文件浏览与 Diff 查看）。
+- **Drove 治理增强与隔离变基**：支持暖工作区复用保留忽略缓存、评审缺席时暂留作者交付与恢复、工作树内隔离变基（`h2 drove rebase`）、`since-read` 按路径过滤与评审导航、mid-flight 规范版本化、Coord 中途状态感知以及工作树治理与交付上下文展示，并新增离线多任务 DAG 评测框架。
+- **Pair `--from-dirty` 快照派单与绑定诊断**：支持 `--from-dirty` 从主工作区未提交改动创建隔离快照派单，首次绑定时针对脏主工作区提供清晰引导；绑定与工作区隔离失败时在面板与弹窗中直接透出诊断信息。
+
+#### 问题修复
+
+- **Pair 恢复会话注入与评审状态恢复**：为恢复的 CLI 会话注入 Hook 与 `--no-daemon`、在回退启动中保留全局 Hook 并跳过非交互子命令；评审器拉起恢复后自动清除错误状态，切换回提交模式时自动刷新快照工作树。
+
+### English
+
+#### New Features
+
+- **Core Remote Gateway & Adaptive Android Client (M0–M5)**: Add `h2 gateway` CLI/RPC and WebSocket gateway pairing/authentication, alongside the `herdr-android` phone/tablet client supporting QR pairing, agent/terminal sessions, Drove dashboard, file explorer, and diff viewer.
+- **Drove Governance & Isolated Rebase**: Reuse warm checkouts without wiping ignored caches, hold author deliveries during reviewer outages, support isolated worktree rebasing (`h2 drove rebase`), path-filtered `since-read` and review navigation, mid-flight spec revisioning, mid-turn coordinator awareness, sanitized worktree governance context, and an offline multi-task DAG evaluation harness.
+- **Pair `--from-dirty` Snapshot Dispatch & Bind Diagnostics**: Add `--from-dirty` snapshot dispatch with dirty-owner guidance on fresh bindings, and surface bind and workspace isolation failures directly in the Pair panel and dialog.
+
+#### Bug Fixes
+
+- **Pair Resumed Launch Hooks & Reviewer Recovery**: Instrument resumed CLI launches with hooks and `--no-daemon`, preserve global hooks in fallback launches while skipping non-interactive subcommands, clear error status after reviewer spawn recovers, and refresh snapshot worktrees when switching back to commit mode.
+
 ## v2.0.53
 
 ### 中文
