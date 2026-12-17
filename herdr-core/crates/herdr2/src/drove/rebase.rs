@@ -119,7 +119,7 @@ pub(super) async fn rebase_task_http(
     let preflight = worktree::rebase::preflight_merge(&owner, &old_base, &branch, &old.commit).ok();
     super::delivery::check(&run, &delivery, "rebase")?;
     let wt = Path::new(&delivery.worktree).to_path_buf();
-    let tag = format!("drove-{}-{}", task.id, &old.commit[..12.min(old.commit.len())]);
+    let tag = recovery_tag(&task.id, &old.commit);
     let onto = target_head.clone();
     let old_commit = old.commit.clone();
     let base_for_rebase = old_base.clone();
@@ -224,7 +224,8 @@ async fn finish_clean(
     let mut next = delivery.clone();
     next.base = target_head.to_string();
     next.candidate = Some(new_candidate.clone());
-    next.prior_evidence.push(evidence.clone());
+    next.prior_evidence.push(evidence);
+    let prior_evidence = next.prior_evidence.clone();
     let stored = core.drove.store.change_task(
         &task.id,
         |t| {
@@ -242,7 +243,7 @@ async fn finish_clean(
         "ok": true, "status": "rebased", "taskId": task.id, "taskKey": task.key,
         "targetBranch": old.target_branch, "oldBase": old.base_commit, "newBase": target_head,
         "oldCandidate": old.commit, "newCandidate": new_head, "recoveryRef": recovery_ref,
-        "preflight": preflight, "priorEvidence": [evidence], "verified": task.spec.verify.is_some()
+        "preflight": preflight, "priorEvidence": prior_evidence, "verified": task.spec.verify.is_some()
     }))
 }
 
@@ -305,6 +306,13 @@ fn finish_conflict(
     }))
 }
 
+/// `h2 drove recovery` only accepts `drove_*` refs made of ASCII letters, digits and `_`.
+fn recovery_tag(task_id: &str, commit: &str) -> String {
+    let short = &commit[..commit.len().min(12)];
+    let id: String = task_id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    format!("drove_rebase_{id}_{short}")
+}
+
 fn evidence_of(task: &Task, old: &worktree::Candidate, recovery_ref: &str, superseded: bool) -> PriorEvidence {
     PriorEvidence {
         old_candidate: old.commit.clone(),
@@ -337,5 +345,13 @@ mod tests {
         assert!(body["message"].as_str().unwrap().contains("h2 drove rebase"));
         assert_eq!(body["files"][0], "f.txt");
         assert!(body.get("preflight").is_none());
+    }
+
+    #[test]
+    fn recovery_tag_is_underscore_only_and_keeps_the_short_sha() {
+        let tag = recovery_tag("tsk-abc/def", "0123456789abcdef");
+        assert_eq!(tag, "drove_rebase_tsk_abc_def_0123456789ab");
+        assert!(tag.starts_with("drove_rebase_"));
+        assert!(tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
     }
 }

@@ -55,9 +55,12 @@ pub(super) fn start(run: &Run, task: &Task, dir: Option<&str>, attempt: &Attempt
     if dir == run.cwd {
         return Err("Worker cannot use the owner checkout".into());
     }
+    // A reserved rework, including one left by `rebase --delegate`, keeps its history.
+    let reused = task.delivery.as_ref().filter(|d| d.worktree == dir && reserved(task));
+    let prior_evidence = reused.map(|d| d.prior_evidence.clone()).unwrap_or_default();
     let (base, branch) = if integrate::is_external(&run.cwd) {
         (String::new(), String::new())
-    } else if let Some(d) = task.delivery.as_ref().filter(|d| d.worktree == dir && reserved(task)) {
+    } else if let Some(d) = reused {
         // Rework after `rebase --delegate` keeps the advanced base while the rebase is paused.
         (d.base.clone(), d.branch.clone())
     } else if worktree::rebase::rebase_in_progress_in(Path::new(dir)) {
@@ -71,7 +74,7 @@ pub(super) fn start(run: &Run, task: &Task, dir: Option<&str>, attempt: &Attempt
     }
     let owner = Path::new(&run.cwd);
     let provider_base = if base.is_empty() {
-        if let Some(prior) = task.delivery.as_ref().filter(|d| d.worktree == dir && reserved(task)) {
+        if let Some(prior) = reused {
             worktree::provider::checkout(owner, Path::new(dir))?;
             Some(prior.provider_base.clone().ok_or(MISSING_MANIFEST)?)
         } else {
@@ -97,7 +100,7 @@ pub(super) fn start(run: &Run, task: &Task, dir: Option<&str>, attempt: &Attempt
         integration_interrupted: None,
         landed: None,
         reverted: None,
-        prior_evidence: Vec::new(),
+        prior_evidence,
     }))
 }
 
@@ -330,7 +333,6 @@ async fn decide(
             }
             worktree::validate_owned_worktree(Path::new(&run.cwd), Path::new(&d.worktree))
                 .map_err(|e| ApiErr::new(422, "no_safe_checkout", e))?;
-            super::rebase::abort_if_paused(Path::new(&d.worktree));
             let mut discard_guard = None;
             match expected_tree {
                 Some(expected) => {
@@ -367,6 +369,9 @@ async fn decide(
                     })?;
                 }
             }
+            // Fingerprint first. Aborting a paused rebase before the token check would
+            // mutate the worktree and then refuse a still-valid dry-run with rollback_stale.
+            super::rebase::abort_if_paused(Path::new(&d.worktree));
             return super::routes::cancel_task_snapshot(core, task, body, discard_guard).await;
         }
         if d.reverted.is_some() {

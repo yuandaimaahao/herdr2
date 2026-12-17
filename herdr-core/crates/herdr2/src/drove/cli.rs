@@ -735,8 +735,9 @@ fn print_err(err: &RpcError, json_mode: bool) -> i32 {
         eprintln!("{}", rebase::error_json(err));
     } else {
         eprintln!("error: {}", err.message);
-        if !err.hint.is_empty() {
-            eprintln!("hint: {}", err.hint);
+        let hint = rebase::human_hint(&err.hint);
+        if !hint.is_empty() {
+            eprintln!("hint: {hint}");
         }
     }
     err.exit_code()

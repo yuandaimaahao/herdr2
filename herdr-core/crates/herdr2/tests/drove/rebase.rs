@@ -31,6 +31,14 @@ fn await_task(s: &Session, run: &str) -> Value {
     last["tasks"][0].clone()
 }
 
+fn assert_recovery_ref(repo: &std::path::Path, reference: &str) {
+    let id = reference.strip_prefix("refs/herdr2/recovery/").unwrap_or_else(|| panic!("{reference}"));
+    assert!(id.starts_with("drove_rebase_"), "{reference}");
+    assert!(id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'), "{reference}");
+    let listed = delivery::git(repo, &["for-each-ref", "--format=%(refname)", "refs/herdr2/recovery/"]);
+    assert!(listed.lines().any(|line| line == reference), "{listed}");
+}
+
 fn start(s: &Session, coord: &str, repo: &std::path::Path, cmd: &str) -> String {
     let plan = s.root.join(format!("{coord}-plan.json"));
     std::fs::write(
@@ -78,14 +86,29 @@ fn stale_merge_reports_preflight_and_rebase_fast_forwards() {
     delivery::git(&repo, &["commit", "-m", "main adds h"]);
     let rebased = coord_json(&s, coord, &["drove", "rebase", "edit", "--run", &run, "--candidate", &old]);
     assert_eq!(rebased["status"], "rebased", "{rebased}");
+    assert_eq!(rebased["priorEvidence"].as_array().map(|a| a.len()), Some(1), "{rebased}");
     assert_eq!(rebased["priorEvidence"][0]["superseded"], true, "{rebased}");
     assert_eq!(rebased["priorEvidence"][0]["oldCandidate"], old);
+    assert_recovery_ref(&repo, rebased["recoveryRef"].as_str().unwrap());
     let new_sha = rebased["newCandidate"].as_str().unwrap().to_string();
+
+    std::fs::write(repo.join("i.txt"), "more\n").unwrap();
+    delivery::git(&repo, &["add", "i.txt"]);
+    delivery::git(&repo, &["commit", "-m", "main adds i"]);
+    let again = coord_json(&s, coord, &["drove", "rebase", "edit", "--run", &run, "--candidate", &new_sha]);
+    assert_eq!(again["status"], "rebased", "{again}");
+    assert_eq!(again["priorEvidence"].as_array().map(|a| a.len()), Some(2), "{again}");
+    assert_eq!(again["priorEvidence"][0]["oldCandidate"], old);
+    assert_eq!(again["priorEvidence"][1]["oldCandidate"], new_sha);
+    assert_recovery_ref(&repo, again["recoveryRef"].as_str().unwrap());
+    let newest = again["newCandidate"].as_str().unwrap().to_string();
+
     let (_, stale) = coord_err(&s, coord, &["drove", "merge", "edit", "--run", &run, "--candidate", &old]);
     assert_eq!(stale["error"]["kind"], "stale_attempt", "{stale}");
-    coord_json(&s, coord, &["drove", "merge", "edit", "--run", &run, "--candidate", &new_sha]);
+    coord_json(&s, coord, &["drove", "merge", "edit", "--run", &run, "--candidate", &newest]);
     assert_eq!(std::fs::read_to_string(repo.join("f.txt")).unwrap(), "a\nB\nc\n");
     assert_eq!(std::fs::read_to_string(repo.join("h.txt")).unwrap(), "main\n");
+    assert_eq!(std::fs::read_to_string(repo.join("i.txt")).unwrap(), "more\n");
 }
 
 #[test]
@@ -112,7 +135,7 @@ fn rebase_conflict_aborts_or_delegates_to_rework() {
     assert_eq!(kept["delegated"], false, "{kept}");
     assert_eq!(kept["ok"], false, "{kept}");
     assert!(kept["conflictFiles"].as_array().unwrap().iter().any(|f| f == "f.txt"), "{kept}");
-    assert!(kept["recoveryRef"].as_str().unwrap().starts_with("refs/herdr2/recovery/"), "{kept}");
+    assert_recovery_ref(&repo, kept["recoveryRef"].as_str().unwrap());
     let after = s.json(&["drove", "show", &run, "--full"]);
     let shown = after["tasks"].as_array().unwrap().iter().find(|t| t["key"] == "edit").unwrap();
     assert_eq!(shown["status"], "awaiting_approval", "{shown}");
@@ -125,6 +148,7 @@ fn rebase_conflict_aborts_or_delegates_to_rework() {
     assert_eq!(delegated["status"], "conflict", "{delegated}");
     assert_eq!(delegated["delegated"], true, "{delegated}");
     assert_eq!(delegated["ok"], true, "{delegated}");
+    assert_recovery_ref(&repo, delegated["recoveryRef"].as_str().unwrap());
     let hint = delegated["hint"].as_str().unwrap();
     assert!(hint.contains("f.txt") && hint.contains("refs/herdr2/recovery/"), "{hint}");
     let git_dir = delivery::git(std::path::Path::new(&wt), &["rev-parse", "--absolute-git-dir"]);
