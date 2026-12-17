@@ -618,5 +618,84 @@ impl AppWindow {
             .filter(|f| !f.is_empty() && !space_routing::is_managed_worker_worktree_path(f))?;
         Some(self.session_worktree_origin_for(&folder).unwrap_or(folder))
     }
+
+    /// Only honour `worktree_base_folder` when this launch actually asks for isolation.
+    pub(super) fn worktree_base_for(&self, worktree: &worktrees::TabWorktree, space: Option<&str>, on: Option<&str>) -> Option<String> {
+        if !matches!(worktree.mode.as_deref(), Some("always" | "auto")) {
+            return None;
+        }
+        self.worktree_base_folder(space, on)
+    }
+
+    /// Follows the active pane's live folder for unnamed, unlocked, agent-free spaces
+    /// once every pane has moved away from the inherited `sp.folder`.
+    pub(super) fn sync_unlocked_space_folders(&mut self) -> bool {
+        let local_home = mods::home().to_string_lossy().into_owned();
+        let mut updates: Vec<(String, String)> = Vec::new();
+        for sp in &self.model.spaces {
+            if !sp.name.is_empty() || self.model.locked_space_folders.contains_key(&sp.id) {
+                continue;
+            }
+            let has_agent = sp.tabs.iter().flat_map(|c| c.root.panes()).any(|n| {
+                if n.acp_terminal().is_some() {
+                    return true;
+                }
+                let Some(addr) = n.any_terminal() else { return false };
+                self.model.status(addr).is_some()
+                    || self.is_agent_pty(addr)
+                    || self.live.get(addr).is_some_and(|rec| self.is_live_active_agent(addr, rec))
+            });
+            if has_agent {
+                continue;
+            }
+            let Some(pane) = sp
+                .active_tab()
+                .and_then(|c| {
+                    c.focused_pane()
+                        .and_then(|id| c.root.find(&id))
+                        .filter(|n| n.any_terminal().is_some())
+                        .or_else(|| c.root.panes().into_iter().find(|n| n.any_terminal().is_some()))
+                })
+                .or_else(|| sp.tabs.iter().flat_map(|c| c.root.panes()).find(|n| n.any_terminal().is_some()))
+            else {
+                continue;
+            };
+            let pane_folder = |n: &Node| -> Option<String> {
+                let addr = n.any_terminal()?;
+                self.model
+                    .folder_info
+                    .get(addr)
+                    .map(|f| f.top.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| self.model.pane_folders.get(&n.id).map(|s| s.trim()).filter(|s| !s.is_empty()).map(str::to_owned))
+                    .or_else(|| self.cwds.get(addr).map(|s| s.trim()).filter(|s| !s.is_empty()).map(str::to_owned))
+            };
+            let Some(target) = pane_folder(pane) else { continue };
+            if space_routing::is_managed_worker_worktree_path(&target) || same_path(&sp.folder, &target) {
+                continue;
+            }
+            let is_remote = sp.machine.is_some();
+            if !sp.folder.is_empty() && !model::is_home_like_folder(&sp.folder, &local_home, is_remote) {
+                let still_in_old = sp.tabs.iter().flat_map(|c| c.root.panes()).any(|n| {
+                    n.id != pane.id && pane_folder(n).is_some_and(|f| path_within_or_eq(&f, &sp.folder))
+                });
+                if still_in_old {
+                    continue;
+                }
+            }
+            updates.push((sp.id.clone(), target));
+        }
+        let mut changed = false;
+        for (sid, target) in updates {
+            if let Some(sp) = self.model.space_mut(&sid)
+                && sp.folder != target
+            {
+                sp.folder = target;
+                changed = true;
+            }
+        }
+        changed
+    }
 }
 

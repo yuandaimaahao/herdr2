@@ -778,3 +778,105 @@ fn folder_info_recognizes_fresh_unborn_git_repo_without_commits() {
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn unnamed_space_cd_updates_immediately_and_launches_in_foreground_dir() {
+    in_own_process("agents_and_worktrees::unnamed_space_cd_updates_immediately_and_launches_in_foreground_dir_impl");
+}
+
+#[gpui::test]
+fn unnamed_space_cd_updates_immediately_and_launches_in_foreground_dir_impl(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("unnamed_space_cd_updates_immediately_and_launches_in_foreground_dir_impl") { return; }
+    let (core, runs) = answering_params();
+    let (view, cx) = open_window_on(cx, core, "unused", "", json!({
+        "id": "context", "type": "block", "content": { "tab": "active" }
+    }));
+    view.update_in(cx, |this, window, cx| {
+        this.documents.entry(String::new()).or_default().available = true;
+        this.model.spaces.clear();
+        this.model.add_space("sp1", "", "/repo/herdr2", crate::window::Tab::new("tb1", "", "p1", "t1"));
+        this.model.select_tab("tb1");
+        this.cwds.insert("t1".into(), "/repo/herdr2".into());
+        this.model.folder_info.insert(
+            "t1".into(),
+            crate::model::FolderInfo { top: "/repo/herdr2".into(), branch: Some("main".into()), is_repo: true },
+        );
+        this.terminals_listed(json!({
+            "terminals": [{
+                "address": "t1", "state": "live", "argv": ["zsh"],
+                "foreground": { "pid": 200, "name": "zsh", "argv": ["zsh"], "cwd": "/home/u/temp" },
+                "cwd": "/repo/herdr2",
+                "labels": { "herdr.space": "sp1", "herdr.owner_space": "sp1", "herdr.tab": "tb1" }
+            }],
+            "agents": []
+        }), window, cx);
+        assert!(this.model.folder_info.get("t1").is_none(), "cwd change must clear stale folder_info immediately");
+        let sp = this.model.space("sp1").expect("space sp1");
+        assert_eq!(sp.folder, "/home/u/temp");
+        assert_eq!(this.model.space_name(sp, "/home/u"), "temp");
+        let published = crate::mods::spaces().as_array().cloned().unwrap_or_default();
+        let published_sp = published.iter().find(|s| s["id"] == json!("sp1")).expect("sp1 published");
+        assert_eq!(published_sp["name"], json!("temp"));
+        assert_eq!(published_sp["folder"], json!("/home/u/temp"));
+
+        // A locked space with an active agent keeps its folder and name when a plain shell cd's away.
+        this.model.add_space(
+            "sp-agent",
+            "",
+            "/home/u/Work/ProjA",
+            crate::window::Tab::with_pane("tb-agent", "", crate::window::AppWindow::acp_pane_node("p-agent", "a1")),
+        );
+        this.model.add_tab("sp-agent", crate::window::Tab::new("tb-t2", "", "p-t2", "t2"));
+        this.model.select_tab("tb-t2");
+        this.terminals_listed(json!({
+            "terminals": [
+                {
+                    "address": "t1", "state": "live", "argv": ["zsh"],
+                    "foreground": { "pid": 200, "name": "zsh", "argv": ["zsh"], "cwd": "/home/u/temp" },
+                    "cwd": "/home/u/temp",
+                    "labels": { "herdr.space": "sp1", "herdr.owner_space": "sp1", "herdr.tab": "tb1" }
+                },
+                {
+                    "address": "t2", "state": "live", "argv": ["zsh"],
+                    "foreground": { "pid": 201, "name": "zsh", "argv": ["zsh"], "cwd": "/home/u/elsewhere" },
+                    "cwd": "/home/u/Work/ProjA",
+                    "labels": { "herdr.space": "sp-agent", "herdr.owner_space": "sp-agent", "herdr.tab": "tb-t2" }
+                }
+            ],
+            "agents": [{
+                "address": "a1", "agent": "claude", "state": "live",
+                "status": { "state": "idle", "app": "claude" },
+                "cwd": "/home/u/Work/ProjA",
+                "labels": { "herdr.space": "sp-agent", "herdr.owner_space": "sp-agent", "herdr.tab": "tb-agent" }
+            }]
+        }), window, cx);
+        let locked = this.model.space("sp-agent").expect("locked space");
+        assert_eq!(locked.folder, "/home/u/Work/ProjA");
+        assert_eq!(this.model.space_name(locked, "/home/u"), "ProjA");
+
+        // tab.new with worktree "off" (with or without explicit folder) starts in the foreground dir.
+        let no_folder = this.run_as(
+            "tab.new",
+            json!({ "space": "sp1", "name": "Claude", "argv": ["claude"], "worktree": "off" }),
+            false,
+            window,
+            cx,
+        );
+        assert!(no_folder.get("error").is_none(), "{no_folder}");
+        let p1 = runs.try_iter().last().expect("terminal.run params");
+        assert_eq!(p1["cwd"], json!("/home/u/temp"));
+        assert_eq!(p1["worktree"], json!("off"));
+        let explicit = this.run_as(
+            "tab.new",
+            json!({ "space": "sp1", "name": "Claude", "argv": ["claude"], "worktree": "off", "folder": "/home/u/temp" }),
+            false,
+            window,
+            cx,
+        );
+        assert!(explicit.get("error").is_none(), "{explicit}");
+        let p2 = runs.try_iter().last().expect("terminal.run params");
+        assert_eq!(p2["cwd"], json!("/home/u/temp"));
+        assert_eq!(p2["worktree"], json!("off"));
+    });
+}

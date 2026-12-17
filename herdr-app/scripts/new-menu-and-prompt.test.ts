@@ -372,6 +372,52 @@ test("new-menu enables New worktree from git rev-parse for detached HEAD and for
   expect(findNode(view.render()?.node, "nm-wt-name")).not.toBeNull();
 });
 
+test("new-menu launches in the foreground pane directory even when it differs from space.folder", () => {
+  const agent = { key: "claude", name: "Claude Code", icon: "icons/claude.svg", tint: true, run: ["claude"], installed: true };
+  const space = { id: "sp1", active: true, folder: "/repo/old", branch: "main", tabs: [{ id: "tab1", active: true }] };
+  const pane = { pane: "p1", tab: "tab1", focused: true, tab_focused: true, cwd: "/repo/new", branch: "main" };
+  const make = (mode: string) => makeNewMenuHarness("acp", { language: "en", worktrees: { agentMode: mode } }, {
+    spacesValue: [space],
+    panesValue: [pane],
+    shared: { "new-menu.worktree-mode": mode },
+  });
+
+  for (const mode of ["always", "off"]) {
+    const h = make(mode);
+    const view = new h.NewMenu();
+    view.init({}, { focus_handle: () => ({ focus() {} }), spawn() {} });
+    view.launchAgent(agent, space, true);
+    view.launchAgent(agent, space, false);
+    expect(h.runs.map((r) => [r.args.worktree, r.args.folder])).toEqual([
+      [mode, "/repo/new"],
+      [mode, "/repo/new"],
+    ]);
+  }
+});
+
+test("new-menu branches New worktree from space.folder when the foreground pane is a session worktree", () => {
+  const agent = { key: "claude", name: "Claude Code", icon: "icons/claude.svg", tint: true, run: ["claude"], installed: true };
+  const space = { id: "sp1", active: true, folder: "/repo/main", branch: "main", tabs: [{ id: "tab1", active: true }] };
+  const pane = {
+    pane: "p1",
+    tab: "tab1",
+    focused: true,
+    tab_focused: true,
+    cwd: "/home/u/.local/state/herdr2/default/worktrees/sessions/repo-abc",
+    branch: "wt-branch",
+  };
+  const h = makeNewMenuHarness("acp", { language: "en", worktrees: { agentMode: "always" } }, {
+    spacesValue: [space],
+    panesValue: [pane],
+    shared: { "new-menu.worktree-mode": "always" },
+  });
+  const view = new h.NewMenu();
+  view.init({}, { focus_handle: () => ({ focus() {} }), spawn() {} });
+  view.launchAgent(agent, space, true);
+  expect(h.runs.at(-1).args.worktree).toBe("always");
+  expect(h.runs.at(-1).args.folder).toBe("/repo/main");
+});
+
 test("new-menu launches agents from the space origin folder and leaves plain terminals unchanged", () => {
   const h = makeNewMenuHarness("acp");
   const view = new h.NewMenu();

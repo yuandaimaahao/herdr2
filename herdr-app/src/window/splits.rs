@@ -175,7 +175,7 @@ impl AppWindow {
         let follow = folder.is_none();
         let on = self.machine_of(&space);
         let folder = normalize_requested_folder(folder, on.as_deref())
-            .or_else(|| worktree.mode.as_ref().and_then(|_| self.worktree_base_folder(Some(&space), on.as_deref())))
+            .or_else(|| self.worktree_base_for(&worktree, Some(&space), on.as_deref()))
             .unwrap_or_else(|| self.folder_for(&space));
         let (ctx, pane) = (
             self.model.fresh_id_on("tb", on.as_deref()),

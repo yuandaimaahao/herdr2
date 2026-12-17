@@ -4296,7 +4296,11 @@ impl AppWindow {
                 || is_acp_addr(addr);
             let last = self.folders_checked.get_mut(addr);
             if recheck(last.as_deref(), &cwd, busy, is_agent, self.window_active) {
-                moved |= self.cwds.get(addr) != Some(&cwd);
+                let cwd_changed = self.cwds.get(addr) != Some(&cwd);
+                if cwd_changed {
+                    self.model.folder_info.remove(addr);
+                }
+                moved |= cwd_changed;
                 self.cwds.insert(addr.clone(), cwd.clone());
                 let repo = last.as_ref().is_none_or(|l| l.cwd != cwd || l.repo || (!l.agent && is_agent)); // until git says otherwise
                 self.folders_checked.insert(addr.clone(), FolderCheck { at: Instant::now(), cwd: cwd.clone(), busy, agent: is_agent, repo });
@@ -4310,8 +4314,13 @@ impl AppWindow {
         self.folders_checked.retain(|a, _| self.live.contains_key(a));
         // Refresh unnamed spaces when a terminal moves.
         if moved {
+            self.note_pane_folders();
+            let unlocked_updated = self.sync_unlocked_space_folders();
             self.save();
             self.publish(cx);
+            if unlocked_updated {
+                self.flush_documents(false, window, cx);
+            }
             cx.notify();
         }
         // Once per machine and folder, however many terminals are there.
@@ -4337,18 +4346,27 @@ impl AppWindow {
                             changed = true;
                         }
                     }
+                    let unlocked_updated = if changed {
+                        this.note_pane_folders();
+                        this.sync_unlocked_space_folders()
+                    } else {
+                        false
+                    };
                     if repo_updated {
                         let relocated = this.relocate_cli_agents_to_cwd_spaces(window, cx);
                         let (locked_changed, folder_healed) = this.sync_locked_space_folders(true);
                         if relocated || locked_changed {
                             this.sync_without_marking_seen(window, cx);
-                            if relocated || folder_healed {
+                            if relocated || folder_healed || unlocked_updated {
                                 this.flush_documents(false, window, cx);
                             }
                             return;
                         }
                     }
                     if changed {
+                        if unlocked_updated {
+                            this.flush_documents(false, window, cx);
+                        }
                         this.publish(cx);
                         cx.notify();
                     }
@@ -4708,7 +4726,7 @@ impl AppWindow {
             .filter(|cwd| !space_routing::is_managed_worker_worktree_path(cwd))
             .or_else(|| self.model.active_space().filter(|s| s.machine.as_deref() == on).map(|s| s.folder.clone()).filter(|f| !f.is_empty() && !space_routing::is_managed_worker_worktree_path(f)));
         let folder = normalize_requested_folder(folder, on)
-            .or_else(|| worktree.mode.as_ref().and_then(|_| self.worktree_base_folder(None, on)))
+            .or_else(|| self.worktree_base_for(&worktree, None, on))
             .or_else(here)
             .unwrap_or_else(|| if on.is_some() { String::new() } else { home() });
         let (space, ctx, pane) = (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
@@ -4740,7 +4758,7 @@ impl AppWindow {
         let create_space = space.is_none() && self.model.active_space().is_none();
         let (space_id, space_folder, on) = if create_space {
             let folder = normalize_requested_folder(folder, None)
-                .or_else(|| worktree.mode.as_ref().and_then(|_| self.worktree_base_folder(None, None)))
+                .or_else(|| self.worktree_base_for(&worktree, None, None))
                 .unwrap_or_else(home);
             (self.model.fresh_id("sp"), folder, None)
         } else {
@@ -4752,7 +4770,7 @@ impl AppWindow {
             }
             let on = self.machine_of(&sp);
             let folder = normalize_requested_folder(folder, on.as_deref())
-                .or_else(|| worktree.mode.as_ref().and_then(|_| self.worktree_base_folder(Some(&sp), on.as_deref())))
+                .or_else(|| self.worktree_base_for(&worktree, Some(&sp), on.as_deref()))
                 .unwrap_or_else(|| self.folder_for(&sp));
             (sp, folder, on)
         };

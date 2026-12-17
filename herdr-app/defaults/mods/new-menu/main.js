@@ -55,6 +55,31 @@ function currentTargetContext() {
   };
 }
 
+function isManagedWorkerWorktreePath(path) {
+  if (typeof path !== "string" || !path.trim()) return false;
+  const segs = path.trim().replace(/\\/g, "/").split("/").filter(Boolean);
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    if (seg.startsWith("herdr2-wt-")) {
+      if (seg.startsWith("herdr2-wt-provider-") || seg.startsWith("herdr2-wt-harness-")) return true;
+      if (i >= 1 && (segs[i - 1] === "worktrees" || segs[i - 1] === "explore" || segs[i - 1] === "verify")
+        && segs.slice(0, i - 1).some((p) => p === "pair" || p === "drove" || p.includes("herdr2"))) return true;
+      if (i >= 2 && segs[i - 2] === "worktrees" && segs.slice(0, i - 2).includes("drove")) return true;
+    }
+    if (seg.startsWith("drove-") && i >= 1 && segs[i - 1].endsWith(".worktrees")) return true;
+  }
+  return false;
+}
+
+function isSessionWorktreePath(path) {
+  if (typeof path !== "string" || !path.trim()) return false;
+  const segs = path.trim().replace(/\\/g, "/").split("/").filter(Boolean);
+  for (let i = 1; i < segs.length; i++) {
+    if (segs[i - 1] === "worktrees" && segs[i] === "sessions") return true;
+  }
+  return false;
+}
+
 function shortcut(name) {
   const k = keys().find(b => b.section === "global" && b.action === name);
   if (!k?.keys.trim()) return "";
@@ -179,7 +204,10 @@ export default class NewMenu extends View {
     const worktree = canUseWorktree ? worktreeMode() : "off";
     const worktreeName = canUseWorktree && worktree === "always" ? this.customWorktreeName() : "";
     const mainFolder = space?.folder || null;
-    const folder = canUseWorktree ? (mainFolder || ctx.currentDir || null) : (ctx.currentDir || mainFolder);
+    const liveDir = ctx.currentDir && !isManagedWorkerWorktreePath(ctx.currentDir) ? ctx.currentDir : null;
+    const folder = worktree === "always"
+      ? (liveDir && isSessionWorktreePath(liveDir) ? (mainFolder || liveDir) : (liveDir || mainFolder))
+      : (liveDir || mainFolder);
     if (acpMode && ACP_PRESETS.has(a.key)) {
       const preset = ACP_AGENT_KEY[a.key] ?? a.key;
       const args = { space: space?.id, acp: true, agent: preset, worktree };

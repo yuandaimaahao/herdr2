@@ -92,5 +92,38 @@ pub(super) fn open_heavy(cx: &mut gpui::TestAppContext, mib: usize) -> (gpui::En
     (view, cx)
 }
 
+/// A core that answers every call at once and records each `terminal.run`
+/// params object (cwd, worktree, ...) for launch assertions.
+pub(super) fn answering_params() -> (std::sync::Arc<crate::hc::Core>, std::sync::mpsc::Receiver<serde_json::Value>) {
+    use serde_json::{Value, json};
+    use std::process::Stdio;
+    use std::sync::atomic::AtomicU64;
+    use std::sync::{Arc, Mutex, mpsc};
+    let (writer, frames) = mpsc::channel::<Vec<u8>>();
+    let (runs_tx, runs) = mpsc::channel();
+    let (lost_tx, lost) = async_channel::bounded(1);
+    std::mem::forget(lost_tx);
+    let routes = Arc::new(Mutex::new(crate::hc::Routes::default()));
+    let replies = routes.clone();
+    std::thread::spawn(move || {
+        for (n, frame) in frames.into_iter().enumerate() {
+            let Some(Ok(req)) = frame.get(herdr_proto::wire::HEADER..).map(serde_json::from_slice::<Value>) else { continue };
+            let result = if req["method"] == "terminal.run" {
+                let _ = runs_tx.send(req["params"].clone());
+                json!({ "address": format!("t{}", 100 + n) })
+            } else {
+                json!({})
+            };
+            let id = req["id"].as_u64().unwrap_or_default();
+            if let Some(tx) = replies.lock().unwrap().replies.remove(&id) {
+                let _ = tx.send(Ok(result));
+            }
+        }
+    });
+    let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let core = Arc::new(crate::hc::Core { hello: Value::Null, writer, routes, next_id: AtomicU64::new(1), child: Mutex::new(Some(child)), lost, mux: None });
+    (core, runs)
+}
+
 include!("../pane_size_tests.rs");
 include!("../drag_tests.rs");
