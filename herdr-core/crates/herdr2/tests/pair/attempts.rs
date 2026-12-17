@@ -723,6 +723,13 @@ fn workspace_provider_without_git_is_explicit_and_versioned() {
     assert!(!std::fs::read_to_string(owner.join("calls")).unwrap().contains("prepare"));
 
     std::fs::remove_file(owner.join("mode")).unwrap();
+    let rev_resumed = s.json(&["pair", "bind", "--main", &main, "--spawn-reviewer"]);
+    assert_eq!(rev_resumed["status"], "ready", "{rev_resumed}");
+    assert!(rev_resumed["reviewerAddr"].is_string() && rev_resumed["lastError"].is_null(), "{rev_resumed}");
+    let labels = get(&s, &main)["labels"].clone();
+    assert_eq!(labels["pair.status"], "ready", "{labels}");
+    assert!(labels["pair.error"].is_null(), "{labels}");
+
     let resumed = s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--no-reviewer"]);
     assert_eq!(resumed["status"], "ready", "{resumed}");
     assert!(resumed["subAddr"].is_string(), "{resumed}");

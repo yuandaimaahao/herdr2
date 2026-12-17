@@ -578,6 +578,10 @@ impl PairRuntime {
                             && b.spec.active_reviewer().is_some()
                         {
                             b.reviewer_addr = Some(rev_addr);
+                            if b.status == PairStatus::Error {
+                                b.status = PairStatus::Ready;
+                            }
+                            b.last_error = None;
                             b.reviewer_last_active_ms = now_ms();
                             b.updated_ms = now_ms();
                             let snap = b.clone();
