@@ -200,6 +200,93 @@ for (const lang of ["en", "zh-CN"]) {
     expect(textOf(tree())).toContain(zh ? "副手自验 · 跳过" : "Worker check · Skipped");
     expect(textOf(tree())).toContain("missing SDK");
   });
+
+  test(lang + " renders rebase outcomes and delegate-conflicts actions", async () => {
+    const { ui, rec, task, tree, click, calls, d } = await fixture(lang);
+    task.nextActions = ["rebase", "merge"];
+    expect(findById(tree(), "pair-rebase")).toBeTruthy();
+    expect(textOf(findById(tree(), "pair-rebase"))).toContain(zh ? "变基到最新" : "Rebase to latest");
+    expect(findById(tree(), "pair-rebase-delegate")).toBeNull();
+
+    expect(ui.resultText("rebase", { dispatchId: "dp2", status: "up_to_date", newBase: "main" }, rec))
+      .toContain(zh ? "无需变基" : "nothing to rebase");
+    const rebased = ui.resultText("rebase", {
+      dispatchId: "dp2", status: "rebased", newBase: "fedcba9876543210",
+      newCandidate: "abcdef1234567890", resolvedByWorker: true,
+    }, rec);
+    expect(rebased).toContain("abcdef123456");
+    expect(rebased).toContain(zh ? "冲突已由副手解决" : "conflicts resolved by worker");
+    const conflicted = ui.resultText("rebase", {
+      dispatchId: "dp2", status: "conflict", conflictFiles: ["left.rs", "right.rs"],
+    }, rec);
+    expect(conflicted).toContain("left.rs");
+    expect(conflicted).toContain("right.rs");
+
+    d.reply = () => ({ dispatchId: "dp2", status: "rebased", newBase: "fedcba98765432", newCandidate: "1234abcd5678ef90", resolvedByWorker: true });
+    await click("rebase");
+    expect(calls[0]).toEqual(["rebase", "--main", "a1", "--dispatch-id", "dp2"]);
+    expect(d.notice).toContain("1234abcd5678");
+    expect(d.notice).toContain(zh ? "冲突已由副手解决" : "resolved by worker");
+    expect(d.error).toBeNull();
+    expect(findById(tree(), "pair-rebase-delegate")).toBeNull();
+
+    d.reply = () => ({
+      dispatchId: "dp2", status: "conflict", conflictFiles: ["src/conflict.rs"],
+      recoveryRef: "refs/herdr2/recovery/dp2",
+      preflight: { targetHead: "deadbeef", aheadCommits: [{ sha: "abc123456789", subject: "feat: target moved" }], overlappingFiles: ["src/a.rs"], cleanMergeable: false, conflictFiles: ["src/conflict.rs"] },
+    });
+    await click("rebase");
+    expect(d.notice).toContain("src/conflict.rs");
+    expect(d.rebaseConflict).toEqual({
+      id: "dp2", files: ["src/conflict.rs"], recoveryRef: "refs/herdr2/recovery/dp2",
+      preflight: d.rebaseConflict.preflight,
+    });
+    const conflictTree = tree();
+    for (const s of ["src/conflict.rs", "refs/herdr2/recovery/dp2", "feat: target moved", "src/a.rs"]) {
+      expect(textOf(conflictTree)).toContain(s);
+    }
+    expect(findById(conflictTree, "pair-rebase-delegate")).toBeTruthy();
+    expect(textOf(findById(conflictTree, "pair-rebase-delegate"))).toContain(zh ? "交给副手解冲突" : "Delegate conflicts");
+
+    d.reply = () => ({ dispatchId: "dp2", status: "rebased", newBase: "fedcba98765432", newCandidate: "9999abcd0000ffff", resolvedByWorker: true });
+    await click("rebase-delegate");
+    expect(calls.filter((a) => a[0] === "rebase").at(-1)).toEqual(["rebase", "--main", "a1", "--dispatch-id", "dp2", "--delegate"]);
+    expect(d.notice).toContain("9999abcd0000");
+    expect(d.rebaseConflict).toBeNull();
+  });
+
+  test(lang + " shows stale-base preflight diagnostics on manual_required merge", async () => {
+    const { rec, task, tree, click, calls, d } = await fixture(lang);
+    task.nextActions = ["merge", "merged", "reject", "rebase"];
+    d.reply = () => ({
+      dispatchId: "dp2", merged: false, status: "manual_required", reason: "target branch moved",
+      files: ["src/overlap.rs"],
+      preflight: {
+        targetHead: "1234abcd5678ef90",
+        aheadCommits: [
+          { sha: "aaaa1111bbbb", subject: "feat: changed target" },
+          { sha: "cccc2222dddd", subject: "fix: another change" },
+        ],
+        overlappingFiles: ["src/overlap.rs"],
+        cleanMergeable: false,
+        conflictFiles: ["src/conflict.rs"],
+      },
+    });
+    await click("merge");
+    expect(calls[0]).toEqual(["merge", "--main", "a1", "--dispatch-id", "dp2", "--candidate", "abc123"]);
+    expect(d.mergePreflight?.id).toBe(rec.id);
+    const card = textOf(tree());
+    for (const s of [
+      "feat: changed target", "fix: another change", "src/overlap.rs", "src/conflict.rs",
+      zh ? "过期基线预检" : "Stale base preflight",
+      zh ? "目标分支领先 2 个提交" : "2 ahead commit(s)",
+      zh ? "重叠文件" : "Overlapping files",
+      zh ? "冲突文件" : "Conflict files",
+    ]) expect(card).toContain(s);
+    expect(findById(tree(), "pair-rebase")).toBeTruthy();
+    expect(findById(tree(), "pair-rebase-delegate")).toBeTruthy();
+    expect(textOf(findById(tree(), "pair-rebase"))).toContain(zh ? "变基到最新" : "Rebase to latest");
+  });
 }
 
 test("late live reply cannot replace a round diff or a new dispatch", async () => {

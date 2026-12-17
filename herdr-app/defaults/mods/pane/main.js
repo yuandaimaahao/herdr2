@@ -6,8 +6,9 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { panes, terminals, spaces, props, run, h2, exec, openOverlay, theme, home, layout, settings, shared, keys, window as appWindow } from "herdr";
+import { panes, terminals, spaces, props, run, h2, exec, openOverlay, theme, home, layout, settings, shared, keys, notify, window as appWindow } from "herdr";
 import { formatTokens, formatElapsed, GIT_STATUS_ARGS, parseGitPorcelainV2, formatGitSummary } from "./git_helpers.js";
+import { isSessionWorktree, mergeSessionWorktree } from "./worktree_merge.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -339,6 +340,8 @@ export default class Pane extends View {
           ? { label: tr("Handoff", "上下文接力"), color: "#3b82f6", tip: tr("Context handoff from upstream", "由上游会话上下文接力而来") }
           : null;
     const worktreePath = term?.lineage?.worktree_path || null;
+    const sessionWorktree = isSessionWorktree(term);
+    const worktreeMerged = sessionWorktree && Boolean(term?.lineage?.worktree_merged);
     const tabPaneCount = panes().filter((x) => x.tab === p.tab).length;
     const singleStructuredTab = isStructured && tabPaneCount <= 1;
     const customName = p.custom_name || term?.labels?.["herdr.name"];
@@ -589,13 +592,15 @@ export default class Pane extends View {
             .flex()
             .items_center()
             .rounded(4)
-            .bg(alpha("#f59e0b", "20") ?? t.raised)
+            .bg(alpha(worktreeMerged ? "#22c55e" : "#f59e0b", "20") ?? t.raised)
             .border_1()
-            .border_color(alpha("#f59e0b", "66") ?? t.border)
+            .border_color(alpha(worktreeMerged ? "#22c55e" : "#f59e0b", "66") ?? t.border)
             .text_size(10)
             .font_semibold()
-            .text_color("#f59e0b")
-            .tooltip(tr(`Isolated Git Worktree: ${worktreePath}`, `独立 Git Worktree 隔离目录：${worktreePath}`))
+            .text_color(worktreeMerged ? "#22c55e" : "#f59e0b")
+            .tooltip(worktreeMerged
+              ? tr("Merged into origin; worktree cleans up when session closes", "已合入主分支，关闭会话时自动清理")
+              : tr(`Isolated Git Worktree: ${worktreePath}`, `独立 Git Worktree 隔离目录：${worktreePath}`))
             .child("Worktree"),
         ),
       )
@@ -721,6 +726,50 @@ export default class Pane extends View {
             ),
           );
       })
+      .when(Boolean(p.terminal) && sessionWorktree && !worktreeMerged && !lineageParent, (el) =>
+        el.child(
+          h_flex()
+            .id(`ph-wt-merge-${pane}`)
+            .flex_none()
+            .h(20)
+            .px(6)
+            .gap(4)
+            .items_center()
+            .rounded(6)
+            .bg(alpha(accent, "18") ?? t.raised)
+            .border_1()
+            .border_color(alpha(accent, "66") ?? t.border)
+            .text_size(10.5)
+            .font_medium()
+            .text_color(accent)
+            .cursor_pointer()
+            .hover((s) => s.bg(alpha(accent, "2a") ?? t.hover))
+            .tooltip(tr("Merge this session worktree back into the origin checkout", "把当前会话 worktree 合回主分支"))
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              const address = String(p.terminal || "");
+              const slash = address.indexOf("/");
+              const machine = slash > 0 ? address.slice(0, slash) : null;
+              mergeSessionWorktree({ address, machine, h2, run, tr })
+                .then((res) => {
+                  if (typeof notify === "function") {
+                    notify({
+                      title: res.ok ? tr("Worktree merged", "Worktree 已合回") : tr("Worktree merge", "Worktree 合回"),
+                      body: res.message,
+                      level: res.ok ? "success" : res.status === "conflict_delegated" ? "warning" : "error",
+                    });
+                  }
+                })
+                .catch((e) => {
+                  if (typeof notify === "function") {
+                    notify({ title: tr("Worktree merge failed", "Worktree 合回失败"), body: String(e?.message || e), level: "error" });
+                  }
+                });
+            })
+            .child(tr("Merge", "合回主分支")),
+        ),
+      )
       .when(showHandoffBtns && Boolean(lineageParent), (el) =>
         el.child(
           headerPill(

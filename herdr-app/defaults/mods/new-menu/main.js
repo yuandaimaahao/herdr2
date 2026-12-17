@@ -8,6 +8,22 @@ const tr = (en, zh) => (isZh() ? zh : en);
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
 const MODE_KEY = "new-menu.agent-mode";
+const WORKTREE_KEY = "new-menu.worktree-mode";
+
+function normalizeWorktreeMode(raw) {
+  const v = String(raw ?? "").trim().toLowerCase();
+  if (v === "always" || v === "worktree" || v === "isolate" || v === "isolated") return "always";
+  if (v === "off" || v === "main" || v === "none") return "off";
+  return "auto";
+}
+
+function worktreeMode() {
+  const saved = shared(WORKTREE_KEY);
+  if (saved !== undefined && saved !== null && String(saved).trim()) return normalizeWorktreeMode(saved);
+  let configured = "auto";
+  try { configured = settings()?.worktrees?.agentMode ?? "auto"; } catch { configured = "auto"; }
+  return normalizeWorktreeMode(configured);
+}
 const ACP_PRESETS = new Set(["claude", "codex", "antigravity", "agy", "opencode", "copilot", "cursor", "grok", "kimi", "qwen", "pi", "hermes", "glm", "zcode", "trae", "qodercn", "codebuddy", "dsh-tui", "dsh"]);
 const ACP_AGENT_KEY = { antigravity: "agy", "dsh-tui": "dsh", "codebuddy-code": "codebuddy", cbc: "codebuddy", "codebuddy-cli": "codebuddy" };
 const WIN_SHELLS = () => [
@@ -65,10 +81,12 @@ export default class NewMenu extends View {
   }
   launchAgent(a, space, acpMode) {
     closeOverlay(props().overlay);
+    const worktree = worktreeMode();
+    const mainFolder = space?.folder || null;
     if (acpMode && ACP_PRESETS.has(a.key)) {
-      const cwd = activeFolder(space);
+      const cwd = mainFolder || activeFolder(space);
       const preset = ACP_AGENT_KEY[a.key] ?? a.key;
-      const args = { space: space?.id, acp: true, agent: preset };
+      const args = { space: space?.id, acp: true, agent: preset, worktree };
       if (cwd) args.folder = cwd;
       run("tab.new", args);
       return;
@@ -76,7 +94,9 @@ export default class NewMenu extends View {
     const runArgv = a.key === "cursor" && Array.isArray(a.run) && a.run[0] === "agent"
       ? ["cursor-agent", ...a.run.slice(1)]
       : a.run;
-    run("tab.new", { name: a.name, space: space?.id, argv: runArgv });
+    const args = { name: a.name, space: space?.id, argv: runArgv, worktree };
+    if (mainFolder) args.folder = mainFolder;
+    run("tab.new", args);
   }
   render() {
     const t = theme();
@@ -102,8 +122,9 @@ export default class NewMenu extends View {
     const activeShellLabel = winShells.find((sh) => sh.id === activeShell)?.label ?? "";
     const installed = this.agents.filter(a => a.installed);
     const choices = this.failed ? installed : [...installed, ...this.agents.filter(a => !a.installed).slice(0, 2)];
-    const modeChip = (id, label, active) => div()
-      .id(`nm-mode-${id}`)
+    const worktreeModeId = worktreeMode();
+    const modeChip = (id, label, active, key = MODE_KEY, prefix = "nm-mode") => div()
+      .id(`${prefix}-${id}`)
       .px(6)
       .py(2)
       .rounded(5)
@@ -117,11 +138,11 @@ export default class NewMenu extends View {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        setShared(MODE_KEY, id);
+        setShared(key, id);
         cx.notify();
       })
       .child(label);
-    return v_flex().min_h(0).w_full().h(Math.min(520, 175 + (showWinShells ? 28 : 0) + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
+    return v_flex().min_h(0).w_full().h(Math.min(520, 202 + (showWinShells ? 28 : 0) + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
       .id("new-menu").track_focus(this.handle)
       .on_key_down((e) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
@@ -179,6 +200,19 @@ export default class NewMenu extends View {
           .justify_between()
           .child(div().text_size(11).text_color(t.dim).child(tr("Start an agent", "启动智能体")))
           .child(h_flex().gap(4).items_center().child(modeChip("terminal", tr("CLI", "终端"), !acpMode)).child(modeChip("acp", "ACP", acpMode))),
+      )
+      .child(
+        h_flex()
+          .id("nm-worktree-row")
+          .px(9)
+          .pb(4)
+          .items_center()
+          .justify_between()
+          .child(div().text_size(11).text_color(t.dim).child(tr("Worktree", "工作树")))
+          .child(h_flex().gap(4).items_center()
+            .child(modeChip("auto", tr("Auto", "自动"), worktreeModeId === "auto", WORKTREE_KEY, "nm-wt"))
+            .child(modeChip("always", tr("Worktree", "隔离"), worktreeModeId === "always", WORKTREE_KEY, "nm-wt"))
+            .child(modeChip("off", tr("Main", "主目录"), worktreeModeId === "off", WORKTREE_KEY, "nm-wt"))),
       )
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
         .children(choices.map((a, i) => {

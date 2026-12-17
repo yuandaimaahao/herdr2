@@ -24,6 +24,9 @@ function worker(b) {
 
 function install(d, data) {
   const old = latest(d.binding), next = latest(data.binding);
+  if (old?.id !== next?.id) {
+    d.mergePreflight = d.rebaseConflict = null;
+  }
   if (old?.id !== next?.id || old?.status !== next?.status || old?.candidate?.commit !== next?.candidate?.commit ||
       d.binding?.takeover?.taskId !== data.binding?.takeover?.taskId) {
     d.commitInput?.set_value?.("");
@@ -81,6 +84,25 @@ async function inspect(d, cx, rec, mode, repo) {
 }
 
 function resultText(action, r, rec) {
+  if (action === "rebase" || action === "rebase_delegate") {
+    if (!r?.dispatchId || r.dispatchId !== rec.id) throw new Error(stale());
+    if (r.status === "up_to_date") return tr("Already at the latest target tip; nothing to rebase.", "已在目标分支最新提交上，无需变基。");
+    if (r.status === "rebased") {
+      const sha = String(r.newCandidate || "").slice(0, 12);
+      let msg = tr("Rebased onto the latest target", "已变基到目标分支最新提交");
+      if (sha) msg += tr(" · candidate ", " · 候选提交 ") + sha;
+      if (r.resolvedByWorker) msg += tr(" · conflicts resolved by worker", " · 冲突已由副手解决");
+      return msg;
+    }
+    if (r.status === "conflict") {
+      const files = (r.conflictFiles || r.files || []).join(", ");
+      let msg = tr("Rebase conflicts", "变基冲突");
+      if (files) msg += tr(" · ", " · ") + files;
+      if (r.resolvedByWorker) msg += tr(" · unresolved", " · 尚未解决");
+      return msg;
+    }
+    throw new Error([r.reason, r.files?.join(", "), r.hint].filter(Boolean).join(" · ") || tr("No confirmed rebase result. Check status.", "未确认变基结果，请核对状态。"));
+  }
   if (action === "steer") {
     if (!r.delivered) throw new Error(tr("Guidance was not delivered.", "补充指令未送达。"));
     return tr("Guidance queued.", "补充指令已入队。");
@@ -101,8 +123,10 @@ function resultText(action, r, rec) {
 async function act(d, cx, rec, action) {
   if (d.busy || d.loading) return;
   const task = current(d.binding), last = latest(d.binding);
+  const isRebase = action === "rebase" || action === "rebase_delegate";
+  const cliAction = action === "rebase_delegate" ? "rebase" : action;
   const decision = ["merge", "merged", "reject"].includes(action);
-  const args = [action, "--main", d.mainLocal, "--dispatch-id", rec.id];
+  const args = [cliAction, "--main", d.mainLocal, "--dispatch-id", rec.id];
   d.notice = d.error = null;
   d.errorFromRefresh = false;
   d.busy = action;
@@ -110,12 +134,15 @@ async function act(d, cx, rec, action) {
   d.dismissRollbackPreview(cx);
   let failure = "";
   try {
+    const rebaseAllowed = Boolean(task?.nextActions?.includes("rebase") || d.mergePreflight?.id === rec.id || d.rebaseConflict?.id === rec.id);
     if (d.taskStale || !rec.id || rec.id !== last?.id || rec.status !== last.status ||
         rec.candidate?.commit !== last.candidate?.commit || rec.taskId !== last.taskId ||
-        !task?.nextActions?.includes(action)) throw new Error(stale());
+        !(isRebase ? rebaseAllowed : task?.nextActions?.includes(action))) throw new Error(stale());
     const manual = action === "merged" && last.status === "manual_required" && last.byMain;
-    if (decision && ((!manual && last.status !== "pending") || !last.candidate?.commit)) throw new Error(stale());
+    if ((decision && ((!manual && last.status !== "pending") || !last.candidate?.commit)) ||
+        (isRebase && !last.candidate?.commit)) throw new Error(stale());
     if (action === "merge") args.push("--candidate", rec.candidate.commit);
+    if (action === "rebase_delegate") args.push("--delegate");
     if (action === "merged") {
       const sha = String(d.commitInput.value() || "").trim();
       if (!sha) throw new Error(tr("Enter the landed commit SHA.", "请填写实际合入的提交 SHA。"));
@@ -127,7 +154,20 @@ async function act(d, cx, rec, action) {
       if (!text) throw new Error(tr("Enter guidance.", "请填写补充指令。"));
       args.push("--no-interrupt", text);
     }
-    const res = await d.callPair(args, 30000);
+    const res = await d.callPair(args, isRebase ? 60000 : 30000);
+    if (action === "merge" && res.status === "manual_required" && res.preflight) {
+      d.mergePreflight = { id: rec.id, preflight: res.preflight, reason: res.reason };
+    } else if (action === "merge" && d.mergePreflight?.id === rec.id) {
+      d.mergePreflight = null;
+    }
+    if (isRebase) {
+      if (res.status === "conflict") {
+        d.rebaseConflict = { id: rec.id, files: res.conflictFiles || res.files || [], recoveryRef: res.recoveryRef, preflight: res.preflight };
+      } else if (res.status === "rebased" || res.status === "up_to_date") {
+        if (d.rebaseConflict?.id === rec.id) d.rebaseConflict = null;
+        if (d.mergePreflight?.id === rec.id) d.mergePreflight = null;
+      }
+    }
     d.notice = resultText(action, res, rec);
     if (res.externalRepos?.length) d.notice += tr(" · Check separately ", " · 请另行核对 ") + res.externalRepos.join(", ");
     if (action === "steer") d.steerInput.set_value("");
@@ -266,6 +306,30 @@ function render(d, t) {
   }
   if (d.taskStale || (b.activeTask && !task)) return card.child(line(stale(), "#f97316"));
   if (!task) return card.child(line(tr("Legacy Core · Inspect recent dispatches below.", "旧版 Core · 请在下方查看派发记录。")));
+  const mp = d.mergePreflight?.id === rec.id ? d.mergePreflight : null;
+  const rc = d.rebaseConflict?.id === rec.id ? d.rebaseConflict : null;
+  if (mp) {
+    const pf = mp.preflight || {};
+    const ahead = Array.isArray(pf.aheadCommits) ? pf.aheadCommits : [];
+    card.child(line(tr("Stale base preflight · ", "过期基线预检 · ") + tr(`${ahead.length} ahead commit(s)`, `目标分支领先 ${ahead.length} 个提交`) +
+      (pf.cleanMergeable === false ? tr(" · conflicts predicted", " · 预计有冲突") : pf.cleanMergeable === true ? tr(" · clean trial merge", " · 试合并无冲突") : ""), "#f59e0b"));
+    if (ahead.length) card.child(line(ahead.slice(0, 8).map((c) => [String(c.sha || "").slice(0, 8), c.subject].filter(Boolean).join(" ")).join(" · ")));
+    if (pf.overlappingFiles?.length) card.child(line(tr("Overlapping files · ", "重叠文件 · ") + pf.overlappingFiles.join(", "), "#f59e0b"));
+    if (pf.conflictFiles?.length) card.child(line(tr("Conflict files · ", "冲突文件 · ") + pf.conflictFiles.join(", "), "#f97316"));
+    if (mp.reason) card.child(line(String(mp.reason), "#f97316"));
+  }
+  if (rc) {
+    card.child(line(tr("Rebase conflict files · ", "变基冲突文件 · ") + (rc.files?.length ? rc.files.join(", ") : tr("(none listed)", "（未列出）")), "#f97316"));
+    if (rc.recoveryRef) card.child(line(tr("Recovery ref · ", "恢复引用 · ") + rc.recoveryRef));
+    const pf = rc.preflight || {};
+    const rcAhead = Array.isArray(pf.aheadCommits) ? pf.aheadCommits : [];
+    if (rcAhead.length) {
+      card.child(line(tr("Target ahead · ", "目标领先 · ") + tr(`${rcAhead.length} commit(s)`, `${rcAhead.length} 个提交`), "#f59e0b"));
+      card.child(line(rcAhead.slice(0, 8).map((c) => [String(c.sha || "").slice(0, 8), c.subject].filter(Boolean).join(" ")).join(" · ")));
+    }
+    if (pf.overlappingFiles?.length) card.child(line(tr("Overlapping files · ", "重叠文件 · ") + pf.overlappingFiles.join(", "), "#f59e0b"));
+    if (pf.conflictFiles?.length) card.child(line(tr("Conflict files · ", "冲突文件 · ") + pf.conflictFiles.join(", "), "#f97316"));
+  }
   const tabs = row();
   const v = d.taskDiff?.id === rec.id ? d.taskDiff : null;
   const tab = (mode, label, repo, i) => tabs.child(d.pill("pair-diff-" + mode + (repo ? "-" + i : ""), label,
@@ -292,6 +356,8 @@ function render(d, t) {
   if (d.busy) return card.child(line(tr("Working…", "处理中…")));
   const actions = row();
   if (allowed("merge")) actions.child(button("pair-merge", tr("Confirm merge", "确认合入"), "merge", true));
+  if (allowed("rebase") || mp) actions.child(button("pair-rebase", tr("Rebase to latest", "变基到最新"), "rebase"));
+  if (rc || mp?.preflight?.cleanMergeable === false) actions.child(button("pair-rebase-delegate", tr("Delegate conflicts", "交给副手解冲突"), "rebase_delegate"));
   if (allowed("reject")) actions.child(button("pair-reject", tr("Request edits", "退回修改"), "reject"));
   if (allowed("takeover")) actions.child(button("pair-takeover", tr("Take over checkout", "接管隔离工作区"), "takeover", true));
   if (allowed("rollback")) actions.child(d.pill("pair-task-rollback", tr("Preview rollback", "预览回滚"), false, (_e, cx) => d.doRollbackDispatch(cx, rec.id)));
@@ -344,4 +410,4 @@ async function expand(d, cx, rec) {
     }
   }
 
-export const taskUi = { unbind, expand, worker, install, refresh, render, act, latest, current, awaitingFirstDispatch };
+export const taskUi = { unbind, expand, worker, install, refresh, render, act, latest, current, awaitingFirstDispatch, resultText };

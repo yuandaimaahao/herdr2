@@ -326,6 +326,9 @@ test("pane header maximize button breaks out split pane into a standalone tab vi
     GIT_STATUS_ARGS,
     parseGitPorcelainV2,
     formatGitSummary,
+    isSessionWorktree: () => false,
+    mergeSessionWorktree: async () => ({ ok: false, status: "error", message: "", detail: null }),
+    notify() {},
   };
   const Pane = new Function(
     ...Object.keys(paneValues),
@@ -488,6 +491,9 @@ test("tabs and pane headers show agent type (ACP / Terminal) and live/paused exe
     GIT_STATUS_ARGS,
     parseGitPorcelainV2,
     formatGitSummary,
+    isSessionWorktree: () => false,
+    mergeSessionWorktree: async () => ({ ok: false, status: "error", message: "", detail: null }),
+    notify() {},
   };
   const PaneCtor = new Function(
     ...Object.keys(paneValues),
@@ -646,6 +652,9 @@ test("pane header shows agent ID for manual terminal agents and clickable upstre
     GIT_STATUS_ARGS,
     parseGitPorcelainV2,
     formatGitSummary,
+    isSessionWorktree: () => false,
+    mergeSessionWorktree: async () => ({ ok: false, status: "error", message: "", detail: null }),
+    notify() {},
   };
   const PaneCtor = new Function(
     ...Object.keys(paneValues),
