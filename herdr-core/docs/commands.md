@@ -1154,6 +1154,7 @@ Commands:
   merged           Register a manually integrated commit
   reject           Send the isolated checkout back for rework
   rollback         Discard an unmerged task or revert its isolated landing (preview with --dry-run)
+  rebase           Replay a pinned candidate onto the current target branch inside its worktree
   status           Show Drove web server, configured roles, AI status, and active runs
   web              Print or open the Drove Web UI URL in the browser
   runs             List Drove runs (read-only) [alias: ls]
@@ -1629,6 +1630,25 @@ Options:
       --wait                
       --on <MACHINE>        
   -h, --help                Print help
+```
+
+## h2 drove rebase
+
+```text
+Replay a pinned candidate onto the current target branch inside its worktree
+
+Usage: h2 drove rebase [OPTIONS] <TASK>
+
+Arguments:
+  <TASK>  Task key or ID
+
+Options:
+      --json                   JSON output even in a terminal
+      --run <RUN>              Run ID when using a task key
+      --candidate <CANDIDATE>  Exact pinned candidate. Omit to rebase the current pin
+      --delegate               Leave a conflict paused in the isolated worktree and hand it back to a worker
+      --on <MACHINE>           Target remote machine
+  -h, --help                   Print help
 ```
 
 ## h2 drove recap
