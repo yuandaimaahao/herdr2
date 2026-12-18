@@ -13,6 +13,7 @@ import {
   noteDisplayTitle,
   formatEntriesForSend,
   catalogForPreset,
+  buildSendArgs,
   buildTaskDraftFromFlashNote,
   draftSnapshotSignature,
   autoSaveDraftNotes,
@@ -311,4 +312,28 @@ test("autoSaveDraftNotes persists non-empty ideas automatically without duplicat
   expect(second.list).toHaveLength(1);
   expect(second.note!.entries).toHaveLength(2);
   expect(second.note!.title).toBe("Testing ideas");
+});
+
+test("buildSendArgs always puts -- before the address so leading-dash notes parse", () => {
+  // Plain text.
+  expect(buildSendArgs({ address: "t104", text: "fix the login bug" })).toEqual([
+    "send", "--json", "--", "t104", "fix the login bug",
+  ]);
+  // Leading-dash notes ride behind the separator instead of parsing as flags.
+  expect(buildSendArgs({ address: "t104", text: "- fix bug" })).toEqual(["send", "--json", "--", "t104", "- fix bug"]);
+  expect(buildSendArgs({ address: "t104", text: "--flag" })).toEqual(["send", "--json", "--", "t104", "--flag"]);
+  expect(buildSendArgs({ address: "t104", text: "- [ ] item" })).toEqual(["send", "--json", "--", "t104", "- [ ] item"]);
+  // Steer mode adds its flag before the separator.
+  expect(buildSendArgs({ address: "a3", text: "hi", steer: true })).toEqual([
+    "send", "--json", "--steer", "--", "a3", "hi",
+  ]);
+  // Image attachments keep their flags before the separator, text stays last.
+  expect(buildSendArgs({ address: "t1", text: "see shot", images: ["/tmp/a.png", "/tmp/b.png"] })).toEqual([
+    "send", "--json", "--image", "/tmp/a.png", "--image", "/tmp/b.png", "--", "t1", "see shot",
+  ]);
+  // Empty text omits the trailing argument entirely.
+  expect(buildSendArgs({ address: "t1" })).toEqual(["send", "--json", "--", "t1"]);
+  expect(buildSendArgs({ address: "t1", images: ["/tmp/a.png"] })).toEqual([
+    "send", "--json", "--image", "/tmp/a.png", "--", "t1",
+  ]);
 });

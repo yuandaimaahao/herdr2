@@ -307,6 +307,17 @@ export function buildSentToLabel(presetName, isAcp, selectedModel, selectedEffor
   return `${presetName} (${details.join(" · ")})`;
 }
 
+// `h2 send` argv for one idea. `--` always precedes the target address so a note
+// starting with `-` (a checklist item, `--flag`) is never parsed as a CLI flag;
+// the text rides behind the address, also safely past the separator.
+export function buildSendArgs({ address, text = "", images = [], steer = false }) {
+  const args = ["send", "--json", ...(steer ? ["--steer"] : [])];
+  for (const imgPath of images) args.push("--image", imgPath);
+  args.push("--", address);
+  if (text) args.push(text);
+  return args;
+}
+
 export function withAlpha(color, alphaHex) {
   if (typeof color !== "string") return color;
   if (/^#[0-9a-fA-F]{6}$/.test(color)) return `${color}${alphaHex}`;
