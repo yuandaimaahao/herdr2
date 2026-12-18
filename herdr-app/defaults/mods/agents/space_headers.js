@@ -39,8 +39,8 @@ export function renderSpaceGroupHeader(g, inDevice, {
   return h_flex()
     .id(g.id)
     .px(inDevice ? 6 : 8)
-    .pt(topDivider ? 8 : inDevice ? 4 : 6)
-    .h(inDevice ? 26 : 30)
+    .pt(topDivider ? 6 : inDevice ? 4 : 6)
+    .h(topDivider ? 32 : inDevice ? 26 : 30)
     .flex_none()
     .gap(5)
     .items_center()
@@ -48,7 +48,9 @@ export function renderSpaceGroupHeader(g, inDevice, {
     .font_medium()
     .cursor_pointer()
     .hover((s) => s.text_color(t.foreground))
-    .when(topDivider, (el) => el.border_t(1).border_color(t.border))
+    // Margin above the border keeps the divider off the previous row; the
+    // balanced padding keeps the title centred in the taller divider row.
+    .when(topDivider, (el) => el.mt(6).pb(2).border_t(1).border_color(t.border))
     .when(isSpaceGroup && Boolean(g.spaceId), (el) => el.on_mouse_down("right", (_e, cx) => {
       cx.stop_propagation();
       openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: g.spaceId } } });
@@ -61,7 +63,7 @@ export function renderSpaceGroupHeader(g, inDevice, {
     .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim))
     .when(isSpaceGroup && Boolean(dotColor), (el) => el.child(div().size(7).rounded(2).flex_none().bg(dotColor)))
     .when(isSpaceGroup && !dotColor, (el) => el.child(svg("mods/workspace-chrome/folder.svg").size(11).flex_none().text_color(t.dim)))
-    .child(div().truncate().text_color(open ? t.foreground : t.muted).child(g.label))
+    .child(div().truncate().text_color(isSpaceGroup ? (open ? t.foreground : t.muted) : (t[g.status] ?? t.dim)).child(g.label))
     .child(div().flex_none().text_size(10.5).text_color(t.dim).child(String(allMembers.length)))
     .child(div().flex_1())
     .when(!open, (el) => el

@@ -205,7 +205,7 @@ test("agents sidebar nests child worktree under main workspace and opens merge d
     ],
     terminals: () => [
       { address: "t1", state: "live", status: "idle", program: claude, labels: {} },
-      { address: "t2", state: "live", status: "working", program: claude, labels: {} },
+      { address: "t2", state: "live", status: "working", program: claude, labels: {}, lineage: { worktree_path: "/home/u/.herdr/worktrees/herdr2/feat-wt", worktree_origin: "/home/u/Project/herdr2" } },
     ],
     panes: () => [
       { pane: "p1", tab: "tb1", terminal: "t1", program: claude },
@@ -262,6 +262,15 @@ test("agents sidebar nests child worktree under main workspace and opens merge d
   expect(overlays[0].props.worktreeBranch).toBe("feat-wt");
   // Clicking Merge must not fold the worktree group.
   expect(view.folded.has("sp-sp-wt1")).toBe(false);
+
+  // An agent nested in a child worktree sub-group drops the redundant WT pill…
+  expect(findById(root, "ag-wt-t2")).toBeNull();
+  // …while the same agent keeps it in priority mode, outside the worktree context.
+  sharedMap["agents.sort"] = "priority";
+  const prioTree = view.render({}).node;
+  expect(findById(prioTree, "ag-wt-t2")).not.toBeNull();
+  expect(textOf(findById(prioTree, "ag-wt-t2"))).toContain("WT");
+  sharedMap["agents.sort"] = "grouped";
 });
 
 test("grouped is the default sort; bare tab numbers pair with the program; header close is hover-only", async () => {
@@ -396,6 +405,47 @@ test("workspace Merge all needs two or more child worktrees", async () => {
   };
   expect(findById(headers.renderSpaceGroupHeader(group([wt("w1")]), false, base).node, "wt-merge-all-s1")).toBeNull();
   expect(findById(headers.renderSpaceGroupHeader(group([wt("w1"), wt("w2")]), false, base).node, "wt-merge-all-s1")).not.toBeNull();
+});
+
+test("priority section headers keep semantic status colors; workspace headers stay high contrast", async () => {
+  const headers = await loadSpaceHeaders({ formatWorktreeMergeStatus, summarizeGroupWorktreeMerge });
+  const t = { foreground: "#fff", muted: "#888", dim: "#777", blocked: "#f59e0b" };
+  const base = {
+    t,
+    tr: (en: string) => en,
+    folded: new Set<string>(),
+    rankOfStatus: { idle: 1, working: 2, blocked: 4 },
+    spaceColors: {},
+    spaceMarks: {},
+    renderStatus: () => element(),
+    onMergeAll: () => {},
+    onNotify: () => {},
+  };
+  const ownText = (n: any): string => (Array.isArray(n?.children) ? n.children.filter((c: any) => typeof c === "string").join("") : "");
+  const labelOf = (n: any, text: string): any => {
+    if (ownText(n) === text) return n;
+    for (const c of n?.children ?? []) {
+      const hit = labelOf(c, text);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  // A priority urgency section keeps its semantic status color…
+  const section = headers.renderSpaceGroupHeader(
+    { id: "sec-4", spaceId: null, machine: null, label: "Needs you", status: "blocked", members: [{ status: "blocked" }], worktrees: [] },
+    false,
+    { ...base, byPriority: true, allMembers: [{ status: "blocked" }] },
+  ).node;
+  expect(labelOf(section, "Needs you")?.color).toBe(t.blocked);
+
+  // …while workspace headers read foreground when open and muted once folded.
+  const wsLabel = (folded: Set<string>) => headers.renderSpaceGroupHeader(
+    { id: "sp-s1", spaceId: "s1", machine: null, label: "Proj", status: null, members: [{ status: "idle" }], worktrees: [] },
+    false,
+    { ...base, byPriority: false, folded, allMembers: [{ status: "idle" }] },
+  ).node;
+  expect(labelOf(wsLabel(new Set()), "Proj")?.color).toBe(t.foreground);
+  expect(labelOf(wsLabel(new Set(["sp-s1"])), "Proj")?.color).toBe(t.muted);
 });
 
 test("formatWorktreeMergeStatus covers merged, unmerged commits, uncommitted dirty, and unknown states", () => {
