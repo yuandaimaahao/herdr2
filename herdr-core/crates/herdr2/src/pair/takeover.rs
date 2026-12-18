@@ -150,9 +150,9 @@ impl PairRuntime {
             let iso = checkout(&snapshot)?;
             let dir = &iso.worktree_dir;
             if provider::managed(dir) {
-                let c = provider::pin(&iso).map_err(RpcError::internal)?;
-                let live = provider::diff(&iso.repo_root, &c.commit, None, None).map_err(RpcError::internal)?;
-                return Ok((iso, Some(c.commit), live));
+                let reference = provider::checkpoint(&iso).map_err(RpcError::internal)?;
+                let live = provider::diff(&iso.repo_root, &reference, None, None).map_err(RpcError::internal)?;
+                return Ok((iso, Some(reference), live));
             }
             let live = worktree::live_diff(&iso.repo_root, dir, &iso.base_commit, None).map_err(RpcError::internal)?;
             let id = format!("takeover_{}", snapshot.history.last().unwrap().id);

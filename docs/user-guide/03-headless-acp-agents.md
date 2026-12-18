@@ -237,6 +237,10 @@ h2 pair merge --id "$ID" --candidate "$DIGEST"
 
 `ID` 取派单返回的 `dispatchId`，`DIGEST` 取同轮 `candidate.commit` 的完整清单摘要。各仓实际提交在 `candidate.providerRepos`。返工时可先用 `diff --attempt` 检查本轮，再检查累计差异。使用 `--strict-files` 时，路径从仓名开始，累计越界会保留现场并阻止交付。合入前保持正式仓干净，分支和基线不变。多仓操作中断后先核对各仓 HEAD，回滚前用 `h2 pair rollback --dry-run` 预览。
 
+新版 Harness 的副手只在隔离子仓的 `aosp_branch` 上逐仓提交，交付前保持干净。已授权的主入口可以代理 Core 创建的配对会话，无需单独信任会话内的程序。内层 Pair 合入先落到配对分支，最后从会话合回主仓。
+
+如副手中断，先看 `h2 pair diff --live`。支持恢复清单的入口可保留暂存和未提交内容，再派单或用 `h2 pair takeover` 接管。确认放弃前用 `h2 pair rollback --dry-run` 取得最新指纹。若正式分支前移且入口支持变基，运行 `h2 pair rebase --id "$ID"`，重新审查差异并用新的清单摘要合入。冲突时原候选保留，可拒绝后返工。
+
 此模式的 `provider:check` 只核验候选和隔离树。完整合入后，在主 Harness 目录用已确认的编译命令执行 `./bin/harness candidate build --id "$DIGEST" --run debug --command "$BUILD_CMD"`。重连后用相同摘要和批次执行 `candidate job` 查询状态，执行 `candidate logs` 续读日志。设备部署需要单独授权。
 
 #### 审查权限和外部补丁

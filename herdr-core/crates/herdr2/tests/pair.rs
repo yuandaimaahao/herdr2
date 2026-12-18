@@ -1079,6 +1079,8 @@ mod attempts;
 mod branch_delivery;
 #[path = "pair/cli.rs"]
 mod cli;
+#[path = "pair/harness.rs"]
+mod harness;
 #[path = "pair/integration.rs"]
 mod integration;
 

@@ -78,18 +78,35 @@ pub(crate) fn external(cwd: &str) -> bool {
 }
 fn trusted_hook(root: &Path) -> Result<PathBuf, String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let bin = root.join(HOOK);
-    if !declared(&root) {
+    let paths = crate::paths::Paths::from_env().map_err(|e| e.message)?;
+    let config = paths.config.with_file_name("workspace-providers.json");
+    let allowed =
+        fs::read(&config).ok().and_then(|b| serde_json::from_slice::<Vec<PathBuf>>(&b).ok()).unwrap_or_default();
+    // Only Core-owned session checkouts may route through an authorized parent.
+    // Never execute a hook or import Python modules from a derived checkout.
+    let mut origin = root.clone();
+    if !allowed.contains(&root)
+        && paths.state.join("worktrees/sessions").canonicalize().ok().as_deref() == root.parent()
+        && root.join(".harness-worktree.json").is_file()
+    {
+        let marker = super::ownership_marker_path(&root)?;
+        let contents = fs::read_to_string(marker).map_err(|e| format!("missing session ownership marker: {e}"))?;
+        let parent = PathBuf::from(
+            contents.lines().next().and_then(|s| s.strip_prefix("repo=")).ok_or("invalid session ownership marker")?,
+        );
+        if allowed.contains(&parent) && parent.canonicalize().ok().as_ref() == Some(&parent) {
+            super::validate_owned_worktree(&parent, &root)?;
+            origin = parent;
+        }
+    }
+    let bin = origin.join(HOOK);
+    if !declared(&origin) {
         return Err("missing .herdr2/workspace-provider. Upgrade the workspace to provider v1 and authorize its owner before starting a new task. Preserve existing checkouts for manual recovery.".into());
     }
     if !bin.is_file() || bin.canonicalize().ok().as_ref() != Some(&bin) {
         return Err("workspace provider must be a regular owner file without symlinks".into());
     }
-    let config =
-        crate::paths::Paths::from_env().map_err(|e| e.message)?.config.with_file_name("workspace-providers.json");
-    let allowed =
-        fs::read(&config).ok().and_then(|b| serde_json::from_slice::<Vec<PathBuf>>(&b).ok()).unwrap_or_default();
-    if !allowed.contains(&root) {
+    if !allowed.contains(&origin) {
         return Err(format!(
             "untrusted workspace provider. After reviewing the hook, add {} to the JSON array in {}",
             root.display(),
@@ -100,10 +117,17 @@ fn trusted_hook(root: &Path) -> Result<PathBuf, String> {
 }
 
 fn command(root: &Path, op: &str, mut params: Value) -> Result<Command, String> {
-    let mut cmd = crate::platform::bg_command(trusted_hook(root)?);
+    let hook = trusted_hook(root)?;
+    let owner = hook.parent().and_then(Path::parent).ok_or("invalid provider path")?;
+    let mut cmd = crate::platform::bg_command(&hook);
     params["version"] = 1.into();
     params["op"] = op.into();
-    cmd.current_dir(root).arg(params.to_string()).stdin(std::process::Stdio::null());
+    let session = root.canonicalize().map_err(|e| e.to_string())?;
+    if owner != session {
+        // An old provider rejects this separate operation instead of silently acting on the owner.
+        params = json!({"version":1,"op":"paired.route","sessionRoot":session,"request":params});
+    }
+    cmd.current_dir(owner).arg(params.to_string()).stdin(std::process::Stdio::null());
     Ok(cmd)
 }
 
@@ -191,7 +215,7 @@ pub(crate) fn prepare(root: &Path, dir: &Path, hints: &[String]) -> Result<Strin
     }
     if !route.path_roots.is_empty() {
         // An unverifiable overlay can still be used, but cannot be automatically removed.
-        route.overlay_digest = overlay_digest(dir, &route.path_roots, &[]).ok();
+        route.overlay_digest = overlay_digest(dir, &route.path_roots, &[], false).ok();
     }
     let f = fs::OpenOptions::new().write(true).create_new(true).open(record(dir)).map_err(|e| e.to_string())?;
     serde_json::to_writer(f, &route).map_err(|e| e.to_string())?;
@@ -201,7 +225,12 @@ pub(crate) fn prepare(root: &Path, dir: &Path, hints: &[String]) -> Result<Strin
 /// A provider may prepare local configuration files and symlinks around its
 /// repositories. Fingerprint these without following links or reading remote roots.
 /// Only descend through the checkout itself, never through a provider-supplied path.
-fn overlay_digest(dir: &Path, roots: &BTreeMap<String, String>, files: &[ChangedFile]) -> Result<String, String> {
+fn overlay_digest(
+    dir: &Path,
+    roots: &BTreeMap<String, String>,
+    files: &[ChangedFile],
+    index_recovery: bool,
+) -> Result<String, String> {
     let mut entries = BTreeMap::new();
     let mut stack = vec![dir.to_owned()];
     let mut budget = 16 * 1024 * 1024u64;
@@ -212,7 +241,10 @@ fn overlay_digest(dir: &Path, roots: &BTreeMap<String, String>, files: &[Changed
             if !cur.join(".git").is_file() || cur.join(".git").is_symlink() {
                 return Err("expected a mapped Git worktree".into());
             }
-            super::git(&cur, &["diff-index", "--cached", "--quiet", "HEAD", "--"], &[])?;
+            // Only a Provider explicitly preserving a separate index tree may retire staged edits.
+            if !index_recovery {
+                super::git(&cur, &["diff-index", "--cached", "--quiet", "HEAD", "--"], &[])?;
+            }
             for path in super::git_z(&cur, &["ls-files", "-z", "--others", "--"], &[])? {
                 let logical = format!("{label}/{path}");
                 if !files.iter().any(|file| file.path == logical) {
@@ -245,13 +277,13 @@ fn overlay_digest(dir: &Path, roots: &BTreeMap<String, String>, files: &[Changed
 }
 
 /// Return false for providers without mapped roots, which use flat file coverage instead.
-pub(super) fn verify_overlay(dir: &Path, files: &[ChangedFile]) -> Result<bool, String> {
+pub(super) fn verify_overlay(dir: &Path, files: &[ChangedFile], index_recovery: bool) -> Result<bool, String> {
     let route = route(dir).ok_or("missing provider routing record")?;
     if route.path_roots.is_empty() {
         return Ok(false);
     }
     let expected = route.overlay_digest.ok_or("missing provider overlay baseline")?;
-    if overlay_digest(dir, &route.path_roots, files)? != expected {
+    if overlay_digest(dir, &route.path_roots, files, index_recovery)? != expected {
         return Err("provider overlay changed since preparation".into());
     }
     Ok(true)
@@ -338,6 +370,32 @@ pub(crate) fn create(root: &Path, dir: &Path, base: Option<&str>) -> Result<Pin,
     Ok(pin)
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Rebased {
+    pub status: String,
+    pub base: String,
+    pub candidate: Option<Pin>,
+    #[serde(default)]
+    pub conflict_files: Vec<String>,
+}
+
+pub(crate) fn rebase(root: &Path, dir: &Path, candidate: &super::Candidate) -> Result<Rebased, String> {
+    checkout(root, dir)?;
+    if !capabilities(root).iter().any(|s| s == "rebase") {
+        return Err("this workspace provider does not support rebase".into());
+    }
+    let result: Rebased = call(
+        root,
+        "rebase",
+        json!({
+            "worktree":dir, "id":candidate.commit, "base":candidate.base_commit
+        }),
+    )?;
+    super::require_hex_sha("Provider base", &result.base)?;
+    Ok(result)
+}
+
+#[derive(Deserialize)]
 struct Diff {
     files: Vec<ChangedFile>,
     patch: String,
@@ -381,6 +439,8 @@ pub(crate) fn action(root: &Path, op: &str, id: &str, dir: Option<&Path>) -> Res
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReleaseInspection {
+    #[serde(default)]
+    pub files: Vec<ChangedFile>,
     #[serde(default)]
     pub clean: bool,
     #[serde(default)]

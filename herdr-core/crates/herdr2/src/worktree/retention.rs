@@ -67,9 +67,14 @@ pub(crate) fn terminal_occupies(t: &crate::terminals::Terminal, path: &str) -> b
 
 /// Checks whether a local non-Git Provider checkout contains any extra files not accounted for by
 /// the provider's own `status` / `changedFiles` report.
-fn find_uncovered_provider_files(owner: &Path, dir: &Path, id: &str) -> Result<Vec<worktree::UncoveredPath>, String> {
+fn find_uncovered_provider_files(
+    owner: &Path,
+    dir: &Path,
+    id: &str,
+    index_recovery: bool,
+) -> Result<Vec<worktree::UncoveredPath>, String> {
     let live = provider::live(owner, dir, id, None)?;
-    if provider::verify_overlay(dir, &live.files)? {
+    if provider::verify_overlay(dir, &live.files, index_recovery)? {
         return Ok(Vec::new());
     }
     let covered_names: BTreeSet<String> = live
@@ -155,7 +160,12 @@ impl Release<'_> {
                             };
                         }
                     };
-                    let mut extra = match find_uncovered_provider_files(owner, dir, id) {
+                    let mut extra = match find_uncovered_provider_files(
+                        owner,
+                        dir,
+                        id,
+                        !insp.clean && caps.iter().any(|c| c == "recovery-manifest"),
+                    ) {
                         Ok(list) => list,
                         Err(e) => {
                             return ReleaseOutcome::Quarantined {
@@ -254,7 +264,7 @@ impl Release<'_> {
                         reason: format!("Provider checkout drifted since conclusion: {e}"),
                     };
                 }
-                match find_uncovered_provider_files(owner, dir, id) {
+                match find_uncovered_provider_files(owner, dir, id, false) {
                     Ok(extra) if !extra.is_empty() => {
                         return ReleaseOutcome::Quarantined {
                             recovery_ref: None,

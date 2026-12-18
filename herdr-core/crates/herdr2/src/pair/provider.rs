@@ -11,11 +11,15 @@ use std::path::{Path, PathBuf};
 
 pub(super) fn pin(iso: &IsolationCtx) -> Result<Candidate, String> {
     let p = create(&iso.repo_root, &iso.worktree_dir, Some(&iso.base_commit))?;
-    if p.target != iso.target_branch || p.repos.is_empty() {
+    candidate(p, &iso.base_commit, &iso.target_branch)
+}
+
+pub(super) fn candidate(p: backend::Pin, base: &str, target: &str) -> Result<Candidate, String> {
+    if p.target != target || p.repos.is_empty() {
         return Err("Provider target or repository set changed".into());
     }
     let candidate = Candidate {
-        base_commit: iso.base_commit.clone(),
+        base_commit: base.to_owned(),
         snapshot_parent: None,
         commit: p.id,
         tree: p.tree,
@@ -26,6 +30,56 @@ pub(super) fn pin(iso: &IsolationCtx) -> Result<Candidate, String> {
     };
     candidate.validate()?;
     Ok(candidate)
+}
+
+// A recovery manifest can be used as a diff baseline, never as a delivery.
+// Older providers still use their existing snapshot semantics.
+fn can_recover(iso: &IsolationCtx) -> bool {
+    backend::capabilities(&iso.repo_root).iter().any(|c| c == "recovery-manifest")
+}
+
+fn recover(iso: &IsolationCtx, expected: Option<&str>) -> Result<String, String> {
+    let saved = backend::save_recovery(&iso.repo_root, &iso.base_commit, &iso.worktree_dir)?;
+    if !saved.complete || !saved.uncovered.is_empty() || saved.fingerprint.is_empty() {
+        return Err("incomplete Provider recovery; inspect the retained checkout".into());
+    }
+    if expected.is_some_and(|fp| fp != saved.fingerprint) {
+        return Err("Provider checkout changed; preview discard again".into());
+    }
+    let id = saved.reference.ok_or("missing Provider recovery manifest")?;
+    crate::worktree::require_hex_sha("recovery manifest", &id)?;
+    Ok(id)
+}
+
+pub(super) fn checkpoint(iso: &IsolationCtx) -> Result<String, String> {
+    if can_recover(iso) { recover(iso, None) } else { Ok(pin(iso)?.commit) }
+}
+
+pub(super) fn discard_preview(
+    iso: &IsolationCtx,
+    dry_run: bool,
+    expected: Option<&str>,
+) -> Result<(Option<String>, Vec<String>), String> {
+    let recovery = can_recover(iso);
+    let (fingerprint, files) = if recovery {
+        let info = backend::inspect_release(&iso.repo_root, &iso.base_commit, &iso.worktree_dir)?;
+        if !info.uncovered.is_empty() || info.fingerprint.is_empty() {
+            return Err("uncovered Provider files; inspect the retained checkout".into());
+        }
+        (info.fingerprint, info.files)
+    } else {
+        let c = pin(iso)?;
+        (c.tree, c.changed_files)
+    };
+    if !dry_run {
+        if expected != Some(&fingerprint) {
+            return Err("preview Provider discard and pass --expected-tree".into());
+        }
+        if recovery {
+            recover(iso, expected)?;
+        }
+    }
+    Ok((dry_run.then_some(fingerprint), files.into_iter().map(|f| f.path).collect()))
 }
 
 pub(super) fn retained(binding: &PairBinding, worktree_dir: PathBuf) -> Result<IsolationCtx, RpcError> {

@@ -603,11 +603,8 @@ impl PairRuntime {
         let (expected_tree, touched) = tokio::task::spawn_blocking(move || {
             let iso = takeover::checkout(&binding)?;
             if provider::managed(&iso.worktree_dir) {
-                let c = provider::pin(&iso).map_err(RpcError::internal)?;
-                if !dry_run && p.expected_tree.as_ref() != Some(&c.tree) {
-                    return Err(RpcError::invalid_params("preview Provider discard and pass --expected-tree"));
-                }
-                return Ok((dry_run.then_some(c.tree), c.changed_files.into_iter().map(|f| f.path).collect()));
+                return provider::discard_preview(&iso, dry_run, p.expected_tree.as_deref())
+                    .map_err(RpcError::invalid_params);
             }
             if iso.task_branch.is_some() {
                 // Commit-mode rollback is NON-DESTRUCTIVE: no forced checkout, no `git clean`,

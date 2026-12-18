@@ -473,7 +473,7 @@ pub(crate) fn build_dispatch_prompt(
     );
     let patch_path = super::patch_file::dispatch_patch_path(dispatch_id);
     if matches!(mode, WorkspaceMode::Provider) {
-        body.push_str("\n\nWorkspace: edit only the assigned provider checkout, using its scoped tools. Do not commit, export patches, switch branches or edit the owner. Core records Git commits per repository. Report any unavailable build or device checks. Report changed logical paths and validation.");
+        body.push_str("\n\nWorkspace: edit only the assigned provider checkout, using its scoped tools. Follow the provider's [Workspace] delivery instructions. When it requires commits, commit only the assigned changes in each isolated repository and leave it clean. Never export patches, switch branches, push or edit the owner. Report any unavailable build or device checks. Report changed logical paths and validation.");
     } else if matches!(mode, WorkspaceMode::Git) && task_branch.is_some() {
         // Commit-mode (default) delivery: the worker commits on the Core-owned task branch and
         // reports the real HEAD; Core verifies it directly and never stages/commits for the

@@ -317,7 +317,10 @@ fn task_view(core: &Core, view: &PairBindingView) -> Option<super::types::PairTa
     if !running && !waiting {
         if checkout.is_some() && pending && r.candidate.is_some() {
             if r.evidence_issues.is_empty() {
-                actions.extend(["merge".into(), "merged".into()]);
+                actions.push("merge".into());
+                if r.candidate.as_ref().is_some_and(|c| c.provider_repos.is_empty()) {
+                    actions.push("merged".into());
+                }
             }
             actions.push("reject".into());
         }

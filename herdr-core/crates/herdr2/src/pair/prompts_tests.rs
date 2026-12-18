@@ -17,6 +17,18 @@ fn dispatch_prompt_is_minimal_contract_without_process_micromanagement() {
     assert!(!iso_prompt.contains("patch export --id dp_1 --files"), "local export protocol must be gone: {iso_prompt}");
     assert!(iso_prompt.contains("--from-file"), "{iso_prompt}");
     assert!(iso_prompt.contains("<pair-result>"), "{iso_prompt}");
+    let provider = build_dispatch_prompt(
+        "dp_1",
+        "[Workspace] Deliver by git commit",
+        &params,
+        None,
+        InferredHints::default(),
+        WorkspaceMode::Provider,
+        None,
+    );
+    assert!(provider.contains("[Workspace] Deliver by git commit"));
+    assert!(provider.contains("each isolated repository"));
+    assert!(!provider.contains("Do not commit") && !provider.contains("Core records Git commits"));
     // Commit-mode (task-branch) shape: commit delivery + head receipt, still no patch protocol.
     let branch_prompt = build_dispatch_prompt(
         "dp_1",

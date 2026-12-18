@@ -83,8 +83,8 @@ impl Start {
         let iso = iso.clone();
         tokio::task::spawn_blocking(move || {
             if super::provider::managed(&iso.worktree_dir) {
-                let pin = super::provider::pin(&iso).map_err(RpcError::internal)?;
-                return Ok(Self { before: pin.commit, cleanup: None, provider: true });
+                let before = super::provider::checkpoint(&iso).map_err(RpcError::internal)?;
+                return Ok(Self { before, cleanup: None, provider: true });
             }
             // Task-branch mode: commits are the reference — record the chain HEAD directly
             // instead of pinning a temp tree (no temp-index `git add -A` on this path).

@@ -104,10 +104,8 @@ fn resolve_rebase_record(
             "",
         ));
     }
-    if !rec.candidate.as_ref().is_some_and(|c| c.branch.is_some() && c.provider_repos.is_empty()) {
-        return Err(RpcError::invalid_params(
-            "only a commit-mode task-branch candidate (pinned branch, no provider repos) can be rebased",
-        ));
+    if !rec.candidate.as_ref().is_some_and(|c| c.branch.is_some() || !c.provider_repos.is_empty()) {
+        return Err(RpcError::invalid_params("only a commit-mode task-branch or Provider candidate can be rebased"));
     }
     Ok((b.cwd.clone(), b.clone(), rec.clone()))
 }
@@ -127,6 +125,73 @@ impl PairRuntime {
         let dispatch_id = record.id.clone();
         let task_id = record.task_id.clone().unwrap_or_else(|| dispatch_id.clone());
         let candidate = record.candidate.clone().expect("validated candidate");
+        if !candidate.provider_repos.is_empty() {
+            if p.delegate_conflicts {
+                return Err(RpcError::invalid_params(
+                    "Provider rebase restores the previous candidate on conflict; omit --delegate",
+                ));
+            }
+            let wt =
+                PathBuf::from(record.worktree.ok_or_else(|| RpcError::invalid_params("missing Provider checkout"))?);
+            let dir = wt.clone();
+            let prior = candidate.clone();
+            let result =
+                tokio::task::spawn_blocking(move || crate::worktree::provider::rebase(Path::new(&cwd), &dir, &prior))
+                    .await
+                    .map_err(|e| RpcError::internal(e.to_string()))?
+                    .map_err(RpcError::invalid_params)?;
+            let mut response = PairRebaseResult {
+                dispatch_id: dispatch_id.clone(),
+                task_id,
+                main_addr: main_addr.clone(),
+                target_branch: candidate.target_branch.clone(),
+                status: result.status.clone(),
+                old_base: candidate.base_commit.clone(),
+                new_base: result.base.clone(),
+                old_candidate: Some(candidate.commit.clone()),
+                conflict_files: result.conflict_files,
+                ..Default::default()
+            };
+            match result.status.as_str() {
+                "rebased" => {
+                    let pin = result.candidate.ok_or_else(|| RpcError::internal("missing rebased manifest"))?;
+                    let next =
+                        provider::candidate(pin, &result.base, &candidate.target_branch).map_err(RpcError::internal)?;
+                    if next.commit == candidate.commit
+                        || result.base == candidate.base_commit
+                        || next.provider_repos.keys().ne(candidate.provider_repos.keys())
+                        || next
+                            .changed_files
+                            .iter()
+                            .any(|f| !candidate.changed_files.iter().any(|old| old.path == f.path))
+                    {
+                        return Err(RpcError::internal("rebased Provider identity or path scope changed unexpectedly"));
+                    }
+                    let recovery = format!("provider:{}", candidate.commit);
+                    self.persist_rebased_candidate(
+                        core,
+                        &main_addr,
+                        &dispatch_id,
+                        &wt,
+                        &result.base,
+                        &next,
+                        (&recovery, None),
+                    )?;
+                    response.recovery_ref = Some(recovery);
+                    response.new_candidate = Some(next.commit);
+                    response.hint =
+                        Some(format!("review pair diff --id {dispatch_id} and recheck the new manifest before merge"));
+                }
+                "conflict" => {
+                    response.hint = Some(
+                        "Original checkout retained. Reject and repair the conflicting changes before retrying.".into(),
+                    )
+                }
+                "up_to_date" => {}
+                _ => return Err(RpcError::internal("unknown Provider rebase result")),
+            }
+            return Ok(response);
+        }
         let branch = candidate.branch.clone().expect("validated candidate");
         let target_branch = candidate.target_branch.clone();
         let old_base = candidate.base_commit.clone();
@@ -517,7 +582,8 @@ impl PairRuntime {
                     // Keep an outstanding mandatory handoff until the main settles it.
                 }
                 rec.candidate = Some(new_candidate.clone());
-                rec.post_ref = Some(new_candidate.commit.clone());
+                rec.attempt_base = None;
+                rec.post_ref = new_candidate.provider_repos.is_empty().then(|| new_candidate.commit.clone());
                 rec.files = isolation::candidate_file_stats(new_candidate);
                 rec.status = "pending".to_string();
                 rec.summary = summary.clone();
@@ -528,7 +594,9 @@ impl PairRuntime {
         if !saved {
             return Err(RpcError::new("not_found", format!("{main_addr} has no paired sub-agent"), ""));
         }
-        crate::worktree::reuse::write_active_base(worktree_dir, target_head);
+        if new_candidate.provider_repos.is_empty() {
+            crate::worktree::reuse::write_active_base(worktree_dir, target_head);
+        }
         Ok(())
     }
 }

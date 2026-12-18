@@ -269,7 +269,7 @@ fn actor_env() -> Vec<(&'static str, &'static str)> {
 }
 
 /// Rejects anything that is not a plain full hex object id (prevents option/ref injection).
-fn require_hex_sha(label: &str, value: &str) -> Result<(), String> {
+pub(crate) fn require_hex_sha(label: &str, value: &str) -> Result<(), String> {
     let ok = (value.len() == 40 || value.len() == 64)
         && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     if ok { Ok(()) } else { Err(format!("{label} is not a valid object id")) }
