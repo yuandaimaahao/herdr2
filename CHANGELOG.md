@@ -1,5 +1,31 @@
 # Changelog
 
+## v2.0.55
+
+### 中文
+
+#### 新增功能
+
+- **Pair 防遗忘护栏、`pair.bypass` 与漂移检测**：新增周期性协议刷新、路径感知工具护栏、单轮绕过（`h2 pair bypass` / `pair.bypass`）以及轮次结束后的本地编辑漂移检测，防止主会话遗忘 Pair 委托约束。
+- **AOSP Harness 配对 Worktree 与 Workspace Provider 恢复清单**：支持 AOSP Harness 配对 Worktree 的隔离、变基（`pair.rebase`）及基于 `recovery-manifest` 的安全释放与恢复校验。
+- **桌面端 Pair 模式高亮**：精简 Drove 相关界面入口并突出 Pair 模式显示。
+
+#### 问题修复
+
+- **Codex CLI Wayland 剪贴板与 OSC 52 修复**：当 Wayland 合成器不支持 `data-control` 协议时，为 Codex PTY 会话移除继承的 `DISPLAY` 环境变量并通过子环境探测能力；补全桌面端 OSC 52 到剪贴板的端到端测试及参数化文本 MIME 支持。
+
+### English
+
+#### New Features
+
+- **Pair Anti-Amnesia Guardrails, `pair.bypass` & Drift Detection**: Add periodic protocol refreshes, path-aware tool guardrails, turn-scoped bypass (`h2 pair bypass` / `pair.bypass`), and post-turn local-edit drift detection to keep main sessions aligned with Pair delegation rules.
+- **AOSP Harness Paired Worktrees & Recovery Manifest**: Support paired AOSP Harness worktree isolation, rebasing, and `recovery-manifest`-backed release/recovery verification.
+- **Desktop Pair Mode Highlighting**: Streamline Drove UI surfaces and highlight Pair mode in the desktop app.
+
+#### Bug Fixes
+
+- **Codex CLI Wayland Clipboard & OSC 52**: Drop inherited `DISPLAY` for Codex PTY sessions on Wayland compositors lacking `data-control` (probing through the child environment with bounded I/O), and add end-to-end OSC 52 clipboard tests with parameterized text MIME support.
+
 ## v2.0.54
 
 ### 中文
