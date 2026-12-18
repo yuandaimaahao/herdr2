@@ -839,7 +839,11 @@ pub(crate) fn codex_wayland_display_quirk(
     if !codex_wayland_display_quirk_applies(argv, extra_env, env) {
         return false;
     }
-    let probe = crate::platform::wayland::wayland_has_data_control();
+    // The child's session may differ from the daemon's own environment, so the
+    // compositor is probed through the display the program will actually see.
+    let wayland_display = env.get("WAYLAND_DISPLAY").map(String::as_str).unwrap_or_default();
+    let runtime_dir = env.get("XDG_RUNTIME_DIR").map(String::as_str).unwrap_or_default();
+    let probe = crate::platform::wayland::wayland_has_data_control(wayland_display, runtime_dir);
     strip_codex_wayland_display(env, probe)
 }
 

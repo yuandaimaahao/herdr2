@@ -35,31 +35,33 @@ const SYNC_CALLBACK_OBJECT: u32 = 3;
 #[cfg(target_os = "linux")]
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// Whether the compositor behind `WAYLAND_DISPLAY` advertises a clipboard
-/// data-control protocol. `Some(false)` means the compositor answered and
-/// advertises neither, so programs wanting the clipboard must reach it another
-/// way (OSC 52). `None` means not Linux, no Wayland display, or the probe
-/// could not complete.
-pub(crate) fn wayland_has_data_control() -> Option<bool> {
+/// Whether the compositor behind the child's `WAYLAND_DISPLAY` advertises a
+/// clipboard data-control protocol, read from the PTY child env — the daemon's
+/// own `std::env` may predate or differ from the session the program runs in.
+/// `Some(false)` means the compositor answered and advertises neither, so
+/// programs wanting the clipboard must reach it another way (OSC 52). `None`
+/// means not Linux, no usable Wayland socket, or the probe could not complete.
+pub(crate) fn wayland_has_data_control(wayland_display: &str, runtime_dir: &str) -> Option<bool> {
     #[cfg(target_os = "linux")]
     {
-        let display = std::env::var("WAYLAND_DISPLAY").ok().filter(|v| !v.trim().is_empty())?;
-        let runtime_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
-        let path = resolve_socket_path(&display, &runtime_dir)?;
+        if wayland_display.trim().is_empty() {
+            return None;
+        }
+        let path = resolve_socket_path(wayland_display, runtime_dir)?;
         let cache = WAYLAND_DATA_CONTROL_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-        if let Some(known) =
-            cache.lock().unwrap_or_else(|p| p.into_inner()).get(&(runtime_dir.clone(), display.clone()))
-        {
+        let key = (runtime_dir.to_string(), wayland_display.to_string());
+        if let Some(known) = cache.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
             return *known;
         }
         let result = probe_socket(&path, PROBE_TIMEOUT);
         if let Some(advertised) = result {
-            cache.lock().unwrap_or_else(|p| p.into_inner()).insert((runtime_dir, display), Some(advertised));
+            cache.lock().unwrap_or_else(|p| p.into_inner()).insert(key, Some(advertised));
         }
         result
     }
     #[cfg(not(target_os = "linux"))]
     {
+        let _ = (wayland_display, runtime_dir);
         None
     }
 }
@@ -103,9 +105,13 @@ struct RegistryScan {
     sync_done: bool,
 }
 
+/// Wayland messages are 4-byte aligned; anything else is not a message stream
+/// we can skip safely, so the scan stops before it.
+const REGISTRY_BUFFER_CAP: usize = 256 * 1024;
+
 /// Pure: parses complete Wayland messages at the start of `buf`, keeping
 /// `wl_registry::global` interface names. A partial trailing message is left
-/// for the next read; malformed headers stop the scan.
+/// for the next read; malformed or unaligned headers stop the scan.
 #[cfg(target_os = "linux")]
 fn scan_registry_events(buf: &[u8]) -> RegistryScan {
     let mut scan = RegistryScan { interfaces: Vec::new(), consumed: 0, sync_done: false };
@@ -115,7 +121,7 @@ fn scan_registry_events(buf: &[u8]) -> RegistryScan {
         let size_opcode = u32::from_le_bytes(bytes[4..8].try_into().expect("sliced 4 bytes"));
         let size = (size_opcode >> 16) as usize;
         let opcode = (size_opcode & 0xffff) as u16;
-        if size < 8 || scan.consumed + size > buf.len() {
+        if size < 8 || !size.is_multiple_of(4) || scan.consumed + size > buf.len() {
             break;
         }
         let body = &bytes[8..size];
@@ -150,6 +156,8 @@ fn wire_string(body: &[u8], at: usize) -> Option<String> {
 
 /// Connects (bounded), asks for the registry and a sync, and reads until the
 /// sync's callback fires: `Some` only when the exchange completed in time.
+/// Each read gets the remaining deadline, and a compositor streaming more
+/// than `REGISTRY_BUFFER_CAP` of registry data fails the probe closed.
 #[cfg(target_os = "linux")]
 fn probe_socket(path: &std::path::Path, timeout: std::time::Duration) -> Option<bool> {
     use std::io::{ErrorKind, Read, Write};
@@ -157,12 +165,13 @@ fn probe_socket(path: &std::path::Path, timeout: std::time::Duration) -> Option<
     let deadline = std::time::Instant::now() + timeout;
     let mut stream = connect_bounded(path, timeout)?;
     stream.set_read_timeout(Some(timeout)).ok()?;
+    stream.set_write_timeout(Some(timeout)).ok()?;
     stream.write_all(&registry_requests()).ok()?;
     let mut buf = Vec::with_capacity(4096);
     loop {
-        if std::time::Instant::now() >= deadline {
-            return None;
-        }
+        // The remaining deadline bounds each read; none may outlive the probe.
+        let remaining = deadline.checked_duration_since(std::time::Instant::now()).filter(|left| !left.is_zero())?;
+        stream.set_read_timeout(Some(remaining)).ok()?;
         let mut chunk = [0u8; 4096];
         match stream.read(&mut chunk) {
             Ok(0) => return None,
@@ -170,6 +179,9 @@ fn probe_socket(path: &std::path::Path, timeout: std::time::Duration) -> Option<
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => return None,
             Err(_) => return None,
+        }
+        if buf.len() > REGISTRY_BUFFER_CAP {
+            return None;
         }
         let scan = scan_registry_events(&buf);
         if scan.sync_done {
@@ -179,13 +191,17 @@ fn probe_socket(path: &std::path::Path, timeout: std::time::Duration) -> Option<
 }
 
 /// A blocking `UnixStream` connected to `path` within `timeout`: a nonblocking
-/// connect held to a `poll` deadline, then back to blocking. A hung compositor
-/// costs the timeout, not the spawn.
+/// connect held to a `poll` deadline (retried across `EINTR`), then back to
+/// blocking. A hung compositor costs the timeout, not the spawn.
 #[cfg(target_os = "linux")]
 fn connect_bounded(path: &std::path::Path, timeout: std::time::Duration) -> Option<UnixStream> {
-    // A filesystem socket path must fit `sockaddr_un::sun_path` with its trailing NUL.
+    let deadline = std::time::Instant::now() + timeout;
+    // SAFETY: zeroing a plain C struct yields a valid all-zero sockaddr_un.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    // A filesystem socket path must fit `sun_path` with its trailing NUL.
     let raw = path.as_os_str().as_encoded_bytes();
-    if raw.is_empty() || raw.len() >= 108 || raw.contains(&0) {
+    if raw.is_empty() || raw.len() >= addr.sun_path.len() || raw.contains(&0) {
         return None;
     }
     // SAFETY: plain fd creation, a Unix-domain connect and fd flags; nothing
@@ -195,7 +211,6 @@ fn connect_bounded(path: &std::path::Path, timeout: std::time::Duration) -> Opti
         return None;
     }
     let close = |at: libc::c_int| unsafe { libc::close(at) };
-    let mut addr = libc::sockaddr_un { sun_family: libc::AF_UNIX as libc::sa_family_t, sun_path: [0; 108] };
     // SAFETY: `raw` is shorter than sun_path and lives beside it for the copy.
     unsafe {
         std::ptr::copy_nonoverlapping(raw.as_ptr() as *const libc::c_char, addr.sun_path.as_mut_ptr(), raw.len())
@@ -205,7 +220,7 @@ fn connect_bounded(path: &std::path::Path, timeout: std::time::Duration) -> Opti
         libc::connect(
             fd,
             &addr as *const libc::sockaddr_un as *const libc::sockaddr,
-            std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+            (std::mem::size_of::<libc::sa_family_t>() + raw.len()) as libc::socklen_t,
         )
     };
     if connected != 0 {
@@ -217,9 +232,21 @@ fn connect_bounded(path: &std::path::Path, timeout: std::time::Duration) -> Opti
         let mut poll = [libc::pollfd { fd, events: libc::POLLOUT, revents: 0 }];
         let mut error: libc::c_int = 0;
         let mut error_len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // Wait for the connect to finish, retrying `EINTR` on the remaining time.
+        let mut waited = 0;
+        while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()).filter(|left| !left.is_zero())
+        {
+            // SAFETY: one valid pollfd.
+            let rc = unsafe { libc::poll(poll.as_mut_ptr(), 1, left.as_millis().max(1) as libc::c_int) };
+            if rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            waited = rc;
+            break;
+        }
         // SAFETY: one valid pollfd; getsockopt writes one c_int into `error`.
         let connected_in_time = unsafe {
-            libc::poll(poll.as_mut_ptr(), 1, timeout.as_millis() as libc::c_int) == 1
+            waited == 1
                 && libc::getsockopt(
                     fd,
                     libc::SOL_SOCKET,
@@ -327,13 +354,28 @@ mod tests {
 
     #[test]
     fn scan_stops_at_malformed_headers() {
+        // A size below the 8-byte header stops the scan.
         let mut buf = Vec::new();
         buf.extend(global_event(REGISTRY_OBJECT, 1, "wl_seat", 1));
-        buf.extend_from_slice(&[5, 0, 0, 0, 4, 0, 0, 0]); // size 4 < the 8-byte header
+        buf.extend_from_slice(&[5, 0, 0, 0, 4, 0, 0, 0]);
         buf.extend(done_event(SYNC_CALLBACK_OBJECT, 1));
         let scan = scan_registry_events(&buf);
         assert_eq!(scan.interfaces, ["wl_seat".to_owned()]);
-        assert_eq!(scan.consumed, buf.len() - 20);
+        assert_eq!(scan.consumed, 28);
+        assert!(!scan.sync_done);
+
+        // Wayland messages are 4-byte aligned: size 10 stops the scan too.
+        let mut unaligned = Vec::new();
+        unaligned.extend_from_slice(&REGISTRY_OBJECT.to_le_bytes());
+        unaligned.extend_from_slice(&(10u32 << 16).to_le_bytes());
+        unaligned.extend_from_slice(&[1, 2]);
+        let mut buf = Vec::new();
+        buf.extend(global_event(REGISTRY_OBJECT, 2, "wl_output", 1));
+        buf.extend(&unaligned);
+        buf.extend(done_event(SYNC_CALLBACK_OBJECT, 2));
+        let scan = scan_registry_events(&buf);
+        assert_eq!(scan.interfaces, ["wl_output".to_owned()]);
+        assert_eq!(scan.consumed, buf.len() - 10 - 12);
         assert!(!scan.sync_done);
     }
 
@@ -366,28 +408,44 @@ mod tests {
         });
     }
 
-    fn temp_socket(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("h2-wl-probe-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp socket dir");
-        dir.join("wayland-test")
+    /// A temporary directory for a fake compositor socket, removed on drop so
+    /// a failed assertion still cleans up `/tmp/h2-wl-probe-*`.
+    struct TempSocketDir(PathBuf);
+
+    impl TempSocketDir {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("h2-wl-probe-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp socket dir");
+            Self(dir)
+        }
+
+        fn socket(&self) -> PathBuf {
+            self.0.join("wayland-test")
+        }
+    }
+
+    impl Drop for TempSocketDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
     fn probe_reports_data_control_presence_and_absence() {
-        let path = temp_socket("yes");
-        serve(&path, &["wl_compositor", WLR_DATA_CONTROL], None);
-        assert_eq!(probe_socket(&path, std::time::Duration::from_millis(500)), Some(true));
+        let yes = TempSocketDir::new("yes");
+        serve(&yes.socket(), &["wl_compositor", WLR_DATA_CONTROL], None);
+        assert_eq!(probe_socket(&yes.socket(), std::time::Duration::from_millis(500)), Some(true));
 
-        let path = temp_socket("no");
-        serve(&path, &["wl_compositor", "wl_seat", "wl_data_device_manager"], None);
-        assert_eq!(probe_socket(&path, std::time::Duration::from_millis(500)), Some(false));
+        let no = TempSocketDir::new("no");
+        serve(&no.socket(), &["wl_compositor", "wl_seat", "wl_data_device_manager"], None);
+        assert_eq!(probe_socket(&no.socket(), std::time::Duration::from_millis(500)), Some(false));
     }
 
     #[test]
     fn probe_fails_closed_when_the_compositor_never_answers() {
-        let path = temp_socket("hang");
-        serve(&path, &[WLR_DATA_CONTROL], Some(std::time::Duration::from_millis(400)));
-        assert_eq!(probe_socket(&path, std::time::Duration::from_millis(200)), None);
+        let hang = TempSocketDir::new("hang");
+        serve(&hang.socket(), &[WLR_DATA_CONTROL], Some(std::time::Duration::from_millis(400)));
+        assert_eq!(probe_socket(&hang.socket(), std::time::Duration::from_millis(200)), None);
     }
 }
