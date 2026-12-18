@@ -1,6 +1,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { hc, settings, playSound, notify, checking } from "herdr";
+import { UI_FEATURES, isDroveSkillId } from "@herdr/shared/ui_features.js";
 import { SUPPORTED_AGENTS_CATALOG, alpha } from "../catalog.js";
 
 export const skillsAlertsMethods = {
@@ -132,12 +133,16 @@ export const skillsAlertsMethods = {
 
   skills(t, cx) {
     const data = this.skillData ?? {};
-    const bundled = Array.isArray(data.bundledSkills) ? data.bundledSkills : [
+    const rawBundled = Array.isArray(data.bundledSkills) ? data.bundledSkills : [
       { id: "herdr2", summaryEn: "Core h2 CLI orchestration & ACP sub-agents", summaryZh: "核心 h2 CLI 编排与无头 ACP 子智能体" },
+      { id: "pair", summaryEn: "1-to-1 Master/Sub-Agent Pair Mode coordination", summaryZh: "1 对 1 主从协同（Pair Mode）" },
       { id: "drove", summaryEn: "Multi-agent DAG orchestration", summaryZh: "Drove 多智能体 DAG 编排" },
       { id: "drove-add", summaryEn: "Append tasks to active Drove Runs", summaryZh: "向 Drove Run 追加新任务" },
       { id: "drove-setup", summaryEn: "Configure Drove roles & AI", summaryZh: "配置 Drove 角色与 AI" },
     ];
+    const bundled = UI_FEATURES?.drove
+      ? rawBundled
+      : rawBundled.filter((sk) => !isDroveSkillId(sk?.id ?? sk?.name));
     const rawAgents = Array.isArray(data.agents) ? data.agents : [];
     // Cross-reference Agents & ACP detection when targeting the same machine so detected agents stay aligned.
     const sameMachine = (this.skillMachine ?? null) === (this.droveMachine ?? null);
@@ -284,6 +289,8 @@ export const skillsAlertsMethods = {
               .gap(10)
               .child(
                 v_flex()
+                  .flex_1()
+                  .min_w(0)
                   .gap(2)
                   .child(div().text_size(14).font_semibold().text_color(t.foreground).child(this.tr("Herdr2 Companion Skills", "Herdr2 配套 Skill 一键安装")))
                   .child(
@@ -291,10 +298,15 @@ export const skillsAlertsMethods = {
                       .text_size(12.2)
                       .text_color(t.dim)
                       .child(
-                        this.tr(
-                          "Install bundled `herdr2` + `drove` skills so your coding agents know how to orchestrate `h2` CLI, ACP sub-agents, and Drove DAGs.",
-                          "一键安装内置的 `herdr2` 与 `drove` 配套 Skill，让本机各类编程 Agent 自动掌握 `h2` CLI、无头子智能体编排与 Drove DAG 协作。",
-                        ),
+                        UI_FEATURES?.drove
+                          ? this.tr(
+                              "Install `herdr2` + `drove` skills for `h2` & Drove DAGs.",
+                              "安装 herdr2 与 drove 技能，让智能体协作编排。",
+                            )
+                          : this.tr(
+                              "Install `herdr2` & `pair` skills so agents collaborate.",
+                              "安装 herdr2 与 pair 技能，让智能体协同工作。",
+                            ),
                       ),
                   ),
               )

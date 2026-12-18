@@ -1,6 +1,7 @@
 // Pure view-model helpers for rendering headless ACP transcripts in a T3 Code-style conversation UI.
 
 import { isQuestionTool } from "./question_model.js";
+import { UI_FEATURES, isDroveSkillId } from "@herdr/shared/ui_features.js";
 
 export {
   isQuestionTool,
@@ -2883,7 +2884,11 @@ function fuzzyScore(query, target) {
  */
 export function buildCompletionItems(triggerState, opts = {}) {
   if (!triggerState || !triggerState.trigger) return [];
-  const commands = normalizeAvailableCommands(opts.commands);
+  const includeDroveSkills = opts.includeDroveSkills ?? Boolean(UI_FEATURES?.drove);
+  const rawCommands = normalizeAvailableCommands(opts.commands);
+  const commands = includeDroveSkills
+    ? rawCommands
+    : rawCommands.filter((c) => !isDroveSkillId(c.bareName));
   const files = Array.isArray(opts.files) ? opts.files : [];
   const tasks = Array.isArray(opts.tasks) ? opts.tasks : [];
   const isCodex = Boolean(opts.isCodex);

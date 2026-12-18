@@ -1,6 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, terminals, agents, focused, run, openOverlay, theme, window, shared, layout, settings, keys, updates } from "herdr";
+import { renderTopPairButton, renderTopUpdateButton } from "./pair_button.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -986,91 +987,12 @@ export default class Tabs extends View {
           showMergeBadge: Boolean(this.drag?.moving && this.drag.mergeTarget),
         }))
       : null;
-    const updateState = typeof updates === "function" ? updates() : null;
-    const renderUpdateButton = () => {
-      if (!updateState) return null;
-      const ui = updateState.ui ?? {};
-      const app = updateState.app ?? {};
-      const core = updateState.core ?? {};
-      const machines = Array.isArray(updateState.machines) ? updateState.machines : [];
-      const remoteUpdating = machines.some((m) => m?.updating);
-      const remotePending = machines.filter((m) => m && (m.ready || m.raw_state === "needs_update"));
-      const avail = updateState.available ?? null;
-      const coreCanUpdate = Boolean(core.ready && (core.can_update ?? !core.managed));
-      const busy = Boolean(updateState.updating || app.updating || ui.applying || core.updating || remoteUpdating);
-      const hasUpdate = Boolean(avail || app.ready || ui.ready || coreCanUpdate || remotePending.length > 0);
-      if (!busy && !hasUpdate) return null;
-      const accent = t.accent ?? "#3b82f6";
-      if (busy) {
-        const busyTip = remoteUpdating
-          ? tr("Syncing local and SSH remote updates…", "正在后台同步更新本机与远程主机…")
-          : tr("Updating in background…", "正在后台更新中…");
-        return h_flex()
-          .id("top-update-btn")
-          .size(26)
-          .flex_none()
-          .items_center()
-          .justify_center()
-          .rounded(6)
-          .bg(t.raised ?? t.surface ?? "#27272a")
-          .border_1()
-          .border_color(t.border)
-          .text_color(accent)
-          .tooltip(busyTip)
-          .child(svg("mods/workspace-chrome/spinner.svg").size(14).flex_none().spin(900));
-      }
-      const nextVer = avail?.version ?? app.ready ?? ui.ready ?? core.ready ?? remotePending[0]?.ready ?? core.version ?? "";
-      const hasRemotes = machines.length > 0;
-      const tip = app.ready
-        ? (hasRemotes
-            ? tr(
-                `Herdr2 v${nextVer} is available. Click to update this computer and all SSH remote hosts in background.`,
-                `发现新版本 v${nextVer}，点击后后台自动同步更新本机与所有 SSH 远程主机。`,
-              )
-            : tr(
-                `Herdr2 v${nextVer} is available. Click to download and update in background.`,
-                `发现新版本 v${nextVer}，点击后后台自动更新。`,
-              ))
-        : ui.ready
-          ? tr(
-              `UI hot-update v${nextVer} is available. Click to update live without restarting.`,
-              `发现 UI 热更新 v${nextVer}，点击后后台自动免重启更新。`,
-            )
-          : coreCanUpdate
-            ? (hasRemotes
-                ? tr(
-                    `h2 Core v${nextVer} is available. Click to update local and all SSH remote hosts in background.`,
-                    `发现 Core 更新 v${nextVer}，点击后后台自动同步更新本机与所有 SSH 远程主机。`,
-                  )
-                : tr(
-                    `h2 Core v${nextVer} is available. Click to update in background.`,
-                    `发现 Core 更新 v${nextVer}，点击后后台自动更新。`,
-                  ))
-            : tr(
-                `${remotePending.length} SSH remote host(s) need herdr2-core update${nextVer ? ` (v${nextVer})` : ""}. Click to sync in background.`,
-                `检测到 ${remotePending.length} 台 SSH 远程主机需要更新 herdr2-core${nextVer ? `（v${nextVer}）` : ""}，点击后后台自动同步更新。`,
-              );
-      return h_flex()
-        .id("top-update-btn")
-        .h(26)
-        .px(10)
-        .gap(5)
-        .flex_none()
-        .items_center()
-        .rounded(6)
-        .bg(accent)
-        .text_color(t.accent_foreground ?? "#ffffff")
-        .text_size(12)
-        .font_semibold()
-        .tooltip(tip)
-        .cursor_pointer()
-        .hover((s) => s.opacity(0.9))
-        .on_mouse_down("left", stop)
-        .on_click(() => run("app.update"))
-        .child(svg("frame/settings/refresh.svg").size(12).flex_none())
-        .child(tr("Update", "更新"));
-    };
-    const updateBtn = renderUpdateButton();
+    const updateBtn = typeof renderTopUpdateButton === "function"
+      ? renderTopUpdateButton({
+          h_flex, div, svg, t, tr, stop, run,
+          updates: typeof updates === "function" ? updates : null,
+        })
+      : null;
     const sidebarHidden = Boolean(sidebar?.hidden);
     const openSidebar = () => {
       if (typeof sidebar?.size?.px === "number" && sidebar.size.px < 160) {
@@ -1078,6 +1000,14 @@ export default class Tabs extends View {
       }
       run("layout.show", { id: "sidebar" });
     };
+    const pairBtn = typeof renderTopPairButton === "function"
+      ? renderTopPairButton({
+          h_flex, div, svg, t, tr, alpha, space, spaces, panes, stop, openOverlay,
+          agents: typeof agents === "function" ? agents : null,
+          terminals: typeof terminals === "function" ? terminals : null,
+          focused: typeof focused === "function" ? focused : null,
+        })
+      : null;
     return h_flex().relative().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .on_mouse_move((e, cx) => this.handleDragMove(e, space, shown, cx))
       .on_mouse_up("left", (_e, cx) => this.finishDrag(space, shown, cx))
@@ -1107,6 +1037,7 @@ export default class Tabs extends View {
         .children(shown.map(item))
         .when(Boolean(floatingTab), el => el.child(floatingTab)))
       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }), withShortcut(tr("New agent or terminal", "新建智能体或终端"), "mod.open:new-menu")))
+      .when(Boolean(pairBtn), (el) => el.child(pairBtn))
       .when(Boolean(space), el => el.child(button("open-vscode", svg("mods/tabs/code.svg").size(14), () => run("space.open_vscode", {}), withShortcut(tr("Open workspace in VS Code", "在 VS Code 中打开工作区"), "space.open_vscode"))))
       .when(enabled.includes("files"), el => el.child(panelButton("files", tr("Files", "文件"), "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", tr("Changes", "变更"), "mods/changes/changes.svg")))

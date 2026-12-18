@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "../defaults/mods/agents/briefing_model.js";
 import { buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec, buildWorktreeCloseOverlaySpec, buildWorktreeRemoveOverlaySpec, buildWorktreeBatchMergeOverlaySpec, formatWorktreeMergeStatus, summarizeGroupWorktreeMerge } from "../defaults/mods/agents/worktree_tree.js";
 import { element, findById, textOf, loadSpaceHeaders } from "./test_harness.ts";
+import { UI_FEATURES } from "../defaults/shared/ui_features.js";
+import { resolvePairUiState } from "../defaults/shared/pair.js";
 
 const source = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Agents", "class Agents");
@@ -12,7 +14,7 @@ const pairCalls: unknown[][] = [];
 let pairSettings: () => unknown = () => ({ language: "en" });
 const pairHelperSource = (await readFile(new URL("../defaults/mods/agents/pair_helpers.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
-const pairHelpers = new Function("run", "h2", "exec", "notify", "openOverlay", "settings", `${pairHelperSource}; return { qualifyPeerAddr, isPairChild, lineageBadgeInfo, synthesizePairPendingKids, openPairDialogFor, launchPendingPairSub, launchPendingPairReviewer };`)(
+const pairHelpers = new Function("run", "h2", "exec", "notify", "openOverlay", "settings", `${pairHelperSource}; return { qualifyPeerAddr, isPairChild, lineageBadgeInfo, synthesizePairPendingKids, openPairDialogFor, launchPendingPairSub, launchPendingPairReviewer, renderEmptyPairCard };`)(
   (...args: unknown[]) => { pairCalls.push(["run", ...args]); },
   (...args: unknown[]) => { pairCalls.push(["h2", ...args]); return Promise.resolve({ code: 0, stdout: "" }); },
   undefined,
@@ -45,6 +47,8 @@ function harness(pins: string[], globals: Record<string, unknown> = {}) {
     buildWorktreeBatchMergeOverlaySpec,
     ...spaceHeaders,
     ...pairHelpers,
+    UI_FEATURES,
+    resolvePairUiState,
     checking: () => true,
     ...globals,
   };

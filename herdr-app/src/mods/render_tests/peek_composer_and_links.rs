@@ -275,6 +275,7 @@ fn acp_and_pty_peek_render_slash_and_codex_at_command_completion_popups(cx: &mut
             "turn":1,"transcript_seq":1,"config_options":[],
             "available_commands":[
                 {"name":"compact","description":"Compact conversation","input_hint":"[instructions]","source":"command"},
+                {"name":"pair","description":"Paired sub-agent helper","source":"skill"},
                 {"name":"drove","description":"Multi-agent DAG planning","source":"skill"}
             ],
             "report":{"app":"claude-code"},"program":claude_prog,"cwd":"/fixture/project"
@@ -299,8 +300,12 @@ fn acp_and_pty_peek_render_slash_and_codex_at_command_completion_popups(cx: &mut
         "slash command /compact missing: {claude_tree}"
     );
     assert!(
-        claude_tree.contains("/drove"),
-        "skill /drove missing: {claude_tree}"
+        claude_tree.contains("/pair"),
+        "skill /pair missing: {claude_tree}"
+    );
+    assert!(
+        !claude_tree.contains("/drove"),
+        "built-in /drove skill should be hidden in composer suggestions: {claude_tree}"
     );
 
     // 2. ACP Codex agent typing `@` surfaces Codex commands, $skills, and workspace files.
@@ -319,6 +324,7 @@ fn acp_and_pty_peek_render_slash_and_codex_at_command_completion_popups(cx: &mut
                 "turn":1,"transcript_seq":1,"config_options":[],
                 "available_commands":[
                     {"name":"plan","description":"Turn plan mode on.","source":"command"},
+                    {"name":"$pair","description":"Paired sub-agent helper","source":"skill"},
                     {"name":"$drove","description":"Multi-agent DAG planning","source":"skill"}
                 ],
                 "report":{"app":"codex"},"program":codex_prog,"cwd":"/fixture/project"
@@ -344,8 +350,12 @@ fn acp_and_pty_peek_render_slash_and_codex_at_command_completion_popups(cx: &mut
         "codex /plan missing on @ trigger: {codex_tree}"
     );
     assert!(
-        codex_tree.contains("$drove"),
-        "codex $drove skill missing on @ trigger: {codex_tree}"
+        codex_tree.contains("$pair"),
+        "codex $pair skill missing on @ trigger: {codex_tree}"
+    );
+    assert!(
+        !codex_tree.contains("$drove"),
+        "codex $drove skill should be hidden on @ trigger: {codex_tree}"
     );
     assert!(
         codex_tree.contains("@README.md"),
@@ -429,6 +439,7 @@ fn acp_completion_tab_and_enter_complete_without_sending(cx: &mut TestAppContext
                 "available_commands": [
                     { "name": "compact", "description": "Compact context", "source": "command" },
                     { "name": "plan", "description": "Plan mode", "source": "command" },
+                    { "name": "$helper", "description": "Custom skill helper", "source": "skill" },
                     { "name": "$drove", "description": "Multi-agent orchestration", "source": "skill" }
                 ],
                 "report": { "app": "codex" }, "program": codex_prog, "cwd": "/fixture/project"
@@ -591,15 +602,15 @@ fn acp_completion_tab_and_enter_complete_without_sending(cx: &mut TestAppContext
         "second Enter should send completed `/compact`: {sends:?}"
     );
 
-    // 4) Dollar skill trigger + real Tab keystroke.
+    // 4) Dollar skill trigger + real Tab keystroke (built-in $drove stays hidden while $helper completes).
     let (tree, sends) = run_scenario(
         cx,
-        "this.input.set_value('use $dr'); this.input.set_selected_range({start:7,end:7}); this.input.focus();",
+        "this.input.set_value('use $he'); this.input.set_selected_range({start:7,end:7}); this.input.focus();",
         "tab",
     );
     assert!(
-        tree.contains("VALUE=[[use $drove ]]"),
-        "Tab should complete `$dr` to `$drove `: {tree}"
+        tree.contains("VALUE=[[use $helper ]]"),
+        "Tab should complete `$he` to `$helper `: {tree}"
     );
     assert!(
         sends.is_empty(),

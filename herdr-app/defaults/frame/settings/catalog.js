@@ -1,10 +1,11 @@
 // Shared catalog constants and pure formatting helpers for Settings.
 
 import { shared } from "herdr";
+import { UI_FEATURES } from "@herdr/shared/ui_features.js";
 
 export const I = (name) => `frame/settings/${name}.svg`;
 
-export const SECTIONS = () => [
+export const ALL_SECTIONS = [
   { id: "look", title: "Look", zh: "外观", icon: "palette" },
   { id: "keyboard", title: "Shortcuts", zh: "快捷键", icon: "keyboard" },
   { id: "machines", title: "Machines", zh: "主机", icon: "server" },
@@ -16,6 +17,8 @@ export const SECTIONS = () => [
   { id: "alerts", title: "Alerts", zh: "提醒", icon: "bell" },
   { id: "updates", title: "Updates", zh: "更新", icon: "refresh" },
 ];
+
+export const SECTIONS = () => (UI_FEATURES?.drove ? ALL_SECTIONS : ALL_SECTIONS.filter((s) => s.id !== "drove"));
 
 // IM channels currently exposed in Settings UI. Other gateways (wechat, qq, telegram)
 // stay implemented in herdr-core and can be re-enabled here once verified.

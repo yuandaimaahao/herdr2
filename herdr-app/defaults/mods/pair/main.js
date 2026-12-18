@@ -4,13 +4,13 @@
 // Props: { overlay, main }.
 
 import { taskUi } from "./task_ui.js";
-import { manualPairHint } from "@herdr/shared/pair.js";
+import { manualPairHint, isPairMainCapable, resolvePairUiState } from "@herdr/shared/pair.js";
 import { renderRollbackPreview } from "./rollback_ui.js";
 import { buildSubBindArgs, renderSubConfigFields } from "./form_ui.js";
 import { renderWorktreeAlerts } from "./worktrees_ui.js";
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState } from "gpui-base";
-import { terminals, focused, run, h2, props, closeOverlay, theme, settings, notify, checking, window as appWindow } from "herdr";
+import { spaces, terminals, focused, run, h2, props, openOverlay, closeOverlay, theme, settings, notify, checking, window as appWindow } from "herdr";
 import {
   resolvePairModelCapabilities,
   clampReviewRounds,
@@ -53,8 +53,25 @@ function normalizeWsKey(cwd) {
 export default class PairDialog extends View {
   init(_props, cx) {
     const p = props() ?? {};
-    const fallbackMain = typeof focused === "function" ? (focused()?.terminal || "") : "";
-    const resolvedMain = p.main || p.terminal || p.source || fallbackMain || "";
+    const explicitMain = p.main || p.terminal || p.source || "";
+    let fallbackMain = "";
+    if (!explicitMain && typeof focused === "function") {
+      const foc = focused();
+      const liveTerms = typeof terminals === "function" ? terminals() : [];
+      const fAddr = foc?.terminal || "";
+      if (fAddr && !liveTerms.some((x) => x?.address === fAddr)) {
+        fallbackMain = fAddr;
+      } else {
+        fallbackMain = typeof resolvePairUiState === "function"
+          ? (resolvePairUiState({
+              spaces: typeof spaces === "function" ? spaces() : [],
+              terminals: liveTerms,
+              focused: foc,
+            }).targetMain || "")
+          : fAddr;
+      }
+    }
+    const resolvedMain = explicitMain || fallbackMain || "";
     const { machine, local } = splitRemoteAddress(resolvedMain);
     this.machine = machine;
     this.mainLocal = local;
@@ -399,6 +416,7 @@ export default class PairDialog extends View {
 
   async doBind(cx, saveMode = "bind") {
     if (this.busy || this.loading || this.manualCliMain || taskUi.unavailable(this.binding)) return;
+    if ((saveMode === "bind" || !saveMode) && !this.mainLocal) return;
     this.busy = saveMode;
     this.error = null;
     this.notice = null;
@@ -767,6 +785,11 @@ export default class PairDialog extends View {
     const chromeH = 170 + (errorBanner ? 42 : 0) + (this.notice ? 42 : 0);
     const maxBodyH = Math.max(220, Math.floor(winH * 0.85) - chromeH);
     const blocked = this.manualCliMain || taskUi.unavailable(this.binding);
+    const noMain = !this.mainLocal;
+    const openSpaces = typeof spaces === "function" ? spaces() : [];
+    const pairMains = noMain && typeof isPairMainCapable === "function"
+      ? terminals().filter((x) => isPairMainCapable(x))
+      : [];
     const scrollViewportH = this.manualCliMain && !this.bound ? 90 : Math.min(maxBodyH, 580);
 
     return v_flex()
@@ -894,6 +917,74 @@ export default class PairDialog extends View {
               .when(this.manualCliMain && !this.error, (el) =>
                 el.child(div().id("pair-manual-main").text_size(12.5).child(manualPairHint(tr))),
               )
+              .when(noMain && !blocked, (el) =>
+                el.child(
+                  v_flex()
+                    .id("pair-no-main-guide")
+                    .p(10)
+                    .gap(8)
+                    .rounded(8)
+                    .bg(t.surface)
+                    .border_1()
+                    .border_color(t.border)
+                    .child(
+                      div()
+                        .text_size(12)
+                        .text_color(t.muted)
+                        .child(
+                          pairMains.length > 0
+                            ? tr("Select a running main agent below to bind a sub-agent, or save global defaults.", "请选择下方运行中的主智能体绑定副手，或先预设全局默认配置。")
+                            : tr("Start an ACP or supported CLI main agent first to bind a Pair sub-agent.", "请先启动 ACP 或受支持的 CLI 主智能体，即可为其绑定专属副手。"),
+                        ),
+                    )
+                    .when(pairMains.length > 0, (mEl) =>
+                      mEl.child(
+                        h_flex()
+                          .flex_wrap()
+                          .gap(6)
+                          .children(
+                            pairMains.slice(0, 6).map((m, i) =>
+                              this.pill(
+                                `pair-pick-main-${i}`,
+                                m.labels?.["herdr.name"] || m.name || m.address,
+                                false,
+                                (_e, evCx) => {
+                                  const { machine, local } = splitRemoteAddress(m.address);
+                                  this.machine = machine;
+                                  this.mainLocal = local;
+                                  this.mainFull = m.address;
+                                  this.refresh(evCx);
+                                },
+                              ),
+                            ),
+                          ),
+                      ),
+                    )
+                    .when(pairMains.length === 0, (mEl) =>
+                      mEl.child(
+                        h_flex()
+                          .flex_wrap()
+                          .gap(6)
+                          .child(
+                            this.pill("pair-guide-new-agent", tr("+ Start Main Agent", "+ 启动主智能体"), true, () => {
+                              closeOverlay(props()?.overlay);
+                              if (typeof openOverlay === "function") {
+                                openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 544, props: { pairGuide: true } });
+                              }
+                            }),
+                          )
+                          .when(openSpaces.length === 0, (sEl) =>
+                            sEl.child(
+                              this.pill("pair-guide-new-space", tr("+ New Space", "+ 新建工作区"), false, () => {
+                                closeOverlay(props()?.overlay);
+                                run("space.new");
+                              }),
+                            ),
+                          ),
+                      ),
+                    ),
+                ),
+              )
               .when(Boolean(this.rollbackPreview), (el) => el.child(renderRollbackPreview(this, t)))
               .when(Boolean(worktreeAlerts), (el) => el.child(worktreeAlerts))
               .when(Boolean(taskCard), (el) => el.child(taskCard))
@@ -987,18 +1078,20 @@ export default class PairDialog extends View {
                   this.doBind(cx, "save_default");
                 }),
               )
-              .child(
-                this.pill(
-                  "pair-act-bind",
-                  this.loading ? tr("Checking Pair…", "正在检查 Pair…") : this.busy === "bind"
-                    ? tr("Binding…", "绑定中…")
-                    : this.bound
-                      ? tr("Update Pair", "更新副手")
-                      : tr("Bind Sub-Agent", "绑定副手"),
-                  true,
-                  (_e, cx) => {
-                    this.doBind(cx, "bind");
-                  },
+              .when(!noMain, (el) =>
+                el.child(
+                  this.pill(
+                    "pair-act-bind",
+                    this.loading ? tr("Checking Pair…", "正在检查 Pair…") : this.busy === "bind"
+                      ? tr("Binding…", "绑定中…")
+                      : this.bound
+                        ? tr("Update Pair", "更新副手")
+                        : tr("Bind Sub-Agent", "绑定副手"),
+                    true,
+                    (_e, cx) => {
+                      this.doBind(cx, "bind");
+                    },
+                  ),
                 ),
               ),
           )),

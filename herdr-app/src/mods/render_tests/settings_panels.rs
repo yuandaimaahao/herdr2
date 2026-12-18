@@ -12,9 +12,23 @@ fn settings_drove_renders_policies_codex_fast_and_english_drove_label(cx: &mut T
         true,
         json!({ "section": "drove" }),
         updates("current", "current"),
-        Some("this.droveData = { config: { roles: { reviewer: { label: 'Reviewer', access: 'readonly', primary: { agent: 'codex', model: 'gpt-6.1-sol', effort: 'high', fast: true }, fallbacks: [] } }, ai: { enabled: true, verifyDigest: true, handoverCompact: false, autoTitle: true, taskEnrich: true, conflictPolicy: 'warn', questionMode: 'draft', loopDetect: 'steer_once' } }, aiStatus: { switches: { verifyDigest: true, handoverCompact: false, autoTitle: true, taskEnrich: true, conflictPolicy: 'warn', questionMode: 'draft', loopDetect: 'steer_once' } }, agents: { fullProbe: true, agents: [{ id: 'codex', installed: true, models: ['gpt-6.1-sol'] }] } };"),
+        Some("this.droveSectionEnabled = true; this.section = 'drove'; this.droveData = { config: { roles: { reviewer: { label: 'Reviewer', access: 'readonly', primary: { agent: 'codex', model: 'gpt-6.1-sol', effort: 'high', fast: true }, fallbacks: [] } }, ai: { enabled: true, verifyDigest: true, handoverCompact: false, autoTitle: true, taskEnrich: true, conflictPolicy: 'warn', questionMode: 'draft', loopDetect: 'steer_once' } }, aiStatus: { switches: { verifyDigest: true, handoverCompact: false, autoTitle: true, taskEnrich: true, conflictPolicy: 'warn', questionMode: 'draft', loopDetect: 'steer_once' } }, agents: { fullProbe: true, agents: [{ id: 'codex', installed: true, models: ['gpt-6.1-sol'] }] } };"),
     )
     .unwrap();
+    let default_drove_tree = describe(
+        cx,
+        &staged,
+        "frame/settings",
+        true,
+        json!({ "section": "drove" }),
+        updates("current", "current"),
+        None,
+    )
+    .unwrap();
+    assert!(
+        !default_drove_tree.contains("st-s-drove"),
+        "Drove settings nav should stay hidden by default: {default_drove_tree}"
+    );
     for expected in [
         "CONTROL-PLANE AI POLICIES",
         "Verify Digest",
@@ -90,7 +104,7 @@ fn settings_drove_renders_policies_codex_fast_and_english_drove_label(cx: &mut T
         &staged,
         "frame/settings",
         zh_values,
-        Some("this.droveData = { config: { roles: { reviewer: { label: 'Reviewer', access: 'readonly', primary: { agent: 'codex', model: null, effort: 'high', fast: false }, fallbacks: [] } }, ai: { enabled: true } }, aiStatus: { switches: { verifyDigest: true, handoverCompact: true, autoTitle: true, taskEnrich: true, conflictPolicy: 'warn', questionMode: 'draft', loopDetect: 'off' } }, agents: { fullProbe: true, agents: [{ id: 'codex', installed: true, models: ['gpt-6.1-sol'] }] } };"),
+        Some("this.droveSectionEnabled = true; this.section = 'drove'; this.droveData = { config: { roles: { reviewer: { label: 'Reviewer', access: 'readonly', primary: { agent: 'codex', model: null, effort: 'high', fast: false }, fallbacks: [] } }, ai: { enabled: true } }, aiStatus: { switches: { verifyDigest: true, handoverCompact: true, autoTitle: true, taskEnrich: true, conflictPolicy: 'warn', questionMode: 'draft', loopDetect: 'off' } }, agents: { fullProbe: true, agents: [{ id: 'codex', installed: true, models: ['gpt-6.1-sol'] }] } };"),
     )
     .unwrap();
     for expected in [
@@ -447,6 +461,8 @@ export default class Scenario extends Real {
   maybeAutoProbeDrove() {}
   init(props, cx) {
     super.init(props, cx);
+    this.droveSectionEnabled = true;
+    this.section = 'drove';
     this.droveData = {
       config: {
         roles: {

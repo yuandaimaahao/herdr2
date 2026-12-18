@@ -961,6 +961,25 @@ export const agentsViewMethods = {
               ),
           ),
       )
+      .child(
+        div()
+          .id("st-ag-pair-tip")
+          .w_full()
+          .px(12)
+          .py(9)
+          .rounded(8)
+          .border_1()
+          .border_color(t.border)
+          .bg(t.surface)
+          .text_size(12)
+          .text_color(t.dim)
+          .child(
+            this.tr(
+              "Pair Mode: Attach a dedicated sub-agent to any main agent from the top bar's Pair button or the pane header.",
+              "Pair 主从协同：可通过顶部常驻 Pair 入口或主会话窗格栏为智能体绑定专属副手。",
+            ),
+          ),
+      )
       .child(this.renderAcpConfigCard(t, cx, { autoInstall, injectMcp, permLabel, permOptions, defaultAgentLabel, defaultAgentItems }));
   },
 };

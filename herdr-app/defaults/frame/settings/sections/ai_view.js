@@ -1,6 +1,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { keys } from "herdr";
+import { UI_FEATURES } from "@herdr/shared/ui_features.js";
 
 export const aiViewMethods = {
   ai(t, cx) {
@@ -177,7 +178,9 @@ export const aiViewMethods = {
                 this.droveCardRow(
                   t,
                   this.tr("Enable Core AI assistant", "启用全局 AI 助手"),
-                  this.tr("Shared lightweight AI runtime (auto-detects OpenAI & Claude protocols) used by PTY status arbitration, parent note digests, and Drove orchestration.", "全局共享的轻量 AI 运行时（自动识别 OpenAI 与 Claude 协议），同时服务于终端状态仲裁、子 Agent 摘要与 Drove 编排。"),
+                  UI_FEATURES?.drove
+                    ? this.tr("Shared lightweight AI runtime (auto-detects OpenAI & Claude protocols) used by PTY status arbitration, parent note digests, and Drove orchestration.", "全局共享的轻量 AI 运行时（自动识别 OpenAI 与 Claude 协议），同时服务于终端状态仲裁、子 Agent 摘要与 Drove 编排。")
+                    : this.tr("Shared lightweight AI runtime (auto-detects OpenAI & Claude protocols) used by PTY status arbitration, parent note digests, and Pair coordination.", "全局共享的轻量 AI 运行时（自动识别 OpenAI 与 Claude 协议），同时服务于终端状态仲裁、子 Agent 摘要与 Pair 主从协同。"),
                   this.toggle(t, "st-ai-on", aiOn, (_e, cx) => this.saveAiPatch({ enabled: !aiOn }, cx)),
                   true,
                 ),

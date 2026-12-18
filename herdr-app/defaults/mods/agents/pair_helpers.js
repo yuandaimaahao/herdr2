@@ -265,3 +265,74 @@ export function launchPendingPairSub(k, ctx, cx) {
 export function launchPendingPairReviewer(k, ctx, cx) {
   launchPendingPairChild(k, ctx, cx, true);
 }
+
+/** Renders the compact Pair Mode onboarding card in an empty Agents sidebar. */
+export function renderEmptyPairCard({ v_flex, h_flex, div, svg, t, tr, pairUi, onOpenPair, onNewSpace }) {
+  const accent = t.accent ?? "#3b82f6";
+  return v_flex()
+    .id("ag-pair-empty-card")
+    .p(10)
+    .gap(6)
+    .rounded(8)
+    .bg(t.raised)
+    .border_1()
+    .border_color(`${accent}44`)
+    .child(
+      h_flex()
+        .gap(6)
+        .items_center()
+        .child(svg("mods/workspace-chrome/git-compare.svg").size(13).text_color(accent))
+        .child(div().text_size(12).font_semibold().text_color(t.foreground).child(tr("Pair Mode (1-to-1)", "Pair 主从协同"))),
+    )
+    .child(
+      div()
+        .text_size(11)
+        .text_color(t.muted)
+        .child(
+          pairUi.hasSpaces
+            ? tr("Start or focus an ACP/CLI agent, then attach a dedicated sub-agent with isolated worktrees.", "启动或聚焦 ACP/CLI 主智能体，即可绑定独立 Worktree 副手。")
+            : tr("Open a workspace or start a main agent to pair with a dedicated sub-agent.", "新建工作区或启动主智能体，即可开启 1 对 1 Pair 协同。"),
+        ),
+    )
+    .child(
+      h_flex()
+        .gap(6)
+        .flex_wrap()
+        .child(
+          h_flex()
+            .id("ag-pair-empty-cta")
+            .h(24)
+            .px(8)
+            .gap(4)
+            .items_center()
+            .rounded(6)
+            .bg(accent)
+            .text_size(11)
+            .font_semibold()
+            .text_color(t.accent_foreground ?? "#ffffff")
+            .cursor_pointer()
+            .hover((s) => s.opacity(0.9))
+            .on_click(onOpenPair)
+            .child(pairUi.targetMain ? tr("Bind Pair", "绑定副手") : tr("+ Start Agent", "+ 启动智能体")),
+        )
+        .when(!pairUi.hasSpaces, (b) =>
+          b.child(
+            h_flex()
+              .id("ag-pair-empty-space")
+              .h(24)
+              .px(8)
+              .items_center()
+              .rounded(6)
+              .bg(t.surface)
+              .border_1()
+              .border_color(t.border)
+              .text_size(11)
+              .text_color(t.foreground)
+              .cursor_pointer()
+              .hover((s) => s.bg(t.hover))
+              .on_click(onNewSpace)
+              .child(tr("+ New Space", "+ 新建工作区")),
+          ),
+        ),
+    );
+}

@@ -25,6 +25,7 @@ import {
   checking,
   knownAgents,
 } from "herdr";
+import { UI_FEATURES } from "@herdr/shared/ui_features.js";
 import {
   PAGES,
   AI_PAGE,
@@ -2025,10 +2026,15 @@ export default class Welcome extends View {
             this.para(
               t,
               this.skillMessage?.text
-                || this.tr(
-                  "Install `herdr2` + `drove` skills into your detected coding agents (Antigravity, Claude Code, Codex, Cursor, Grok…) so they can orchestrate `h2` automatically. You can also use AI-assisted install anytime in Settings → Skills.",
-                  "自动为本机检测到的编程 Agent（Antigravity、Claude Code、Codex、Cursor、Grok 等）安装 `herdr2` 与 `drove` 配套 Skill，解锁无头子 Agent 编排；也可随时在「设置 → Skills」用 AI 智能安装。",
-                ),
+                || (UI_FEATURES?.drove
+                  ? this.tr(
+                      "Install `herdr2` + `drove` skills into your detected coding agents (Antigravity, Claude Code, Codex, Cursor, Grok…) so they can orchestrate `h2` automatically. You can also use AI-assisted install anytime in Settings → Skills.",
+                      "自动为本机检测到的编程 Agent（Antigravity、Claude Code、Codex、Cursor、Grok 等）安装 `herdr2` 与 `drove` 配套 Skill，解锁无头子 Agent 编排；也可随时在「设置 → Skills」用 AI 智能安装。",
+                    )
+                  : this.tr(
+                      "Install `herdr2` + `pair` skills into your detected coding agents (Antigravity, Claude Code, Codex, Cursor, Grok…) so they can use `h2` and 1-to-1 Pair sub-agent workflows automatically. You can also use AI-assisted install anytime in Settings → Skills.",
+                      "自动为本机检测到的编程 Agent（Antigravity、Claude Code、Codex、Cursor、Grok 等）安装 `herdr2` 与 `pair` 配套 Skill，解锁 `h2` 与 1 对 1 Pair 主从协同；也可随时在「设置 → Skills」用 AI 智能安装。",
+                    )),
             ),
           ),
       )

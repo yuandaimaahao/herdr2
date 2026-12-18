@@ -19,7 +19,9 @@ export function supportsPairMain(term, paneInfo = null) {
   if (!term && !paneInfo) return false;
   const lineageKind = String(term?.lineage?.kind || "").toLowerCase().replace("_", "-");
   if (lineageKind === "side-chat") return false;
-  if (term?.labels?.["pair.role"] === "sub" || term?.labels?.["pair.role"] === "reviewer" || term?.labels?.["drove.worker"]) return false;
+  const role = term?.labels?.["pair.role"];
+  if (role === "sub" || role === "reviewer" || role === "explorer") return false;
+  if (String(term?.labels?.["drove.worker"] || "").trim() || String(term?.labels?.["drove.run"] || "").trim()) return false;
   if (String(term?.labels?.["pair.agent"] || "").trim()) return true;
   const addr = String(term?.address || paneInfo?.terminal || "").trim();
   const localAddr = addr.includes("/") ? addr.slice(addr.lastIndexOf("/") + 1) : addr;
@@ -787,57 +789,6 @@ export default class Pane extends View {
           ),
         ),
       )
-      .when(showHandoffBtns, (el) =>
-        el.child(
-          headerPill(
-            `ph-side-${pane}`,
-            tr("Side", "旁路"),
-            "mods/peek/messages-square.svg",
-            "agent.handoff",
-            { source: p.terminal, kind: "side-chat" },
-            tr("Open Side Chat in the right panel (read-only)", "在右侧面板打开旁路讨论（只读参谋，不改代码）"),
-          ),
-        ),
-      )
-      .when(showHandoffBtns && String(term?.lineage?.kind || "").toLowerCase().replace("_", "-") !== "side-chat", (el) =>
-        el.child(
-          headerPill(
-            `ph-fork-${pane}`,
-            tr("Fork", "分叉"),
-            "mods/workspace-chrome/git-branch.svg",
-            "agent.handoff",
-            { source: p.terminal, kind: "fork" },
-            tr("Fork Session (optional Git Worktree isolation)", "会话分叉（支持原生无损克隆与可选 Worktree 隔离）"),
-          ),
-        ),
-      )
-      .when(showHandoffBtns, (el) =>
-        el.child(
-          headerPill(
-            `ph-ho-${pane}`,
-            tr("Handoff", "接力"),
-            "mods/peek/corner-up-right.svg",
-            "agent.handoff",
-            { source: p.terminal, kind: "handoff" },
-            withShortcut(tr("Context Handoff to another agent / provider", "上下文接力给其他 Agent 或模型继续执行"), "agent.handoff"),
-          ),
-        ),
-      )
-      .when(showHandoffBtns, (el) =>
-        el.child(
-          headerPill(
-            `ph-send-ctx-${pane}`,
-            tr("Send Context", "发送上下文"),
-            "mods/peek/send.svg",
-            "agent.handoff",
-            { source: p.terminal, kind: "send-context" },
-            tr(
-              "Send recent conversation context (with optional note) directly to an open CLI or ACP agent",
-              "将当前会话的近期上下文直接发送给已开启的 CLI / ACP Agent（可附带备注信息）",
-            ),
-          ),
-        ),
-      )
       .when(
         showHandoffBtns && supportsPairMain(term, p),
         (el) => {
@@ -903,14 +854,14 @@ export default class Pane extends View {
               .gap(4)
               .items_center()
               .rounded(6)
-              .bg(bound ? (alpha(dotColor, "22") ?? t.raised) : t.raised)
+              .bg(bound ? (alpha(dotColor, "22") ?? t.raised) : (alpha(accent, "18") ?? t.raised))
               .border_1()
-              .border_color(bound ? (alpha(dotColor, "66") ?? t.border) : t.border)
+              .border_color(bound ? (alpha(dotColor, "66") ?? t.border) : (alpha(accent, "55") ?? t.border))
               .text_size(11)
-              .font_medium()
-              .text_color(bound ? t.foreground : t.muted)
+              .font_semibold()
+              .text_color(bound ? t.foreground : accent)
               .cursor_pointer()
-              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .hover((s) => s.bg(bound ? t.hover : (alpha(accent, "2a") ?? t.hover)).text_color(bound ? t.foreground : accent))
               .tooltip(tip)
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_mouse_down("right", (_e, cx) => {
@@ -928,9 +879,61 @@ export default class Pane extends View {
                 }
               })
               .when(bound, (s) => s.child(div().size(6).rounded(999).flex_none().bg(dotColor)))
+              .when(!bound, (s) => s.child(svg("mods/workspace-chrome/git-compare.svg").size(11).flex_none().text_color(accent)))
               .child(label),
           );
         },
+      )
+      .when(showHandoffBtns, (el) =>
+        el.child(
+          headerPill(
+            `ph-side-${pane}`,
+            tr("Side", "旁路"),
+            "mods/peek/messages-square.svg",
+            "agent.handoff",
+            { source: p.terminal, kind: "side-chat" },
+            tr("Open Side Chat in the right panel (read-only)", "在右侧面板打开旁路讨论（只读参谋，不改代码）"),
+          ),
+        ),
+      )
+      .when(showHandoffBtns && String(term?.lineage?.kind || "").toLowerCase().replace("_", "-") !== "side-chat", (el) =>
+        el.child(
+          headerPill(
+            `ph-fork-${pane}`,
+            tr("Fork", "分叉"),
+            "mods/workspace-chrome/git-branch.svg",
+            "agent.handoff",
+            { source: p.terminal, kind: "fork" },
+            tr("Fork Session (optional Git Worktree isolation)", "会话分叉（支持原生无损克隆与可选 Worktree 隔离）"),
+          ),
+        ),
+      )
+      .when(showHandoffBtns, (el) =>
+        el.child(
+          headerPill(
+            `ph-ho-${pane}`,
+            tr("Handoff", "接力"),
+            "mods/peek/corner-up-right.svg",
+            "agent.handoff",
+            { source: p.terminal, kind: "handoff" },
+            withShortcut(tr("Context Handoff to another agent / provider", "上下文接力给其他 Agent 或模型继续执行"), "agent.handoff"),
+          ),
+        ),
+      )
+      .when(showHandoffBtns, (el) =>
+        el.child(
+          headerPill(
+            `ph-send-ctx-${pane}`,
+            tr("Send Context", "发送上下文"),
+            "mods/peek/send.svg",
+            "agent.handoff",
+            { source: p.terminal, kind: "send-context" },
+            tr(
+              "Send recent conversation context (with optional note) directly to an open CLI or ACP agent",
+              "将当前会话的近期上下文直接发送给已开启的 CLI / ACP Agent（可附带备注信息）",
+            ),
+          ),
+        ),
       )
       .when(showViewToggle, el => el
         .child(headerPill(

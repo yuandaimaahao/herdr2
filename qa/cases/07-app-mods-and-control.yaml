@@ -168,7 +168,7 @@ cases:
 
   - id: TC-APP-021
     feature: F17
-    title: Frame 原生屏幕：Command Palette、Welcome 与 Settings Drove 面板 (palette, welcome, settings frames)
+    title: Frame 原生屏幕：Command Palette、Welcome 与 Settings 面板 (palette, welcome, settings frames)
     tier: L2-app-sandbox
     mode: hybrid
     priority: P0
@@ -182,11 +182,11 @@ cases:
     preconditions:
       - "Running isolated Herdr2 window."
     steps:
-      - "Toggle `app.palette`, `app.welcome`, and `app.settings --section drove` (plus `look`, `keyboard`, `machines`, `ai`, `skills`, `alerts`, `updates` sections)."
+      - "Toggle `app.palette`, `app.welcome`, and `app.settings` across `look`, `keyboard`, `machines`, `ai`, `agents`, `im`, `skills`, `alerts`, `updates`, and verify `--section drove` falls back to `look` when `UI_FEATURES.drove` is false."
       - "Capture `herdr2 shot` on each frame screen."
     oracles:
       - "`palette` lists every command with its keybind and supports fuzzy filtering."
-      - "`welcome` renders 4-page onboarding cleanly; `settings` Drove tab shows Roles, AI Assistant, and optional Magpie Quota without exposing raw API keys; `settings` Skills tab supports switching between local and non-temporary remote SSH machines (`--on <machine>`)."
+      - "`welcome` renders 5-page onboarding cleanly with `herdr2` + `pair` skills; default `settings` hides the `st-s-drove` nav item, filters `drove`/`drove-add`/`drove-setup` from Skills (via `UI_FEATURES.drove = false`), keeps Drove RPCs/tests functional when enabled, and switches SSH machines (`--on <machine>`) cleanly."
     ai_probe_hints:
       - "Verify `settings` writes temp secret JSON with `--consume` rather than passing API keys on CLI argv."
 

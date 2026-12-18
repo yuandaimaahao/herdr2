@@ -1,6 +1,9 @@
 import { afterAll, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { formatTokens, formatElapsed, GIT_STATUS_ARGS, parseGitPorcelainV2, formatGitSummary } from "../defaults/mods/pane/git_helpers.js";
+import { resolvePairUiState } from "../defaults/shared/pair.js";
+import { renderTopPairButton as _renderTopPairButton, renderTopUpdateButton } from "../defaults/mods/tabs/pair_button.js";
+const renderTopPairButton = (opts: any) => _renderTopPairButton({ ...opts, resolvePairUiState });
 
 // Exercise the shipped tab bar's wheel handler without a window or a core.
 type Handler = (event: unknown) => void;
@@ -31,7 +34,8 @@ const values: Record<string, unknown> = {
   View: class {}, div: element, svg: element, image: element, h_flex: element,
   ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
   spaces: () => [{ id: "s1", active: true, tabs: [{ id: "t1", name: "a" }, { id: "t2", name: "b", active: true }, { id: "t3", name: "c" }] }],
-  panes: () => [], run(command: string) { commands.push(command); }, openOverlay() {}, theme: () => ({}),
+  panes: () => [], agents: () => [], terminals: () => [], focused: () => null, resolvePairUiState, renderTopPairButton, renderTopUpdateButton,
+  run(command: string) { commands.push(command); }, openOverlay() {}, theme: () => ({}),
   window: () => null, shared: () => null, layout: () => null, settings: () => ({ zoom: 1 }),
   localStorage: { getItem: (key: string) => store[key] ?? null, setItem(key: string, value: string) { store[key] = value; } },
 };
@@ -1039,4 +1043,82 @@ test("tab bar renders a reopen button on the left only when the sidebar is hidde
     ["layout.resize", { id: "sidebar", px: 300 }],
     ["layout.show", { id: "sidebar" }],
   ]);
+});
+
+test("top-pair-btn shows brand Pair label in zh-CN, resolves focused main/child only, and opens new-menu pairGuide when unfocused", () => {
+  let currentSpaces: any[] = [];
+  let currentTerminals: any[] = [];
+  let currentPanes: any[] = [];
+  let currentFocused: any = null;
+  const overlays: any[] = [];
+  const customValues: Record<string, unknown> = {
+    View: class {}, div: element, svg: element, image: element, h_flex: element,
+    ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
+    spaces: () => currentSpaces,
+    panes: () => currentPanes,
+    agents: () => [],
+    terminals: () => currentTerminals,
+    focused: () => currentFocused,
+    resolvePairUiState,
+    renderTopPairButton,
+    renderTopUpdateButton,
+    openOverlay: (o: any) => overlays.push(o),
+    theme: () => ({ chrome: "#111", border: "#333", raised: "#1a1a1a", hover: "#222", selected: "#333", foreground: "#fff", muted: "#888", dim: "#666", accent: "#3b82f6" }),
+    window: () => ({ platform: "linux", titlebar: "none", fullscreen: false, buttons: false }),
+    settings: () => ({ zoom: 1, language: "zh-CN" }),
+    keys: () => [],
+    layout: () => null,
+    shared: () => null,
+    run() {},
+  };
+  const view = new (new Function(
+    ...Object.keys(customValues),
+    source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"),
+  )(...Object.values(customValues)))();
+  view.init();
+  const findById = (node: any, id: string): any => {
+    if (!node) return null;
+    if (node.calls?.id?.[0] === id) return node;
+    for (const ch of node.nodes ?? []) {
+      const hit = findById(ch, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const textOf = (node: any): string => (node?.nodes ?? []).map((c: any) => typeof c === "string" ? c : textOf(c)).join("");
+
+  // 1. No spaces / no focused main: shows "Pair" (never "+ 副手") and opens new-menu pairGuide on click
+  const noSpaceBtn = findById(view.render(), "top-pair-btn");
+  expect(textOf(noSpaceBtn)).toBe("Pair");
+  noSpaceBtn.calls.on_click[0]({}, { stop_propagation() {} });
+  expect(overlays.pop()).toEqual({ mod: "new-menu", kind: "popup", width: 250, height: 544, props: { pairGuide: true } });
+
+  // 2. Focused plain shell with another space's bound agent still opens new-menu pairGuide (never guesses other agent)
+  currentSpaces = [{ id: "s1", active: true, tabs: [{ id: "tb1", name: "sh", active: true }] }];
+  currentTerminals = [
+    { address: "t1", state: "live", program: { key: "zsh", shell: true, agent: false }, labels: {} },
+    { address: "a2", acp: true, state: "live", labels: { "pair.agent": "codex", "pair.phase": "ready" } },
+  ];
+  currentPanes = [{ pane: "p1", tab: "tb1", terminal: "t1", focused: true }];
+  currentFocused = { terminal: "t1", shown: "t1" };
+  const shellBtn = findById(view.render(), "top-pair-btn");
+  expect(textOf(shellBtn)).toBe("Pair");
+  shellBtn.calls.on_click[0]({}, { stop_propagation() {} });
+  expect(overlays.pop()).toEqual({ mod: "new-menu", kind: "popup", width: 250, height: 544, props: { pairGuide: true } });
+
+  // 3. Focused explorer / drove run is excluded too
+  currentTerminals.push(
+    { address: "a3", acp: true, state: "live", labels: { "pair.role": "explorer", "pair.main": "a2" } },
+    { address: "t4", state: "live", labels: { "drove.run": "run_1" }, program: { key: "claude" } },
+  );
+  currentFocused = { terminal: "t4", shown: "t4" };
+  findById(view.render(), "top-pair-btn").calls.on_click[0]({}, { stop_propagation() {} });
+  expect(overlays.pop()?.mod).toBe("new-menu");
+
+  // 4. Focused bound main or its sub/explorer resolves to "Pair · codex" and opens Pair dialog for main
+  currentFocused = { terminal: "a3", shown: "a3" };
+  const boundBtn = findById(view.render(), "top-pair-btn");
+  expect(textOf(boundBtn)).toBe("Pair · codex");
+  boundBtn.calls.on_click[0]({}, { stop_propagation() {} });
+  expect(overlays.pop()).toEqual({ mod: "pair", kind: "dialog", width: 540, props: { main: "a2" } });
 });

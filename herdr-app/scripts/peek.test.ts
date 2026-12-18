@@ -1305,28 +1305,30 @@ describe("composer command and mention completions", () => {
     const commands = normalizeAvailableCommands([
       { name: "plan", description: "Turn plan mode on." },
       { name: "compact", description: "Summarize conversation", input_hint: "[instructions]" },
+      { name: "$pair", description: "Paired sub-agent helper" },
       { name: "$drove", description: "Multi-agent DAG orchestration" },
       { name: "mcp:herdr2:ls", description: "List running agents" },
     ]);
     const files = ["README.md", "src/main.rs", "src/acp/proto.rs"];
 
-    // Slash lists commands first, then skills, then mcp
+    // Slash lists commands first, then skills (drove* filtered by default), then mcp
     const slashAll = buildCompletionItems(detectComposerTrigger("/"), { commands, files, isCodex: true });
-    expect(slashAll.map((i) => i.label)).toEqual(["/plan", "/compact", "$drove", "/mcp:herdr2:ls"]);
+    expect(slashAll.map((i) => i.label)).toEqual(["/plan", "/compact", "$pair", "/mcp:herdr2:ls"]);
 
-    // Slash query matches $drove skill cleanly and inserts $drove (not /$drove)
-    const slashDrove = buildCompletionItems(detectComposerTrigger("/dr"), { commands, files, isCodex: true });
-    expect(slashDrove[0].label).toBe("$drove");
-    expect(slashDrove[0].insertText).toBe("$drove ");
+    // Slash query matches $pair skill cleanly and inserts $pair (not /$pair)
+    const slashPair = buildCompletionItems(detectComposerTrigger("/pa"), { commands, files, isCodex: true });
+    expect(slashPair[0].label).toBe("$pair");
+    expect(slashPair[0].insertText).toBe("$pair ");
 
-    // $ lists skills only
+    // $ lists non-drove skills only
     const dollarItems = buildCompletionItems(detectComposerTrigger("$"), { commands, files, isCodex: true });
-    expect(dollarItems.map((i) => i.label)).toEqual(["$drove"]);
+    expect(dollarItems.map((i) => i.label)).toEqual(["$pair"]);
 
-    // Codex @ at prompt start surfaces commands, skills, and workspace files
+    // Codex @ at prompt start surfaces commands, non-drove skills, and workspace files
     const codexAtStart = buildCompletionItems(detectComposerTrigger("@"), { commands, files, isCodex: true });
     expect(codexAtStart.some((i) => i.label === "/plan")).toBe(true);
-    expect(codexAtStart.some((i) => i.label === "$drove")).toBe(true);
+    expect(codexAtStart.some((i) => i.label === "$pair")).toBe(true);
+    expect(codexAtStart.some((i) => i.label === "$drove")).toBe(false);
     expect(codexAtStart.some((i) => i.label === "@README.md")).toBe(true);
 
     // Non-Codex @ surfaces workspace files ranked by basename match

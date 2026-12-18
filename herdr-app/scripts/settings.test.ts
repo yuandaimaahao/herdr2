@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
+import { UI_FEATURES, isDroveSkillId } from "../defaults/shared/ui_features.js";
 
 // What a click in the Settings window writes to settings.json, without a window or a core.
 async function loadBundledSettingsSource(): Promise<string> {
@@ -30,6 +31,8 @@ const disk: {
   hcHandler?: (args: string[]) => Promise<any>;
 } = { raw: null, writes: 0, toasts: [] };
 const values: Record<string, any> = {
+  UI_FEATURES,
+  isDroveSkillId,
   View: class {},
   home: () => "/home/tester",
   appHome: () => "/home",
@@ -192,12 +195,15 @@ test("maybeAutoProbeDrove reuses saved fullProbe models without re-probing", () 
   expect(calls).toBe(1);
 });
 
-test("drove settings uses English Drove title, hides feedback button, and preserves codex fast flag", () => {
+test("drove settings hides drove section by default while preserving definition and codex fast flag", () => {
   expect(source).toContain('{ id: "drove", title: "Drove", zh: "Drove", icon: "layers" }');
+  expect(UI_FEATURES.drove).toBe(false);
   expect(source).not.toContain("st-feedback");
   expect(source).not.toContain("Send feedback");
 
   const view = new Settings();
+  expect(view.isSectionVisible("drove")).toBe(false);
+  expect(view.isSectionVisible("agents")).toBe(true);
   const role: any = {
     primary: { agent: "codex", model: "gpt-6.1-sol", effort: "high", fast: true },
     fallbacks: [{ agent: "claude", model: null, effort: "high", fast: false }],

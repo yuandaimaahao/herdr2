@@ -4,9 +4,13 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, machines, run, h2, checking, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, notify, props, window, layout, settings, keys } from "herdr";
 import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "./briefing_model.js";
-import { qualifyPeerAddr, isPairChild, lineageBadgeInfo, synthesizePairPendingKids, openPairDialogFor, launchPendingPairSub, launchPendingPairReviewer } from "./pair_helpers.js";
+import { qualifyPeerAddr, isPairChild, lineageBadgeInfo, synthesizePairPendingKids, openPairDialogFor, launchPendingPairSub, launchPendingPairReviewer, renderEmptyPairCard } from "./pair_helpers.js";
+import { UI_FEATURES } from "@herdr/shared/ui_features.js";
+import { resolvePairUiState } from "@herdr/shared/pair.js";
 import { buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec, buildWorktreeCloseOverlaySpec, buildWorktreeRemoveOverlaySpec, buildWorktreeBatchMergeOverlaySpec } from "./worktree_tree.js";
 import { renderSpaceGroupHeader, renderWorktreeSubHeader } from "./space_headers.js";
+
+const droveUiEnabled = () => typeof UI_FEATURES !== "undefined" && Boolean(UI_FEATURES?.drove);
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -810,6 +814,7 @@ export default class Agents extends View {
   }
 
   replyDroveQuestion(item, cx) {
+    if (!droveUiEnabled()) return;
     const text = String(this.replyTexts.get(item.id) ?? "").trim();
     if (!text || !item?.messageId || typeof h2 !== "function" || this.batchBusy.has(item.id)) return;
     this.batchBusy.add(item.id);
@@ -841,7 +846,7 @@ export default class Agents extends View {
         run("layout.select", { stack: "panel-body", child: "changes" });
         run("layout.show", { id: "panel" });
       }
-    } else if (item?.runId && typeof h2 === "function") {
+    } else if (droveUiEnabled() && item?.runId && typeof h2 === "function") {
       const args = ["drove", "web", "--run", item.runId];
       if (item.machine) args.push("--on", item.machine);
       h2(args).catch?.(() => {});
@@ -874,7 +879,7 @@ export default class Agents extends View {
 
     const blockers = (snap.criticalBlockers ?? []).filter((x) => !this.resolvedIds.has(x.id));
     const clusters = (snap.permissionClusters ?? []).filter((g) => !this.resolvedIds.has(`cluster:${g.clusterKey}`));
-    const decisions = (snap.pendingDecisions ?? []).filter((x) => !this.resolvedIds.has(x.id));
+    const decisions = (snap.pendingDecisions ?? []).filter((x) => !this.resolvedIds.has(x.id) && (droveUiEnabled() || x?.kind !== "drove_question"));
     const ready = (snap.readyToReview ?? []).filter((x) => !this.resolvedIds.has(x.id));
     const working = snap.workingItems ?? [];
     const idle = snap.idleItems ?? [];
@@ -1353,9 +1358,13 @@ export default class Agents extends View {
               .child(sectionTitle("br-sec-crit", tr("Critical Blockers (Highest Impact First)", "阻塞大局（按影响下游数排序）"), blockers.length, errColor))
               .children(
                 blockers.map((item) =>
-                  renderItemCard(item, errColor, [
-                    actionBtn(`br-go-${item.id}`, tr("Inspect", "立即排查"), () => this.focusBriefingTarget(item), { danger: true }),
-                  ]),
+                  renderItemCard(
+                    item,
+                    errColor,
+                    item.address || droveUiEnabled()
+                      ? [actionBtn(`br-go-${item.id}`, tr("Inspect", "立即排查"), () => this.focusBriefingTarget(item), { danger: true })]
+                      : [],
+                  ),
                 ),
               ),
           )
@@ -1366,7 +1375,10 @@ export default class Agents extends View {
               .children(clusters.map(renderClusterCard))
               .children(
                 decisions.map((item) => {
-                  if (item.kind === "drove_question") return renderQuestionCard(item);
+                  if (item.kind === "drove_question") {
+                    if (!droveUiEnabled()) return null;
+                    return renderQuestionCard(item);
+                  }
                   const btns = item.kind === "acp_permission" && item.address
                     ? [
                         actionBtn(`br-ok-${item.id}`, tr("Approve", "允许"), (evCx) => this.resolveSinglePermission(item, true, evCx), { primary: true }),
@@ -1392,7 +1404,9 @@ export default class Agents extends View {
                           actionBtn(`br-diff-${item.id}`, tr("Review Diff", "检视 Diff"), () => this.focusBriefingTarget(item, true), { primary: true }),
                           actionBtn(`br-open-${item.id}`, tr("Open", "打开"), () => this.focusBriefingTarget(item, false)),
                         ]
-                      : [actionBtn(`br-open-${item.id}`, tr("Open Run", "查看任务"), () => this.focusBriefingTarget(item, false))]),
+                      : (droveUiEnabled()
+                          ? [actionBtn(`br-open-${item.id}`, tr("Open Run", "查看任务"), () => this.focusBriefingTarget(item, false))]
+                          : [])),
                   ]),
                 ),
               ),
@@ -3002,6 +3016,15 @@ export default class Agents extends View {
       "agent.briefing",
     );
 
+    const openSpaces = typeof spaces === "function" ? spaces() : [];
+    const pairUi = typeof resolvePairUiState === "function"
+      ? resolvePairUiState({ spaces: openSpaces, agents: rawAgents, terminals: all, panes: allPanes, focused: foc })
+      : { hasSpaces: openSpaces.length > 0, targetMain: null, bound: false, pairAgent: "", pairPhase: "", dotColor: null };
+    const openPairEntry = () => {
+      if (pairUi.targetMain) return openPairDialogFor(pairUi.targetMain);
+      openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 544, props: { pairGuide: true } });
+    };
+
     return v_flex()
       .id("agents-sidebar")
       .relative()
@@ -3093,6 +3116,9 @@ export default class Agents extends View {
             .px(12)
             .gap(8)
             .child(div().text_size(12).text_color(t.dim).child(tr("No active agents yet. Headless ACP agents and interactive coding CLIs appear here automatically.", "暂无活跃智能体。后台 ACP 智能体和交互式终端 CLI 会自动显示在这里。")))
+            .when(typeof renderEmptyPairCard === "function", (el2) =>
+              el2.child(renderEmptyPairCard({ v_flex, h_flex, div, svg, t, tr, pairUi, onOpenPair: openPairEntry, onNewSpace: () => run("space.new") })),
+            )
             .when(trashed.length > 0, (el2) =>
               el2.child(
                 h_flex()

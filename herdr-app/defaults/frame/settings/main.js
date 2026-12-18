@@ -3,8 +3,9 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, TextareaState } from "gpui-base";
 import { theme, fonts, updates, settings, layouts, layout, spaces, keys, shared, setShared, appHome, readTextFile, writeTextFile, props, closeOverlay, notify, checking } from "herdr";
+import { UI_FEATURES } from "@herdr/shared/ui_features.js";
 import { parseKeysDoc, formatChord, findActionLabel } from "./shortcuts_model.js";
-import { I, SECTIONS } from "./catalog.js";
+import { I, ALL_SECTIONS, SECTIONS } from "./catalog.js";
 import { lookMethods } from "./sections/look.js";
 import { keyboardMachinesMethods } from "./sections/keyboard_machines.js";
 import { imActionsMethods } from "./sections/im_actions.js";
@@ -32,11 +33,16 @@ export default class Settings extends View {
     return this.lang() === "zh-CN" ? zh : en;
   }
 
+  isSectionVisible(id) {
+    return SECTIONS().some((s) => s.id === id) || (id === "drove" && Boolean(this.droveSectionEnabled));
+  }
+
   init(_props, cx) {
+    this.droveSectionEnabled = Boolean(UI_FEATURES?.drove);
     const asked = props()?.section;
-    this.section = SECTIONS().some((s) => s.id === asked) ? asked : "look";
+    this.section = this.isSectionVisible(asked) ? asked : "look";
     this.sectionScrollHandles = Object.fromEntries(
-      SECTIONS().map((s) => [s.id, typeof ScrollHandle?.new === "function" ? ScrollHandle.new() : null]),
+      ALL_SECTIONS.map((s) => [s.id, typeof ScrollHandle?.new === "function" ? ScrollHandle.new() : null]),
     );
     this.picking = null; // "font" | "ui_font" while its list is open
     this.filter = "";
@@ -426,7 +432,7 @@ export default class Settings extends View {
     this.syncExternalKeysChange(cx);
     this.syncUpdateCheck(cx);
     const t = theme();
-    const activeSection = SECTIONS().some((s) => s.id === this.section) ? this.section : "look";
+    const activeSection = this.isSectionVisible(this.section) ? this.section : "look";
     const bodyId = `st-body-${activeSection}`;
     const bodyScroll = this.sectionScrollHandles?.[activeSection] ?? null;
     const nav = v_flex()

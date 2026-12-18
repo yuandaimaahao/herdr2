@@ -8,7 +8,7 @@ Your terminal address is `$H2_TERMINAL_ID`; it is not a pane ID.
 
 The Spaces sidebar hides dedicated Pair worker, reviewer and explorer spaces, and Drove worker spaces. Expand the main session in Agents to read the worker and reviewer conversations, including during Main takeover. `herdr2 ls` still lists all spaces.
 
-Agents started by typing a command in a shell cannot add or launch Pair workers. Use **+ (New agent or terminal)** on the Herdr2 tab bar to start a main agent with Pair hooks, then add a worker in the new session. Existing bindings can still be inspected and unbound.
+Agents started by typing a command in a shell cannot add or launch Pair workers. Use **+ (New agent or terminal)** on the Herdr2 tab bar — or click the persistent **Pair** button in the top bar (or the empty Agents sidebar Pair card) to open the Pair-capable agent picker — to start a main agent with Pair hooks, then add a worker in the new session. Existing bindings can still be inspected and unbound.
 
 The Pair dialog shows the launch source, most recent hook and binding confirmation separately from task progress. The main confirms the current notice with `h2 pair acknowledge --notice-id ID` after checking `h2 pair status --compact`. This never dispatches work. A restored process needs a new confirmation. If the original conversation could not be restored, inspect outstanding work before unbinding and adding the worker again.
 

@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { PAIR_SUPPORTED_CLI_KEYS } from "../defaults/shared/pair.js";
 
 const newMenuSource = (await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "")
@@ -26,6 +27,7 @@ function makeNewMenuElement(): any {
       if (method === "node") return node;
       return (...args: any[]) => {
         if (method === "id") node.id = args[0];
+        if (method === "on_key_down") node.onKeyDown = args[0];
         if (method === "on_click") node.click = args[0];
         if (method === "bg") node.bg = args[0];
         if (method === "opacity") node.opacity = args[0];
@@ -113,6 +115,7 @@ function makeNewMenuHarness(mode = "acp", settingsValue: any = { language: "en" 
     "settings",
     "exec",
     "checking",
+    "PAIR_SUPPORTED_CLI_KEYS",
     `${newMenuSource}; return NewMenu;`,
   )(
     class {},
@@ -131,7 +134,7 @@ function makeNewMenuHarness(mode = "acp", settingsValue: any = { language: "en" 
     async () => ({ code: 0, stdout: "{}", stderr: "" }),
     (o: any) => opens.push(o),
     (id: any) => closed.push(id),
-    () => ({ overlay: "ov-1" }),
+    () => opts.propsValue ?? { overlay: "ov-1" },
     () => ({ platform: "linux" }),
     () => [],
     (k: string) => sharedStore[k],
@@ -139,6 +142,7 @@ function makeNewMenuHarness(mode = "acp", settingsValue: any = { language: "en" 
     () => settingsValue,
     execFn,
     checkingFn,
+    PAIR_SUPPORTED_CLI_KEYS,
   );
   return { NewMenu, runs, closed, opens, execCalls, sharedStore, inputStates };
 }
@@ -535,4 +539,54 @@ test("prompt startPolish spawns an async task so notify succeeds after await", a
   expect(textVal).toBe("Refined prompt");
   expect(view.polishing).toBe(false);
   expect(taskNotifies).toBe(2);
+});
+
+test("new-menu pairGuide filters unsupported CLIs in CLI mode, keeps ACP presets in ACP mode, and syncs digit shortcuts", () => {
+  const catalog = [
+    { key: "claude", name: "Claude Code", installed: true, run: ["claude"] },
+    { key: "cursor", name: "Cursor", installed: true, run: ["agent"] },
+    { key: "codex", name: "Codex", installed: true, run: ["codex"] },
+    { key: "copilot", name: "Copilot", installed: true, run: ["copilot"] },
+  ];
+
+  // 1. CLI mode in pairGuide hides cursor/copilot/terminal and re-indexes number keys on filtered list
+  const guideCli = makeNewMenuHarness("terminal", { language: "zh-CN" }, { propsValue: { overlay: "ov-pg", pairGuide: true } });
+  const m1 = new guideCli.NewMenu();
+  m1.init({}, { focus_handle: () => ({ focus() {} }), spawn() {} });
+  m1.agents = catalog;
+  m1.gitRepo = false;
+  const cliTree = m1.render({ notify() {} }).node;
+  expect(findNode(cliTree, "nm-pair-guide")).toBeTruthy();
+  expect(findNode(cliTree, "terminal")).toBeNull();
+  expect(findNode(cliTree, "claude")).toBeTruthy();
+  expect(findNode(cliTree, "codex")).toBeTruthy();
+  expect(findNode(cliTree, "cursor")).toBeNull();
+  expect(findNode(cliTree, "copilot")).toBeNull();
+  cliTree.onKeyDown({ key: "2", modifiers: {} });
+  expect(guideCli.runs).toEqual([
+    { name: "tab.new", args: { name: "Codex", space: "sp1", argv: ["codex"], worktree: "off", folder: "/repo/app" } },
+  ]);
+
+  // 2. ACP mode in pairGuide allows ACP presets (including cursor ACP)
+  const guideAcp = makeNewMenuHarness("acp", { language: "en" }, { propsValue: { overlay: "ov-pg", pairGuide: true } });
+  const m2 = new guideAcp.NewMenu();
+  m2.init({}, { focus_handle: () => ({ focus() {} }), spawn() {} });
+  m2.agents = catalog;
+  const acpTree = m2.render({ notify() {} }).node;
+  expect(findNode(acpTree, "cursor")).toBeTruthy();
+  expect(findNode(acpTree, "copilot")).toBeTruthy();
+
+  // 3. Normal '+' menu (pairGuide omitted) remains untouched
+  const normal = makeNewMenuHarness("terminal", { language: "en" }, {});
+  const m3 = new normal.NewMenu();
+  m3.init({}, { focus_handle: () => ({ focus() {} }), spawn() {} });
+  m3.agents = catalog;
+  const normTree = m3.render({ notify() {} }).node;
+  expect(findNode(normTree, "nm-pair-guide")).toBeNull();
+  expect(findNode(normTree, "terminal")).toBeTruthy();
+  expect(findNode(normTree, "cursor")).toBeTruthy();
+  normTree.onKeyDown({ key: "2", modifiers: {} });
+  expect(normal.runs).toEqual([
+    { name: "tab.new", args: { name: "Cursor", space: "sp1", argv: ["cursor-agent"], worktree: "off", folder: "/repo/app" } },
+  ]);
 });

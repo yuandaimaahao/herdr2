@@ -835,6 +835,7 @@ features:
       session IDs cannot consume it, and unbind cancels an undelivered notice.
       CLI status and PairDialog distinguish waiting for a prompt hook from waiting for dispatch.
       Hook diagnostics separate Core connectivity from custom settings. Observed notice metrics count confirmations and first dispatches.
+      Desktop UI highlights Pair via the persistent top-bar Pair button (`top-pair-btn`), pane header first pill (`ph-pair-*`), empty Agents sidebar onboarding card (`ag-pair-empty-card`), and `new-menu` Pair-capable agent filtering when no suitable main is focused.
       Rebased candidates archive prior SHA evidence and require inspection of the new tip.
       PairDialog accepts terminal addresses (t1, t1b, t6p) and offers a copy-only binding check for managed CLI sessions.
       Shell-launched CLI mains expose manualCliMain. Core blocks binding and worker starts, and the desktop directs users to + (New agent or terminal).

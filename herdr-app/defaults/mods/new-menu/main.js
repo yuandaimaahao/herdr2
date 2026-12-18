@@ -1,6 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, spaces, panes, knownAgents, run, h2, openOverlay, closeOverlay, props, window, keys, shared, setShared, settings, exec, checking } from "herdr";
+import { PAIR_SUPPORTED_CLI_KEYS } from "@herdr/shared/pair.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -27,6 +28,13 @@ function worktreeMode() {
 }
 const ACP_PRESETS = new Set(["claude", "codex", "antigravity", "agy", "opencode", "copilot", "cursor", "grok", "kimi", "qwen", "pi", "hermes", "glm", "zcode", "trae", "qodercn", "codebuddy", "dsh-tui", "dsh"]);
 const ACP_AGENT_KEY = { antigravity: "agy", "dsh-tui": "dsh", "codebuddy-code": "codebuddy", cbc: "codebuddy", "codebuddy-cli": "codebuddy" };
+function canPairMainPreset(agent, acpMode) {
+  const k = String(agent?.key ?? "").trim().toLowerCase();
+  if (!k) return false;
+  if (acpMode) return ACP_PRESETS.has(k);
+  if (typeof agent?.pairCapable === "boolean") return agent.pairCapable;
+  return typeof PAIR_SUPPORTED_CLI_KEYS !== "undefined" ? PAIR_SUPPORTED_CLI_KEYS.has(k) : false;
+}
 const WIN_SHELLS = () => [
   { id: "powershell", label: "PowerShell" },
   { id: "pwsh", label: "PowerShell 7" },
@@ -247,8 +255,10 @@ export default class NewMenu extends View {
           ? "git-bash"
           : rawShell;
     const activeShellLabel = winShells.find((sh) => sh.id === activeShell)?.label ?? "";
-    const installed = this.agents.filter(a => a.installed);
-    const choices = this.failed ? installed : [...installed, ...this.agents.filter(a => !a.installed).slice(0, 2)];
+    const pairGuide = Boolean(props()?.pairGuide);
+    const baseAgents = pairGuide ? this.agents.filter((a) => canPairMainPreset(a, acpMode)) : this.agents;
+    const installed = baseAgents.filter(a => a.installed);
+    const choices = this.failed ? installed : [...installed, ...baseAgents.filter(a => !a.installed).slice(0, 2)];
     const worktreeModeId = canUseWorktree ? worktreeMode() : "off";
     const modeChip = (id, label, active, key = MODE_KEY, prefix = "nm-mode", disabled = false) => div()
       .id(`${prefix}-${id}`)
@@ -278,7 +288,7 @@ export default class NewMenu extends View {
       })
       .child(label);
     const showWtNameInput = canUseWorktree && worktreeModeId === "always";
-    return v_flex().min_h(0).w_full().h(Math.min(560, 202 + (showWinShells ? 28 : 0) + (showWtNameInput ? 34 : 0) + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
+    return v_flex().min_h(0).w_full().h(Math.min(560, (pairGuide ? 1 : 0) + 202 + (showWinShells && !pairGuide ? 28 : 0) + (showWtNameInput ? 34 : 0) + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
       .id("new-menu").track_focus(this.handle)
       .on_key_down((e) => {
         if (this.wtNameFocused) return;
@@ -287,14 +297,33 @@ export default class NewMenu extends View {
         if (!agent) return;
         this.launchAgent(agent, space, acpMode);
       })
-      .child(this.row(
-        "terminal",
-        svg("icons/shell.svg").size(14),
-        activeShellLabel ? `${tr("Terminal", "终端")} · ${activeShellLabel}` : tr("Terminal", "终端"),
-        () => run("tab.new", { space: space?.id }),
-        shortcut("tab.new"),
-      ))
-      .when(showWinShells, (el) => el.child(
+      .when(pairGuide, (el) =>
+        el.child(
+          div()
+            .id("nm-pair-guide")
+            .mx(4)
+            .mb(4)
+            .px(8)
+            .py(5)
+            .rounded(6)
+            .bg(t.selected ?? t.raised)
+            .border_1()
+            .border_color(t.accent ?? t.border)
+            .text_size(11)
+            .text_color(t.foreground)
+            .child(tr("Pair: start an agent below, then attach a sub-agent.", "Pair：请先启动一个智能体作为主会话，即可绑定副手。")),
+        ),
+      )
+      .when(!pairGuide, (el) =>
+        el.child(this.row(
+          "terminal",
+          svg("icons/shell.svg").size(14),
+          activeShellLabel ? `${tr("Terminal", "终端")} · ${activeShellLabel}` : tr("Terminal", "终端"),
+          () => run("tab.new", { space: space?.id }),
+          shortcut("tab.new"),
+        )),
+      )
+      .when(showWinShells && !pairGuide, (el) => el.child(
         h_flex()
           .id("nm-win-shells")
           .px(9)

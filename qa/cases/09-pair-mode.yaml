@@ -289,7 +289,8 @@ cases:
     steps:
       - "Test `parsePairSlashCommand` on valid subcommands (`status`, `diff --path`, `rollback <id> --force`, `unbind --keep-sub`, `<preset> --lazy`) and typos (`/pair statu`, `--bogus`), and check `/` completion items."
       - "Render `pair-pending:<main>` in Agents sidebar with error/ready states and test click launch failure notification."
-      - "Open `PairDialog` to verify workspace default saving, `autoBindNewSessions` toggle, token telemetry, and expandable dispatch history Diff/Verify inspection."
+      - "Open `PairDialog` to verify workspace default saving, `autoBindNewSessions` toggle, token telemetry, no-main onboarding guard (`#pair-no-main-guide` without invalid `pair-act-bind`), and expandable dispatch history Diff/Verify inspection."
+      - "Verify top-bar `top-pair-btn` (`Pair` / `Pair · <agent>`), pane header `ph-pair-*` first pill (`+ Pair` / `+ 副手`), empty Agents sidebar `ag-pair-empty-card`, and `new-menu` `pairGuide` filtering out unsupported CLIs (e.g. Cursor CLI) while keeping ACP presets."
       - "Run scripts/pair_task.test.ts. Check idle/pending, blocked, returned, worker checks, Main finish, applied and merged in both languages. Switch tasks during a request, simulate an old Core and a rejected merge."
       - "Open /pair rollback in Peek and compare its preview with the Pair dialog. Check conflicts before confirmation."
     oracles:
