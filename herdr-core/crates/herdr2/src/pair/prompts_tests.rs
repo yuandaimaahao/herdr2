@@ -183,6 +183,7 @@ fn reviewer_bound_contexts_mention_review_modes() {
     let full_ctx = build_full_pair_context(&binding, true, None);
     let micro_ctx = build_micro_pair_anchor(&binding, true, None, 0);
     assert!(full_ctx.contains("--review skip") && full_ctx.contains("--review force"), "{full_ctx}");
+    assert!(full_ctx.contains("5. INDEPENDENT REVIEWER") && full_ctx.contains("6. WORKER CONTEXT"), "{full_ctx}");
     assert!(micro_ctx.contains("--review skip") && micro_ctx.contains("--review force"), "{micro_ctx}");
 }
 
@@ -234,7 +235,11 @@ fn worker_context_guidance_appears_when_usage_is_high() {
     .unwrap();
     let full = build_full_pair_context(&binding, false, None);
     assert!(
-        full.contains("h2 pair compact") && full.contains("h2 pair clear") && full.contains("h2 pair reset"),
+        full.contains("5. WORKER CONTEXT")
+            && !full.contains("6. WORKER CONTEXT")
+            && full.contains("h2 pair compact")
+            && full.contains("h2 pair clear")
+            && full.contains("h2 pair reset"),
         "{full}"
     );
     let micro = build_micro_pair_anchor(&binding, true, None, 0);

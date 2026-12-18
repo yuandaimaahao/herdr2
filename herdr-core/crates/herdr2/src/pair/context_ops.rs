@@ -259,15 +259,19 @@ impl PairRuntime {
         tokens_from(used, size)
     }
 
-    fn persist_wipe(&self, core: &Core, main_addr: &str, detach: bool) {
+    /// Persists the wipe before any process kill so a child-exit handler cannot re-harvest `sub_resume`.
+    fn persist_wipe(&self, core: &Core, main_addr: &str, detach: bool) -> Option<PairBinding> {
         let state = core.paths.state.clone();
-        self.update_binding_state(core, main_addr, |b| {
-            if detach {
-                detach_sub_only(&state, b);
-            } else {
-                wipe_stored_sub_context(&state, b);
-            }
-        });
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let b = inner.state.bindings.get_mut(main_addr)?;
+        if detach {
+            detach_sub_only(&state, b);
+        } else {
+            wipe_stored_sub_context(&state, b);
+        }
+        let snap = b.clone();
+        self.persist_state_locked(&inner.state);
+        Some(snap)
     }
 
     fn remember_context(&self, core: &Core, main_addr: &str, after: &PairContextTokens) {
@@ -295,10 +299,10 @@ impl PairRuntime {
         let sub_addr = snap.sub_addr.clone();
         let status = snap.status.as_str().to_string();
         let choice = decide_clear(live.is_some(), snap.spec.kind, command.as_deref());
-        let (mode, sent, reason) = match choice {
+        let (mode, sent, reason, updated) = match choice {
             ClearChoice::Idle => {
-                self.persist_wipe(core, &main_addr, sub_addr.is_some());
-                ("already_idle", None, None)
+                let updated = self.persist_wipe(core, &main_addr, sub_addr.is_some());
+                ("already_idle", None, None, updated)
             }
             ClearChoice::Restart => {
                 let reason = if snap.spec.kind == PairSubKind::Acp {
@@ -306,11 +310,11 @@ impl PairRuntime {
                 } else {
                     "this CLI has no in-place clear or new command, so only the worker process was restarted"
                 };
+                let updated = self.persist_wipe(core, &main_addr, true);
                 if let Some(tk) = live {
                     terminate_sub_targets(core, &[tk], true).await;
                 }
-                self.persist_wipe(core, &main_addr, true);
-                ("restarted_fallback", None, Some(reason.to_string()))
+                ("restarted_fallback", None, Some(reason.to_string()), updated)
             }
             ClearChoice::InPlace => {
                 let cmd = command.clone().unwrap_or_default();
@@ -319,22 +323,26 @@ impl PairRuntime {
                 };
                 match drive_cli(core, tid, &cmd, timeout).await {
                     Ok(()) => {
-                        self.persist_wipe(core, &main_addr, false);
-                        ("in_place", Some(cmd), None)
+                        let updated = self.persist_wipe(core, &main_addr, false);
+                        ("in_place", Some(cmd), None, updated)
                     }
                     Err(err) => {
+                        let updated = self.persist_wipe(core, &main_addr, true);
                         if let Some(tk) = live {
                             terminate_sub_targets(core, &[tk], true).await;
                         }
-                        self.persist_wipe(core, &main_addr, true);
-                        ("restarted_fallback", Some(cmd), Some(err))
+                        ("restarted_fallback", Some(cmd), Some(err), updated)
                     }
                 }
             }
         };
+        if let Some(updated) = &updated {
+            super::sync_main_labels(core, &main_addr, Some(updated));
+            self.notify_change(core);
+        }
         Ok(PairClearResult {
             main_addr,
-            sub_addr,
+            sub_addr: updated.and_then(|b| b.sub_addr),
             cleared: true,
             mode: mode.into(),
             command: sent,
@@ -399,7 +407,7 @@ impl PairRuntime {
                                         None,
                                     )
                                     .await;
-                                settle_wait(wait.ended, wait.status.as_deref(), &wait.reason).map(|()| {
+                                settle_wait("compact", wait.ended, wait.status.as_deref(), &wait.reason).map(|()| {
                                     clip_text(
                                         &super::acp_turn::extract_acp_turn_slice(core, id, cursor, sent.turn).0,
                                         240,
@@ -418,7 +426,7 @@ impl PairRuntime {
                                     None,
                                 )
                                 .await;
-                            settle_wait(wait.ended, wait.status.as_deref(), &wait.reason).map(|()| {
+                            settle_wait("compact", wait.ended, wait.status.as_deref(), &wait.reason).map(|()| {
                                 let st = core.lock();
                                 clip_text(&inspect_live_pty_screen(&st, id).0.unwrap_or_default(), 240)
                             })
@@ -453,11 +461,11 @@ impl PairRuntime {
     }
 }
 
-fn settle_wait(ended: bool, status: Option<&str>, reason: &str) -> Result<(), String> {
+fn settle_wait(op: &str, ended: bool, status: Option<&str>, reason: &str) -> Result<(), String> {
     if ended && status == Some("idle") {
         Ok(())
     } else {
-        Err(format!("compact did not settle ({reason}, status={})", status.unwrap_or("unknown")))
+        Err(format!("{op} did not settle ({reason}, status={})", status.unwrap_or("unknown")))
     }
 }
 
@@ -470,7 +478,7 @@ async fn drive_cli(core: &Core, tid: u32, cmd: &str, timeout: Duration) -> Resul
             None,
         )
         .await;
-    settle_wait(wait.ended, wait.status.as_deref(), &wait.reason)
+    settle_wait("clear", wait.ended, wait.status.as_deref(), &wait.reason)
 }
 
 #[cfg(test)]
@@ -511,6 +519,10 @@ mod tests {
         assert_eq!(decide_compact(false, Some("/compact")), CompactChoice::NotRunning);
         assert_eq!(decide_compact(true, None), CompactChoice::Unsupported);
         assert_eq!(decide_compact(true, Some("/compact")), CompactChoice::InPlace);
+        let clear_err = settle_wait("clear", false, Some("working"), "timeout").unwrap_err();
+        assert!(clear_err.starts_with("clear did not settle"), "{clear_err}");
+        let compact_err = settle_wait("compact", false, None, "timeout").unwrap_err();
+        assert!(compact_err.starts_with("compact did not settle"), "{compact_err}");
         assert!(context_is_high(65, 100));
         assert!(!context_is_high(64, 100));
         assert!(!context_is_high(10, 0));
@@ -609,7 +621,7 @@ mod tests {
             &core,
             &main,
             serde_json::json!({
-                "reviewerAddr": "a9", "activeWorktree": "/tmp/wt",
+                "subAddr": "a404", "reviewerAddr": "a9", "activeWorktree": "/tmp/wt",
             "tasks": {"dp1": {"taskId": "dp1", "title": "t", "originalGoal": "t", "version": 0, "createdMs": 1, "updatedMs": 1}},
             "history": [{"id": "dp1", "status": "pending", "createdMs": 1, "elapsedMs": 0, "taskTitle": "t", "task": "t", "summary": "t"}],
                 "contextSynced": true, "totalUsage": {"contextUsed": 40, "contextSize": 100}
@@ -624,16 +636,88 @@ mod tests {
             core.pair.clear(&core, PairClearParams { main: Some(main.clone()), ..Default::default() }).await.unwrap();
         assert!(cleared.cleared);
         assert_eq!(cleared.mode, "already_idle");
+        assert!(cleared.sub_addr.is_none());
         assert_eq!(cleared.context_before.as_ref().map(|c| c.used), Some(40));
         {
             let inner = core.pair.inner.lock().unwrap();
             let b = &inner.state.bindings[&main];
+            assert!(b.sub_addr.is_none());
             assert!(b.sub_resume.is_none());
             assert_eq!(b.total_usage.context_used, 0);
             assert_eq!(b.reviewer_addr.as_deref(), Some("a9"));
             assert_eq!(b.active_worktree.as_deref(), Some("/tmp/wt"));
             assert!(b.tasks.contains_key("dp1"));
             assert_eq!(b.history.len(), 1);
+        }
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn clear_restart_detaches_only_the_worker_and_refreshes_main_labels() {
+        let (root, core, main) = started();
+        let sub = {
+            let mut st = core.lock();
+            let id = st
+                .reg
+                .create(
+                    crate::agents::NewAgent {
+                        argv: vec!["worker".into()],
+                        cwd: root.to_string_lossy().into(),
+                        parent: Some(main.clone()),
+                        ..Default::default()
+                    },
+                    2,
+                )
+                .unwrap();
+            let addr = st.reg.agents[&id].address.clone();
+            let TargetKey::Agent(main_id) = TargetKey::parse(&main).unwrap() else { panic!("main agent") };
+            st.reg.agents.get_mut(&main_id).unwrap().labels.insert("pair.sub".into(), addr.clone());
+            addr
+        };
+        insert(
+            &core,
+            &main,
+            serde_json::json!({
+                "spec": {"agent": "claude", "kind": "acp"},
+                "subAddr": sub, "reviewerAddr": "a9", "activeWorktree": "/tmp/wt",
+                "contextSynced": true, "lastSyncedMainTurn": 4,
+                "totalUsage": {"contextUsed": 80, "contextSize": 100},
+                "tasks": {"dp1": {"taskId": "dp1", "title": "keep", "originalGoal": "keep", "version": 0, "createdMs": 1, "updatedMs": 1}},
+                "history": [{"id": "dp1", "status": "pending", "createdMs": 1, "elapsedMs": 0, "taskTitle": "keep", "task": "keep", "summary": "keep"}]
+            }),
+        );
+        {
+            let mut inner = core.pair.inner.lock().unwrap();
+            inner.state.bindings.get_mut(&main).unwrap().sub_resume =
+                Some(resume::PairSubResume { agent: "claude".into(), ..Default::default() });
+        }
+        let cleared =
+            core.pair.clear(&core, PairClearParams { main: Some(main.clone()), ..Default::default() }).await.unwrap();
+        assert!(cleared.cleared);
+        assert_eq!(cleared.mode, "restarted_fallback");
+        assert!(cleared.sub_addr.is_none(), "detached clear must not echo the old worker: {cleared:?}");
+        {
+            let inner = core.pair.inner.lock().unwrap();
+            let b = &inner.state.bindings[&main];
+            assert!(b.sub_addr.is_none());
+            assert!(b.sub_resume.is_none());
+            assert!(!b.context_synced);
+            assert_eq!(b.last_synced_main_turn, 0);
+            assert_eq!(b.total_usage.context_used, 0);
+            assert_eq!(b.reviewer_addr.as_deref(), Some("a9"));
+            assert_eq!(b.active_worktree.as_deref(), Some("/tmp/wt"));
+            assert!(b.tasks.contains_key("dp1"));
+            assert_eq!(b.history.len(), 1);
+        }
+        {
+            let st = core.lock();
+            let TargetKey::Agent(main_id) = TargetKey::parse(&main).unwrap() else { panic!("main agent") };
+            let labels = &st.reg.agents[&main_id].labels;
+            assert!(!labels.contains_key("pair.sub"), "stale worker label must be cleared: {labels:?}");
+            assert_eq!(labels.get("pair.reviewer").map(String::as_str), Some("a9"));
+            assert_eq!(labels.get("pair.agent").map(String::as_str), Some("claude"));
+            assert_eq!(labels.get("pair.status").map(String::as_str), Some("ready"));
         }
         drop(core);
         let _ = std::fs::remove_dir_all(root);

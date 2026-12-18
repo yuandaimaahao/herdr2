@@ -17,16 +17,12 @@ pub(crate) fn invoke(
     let compact = match obj.remove("compact") {
         None => false,
         Some(Value::Bool(flag)) => flag,
-        other => {
-            if let Some(v) = other {
-                obj.insert("compact".into(), v);
-            }
-            false
-        }
+        // The context action is `"action": "compact"`. A non-boolean `compact` key is never that action.
+        _ => return Err(RpcError::invalid_params("compact must be boolean")),
     };
     let action = obj.get("action").and_then(Value::as_str).unwrap_or_default();
-    // `action: "compact"` is the context operation. A boolean `compact` flag is only the status/dispatch view.
-    if compact && action != "compact" && !matches!(action, "status" | "get" | "dispatch" | "plan") {
+    // Boolean `compact` is only the status/dispatch view. `{"action":"compact","compact":true}` is rejected.
+    if compact && !matches!(action, "status" | "get" | "dispatch" | "plan") {
         return Err(RpcError::invalid_params("compact requires status or dispatch"));
     }
     if matches!(action, "plan" | "stats") {
@@ -445,5 +441,23 @@ mod tests {
             assert!(route_with_role(None, &json!({"action": "clear"}), Some(role)).is_err(), "{role}");
             assert!(route_with_role(None, &json!({"action": "compact", "focus": "x"}), Some(role)).is_err(), "{role}");
         }
+    }
+
+    #[test]
+    fn compact_flag_rejects_non_booleans_and_the_context_action() {
+        let never = |_: &str, _: Value| panic!("invalid compact must fail before RPC");
+        let bad = invoke(Some("a1"), json!({"action": "status", "compact": "yes"}), &never).unwrap_err();
+        assert_eq!(bad.message, "compact must be boolean");
+        let mixed =
+            invoke(Some("a1"), json!({"action": "compact", "compact": true, "focus": "keep"}), &never).unwrap_err();
+        assert_eq!(mixed.message, "compact requires status or dispatch");
+        let sent = invoke(Some("a1"), json!({"action": "compact", "focus": "keep"}), &|method, params| {
+            assert_eq!(method, "pair.compact");
+            assert_eq!(params["focus"], "keep");
+            assert!(params.get("compact").is_none());
+            Ok(json!({}))
+        })
+        .unwrap();
+        assert!(sent.get("compact").is_none());
     }
 }
