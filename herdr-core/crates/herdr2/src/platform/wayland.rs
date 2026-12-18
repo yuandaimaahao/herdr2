@@ -105,8 +105,8 @@ struct RegistryScan {
     sync_done: bool,
 }
 
-/// Wayland messages are 4-byte aligned; anything else is not a message stream
-/// we can skip safely, so the scan stops before it.
+/// Cap on buffered registry data so a misbehaving socket fails closed.
+#[cfg(target_os = "linux")]
 const REGISTRY_BUFFER_CAP: usize = 256 * 1024;
 
 /// Pure: parses complete Wayland messages at the start of `buf`, keeping
