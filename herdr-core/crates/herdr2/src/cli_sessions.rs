@@ -381,7 +381,7 @@ pub fn list_cli_sessions_in(
     // itself: sessions are attributed to the workspace whose scan found them.
     let workspaces = crate::cli_sessions_worktree::workspace_worktrees(&norm_cwd);
     let mut sessions: Vec<CliSessionSummary> = Vec::new();
-    let mut scan_agent = |sessions: &mut Vec<CliSessionSummary>, ag: &str, sid_for: Option<&str>| {
+    let scan_agent = |sessions: &mut Vec<CliSessionSummary>, ag: &str, sid_for: Option<&str>| {
         for ws in &workspaces {
             for mut s in discover_single_agent_sessions(home, state_dir, ag, &ws.targets, sid_for) {
                 s.cwd = Some(ws.cwd.clone());
@@ -519,16 +519,20 @@ pub fn read_cli_session_in(
                 "qodercn" => qoder_root(home, true),
                 _ => claude_root(home, None),
             };
-            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| locate_claude_like_file(&root.join("projects"), c, sid))
-                .ok_or_else(|| format!("{agent_name} session `{sid}` not found"))?;
+            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| {
+                locate_claude_like_file(&root.join("projects"), c, sid)
+            })
+            .ok_or_else(|| format!("{agent_name} session `{sid}` not found"))?;
             let mt = mtime_ms(&path);
             let custom = extract_claude_custom_title(&path);
             let (entries, meta) = parse_claude_jsonl(&path);
             (entries, custom, meta.model, mt, sid.to_string())
         }
         "codebuddy" => {
-            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| find_codebuddy_session_file_in(home, c.unwrap_or(""), sid))
-                .ok_or_else(|| format!("CodeBuddy session `{sid}` not found"))?;
+            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| {
+                find_codebuddy_session_file_in(home, c.unwrap_or(""), sid)
+            })
+            .ok_or_else(|| format!("CodeBuddy session `{sid}` not found"))?;
             let mt = mtime_ms(&path);
             let custom = extract_codebuddy_ai_title(&path);
             let (entries, meta) = parse_codebuddy_jsonl(&path);
@@ -571,8 +575,10 @@ pub fn read_cli_session_in(
         "zcode" => read_zcode_transcript(home, state_dir, sid)?,
         "opencode" => read_opencode_transcript(home, sid)?,
         "qwen" => {
-            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| locate_qwen_or_gemini_file(home, "qwen", c, sid))
-                .ok_or_else(|| format!("Qwen session `{sid}` not found"))?;
+            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| {
+                locate_qwen_or_gemini_file(home, "qwen", c, sid)
+            })
+            .ok_or_else(|| format!("Qwen session `{sid}` not found"))?;
             let mt = mtime_ms(&path);
             let (entries, meta) = if path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
                 parse_claude_jsonl(&path)
@@ -582,15 +588,19 @@ pub fn read_cli_session_in(
             (entries, None, meta.model, mt, sid.to_string())
         }
         "gemini" => {
-            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| locate_qwen_or_gemini_file(home, "gemini", c, sid))
-                .ok_or_else(|| format!("Gemini session `{sid}` not found"))?;
+            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| {
+                locate_qwen_or_gemini_file(home, "gemini", c, sid)
+            })
+            .ok_or_else(|| format!("Gemini session `{sid}` not found"))?;
             let mt = mtime_ms(&path);
             let (entries, meta) = parse_gemini_json(&path);
             (entries, None, meta.model, mt, sid.to_string())
         }
         "pi" | "omp" => {
-            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| locate_pi_or_omp_file(home, &canon_agent, c, sid))
-                .ok_or_else(|| format!("{agent_name} session `{sid}` not found"))?;
+            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| {
+                locate_pi_or_omp_file(home, &canon_agent, c, sid)
+            })
+            .ok_or_else(|| format!("{agent_name} session `{sid}` not found"))?;
             let mt = mtime_ms(&path);
             let resume_arg = path.to_string_lossy().to_string();
             let (entries, meta) = parse_pi_jsonl(&path);

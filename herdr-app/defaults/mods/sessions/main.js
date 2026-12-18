@@ -2,7 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, v_resizable, resizable_panel, InputState, Input, Scrollbar } from "gpui-base";
 import { spaces, panes, focused, terminals, knownAgents, shared, setShared, theme, settings, h2, run, checking, openOverlay, notify } from "herdr";
 import { buildSessionResumeTabArgs } from "@herdr/shared/session_resume.js";
-import { folderBasename, formatFriendlyTime, formatEntryClock, formatCleanSessionTitle, parseAssistantBlocks, cleanInlineMarkdown, groupTranscriptItems, formatActivityGroupSummary } from "./helpers.js";
+import { folderBasename, formatFriendlyTime, formatEntryClock, formatCleanSessionTitle, parseAssistantBlocks, cleanInlineMarkdown, groupTranscriptItems, formatActivityGroupSummary, formatWorktreeBadge, resolveSessionCwd } from "./helpers.js";
 export { groupTranscriptItems } from "./helpers.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
@@ -391,7 +391,7 @@ export default class Sessions extends View {
       resumeCommand: session.resume_command,
       agentName: vis.name,
       space: activeSpace?.id || "",
-      cwd: this.cwd || liveCtx.cwd || activeSpace?.folder || "",
+      cwd: resolveSessionCwd(session, this.cwd || liveCtx.cwd || activeSpace?.folder || ""),
     });
     if (!args) {
       if (typeof notify === "function") {
@@ -424,7 +424,7 @@ export default class Sessions extends View {
           agent: session.agent,
           agentName: vis.name,
           resumeCommand: session.resume_command,
-          cwd: this.cwd || liveCtx.cwd || activeSpace?.folder || "",
+          cwd: resolveSessionCwd(session, this.cwd || liveCtx.cwd || activeSpace?.folder || ""),
           space: activeSpace?.id || "",
         },
       },
@@ -491,7 +491,7 @@ export default class Sessions extends View {
     const args = ["session", "read", "--json", String(session.session_id)];
     if (session.agent) args.push("--agent", String(session.agent));
     if (ctx.target) args.push("--target", ctx.target);
-    const cwd = this.cwd || ctx.cwd;
+    const cwd = resolveSessionCwd(session, this.cwd || ctx.cwd);
     if (cwd) args.push("--cwd", cwd);
     if (!ctx.target && ctx.machine) args.push("--on", ctx.machine);
     return args;
@@ -1057,6 +1057,7 @@ export default class Sessions extends View {
               const isSel = selected ? sessionUniqueKey(selected) === uKey : false;
               const isHovered = this.hoveredRowKey === uKey;
               const rowVisual = getAgentVisual(s.agent, catalog);
+              const worktreeBadge = formatWorktreeBadge(s, tr);
               const relTime = formatFriendlyTime(s.updated_ms || s.created_ms, tr);
               const turns = Number(s.turns) || 0;
               const title = formatCleanSessionTitle(s.title || s.session_id, 110, tr);
@@ -1138,6 +1139,23 @@ export default class Sessions extends View {
                           .text_color(t.dim)
                           .child(relTime),
                       ),
+                    )
+                    .when(Boolean(worktreeBadge), (e) =>
+                      e.child(
+                        div()
+                          .flex_none()
+                          .px(6)
+                          .py(1)
+                          .rounded(5)
+                          .whitespace_nowrap()
+                          .text_size(10)
+                          .text_color(t.ansi4 ?? accent)
+                          .bg(t.hover)
+                          .border_1()
+                          .border_color(t.border)
+                          .tooltip(worktreeBadge.tooltip)
+                          .child(worktreeBadge.label),
+                      ),
                     ),
                 )
                 .child(
@@ -1203,6 +1221,7 @@ export default class Sessions extends View {
       .child(Scrollbar.vertical("sessions-list").absolute().inset_0());
 
     // Lower pane: clean, editorial conversation detail
+    const previewWorktreeBadge = formatWorktreeBadge(selected, tr);
     const transcriptDetailPane = v_flex()
       .id("sessions-detail-pane")
       .size_full()
@@ -1238,6 +1257,23 @@ export default class Sessions extends View {
                 selected
                   ? formatCleanSessionTitle(selected.title || selected.session_id, 90, tr)
                   : tr("Conversation", "对话内容"),
+              )
+              .when(Boolean(previewWorktreeBadge), (el) =>
+                el.child(
+                  div()
+                    .flex_none()
+                    .px(6)
+                    .py(1)
+                    .rounded(5)
+                    .whitespace_nowrap()
+                    .text_size(10)
+                    .text_color(t.ansi4 ?? accent)
+                    .bg(t.hover)
+                    .border_1()
+                    .border_color(t.border)
+                    .tooltip(previewWorktreeBadge.tooltip)
+                    .child(previewWorktreeBadge.label),
+                ),
               ),
           )
           .when(activityGroupCount > 0, (el) =>

@@ -64,9 +64,7 @@ pub(crate) fn list_worktrees(dir: &Path) -> Vec<WorktreeEntry> {
         .args(["-C", &dir.to_string_lossy(), "worktree", "list", "--porcelain"])
         .output();
     match out {
-        Ok(out) if out.status.success() => {
-            parse_worktree_porcelain(&String::from_utf8_lossy(&out.stdout))
-        }
+        Ok(out) if out.status.success() => parse_worktree_porcelain(&String::from_utf8_lossy(&out.stdout)),
         _ => Vec::new(),
     }
 }
@@ -97,7 +95,12 @@ pub(crate) fn workspace_worktrees(cwd: &str) -> Vec<WorktreeWorkspace> {
     let mut spaces: Vec<WorktreeWorkspace> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
 
-    let mut push = |targets: Vec<String>, is_worktree: bool, name: Option<String>, branch: Option<String>, spaces: &mut Vec<WorktreeWorkspace>, seen: &mut Vec<String>| {
+    let push = |targets: Vec<String>,
+                is_worktree: bool,
+                name: Option<String>,
+                branch: Option<String>,
+                spaces: &mut Vec<WorktreeWorkspace>,
+                seen: &mut Vec<String>| {
         let Some(primary) = targets.iter().map(|t| t.trim()).find(|t| !t.is_empty()) else {
             return;
         };
@@ -140,12 +143,11 @@ pub(crate) fn workspace_worktrees(cwd: &str) -> Vec<WorktreeWorkspace> {
     if !norm.is_empty() {
         let mut targets = vec![norm.clone()];
         let canon = std::fs::canonicalize(Path::new(&norm)).ok().map(|p| normalize_cwd(&p.to_string_lossy()));
-        if let Some(cn) = canon.clone().filter(|cn| !cn.is_empty() && cn != &norm) {
+        if let Some(cn) = canon.filter(|cn| !cn.is_empty() && cn != &norm) {
             targets.push(cn);
         }
-        let inside = spaces.iter().rev().find(|ws| {
-            targets.iter().any(|t| Path::new(t).starts_with(Path::new(&ws.cwd)))
-        });
+        let inside =
+            spaces.iter().rev().find(|ws| targets.iter().any(|t| Path::new(t).starts_with(Path::new(&ws.cwd))));
         let (is_worktree, name, branch) = match inside {
             Some(ws) if ws.is_worktree => (true, ws.name.clone(), ws.branch.clone()),
             _ => (false, None, None),
@@ -216,13 +218,17 @@ bare
         assert_eq!(one[0].path, "/only");
         assert!(one[0].branch.is_none());
         // `locked`/`prunable` before any worktree line do not create entries.
-        assert_eq!(parse_worktree_porcelain("prunable\nlocked why\nworktree /x\n"), parse_worktree_porcelain("worktree /x\n"));
+        assert_eq!(
+            parse_worktree_porcelain("prunable\nlocked why\nworktree /x\n"),
+            parse_worktree_porcelain("worktree /x\n")
+        );
     }
 
     #[test]
     fn bare_repos_skip_the_bare_entry_and_mark_later_worktrees_linked() {
         // This mirrors workspace_worktrees' rule set without touching the filesystem.
-        let entries = parse_worktree_porcelain("worktree /srv/bare.git\nbare\n\nworktree /srv/w1\nbranch refs/heads/a\n");
+        let entries =
+            parse_worktree_porcelain("worktree /srv/bare.git\nbare\n\nworktree /srv/w1\nbranch refs/heads/a\n");
         assert!(entries[0].bare);
         assert_eq!(entries[1].branch.as_deref(), Some("a"));
     }
