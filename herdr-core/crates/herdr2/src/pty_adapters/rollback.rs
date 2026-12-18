@@ -786,7 +786,8 @@ pub async fn rollback_pty_terminal(
 
     let settings = crate::config::load(&core.paths.config).unwrap_or_default();
     let base_env = crate::platform::program_env().await;
-    let env = crate::api::pty_child_env(base_env, restart_env);
+    let mut env = crate::api::pty_child_env(base_env, restart_env.clone());
+    crate::api::codex_wayland_display_quirk(&new_argv, &restart_env, &mut env);
     let (mut env, scope, osc7577_token) = crate::api::terminal_env(core, id, &orig_cwd, env);
     if cfg!(windows) {
         crate::api::prepare_windows_pty_env(&new_argv, &mut env);

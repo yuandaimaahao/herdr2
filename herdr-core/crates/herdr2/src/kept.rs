@@ -590,6 +590,7 @@ impl Core {
                 if cfg!(windows) {
                     crate::api::prepare_windows_pty_env(&t.argv, &mut env);
                 }
+                crate::api::codex_wayland_display_quirk(&t.argv, &t.restart_env, &mut env);
                 let spawn = proto::Spawn { argv: t.argv.clone(), env, cwd, cols: t.cols, rows: t.rows };
                 let identity = t.identity.clone();
                 let _ = std::fs::remove_file(self.snapshot_path(id));
@@ -624,6 +625,7 @@ impl Core {
                 if cfg!(windows) {
                     crate::api::prepare_windows_pty_env(&t.argv, &mut env);
                 }
+                crate::api::codex_wayland_display_quirk(&t.argv, &t.restart_env, &mut env);
                 let spawn = proto::Spawn { argv: t.argv.clone(), env, cwd: spawn_cwd, cols: t.cols, rows: t.rows };
                 let identity = t.identity.clone();
                 let replay_screen = restore_screen && !is_cli_recovery && !has_prog;
@@ -1508,6 +1510,7 @@ impl Core {
                 if cfg!(windows) {
                     crate::api::prepare_windows_pty_env(&t.argv, &mut env);
                 }
+                crate::api::codex_wayland_display_quirk(&t.argv, &t.restart_env, &mut env);
                 let spawn = proto::Spawn { argv: t.argv.clone(), env, cwd, cols: t.cols, rows: t.rows };
                 let identity = t.identity.clone();
                 let _ = std::fs::remove_file(self.snapshot_path(id));
@@ -1544,6 +1547,7 @@ impl Core {
                 if cfg!(windows) {
                     crate::api::prepare_windows_pty_env(&t.argv, &mut env);
                 }
+                crate::api::codex_wayland_display_quirk(&t.argv, &t.restart_env, &mut env);
                 let spawn = proto::Spawn { argv: t.argv.clone(), env, cwd: spawn_cwd, cols: t.cols, rows: t.rows };
                 let identity = t.identity.clone();
                 let replay_screen = restore_screen && !is_cli_recovery && !has_prog;

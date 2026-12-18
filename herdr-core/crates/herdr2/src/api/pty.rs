@@ -558,7 +558,8 @@ async fn start_pty(
     };
     let from_afar = afar || p.caller.as_deref().is_some_and(|c| c.contains('/'));
     let cwd = crate::exec::folder(p.cwd.as_deref(), from_afar);
-    let env = pty_child_env(crate::platform::program_env().await, p.env.clone());
+    let mut env = pty_child_env(crate::platform::program_env().await, p.env.clone());
+    codex_wayland_display_quirk(&p.argv, &p.env, &mut env);
     let identity = format!(
         "{} {}",
         env.get("TERM_PROGRAM").map_or("", String::as_str),
@@ -793,6 +794,55 @@ pub(crate) fn pty_child_env(
     env
 }
 
+/// Whether Codex CLI's XWayland display quirk could apply at all: only Codex
+/// launches holding both `WAYLAND_DISPLAY` and `DISPLAY`, where the caller's
+/// env does not pin its own `DISPLAY`. Cheap, so callers can gate the probe.
+pub(crate) fn codex_wayland_display_quirk_applies(
+    argv: &[String],
+    extra_env: &BTreeMap<String, String>,
+    env: &BTreeMap<String, String>,
+) -> bool {
+    crate::pty_adapters::PtyCliKind::detect(argv) == crate::pty_adapters::PtyCliKind::Codex
+        && !extra_env.keys().any(|k| k.eq_ignore_ascii_case("DISPLAY"))
+        && env.get("WAYLAND_DISPLAY").is_some_and(|v| !v.trim().is_empty())
+        && env.get("DISPLAY").is_some_and(|v| !v.trim().is_empty())
+}
+
+/// Pure: removes `DISPLAY` from Codex's env when the compositor exposes no
+/// Wayland clipboard data-control protocol. With both displays set, codex
+/// copies through XWayland into a selection a native Wayland client never
+/// receives and skips its OSC 52 fallback; without `DISPLAY` it goes straight
+/// to OSC 52, which the terminal reports upstream. Returns whether it stripped.
+pub(crate) fn strip_codex_wayland_display(
+    env: &mut BTreeMap<String, String>,
+    wayland_has_data_control: Option<bool>,
+) -> bool {
+    if wayland_has_data_control != Some(false) {
+        return false;
+    }
+    let strip = env.get("WAYLAND_DISPLAY").is_some_and(|v| !v.trim().is_empty())
+        && env.get("DISPLAY").is_some_and(|v| !v.trim().is_empty());
+    if strip {
+        env.remove("DISPLAY");
+    }
+    strip
+}
+
+/// Applies the quirk when it could apply, probing the compositor once
+/// (bounded, cached per Wayland socket). Everything else, including shells,
+/// other CLIs, X11-only sessions, and explicit `DISPLAY` overrides, is untouched.
+pub(crate) fn codex_wayland_display_quirk(
+    argv: &[String],
+    extra_env: &BTreeMap<String, String>,
+    env: &mut BTreeMap<String, String>,
+) -> bool {
+    if !codex_wayland_display_quirk_applies(argv, extra_env, env) {
+        return false;
+    }
+    let probe = crate::platform::wayland::wayland_has_data_control();
+    strip_codex_wayland_display(env, probe)
+}
+
 /// Spawns a headless background PTY terminal (`t*`) bound 1-to-1 to a Pair Mode main session.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn spawn_pair_cli_pty(
@@ -818,6 +868,7 @@ pub(crate) async fn spawn_pair_cli_pty(
     let settings = crate::config::load(&core.paths.config)?;
     let (cols, rows) = settings.headless()?;
     let mut env = pty_child_env(crate::platform::program_env().await, extra_env.clone());
+    codex_wayland_display_quirk(&argv, &extra_env, &mut env);
     // Strip workspace adoption markers so `herdr-app` keeps the CLI sub-agent collapsed under `parent`.
     env.remove("HERDR_SPACE");
     env.remove("HERDR_TAB");
@@ -950,5 +1001,64 @@ mod tests {
         let mut custom_bash_env = BTreeMap::from([("CHERE_INVOKING".into(), "0".into())]);
         prepare_windows_pty_env(&[r"C:\Program Files\Git\bin\bash.exe".into()], &mut custom_bash_env);
         assert_eq!(custom_bash_env.get("CHERE_INVOKING").map(String::as_str), Some("0"));
+    }
+
+    fn codex_env() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("WAYLAND_DISPLAY".into(), "wayland-0".into()),
+            ("DISPLAY".into(), ":0".into()),
+            ("TERM".into(), "xterm-256color".into()),
+        ])
+    }
+
+    #[test]
+    fn codex_display_quirk_strips_only_without_wayland_data_control() {
+        let argv = vec!["codex".into(), "--no-daemon".into()];
+        let extra = BTreeMap::new();
+        assert!(codex_wayland_display_quirk_applies(&argv, &extra, &codex_env()));
+        for (probe, expect_display) in [(Some(false), None), (Some(true), Some(":0".into())), (None, Some(":0".into()))]
+        {
+            let mut env = codex_env();
+            assert_eq!(strip_codex_wayland_display(&mut env, probe), expect_display.is_none());
+            assert_eq!(env.get("DISPLAY"), expect_display.as_ref());
+            assert_eq!(env.get("WAYLAND_DISPLAY").map(String::as_str), Some("wayland-0"), "Wayland is kept");
+        }
+    }
+
+    #[test]
+    fn codex_display_quirk_needs_codex_with_both_displays_and_no_explicit_display() {
+        let codex = vec!["codex".into()];
+        let extra = BTreeMap::new();
+        // Shells and other CLIs never qualify, so they never pay for a probe.
+        for argv in [vec!["bash".into()], vec!["claude".into(), "--dangerously-skip-permissions".into()]] {
+            assert!(!codex_wayland_display_quirk_applies(&argv, &extra, &codex_env()));
+        }
+        // An X11-only session (no Wayland display) is untouched.
+        let mut x11 = codex_env();
+        x11.remove("WAYLAND_DISPLAY");
+        assert!(!codex_wayland_display_quirk_applies(&codex, &extra, &x11));
+        // No XWayland display to strip.
+        let mut wayland_only = codex_env();
+        wayland_only.remove("DISPLAY");
+        assert!(!codex_wayland_display_quirk_applies(&codex, &extra, &wayland_only));
+        // Empty values count as missing.
+        let mut blanks = codex_env();
+        blanks.insert("DISPLAY".into(), "  ".into());
+        assert!(!codex_wayland_display_quirk_applies(&codex, &extra, &blanks));
+        // The caller pinning its own DISPLAY wins over any quirk, in any casing.
+        for key in ["DISPLAY", "Display", "display"] {
+            let extra = BTreeMap::from([(key.to_string(), ":1".into())]);
+            assert!(!codex_wayland_display_quirk_applies(&codex, &extra, &codex_env()), "{key}");
+        }
+    }
+
+    #[test]
+    fn strip_requires_a_wayland_display_and_keeps_a_blank_x11_one() {
+        let mut env = BTreeMap::from([("WAYLAND_DISPLAY".into(), "wayland-0".into()), ("DISPLAY".into(), "".into())]);
+        assert!(!strip_codex_wayland_display(&mut env, Some(false)));
+        assert_eq!(env.get("DISPLAY").map(String::as_str), Some(""));
+        let mut no_wayland = BTreeMap::from([("DISPLAY".into(), ":0".into())]);
+        assert!(!strip_codex_wayland_display(&mut no_wayland, Some(false)));
+        assert_eq!(no_wayland.get("DISPLAY").map(String::as_str), Some(":0"));
     }
 }
