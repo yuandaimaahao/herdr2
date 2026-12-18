@@ -10,6 +10,8 @@ pub mod agent_digest;
 pub mod bisect;
 pub mod briefing;
 pub mod cache;
+#[cfg(test)]
+mod circuit_settings;
 pub mod client;
 pub mod compact;
 pub mod config;
@@ -991,6 +993,9 @@ impl AiRuntime {
             self.models_cache.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.models_url.lock().unwrap_or_else(|p| p.into_inner()).clear();
             save_models_cache(&self.paths, &PersistedAiModelsCache::default());
+        }
+        // A new model or turning AI back on must not stay stuck behind a cooldown opened by the previous endpoint.
+        if url_changed || key_changed || model_changed || (!prev.enabled && next.enabled) {
             self.record_success();
         }
         if url_changed
