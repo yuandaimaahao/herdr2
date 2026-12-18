@@ -1,5 +1,31 @@
 # Changelog
 
+## v2.0.56
+
+### 中文
+
+#### 新增功能
+
+- **Git Worktree 会话发现与恢复**：跨 Git worktree 自动扫描并归属 CLI 会话，在「会话」面板中展示 Worktree 标记，并支持在对应 worktree 目录中读取与恢复会话。
+
+#### 问题修复
+
+- **Codex CLI 滚轮卡顿与边缘丢事件修复**：为鼠标追踪 TUI 增加快速重绘通道与跨行排版缓存复用，ASCII 单元格跳过冗余字体探测，滚动时将坐标钳位到终端有效网格内、消除反向滚动死区，并修复 Wayland `wl_pointer` `Axis`/`AxisSource` 帧裁决问题。
+- **PTY 输入门控、Codex 折叠粘贴与闪念发送修复**：避免被动焦点/鼠标事件误触发输入门控，识别 Codex 折叠粘贴载荷，并为闪念发送参数正确加引号。
+- **Peek 问答卡片取消与误判修复**：按终端持久化已关闭的问答卡片状态并在提交回答时同步记录，避免切换标签或刷新后卡片回弹，同时阻止普通陈述列表被误判为交互式问答卡片。
+
+### English
+
+#### New Features
+
+- **Git Worktree Session Discovery & Resume**: Discover and attribute CLI sessions across Git worktrees, display Worktree badges in the Sessions panel, and read or resume them in their respective worktree directories.
+
+#### Bug Fixes
+
+- **Codex CLI Scrolling Lag & Edge Event Fixes**: Add a fast redraw path and cross-row paint-pool reuse for mouse-tracking TUIs, skip redundant font probes for ASCII cells, clamp scroll coordinates to the terminal grid, eliminate reverse-scroll deadzones, and fix Wayland `wl_pointer` `Axis`/`AxisSource` frame handling.
+- **PTY Input Gate, Codex Folded Paste & Flash-Note Quoting**: Keep passive focus/mouse events out of the typing gate, recognize Codex folded paste payloads, and properly quote flash-note sends.
+- **Peek Question Card Cancellation & False-Positive Fixes**: Persist per-terminal dismissed question state across tab switches and submissions so stale or cancelled cards stay dismissed, and prevent declarative summary lists from being misclassified as interactive question cards.
+
 ## v2.0.55
 
 ### 中文
