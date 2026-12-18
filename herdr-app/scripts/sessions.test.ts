@@ -10,6 +10,8 @@ import {
   cleanInlineMarkdown,
   groupTranscriptItems,
   formatActivityGroupSummary,
+  formatWorktreeBadge,
+  resolveSessionCwd,
 } from "../defaults/mods/sessions/helpers.js";
 
 class Element {
@@ -93,6 +95,8 @@ function loadSessionsMod(hostValues: Record<string, unknown>) {
     cleanInlineMarkdown,
     groupTranscriptItems,
     formatActivityGroupSummary,
+    formatWorktreeBadge,
+    resolveSessionCwd,
     run: () => {},
     ...hostValues,
   };
@@ -529,4 +533,80 @@ test("parseResumeCommandArgv splits POSIX and Windows quoted resume commands cle
     "C:\\Users\\my name\\sess.jsonl",
   ]);
   expect(buildSessionResumeTabArgs({ resumeCommand: "   " })).toBeNull();
+});
+
+test("worktree sessions carry a distinct badge in list rows and the preview header", () => {
+  const zh = (en: string, zhText: string) => zhText;
+  const main = { session_id: "s1", agent: "claude", is_worktree: false };
+  expect(formatWorktreeBadge(main, zh)).toBeNull();
+
+  const worktree = {
+    session_id: "s2",
+    agent: "codex",
+    is_worktree: true,
+    worktree_name: "wt-feature",
+    worktree_branch: "feature/wt",
+    cwd: "/repo/wt-feature",
+  };
+  const badge = formatWorktreeBadge(worktree, zh);
+  expect(badge).not.toBeNull();
+  expect(badge!.label).toBe("工作树 · feature/wt", "the branch wins over the folder name");
+  expect(badge!.tooltip).toContain("feature/wt");
+  expect(badge!.tooltip).toContain("wt-feature");
+  expect(badge!.tooltip).toContain("/repo/wt-feature");
+
+  // A worktree without a branch (detached HEAD) still shows its folder name.
+  const detached = formatWorktreeBadge({ is_worktree: true, worktree_name: "wt-only" }, zh);
+  expect(detached!.label).toBe("工作树 · wt-only");
+  // Neither branch nor name: the plain word.
+  const bare = formatWorktreeBadge({ is_worktree: true }, (en) => en);
+  expect(bare!.label).toBe("Worktree");
+});
+
+test("session cwd resolution prefers the session's own worktree directory", () => {
+  const worktree = { cwd: "/repo/wt-feature" };
+  expect(resolveSessionCwd(worktree, "/fallback/project")).toBe("/repo/wt-feature");
+  expect(resolveSessionCwd({ cwd: "  " }, "/fallback/project")).toBe("/fallback/project");
+  expect(resolveSessionCwd({}, "/fallback/project")).toBe("/fallback/project");
+  expect(resolveSessionCwd(undefined, "")).toBe("");
+});
+
+test("buildReadArgs and resume flow use a worktree session's own cwd with safe fallback", () => {
+  const Sessions = loadSessionsMod({ View: class {}, getAgentVisual: () => ({ name: "Codex" }), getLiveCtx: () => ({}) });
+  const view = new Sessions();
+  const worktreeSession = {
+    session_id: "sid-wt-1",
+    agent: "codex",
+    is_worktree: true,
+    cwd: "/repo/wt-feature",
+    resume_command: "codex resume --no-daemon sid-wt-1",
+  };
+  const mainSession = { session_id: "sid-main", agent: "codex", cwd: "/repo" };
+
+  // buildReadArgs: the session's cwd wins over the panel cwd.
+  const args = view.buildReadArgs(worktreeSession, { cwd: "/repo" });
+  const cwdIdx = args.indexOf("--cwd");
+  expect(cwdIdx).toBeGreaterThanOrEqual(0);
+  expect(args[cwdIdx + 1]).toBe("/repo/wt-feature");
+
+  // A main-repo session reads in its own directory too (session.cwd always wins).
+  const mainArgs = view.buildReadArgs(mainSession, { cwd: "/panel-cwd" });
+  expect(mainArgs[mainArgs.indexOf("--cwd") + 1]).toBe("/repo");
+
+  // No session cwd: falls back to the panel cwd (never crashes on missing fields).
+  const fallbackArgs = view.buildReadArgs({ session_id: "s0" }, { cwd: "/panel-cwd" });
+  expect(fallbackArgs[fallbackArgs.indexOf("--cwd") + 1]).toBe("/panel-cwd");
+
+  // resumeSession: the worktree session's folder is passed to tab.new.
+  const ran: Array<[string, any]> = [];
+  const ResumableView = new (loadSessionsMod({
+    View: class {},
+    getAgentVisual: () => ({ name: "Codex" }),
+    run: (name: string, args: any) => ran.push([name, args]),
+  }))();
+  ResumableView.agentCatalogFor = () => null;
+  ResumableView.resumeSession(worktreeSession, { notify() {} });
+  expect(ran).toHaveLength(1);
+  expect(ran[0][0]).toBe("tab.new");
+  expect(ran[0][1].folder).toBe("/repo/wt-feature");
 });

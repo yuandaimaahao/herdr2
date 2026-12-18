@@ -275,3 +275,31 @@ export function formatActivityGroupSummary(group, tr = defaultTr) {
   }
   return parts.length > 0 ? parts.join(" · ") : tr("Steps", "中间步骤");
 }
+
+/**
+ * Worktree badge metadata for a session: null for main-repository sessions,
+ * otherwise a compact label (`Worktree · <branch or name>`) plus tooltip text
+ * carrying the branch and the worktree path.
+ */
+export function formatWorktreeBadge(session, tr = defaultTr) {
+  const s = session ?? {};
+  if (!s.is_worktree) return null;
+  const name = String(s.worktree_name ?? "").trim();
+  const branch = String(s.worktree_branch ?? "").trim();
+  const word = tr("Worktree", "工作树");
+  const detail = branch || name;
+  return {
+    label: detail ? `${word} · ${detail}` : word,
+    tooltip: [word, branch, name, String(s.cwd ?? "").trim()].filter(Boolean).join(" · "),
+  };
+}
+
+/**
+ * The folder a session should be read or resumed in: the session's own
+ * workspace path when attributed (worktree sessions resume in their own
+ * directory), otherwise the caller's fallback chain.
+ */
+export function resolveSessionCwd(session, fallbackCwd) {
+  const own = String(session?.cwd ?? "").trim();
+  return own || String(fallbackCwd ?? "").trim();
+}

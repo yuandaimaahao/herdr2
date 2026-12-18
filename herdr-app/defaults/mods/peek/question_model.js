@@ -589,10 +589,34 @@ export function extractStructuredBlockQuestion(entries, st = null) {
   };
 }
 
+/**
+ * Whether nested sub-options themselves look like selectable choices: choice
+ * wording, lettered markers, or short non-sentence labels. A wall of
+ * declarative prose bullets (long sentences ending in `。`/`.`) with no cue
+ * anywhere is an informational summary, never a question.
+ */
+function subOptionsLookLikeChoices(group) {
+  const opts = Array.isArray(group.options) ? group.options : [];
+  if (opts.length < 2) return false;
+  const cueRe = /方案|选项|选择|同意|拒绝|启用|禁用|\b(?:choose|select|option|prefer|approve|reject)\b/i;
+  return opts.every((o) => {
+    const text = `${o.label ?? ""} ${o.description ?? ""}`;
+    if (cueRe.test(text)) return true;
+    if (String(o.marker ?? "").startsWith("a:")) return true;
+    const label = String(o.label ?? "").trim();
+    return label.length > 0 && label.length <= 16 && !/[。．.!!！]$/.test(label);
+  });
+}
+
 function relaxedGroupPasses(group, isLast) {
   if (!optionsLookConsistent(group.options)) return false;
   const isQuestionList = groupLooksLikeQuestionList(group);
-  const promptOk = looksLikeQuestionPromptLine(group.promptLine) || group.hasNestedSubOptions === true;
+  let promptOk = looksLikeQuestionPromptLine(group.promptLine);
+  if (!promptOk && group.hasNestedSubOptions === true) {
+    // Nested sub-options alone do not bypass the question cues: purely
+    // declarative numbered headings with prose bullets are summaries.
+    promptOk = subOptionsLookLikeChoices(group);
+  }
   const trailing = group.trailing ?? [];
   const closingAsk = trailing.find((l) => isClosingAskLine(l)) ?? "";
   const explicitAsk = trailing.some((l) => EXPLICIT_CHOICE_ASK_RE.test(cleanPromptishLine(l)));

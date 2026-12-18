@@ -32,7 +32,7 @@ const HEADER_SCAN_LINES: usize = 80;
 const TAIL_SCAN_BYTES: u64 = 48 * 1024;
 const FULL_SCAN_MAX_BYTES: u64 = 768 * 1024;
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct CliSessionSummary {
     pub session_id: String,
     pub agent: String,
@@ -50,6 +50,22 @@ pub struct CliSessionSummary {
     pub resume_command: String,
     #[serde(default)]
     pub current: bool,
+    /// Normalized workspace path where the session ran, when attributed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// True when the session belongs to a linked Git worktree, not the main one.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_worktree: bool,
+    /// Short display name for that linked worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_name: Option<String>,
+    /// Git branch of that linked worktree, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -361,9 +377,22 @@ pub fn list_cli_sessions_in(
         };
     }
 
-    let targets = workspace_candidates(&norm_cwd);
-    let mut sessions = if is_all {
-        let mut combined = Vec::new();
+    // The main repository, every linked Git worktree, and the queried folder
+    // itself: sessions are attributed to the workspace whose scan found them.
+    let workspaces = crate::cli_sessions_worktree::workspace_worktrees(&norm_cwd);
+    let mut sessions: Vec<CliSessionSummary> = Vec::new();
+    let scan_agent = |sessions: &mut Vec<CliSessionSummary>, ag: &str, sid_for: Option<&str>| {
+        for ws in &workspaces {
+            for mut s in discover_single_agent_sessions(home, state_dir, ag, &ws.targets, sid_for) {
+                s.cwd = Some(ws.cwd.clone());
+                s.is_worktree = ws.is_worktree;
+                s.worktree_name = ws.name.clone().filter(|_| ws.is_worktree);
+                s.worktree_branch = ws.branch.clone().filter(|_| ws.is_worktree);
+                sessions.push(s);
+            }
+        }
+    };
+    if is_all {
         let mut scanned_agents = HashSet::new();
         for &ag in ALL_DISCOVERY_AGENTS {
             scanned_agents.insert(ag.to_string());
@@ -372,7 +401,7 @@ pub fn list_cli_sessions_in(
                 None => active_sid.as_deref(),
                 _ => None,
             };
-            combined.extend(discover_single_agent_sessions(home, state_dir, ag, &targets, sid_for_ag));
+            scan_agent(&mut sessions, ag, sid_for_ag);
         }
         if let Ok(entries) = fs::read_dir(state_dir.join("checkpoints").join("sessions")) {
             for entry in entries.flatten() {
@@ -383,24 +412,40 @@ pub fn list_cli_sessions_in(
                     if scanned_agents.insert(canon.clone()) {
                         let sid_for_ag =
                             if norm_active_agent == Some(canon.as_str()) { active_sid.as_deref() } else { None };
-                        combined.extend(discover_archived_checkpoint_sessions(state_dir, &canon, &targets, sid_for_ag));
+                        scan_agent(&mut sessions, &canon, sid_for_ag);
                     }
                 }
             }
         }
-        combined
     } else {
         let sid_for_ag = match norm_active_agent {
             Some(act) if act != canon_agent.as_str() => None,
             _ => active_sid.as_deref(),
         };
-        discover_single_agent_sessions(home, state_dir, &canon_agent, &targets, sid_for_ag)
-    };
+        scan_agent(&mut sessions, &canon_agent, sid_for_ag);
+    }
 
-    // Deduplicate by (agent, session_id) keeping newest updated_ms.
+    // Deduplicate by (agent, session_id), preferring the worktree-attributed
+    // match of the same session, then the newest scan of the same workspace.
     sessions.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then_with(|| b.created_ms.cmp(&a.created_ms)));
-    let mut seen = HashSet::new();
-    sessions.retain(|s| seen.insert((s.agent.clone(), s.session_id.clone())));
+    let mut best: HashMap<(String, String), CliSessionSummary> = HashMap::new();
+    for s in sessions {
+        let key = (s.agent.clone(), s.session_id.clone());
+        match best.entry(key) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(s);
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                let existing = slot.get();
+                let replace = (s.is_worktree && !existing.is_worktree)
+                    || (s.is_worktree == existing.is_worktree && s.updated_ms > existing.updated_ms);
+                if replace {
+                    slot.insert(s);
+                }
+            }
+        }
+    }
+    let mut sessions: Vec<CliSessionSummary> = best.into_values().collect();
 
     for s in &mut sessions {
         let agent_matches = match norm_active_agent {
@@ -448,6 +493,24 @@ pub fn read_cli_session_in(
     }
     let max_entries = limit.unwrap_or(DEFAULT_ENTRY_LIMIT).clamp(1, MAX_ENTRY_LIMIT);
     let norm_cwd = cwd.map(normalize_cwd).filter(|s| !s.is_empty());
+    // Read targets: the given folder first, then the repository's other
+    // worktrees, so a session listed under any of them can be read by each.
+    let mut read_cwds: Vec<Option<String>> = Vec::new();
+    if let Some(cwd) = norm_cwd.as_deref() {
+        for ws in crate::cli_sessions_worktree::workspace_worktrees(cwd) {
+            for t in ws.targets {
+                let candidate = Some(t);
+                if !read_cwds.contains(&candidate) {
+                    read_cwds.push(candidate);
+                }
+            }
+        }
+        if read_cwds.is_empty() {
+            read_cwds.push(Some(cwd.to_string()));
+        }
+    } else {
+        read_cwds.push(None);
+    }
 
     let (mut entries, title_hint, model, updated_ms, resume_target) = match canon_agent.as_str() {
         "claude" | "qoder" | "qodercn" => {
@@ -456,23 +519,27 @@ pub fn read_cli_session_in(
                 "qodercn" => qoder_root(home, true),
                 _ => claude_root(home, None),
             };
-            let path = locate_claude_like_file(&root.join("projects"), norm_cwd.as_deref(), sid)
-                .ok_or_else(|| format!("{agent_name} session `{sid}` not found"))?;
+            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| {
+                locate_claude_like_file(&root.join("projects"), c, sid)
+            })
+            .ok_or_else(|| format!("{agent_name} session `{sid}` not found"))?;
             let mt = mtime_ms(&path);
             let custom = extract_claude_custom_title(&path);
             let (entries, meta) = parse_claude_jsonl(&path);
             (entries, custom, meta.model, mt, sid.to_string())
         }
         "codebuddy" => {
-            let path = find_codebuddy_session_file_in(home, norm_cwd.as_deref().unwrap_or(""), sid)
-                .ok_or_else(|| format!("CodeBuddy session `{sid}` not found"))?;
+            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| {
+                find_codebuddy_session_file_in(home, c.unwrap_or(""), sid)
+            })
+            .ok_or_else(|| format!("CodeBuddy session `{sid}` not found"))?;
             let mt = mtime_ms(&path);
             let custom = extract_codebuddy_ai_title(&path);
             let (entries, meta) = parse_codebuddy_jsonl(&path);
             (entries, custom, meta.model, mt, sid.to_string())
         }
         "codex" => {
-            let path = locate_codex_file(home, norm_cwd.as_deref(), sid)
+            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| locate_codex_file(home, c, sid))
                 .ok_or_else(|| format!("Codex session `{sid}` not found"))?;
             let mt = mtime_ms(&path);
             let idx_titles = load_codex_session_index(home);
@@ -492,14 +559,14 @@ pub fn read_cli_session_in(
             (entries, db_title, meta.model, mt, sid.to_string())
         }
         "cursor" => {
-            let path = locate_cursor_file(home, norm_cwd.as_deref(), sid)
+            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| locate_cursor_file(home, c, sid))
                 .ok_or_else(|| format!("Cursor session `{sid}` not found"))?;
             let mt = mtime_ms(&path);
             let (entries, meta) = parse_cursor_jsonl(&path);
             (entries, None, meta.model, mt, sid.to_string())
         }
         "grok" => {
-            let path = locate_grok_file(home, norm_cwd.as_deref(), sid)
+            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| locate_grok_file(home, c, sid))
                 .ok_or_else(|| format!("Grok session `{sid}` not found"))?;
             let mt = mtime_ms(&path);
             let (entries, meta) = parse_grok_jsonl(&path);
@@ -508,8 +575,10 @@ pub fn read_cli_session_in(
         "zcode" => read_zcode_transcript(home, state_dir, sid)?,
         "opencode" => read_opencode_transcript(home, sid)?,
         "qwen" => {
-            let path = locate_qwen_or_gemini_file(home, "qwen", norm_cwd.as_deref(), sid)
-                .ok_or_else(|| format!("Qwen session `{sid}` not found"))?;
+            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| {
+                locate_qwen_or_gemini_file(home, "qwen", c, sid)
+            })
+            .ok_or_else(|| format!("Qwen session `{sid}` not found"))?;
             let mt = mtime_ms(&path);
             let (entries, meta) = if path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
                 parse_claude_jsonl(&path)
@@ -519,15 +588,19 @@ pub fn read_cli_session_in(
             (entries, None, meta.model, mt, sid.to_string())
         }
         "gemini" => {
-            let path = locate_qwen_or_gemini_file(home, "gemini", norm_cwd.as_deref(), sid)
-                .ok_or_else(|| format!("Gemini session `{sid}` not found"))?;
+            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| {
+                locate_qwen_or_gemini_file(home, "gemini", c, sid)
+            })
+            .ok_or_else(|| format!("Gemini session `{sid}` not found"))?;
             let mt = mtime_ms(&path);
             let (entries, meta) = parse_gemini_json(&path);
             (entries, None, meta.model, mt, sid.to_string())
         }
         "pi" | "omp" => {
-            let path = locate_pi_or_omp_file(home, &canon_agent, norm_cwd.as_deref(), sid)
-                .ok_or_else(|| format!("{agent_name} session `{sid}` not found"))?;
+            let path = crate::cli_sessions_worktree::first_locate(&read_cwds, |c| {
+                locate_pi_or_omp_file(home, &canon_agent, c, sid)
+            })
+            .ok_or_else(|| format!("{agent_name} session `{sid}` not found"))?;
             let mt = mtime_ms(&path);
             let resume_arg = path.to_string_lossy().to_string();
             let (entries, meta) = parse_pi_jsonl(&path);
@@ -773,6 +846,7 @@ fn summarize_claude_file(
         model,
         git_branch,
         current: is_active,
+        ..Default::default()
     })
 }
 
@@ -992,6 +1066,7 @@ fn summarize_codebuddy_file(
         git_branch: None,
         resume_command: build_full_access_resume_command("codebuddy", &sid),
         current: active_sid.is_some_and(|a| a == sid),
+        ..Default::default()
     })
 }
 
@@ -1215,6 +1290,7 @@ fn summarize_codex_file(
         model,
         git_branch,
         current: is_active,
+        ..Default::default()
     })
 }
 
@@ -1481,6 +1557,7 @@ fn discover_agy_sessions(
                 model,
                 git_branch: None,
                 current: is_active,
+                ..Default::default()
             });
         }
     }
@@ -1525,6 +1602,7 @@ fn discover_agy_sessions(
                 model,
                 git_branch: None,
                 current: is_active,
+                ..Default::default()
             });
         }
     }
@@ -1590,6 +1668,7 @@ fn summarize_cursor_file(path: &Path, active_sid: Option<&str>) -> Option<CliSes
         model: None,
         git_branch: None,
         current: is_active,
+        ..Default::default()
     })
 }
 
@@ -1775,6 +1854,7 @@ fn summarize_grok_file(path: &Path, active_sid: Option<&str>) -> Option<CliSessi
         model,
         git_branch,
         current: is_active,
+        ..Default::default()
     })
 }
 
@@ -1930,6 +2010,7 @@ fn discover_zcode_sessions(
                 model: None,
                 git_branch: None,
                 current: is_active,
+                ..Default::default()
             });
         }
     }
@@ -1992,6 +2073,7 @@ fn discover_opencode_sessions(home: &Path, targets: &[String], active_sid: Optio
             model,
             git_branch: None,
             current: is_active,
+            ..Default::default()
         });
     }
     out
@@ -2265,6 +2347,7 @@ fn discover_qwen_or_gemini_sessions(
                     model: meta.model,
                     git_branch: None,
                     current: is_active,
+                    ..Default::default()
                 });
             }
         }
@@ -2398,6 +2481,7 @@ fn discover_pi_or_omp_sessions(
                 model: meta.model,
                 git_branch: None,
                 current: is_active,
+                ..Default::default()
             });
         }
     }
@@ -2488,6 +2572,7 @@ fn discover_hermes_sessions(home: &Path, targets: &[String], active_sid: Option<
             model: r.get("model").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string),
             git_branch: r.get("git_branch").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string),
             current: is_active,
+            ..Default::default()
         });
     }
     out
@@ -2590,6 +2675,7 @@ fn discover_archived_checkpoint_sessions(
             model: None,
             git_branch: None,
             current: is_active,
+            ..Default::default()
         });
     }
     out

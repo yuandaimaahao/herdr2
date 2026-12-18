@@ -2388,11 +2388,22 @@
             "default": false,
             "type": "boolean"
           },
+          "cwd": {
+            "description": "Normalized workspace path where the session ran, when attributed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "git_branch": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "is_worktree": {
+            "description": "True when the session belongs to a linked Git worktree, not the main one.",
+            "type": "boolean"
           },
           "model": {
             "type": [
@@ -2425,6 +2436,20 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "worktree_branch": {
+            "description": "Git branch of that linked worktree, when known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worktree_name": {
+            "description": "Short display name for that linked worktree.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

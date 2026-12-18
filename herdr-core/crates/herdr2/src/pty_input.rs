@@ -124,6 +124,17 @@ pub enum Interrupted {
     Unknown,
 }
 
+/// Whether the screen's tail still shows a folded paste chip: Ink TUIs (Claude Code et al.)
+/// fold big bracketed pastes into `[Pasted text #N +M lines]`, Codex into
+/// `[Pasted Content N chars]`; the chip on screen means the submit Enter was
+/// swallowed and the send must re-submit.
+pub(crate) fn folded_paste_chip(tail: &str) -> bool {
+    tail.lines()
+        .rev()
+        .take(8)
+        .any(|l| l.contains("[Pasted text #") || l.contains("paste again to expand") || l.contains("[Pasted Content "))
+}
+
 impl Core {
     /// Types `steps` (built by `prepare` from the live state) into terminal `id`.
     /// `quiet`: how long a person must have stopped typing first.
@@ -338,12 +349,11 @@ impl Core {
             if !went(&self.lock()) {
                 // Ink TUIs can fold a large bracketed paste and swallow the submit Enter: when the
                 // folded paste chip is still on screen and the turn never advanced, re-submit once.
-                let folded = self.lock().screens.get(&id).is_some_and(|screen| {
-                    let text = crate::stitch::text(&screen.screen_rows());
-                    let lines: Vec<&str> = text.lines().collect();
-                    let start = lines.len().saturating_sub(8);
-                    lines[start..].iter().any(|l| l.contains("[Pasted text #") || l.contains("paste again to expand"))
-                });
+                let folded = self
+                    .lock()
+                    .screens
+                    .get(&id)
+                    .is_some_and(|screen| folded_paste_chip(&crate::stitch::text(&screen.screen_rows())));
                 if folded {
                     let _: Result<(), RpcError> = self
                         .type_in(id, Duration::ZERO, false, |st, t| {
@@ -636,6 +646,20 @@ mod tests {
         assert_eq!(paste(true, "hi"), b"\x1b[200~hi\x1b[201~");
         assert_eq!(paste(false, "hi"), b"hi");
         assert_eq!(paste(true, "a\x1b[201~b"), b"\x1b[200~ab\x1b[201~");
+    }
+
+    #[test]
+    fn folded_paste_chips_recognize_ink_and_codex_forms() {
+        let ink = "❯\n[Pasted text #1 +25 lines]\n[paste again to expand]\n> _";
+        assert!(folded_paste_chip(ink));
+        let codex = "▌ [Pasted Content 1234 chars]\n▌ _";
+        assert!(folded_paste_chip(codex));
+        // Only the tail counts: a chip far above the live prompt is gone.
+        let chip = "[Pasted Content 999 chars]";
+        let far = format!("{chip}\n{}", "filler\n".repeat(12));
+        assert!(!folded_paste_chip(&far), "a chip outside the last 8 lines is history");
+        assert!(!folded_paste_chip("❯ \n> _"), "a clean prompt has no chip");
+        assert!(!folded_paste_chip("[Pasted Content]"), "a chip without a length is not Codex's");
     }
 
     #[test]

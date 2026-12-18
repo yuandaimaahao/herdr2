@@ -57,6 +57,7 @@ import {
   normalizeAgentCatalog,
   catalogForPreset,
   resolveEffectiveModel,
+  buildSendArgs,
   buildSentToLabel,
   buildTaskDraftFromFlashNote,
   draftSnapshotSignature,
@@ -1094,11 +1095,7 @@ export default class FlashNote extends View {
     const spawner = cx?.spawn ? cx : this.cx;
     const executeSend = async (taskCx) => {
       try {
-        const args = ["send", "--json", ...(steer ? ["--steer"] : [])];
-        for (const imgPath of imagePaths) args.push("--image", imgPath);
-        if (imagePaths.length > 0) args.push("--", target.address);
-        else args.push(target.address);
-        if (text) args.push(text);
+        const args = buildSendArgs({ address: target.address, text, images: imagePaths, steer });
         const res = await h2(args, { timeout: 20000 });
         if (res.code !== 0) {
           let msg = (res.stderr || res.stdout || tr("Failed to send idea", "发送失败")).trim();

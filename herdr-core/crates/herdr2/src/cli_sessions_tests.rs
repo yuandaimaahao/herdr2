@@ -235,3 +235,99 @@ fn discovers_and_reads_workspace_scoped_claude_codex_and_grok_sessions() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn worktree_sessions_are_discovered_attributed_and_readable_from_both_sides() {
+    if std::process::Command::new("git").arg("--version").output().is_err() {
+        return; // no git binary: the porcelain parser tests still cover the logic
+    }
+    let root = crate::test_tmp().join(format!("h2-wt-sess-{}", crate::platform::random_hex()));
+    let home = root.join("home");
+    let state = root.join("state");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&state).unwrap();
+    let repo = root.join("repo");
+    let wt = root.join("wt-feature");
+    fs::create_dir_all(&repo).unwrap();
+
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", root.join("gitconfig"))
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-b", "main"]);
+    fs::write(repo.join("README.md"), "main\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "init"]);
+    git(&["worktree", "add", wt.to_str().unwrap(), "-b", "feature/wt"]);
+
+    let repo_cwd = normalize_cwd(&repo.to_string_lossy());
+    let wt_cwd = normalize_cwd(&wt.to_string_lossy());
+
+    // One Claude session per workspace: the main repository and the linked worktree.
+    let claude_main = home.join(".claude/projects").join(claude_slug(&repo_cwd));
+    let claude_wt = home.join(".claude/projects").join(claude_slug(&wt_cwd));
+    fs::create_dir_all(&claude_main).unwrap();
+    fs::create_dir_all(&claude_wt).unwrap();
+    fs::write(
+        claude_main.join("sid-main-1.jsonl"),
+        format!(
+            "{}\n{}\n",
+            json!({"type":"user","sessionId":"sid-main-1","cwd":repo_cwd,"timestamp":"2026-12-01T06:00:00Z","message":{"role":"user","content":"Main repo task"}}),
+            json!({"type":"assistant","sessionId":"sid-main-1","timestamp":"2026-12-01T06:00:05Z","message":{"model":"claude-opus-4-6","content":[{"type":"text","text":"Done."}]}}),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        claude_wt.join("sid-wt-1.jsonl"),
+        format!(
+            "{}\n{}\n",
+            json!({"type":"user","sessionId":"sid-wt-1","cwd":wt_cwd,"gitBranch":"feature/wt","timestamp":"2026-12-01T07:00:00Z","message":{"role":"user","content":"Worktree task"}}),
+            json!({"type":"assistant","sessionId":"sid-wt-1","timestamp":"2026-12-01T07:00:05Z","message":{"model":"claude-opus-4-6","content":[{"type":"text","text":"Done in worktree."}]}}),
+        ),
+    )
+    .unwrap();
+
+    // From the main repository: both sessions, correctly attributed.
+    let listed = list_cli_sessions_in(&home, &state, &repo_cwd, "all", None, None, None);
+    let main = listed.sessions.iter().find(|s| s.session_id == "sid-main-1").expect("main session");
+    assert!(!main.is_worktree);
+    assert!(main.worktree_name.is_none() && main.worktree_branch.is_none());
+    assert_eq!(main.cwd.as_deref(), Some(repo_cwd.as_str()));
+    let linked = listed
+        .sessions
+        .iter()
+        .find(|s| s.session_id == "sid-wt-1")
+        .expect("a linked worktree session is visible from the main repository");
+    assert!(linked.is_worktree);
+    assert_eq!(linked.cwd.as_deref(), Some(wt_cwd.as_str()));
+    assert_eq!(linked.worktree_name.as_deref(), Some("wt-feature"));
+    assert_eq!(linked.worktree_branch.as_deref(), Some("feature/wt"));
+
+    // From the linked worktree: the same attribution, both sides visible.
+    let listed_wt = list_cli_sessions_in(&home, &state, &wt_cwd, "all", None, None, None);
+    let main_from_wt = listed_wt
+        .sessions
+        .iter()
+        .find(|s| s.session_id == "sid-main-1")
+        .expect("a main-repository session is visible from a linked worktree");
+    assert!(!main_from_wt.is_worktree);
+    let wt_from_wt = listed_wt.sessions.iter().find(|s| s.session_id == "sid-wt-1").expect("worktree session");
+    assert!(wt_from_wt.is_worktree);
+    assert_eq!(wt_from_wt.worktree_branch.as_deref(), Some("feature/wt"));
+
+    // session.read works with either the worktree cwd or the main repo cwd.
+    let read_wt = read_cli_session_in(&home, &state, Some(&wt_cwd), "claude", "sid-wt-1", None).unwrap();
+    assert_eq!(read_wt.entries.len(), 2);
+    let read_via_main = read_cli_session_in(&home, &state, Some(&repo_cwd), "claude", "sid-wt-1", None)
+        .expect("a worktree session is readable via its repository's other worktree");
+    assert_eq!(read_via_main.session_id, "sid-wt-1");
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -370,6 +370,7 @@ export default class Peek extends View {
     this.expandedResourceText = {};
     this.questionDraft = null;
     this.dismissedQuestionId = null;
+    this.dismissedQuestions = new Map();
     this.questionCustomFocused = false;
     this.questionCustomSyncing = false;
     this.questionCustomInput = InputState.new({
@@ -773,7 +774,7 @@ export default class Peek extends View {
       ? (k?.pending_question ?? (this.lastDetailTerminal === this.activeTerminal() ? this.agentDetail?.pending_question : null))
       : null;
     const normQ = !isPty ? normalizePendingQuestion(rawQ, this.entries, st) : null;
-    const hasPendingQuestion = Boolean(normQ && this.dismissedQuestionId !== normQ.request_id);
+    const hasPendingQuestion = Boolean(normQ && !this.isQuestionDismissed(this.activeTerminal(), normQ.request_id));
     const questionTitle = normQ?.title ?? "";
     const c = this._itemsCache;
     if (
@@ -1314,7 +1315,7 @@ export default class Peek extends View {
     if (isPty || st === "ended" || k?.state === "finished") return null;
     const raw = k?.pending_question ?? (this.lastDetailTerminal === this.activeTerminal() ? this.agentDetail?.pending_question : null);
     const q = normalizePendingQuestion(raw, this.entries, st);
-    if (!q || this.dismissedQuestionId === q.request_id) return null;
+    if (!q || this.isQuestionDismissed(this.activeTerminal(), q.request_id)) return null;
     if (!this.questionDraft || this.questionDraft.requestId !== q.request_id) {
       this.inputFocused = false;
       this.questionDraft = createQuestionDraft(q);
@@ -1439,19 +1440,72 @@ export default class Peek extends View {
     (cx ?? this.cx)?.notify?.();
   }
 
-  cancelActiveQuestion(q, terminal = this.activeTerminal(), cx = this.cx) {
+  /// Per-terminal dismissal bookkeeping so a cancelled card stays gone across
+  /// tab switches and checkpoint refreshes, while a genuinely new question
+  /// (a different request_id) still shows.
+  isQuestionDismissed(terminal, reqId) {
+    if (!reqId) return false;
+    return Boolean(this.dismissedQuestions?.get(terminal)?.has(reqId));
+  }
+
+  dismissQuestion(terminal, reqId) {
+    if (!terminal || !reqId) return;
+    if (!this.dismissedQuestions) this.dismissedQuestions = new Map();
+    let set = this.dismissedQuestions.get(terminal);
+    if (!set) {
+      set = new Set();
+      this.dismissedQuestions.set(terminal, set);
+    }
+    set.add(reqId);
+    this.dismissedQuestionId = reqId;
+  }
+
+  async cancelActiveQuestion(q, terminal = this.activeTerminal(), cx = this.cx) {
     if (!q) return;
     const reqId = q.request_id;
-    this.dismissedQuestionId = reqId;
+    this.dismissQuestion(terminal, reqId);
+    this.questionDraft = null;
     this.questionCustomFocused = false;
     (cx ?? this.cx)?.notify?.();
-    if (q.mode === "elicitation" && terminal && !checking()) {
-      this.runH2(["answer", "--json", "--cancel", terminal]).then((ok) => {
-        if (!ok && this.activeTerminal() === terminal && this.dismissedQuestionId === reqId) {
-          this.dismissedQuestionId = null;
-          this.cx?.notify?.();
-        }
-      });
+    if (q.mode !== "elicitation" || !terminal || checking()) return;
+    // Cancel the underlying prompt directly: an unrelated busy action must
+    // never block the user from dismissing their own card.
+    let res;
+    try {
+      res = await h2(["answer", "--json", "--cancel", terminal]);
+    } catch (e) {
+      res = { code: 1, stdout: "", stderr: e?.message ?? String(e) };
+    }
+    if (res?.code === 0) {
+      this.scheduleReload(this.cx);
+      return;
+    }
+    let message = `${res?.stdout ?? ""}\n${res?.stderr ?? ""}`.trim() || "Command failed";
+    try {
+      const parsed = JSON.parse(res?.stdout?.trim() || res?.stderr?.trim() || "{}");
+      if (parsed?.error?.code) message = String(parsed.error.code);
+      if (parsed?.error?.message) message += ` ${parsed.error.message}`;
+    } catch {}
+    // The prompt expired, was answered elsewhere, or is already gone: keep the
+    // card dismissed and refresh the stale detail instead of trapping the user.
+    if (/invalid_state|not_found|finished|no pending question/i.test(message)) {
+      if (this.agentDetail?.pending_question?.request_id === reqId) {
+        this.agentDetail = { ...this.agentDetail, pending_question: null };
+      }
+      const cached = this.terminalViewCache?.get?.(terminal);
+      if (cached?.agentDetail?.pending_question?.request_id === reqId) {
+        this.terminalViewCache.set(terminal, { ...cached, agentDetail: { ...cached.agentDetail, pending_question: null } });
+      }
+      this.scheduleReload(this.cx, { forceDetail: true });
+      return;
+    }
+    // Genuine transient failure on a still-active prompt: undo the dismissal
+    // so the user can retry, unless a newer card already took over.
+    if (this.activeTerminal() === terminal && this.isQuestionDismissed(terminal, reqId)) {
+      this.dismissedQuestions.get(terminal)?.delete(reqId);
+      this.dismissedQuestionId = null;
+      this.error = message;
+      this.cx?.notify?.();
     }
   }
 
@@ -1462,7 +1516,8 @@ export default class Peek extends View {
     if (!sub) return;
     const reqId = q.request_id;
     const prevDismissed = this.dismissedQuestionId;
-    this.dismissedQuestionId = reqId;
+    const wasDismissed = this.isQuestionDismissed(terminal, reqId);
+    this.dismissQuestion(terminal, reqId);
     this.questionCustomFocused = false;
     this.revealedSig = "";
     this.followBottom();
@@ -1472,6 +1527,7 @@ export default class Peek extends View {
       : ["send", "--json", "--", terminal, sub.text];
     const ok = await this.runH2(args);
     if (!ok && this.activeTerminal() === terminal) {
+      if (!wasDismissed) this.dismissedQuestions?.get(terminal)?.delete(reqId);
       this.dismissedQuestionId = prevDismissed;
       this.cx?.notify?.();
     } else if (ok) {
@@ -1766,6 +1822,7 @@ export default class Peek extends View {
       this.rollbackPromptItem = null;
       this.questionDraft = null;
       this.dismissedQuestionId = null;
+      this.dismissedQuestions?.delete?.(terminal);
       this.revealedSig = "";
       this._itemsCache = null;
       if (this.sessionMeta && typeof this.sessionMeta === "object") {
