@@ -1,5 +1,33 @@
 # Changelog
 
+## v2.0.57
+
+### 中文
+
+#### 新增功能
+
+- **Pair 副手上下文管理（`h2 pair clear` / `h2 pair compact`）**：主 Agent 可在空闲态按需原地清理或压缩副手对话上下文（RPC `pair.clear`/`pair.compact`、MCP `h2_pair` 动作），保留工作区、任务记录与 reviewer；不支持原地清理时自动安全降级为仅重启副手进程。并在 `status --compact`、`dispatch --compact` 与微锚点中透出 `subContext` 水位。
+- **智能体侧边栏默认按工作区分组**：默认排序切换为按工作区分组，按需显示设备分组并压平外层嵌套，强化工作区/子 Worktree 视觉层级，收敛常驻按钮并去除重复 `WT` 徽标与过深缩进。
+- **Workspace Provider 会话标记与 Rebase**：支持 workspace provider 会话标记、位置校验与 provider rebase。
+
+#### 问题修复
+
+- **AI 助手熔断器切换模型未重置**：修复在 `AiRuntime::update_settings` 中仅修改模型名称或重新启用 AI 助手时未清空熔断器冷却状态的问题，并补充回归单测。
+- **Pair `clear` 降级竞态修复**：重启降级路径改为先持久化分离再终止副手进程，同步刷新主 Agent 标签与订阅事件，并恢复 MCP `compact` 参数类型校验。
+
+### English
+
+#### New Features
+
+- **Pair Sub-Agent Context Management (`h2 pair clear` / `h2 pair compact`)**: Allow the main agent to clear or compact an idle worker's conversation context (CLI, RPC `pair.clear`/`pair.compact`, and MCP `h2_pair`) while preserving the worktree, task history, and reviewer. Unsupported in-place clears safely fall back to restarting only the worker process. Expose `subContext` utilization in `status --compact`, `dispatch --compact`, and micro-anchors.
+- **Agents Sidebar Default Workspace Grouping**: Switch the default sort mode to grouped-by-workspace, render device groups only when remote agents are active, flatten excess nesting, strengthen workspace/worktree visual hierarchy, move secondary actions to hover, hide redundant `WT` pills, and tighten sub-agent indentation.
+- **Workspace Provider Session Marking & Rebase**: Add workspace provider session markers, location validation, and provider rebase support.
+
+#### Bug Fixes
+
+- **AI Assistant Circuit Breaker Reset**: Reset the circuit breaker state when switching models or re-enabling the AI assistant in `AiRuntime::update_settings`, with regression unit tests.
+- **Pair `clear` Fallback Race Fix**: Persist detach before terminating sub-agent processes during restart fallback, sync main-agent labels and events, and restore strict MCP `compact` boolean validation.
+
 ## v2.0.56
 
 ### 中文
