@@ -684,3 +684,67 @@ describe("peek question card dismissal (mod class)", async () => {
     expect(view.isQuestionDismissed("t1", "req-old")).toBe(true);
   });
 });
+
+describe("peek question card submission (mod class)", async () => {
+  const peekSource = await readFile(new URL("../defaults/mods/peek/main.js", import.meta.url), "utf8");
+
+  function loadPeekMod(hostValues: Record<string, unknown>) {
+    const allValues = {
+      View: class {},
+      normalizePendingQuestion,
+      createQuestionDraft,
+      getQuestionFocusIndex,
+      stepQuestionFocus,
+      buildQuestionSubmission,
+      ...hostValues,
+    };
+    const transformed = peekSource
+      .replace(/^import .*;\n/gm, "")
+      .replace(/^export \{.*\} from .*;\n/gm, "")
+      .replace(/^export function /gm, "function ")
+      .replace(/^export default class Peek/m, "return class Peek");
+    return new Function(...Object.keys(allValues), transformed)(...Object.values(allValues));
+  }
+
+  const question = {
+    request_id: "req-submit",
+    mode: "chat_fallback",
+    title: "pick",
+    questions: [{ id: "q1", question: "pick", options: [{ id: "a", label: "A" }], allow_custom: false }],
+  };
+
+  test("submitActiveQuestion optimistically dismisses via the per-terminal map and rolls back on failure", async () => {
+    for (const code of [0, 1]) {
+      const reloads: Array<any> = [];
+      const Peek = loadPeekMod({
+        h2: async () => ({ code, stdout: "", stderr: code === 0 ? "" : "boom" }),
+        checking: () => false,
+      });
+      const view = new Peek();
+      view.cx = { notify() {} };
+      view.activeTerminal = () => "t1";
+      view.status = () => "idle";
+      view.isPtyMode = () => false;
+      view.scheduleReload = (cx: any, opts: any) => reloads.push(opts);
+      view.followBottom = () => {};
+      view.term = () => ({ pending_question: question });
+      const q = view.activeQuestionFor();
+      expect(q?.request_id).toBe("req-submit");
+      expect(view.questionDraft).not.toBeNull();
+
+      view.questionDraft.answers = { q1: { selected: ["a"] } };
+      await view.submitActiveQuestion(q, "t1", view.cx);
+
+      if (code === 0) {
+        expect(view.isQuestionDismissed("t1", "req-submit")).toBe(true);
+        expect(view.dismissedQuestionId).toBe("req-submit");
+        expect(view.questionDraft).toBeNull();
+      } else {
+        // Failure rolls the optimistic dismissal back: the card returns.
+        expect(view.isQuestionDismissed("t1", "req-submit")).toBe(false);
+        expect(view.dismissedQuestionId).toBeUndefined();
+        expect(view.activeQuestionFor()?.request_id).toBe("req-submit");
+      }
+    }
+  });
+});

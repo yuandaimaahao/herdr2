@@ -1482,7 +1482,7 @@ export default class Peek extends View {
     }
     let message = `${res?.stdout ?? ""}\n${res?.stderr ?? ""}`.trim() || "Command failed";
     try {
-      const parsed = JSON.parse(res?.stdout || res?.stderr || "{}");
+      const parsed = JSON.parse(res?.stdout?.trim() || res?.stderr?.trim() || "{}");
       if (parsed?.error?.code) message = String(parsed.error.code);
       if (parsed?.error?.message) message += ` ${parsed.error.message}`;
     } catch {}
@@ -1516,7 +1516,8 @@ export default class Peek extends View {
     if (!sub) return;
     const reqId = q.request_id;
     const prevDismissed = this.dismissedQuestionId;
-    this.dismissedQuestionId = reqId;
+    const wasDismissed = this.isQuestionDismissed(terminal, reqId);
+    this.dismissQuestion(terminal, reqId);
     this.questionCustomFocused = false;
     this.revealedSig = "";
     this.followBottom();
@@ -1526,6 +1527,7 @@ export default class Peek extends View {
       : ["send", "--json", "--", terminal, sub.text];
     const ok = await this.runH2(args);
     if (!ok && this.activeTerminal() === terminal) {
+      if (!wasDismissed) this.dismissedQuestions?.get(terminal)?.delete(reqId);
       this.dismissedQuestionId = prevDismissed;
       this.cx?.notify?.();
     } else if (ok) {
