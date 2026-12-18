@@ -125,6 +125,14 @@ fn scroll_state_changed(previous: Option<u64>, current: Option<u64>) -> bool {
     previous.map(|n| n > 0) != current.map(|n| n > 0)
 }
 
+/// One painted row: the cells it was drawn from, its shared `RowOp`s, and the
+/// cursor column it was shaped for.
+type PaintedRow = (Rc<Vec<vt::Cell>>, Rc<Vec<RowOp>>, Option<usize>);
+/// The whole screen's painted rows, by position.
+type PaintedRows = Vec<PaintedRow>;
+/// Painted rows indexed by content hash, for reuse lookups.
+type RowPool = HashMap<u64, Vec<usize>>;
+
 /// What the canvas closures need, shared outside the entity so prepaint can resize.
 struct Grid {
     vt: Vt,
@@ -162,7 +170,7 @@ struct Grid {
     /// Each row's drawing by position. The `RowOp`s are shared (`Rc`) so a
     /// row whose content merely moved (alt-screen scrolling) reuses the
     /// previous frame's shaping instead of re-running it.
-    painted: Vec<(Rc<Vec<vt::Cell>>, Rc<Vec<RowOp>>, Option<usize>)>,
+    painted: PaintedRows,
     /// Font size, cell size, cell font, loaded fonts and ligature setting used to draw.
     painted_with: (u32, Size<Pixels>, Font, u64, bool),
     /// True once `vt` has been attached/used at least once so a later reconnect replaces it.
@@ -3366,6 +3374,10 @@ fn classify_row_cells(row: &[vt::Cell], cell: Size<Pixels>, ts: &gpui::WindowTex
         .map(|c| {
             if c.text.is_empty() && c.underline.is_none() && !c.strike {
                 RowCellKind::Empty
+            } else if c.text.is_ascii() {
+                // ASCII never needs a sprite, a PUA icon fit, or a size fallback:
+                // skip the settings read and font clone for these hot cells.
+                RowCellKind::Plain
             } else if crate::sprites::is_sprite(&c.text) {
                 RowCellKind::Sprite
             } else {
@@ -3596,56 +3608,59 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     let cursor = frame.cursor_cell.filter(|_| ligatures);
     // The whole cell font, so a weight change redraws kept rows too.
     let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), crate::settings::fonts_added(), ligatures);
-    // Rows survive frames as a pool: the same row at the same position is
-    // reused as before, and identical content anywhere in the pool (a row
-    // alt-screen scrolled up or down) reuses its shaped drawing too. The pool
-    // only drops when the drawing parameters changed.
-    let mut painted = std::mem::take(&mut grid.borrow_mut().painted);
+    // Rows survive frames as a pool. The previous frame is left untouched and
+    // indexed by content; the new frame is built fresh, reusing previous or
+    // same-frame shaped rows (a row alt-screen scrolled up or down, duplicate
+    // rows on one screen). Overwriting the previous frame in place would
+    // destroy pool entries mid-scan: scrolling up into history moves content
+    // DOWN, so building row y from the old row y-1 must not have clobbered it
+    // while filling row y-1. The pool only drops when the drawing changed.
+    let mut prev = std::mem::take(&mut grid.borrow_mut().painted);
     if grid.borrow().painted_with != with {
-        painted.clear();
+        prev.clear();
     }
-    painted.truncate(frame.rows.len());
-    let mut pool: HashMap<u64, Vec<usize>> = HashMap::new();
-    for (i, (r, _, _)) in painted.iter().enumerate() {
-        pool.entry(row_hash(r)).or_default().push(i);
+    prev.truncate(frame.rows.len());
+    let mut prev_pool: RowPool = HashMap::new();
+    for (i, (r, _, _)) in prev.iter().enumerate() {
+        prev_pool.entry(row_hash(r)).or_default().push(i);
     }
+    let mut next: PaintedRows = Vec::with_capacity(frame.rows.len());
+    let mut next_pool: RowPool = HashMap::new();
     for (y, row) in frame.rows.iter().enumerate() {
         let column = cursor.filter(|(_, cy)| *cy as usize == y).map(|(x, _)| x as usize);
-        if !frame.all
-            && let Some((r, _, c)) = painted.get(y)
-            && Rc::ptr_eq(r, row)
-            && *c == column
-        {
+        let hash = row_hash(row);
+        let same_frame = next_pool.get(&hash).and_then(|candidates| {
+            candidates
+                .iter()
+                .copied()
+                .find(|&i| next[i].2 == column && next[i].0.as_ref() == row.as_ref())
+        });
+        if let Some(i) = same_frame {
+            let ops = Rc::clone(&next[i].1);
+            next.push((row.clone(), ops, column));
+            next_pool.entry(hash).or_default().push(y);
             continue;
         }
-        let hash = row_hash(row);
-        let hit = pool.get(&hash).and_then(|candidates| {
-            candidates.iter().copied().find(|&i| painted[i].2 == column && painted[i].0.as_ref() == row.as_ref())
+        let hit = prev_pool.get(&hash).and_then(|candidates| {
+            candidates
+                .iter()
+                .copied()
+                .find(|&i| prev[i].2 == column && prev[i].0.as_ref() == row.as_ref())
         });
         if let Some(i) = hit {
-            let ops = Rc::clone(&painted[i].1);
-            let entry = (row.clone(), ops, column);
-            if y < painted.len() {
-                painted[y] = entry;
-            } else {
-                painted.push(entry);
-            }
-            pool.entry(hash).or_default().push(y);
-            continue;
-        }
-        let ops = Rc::new(row_ops(row, cell, column, window));
-        pool.entry(hash).or_default().push(y);
-        if y < painted.len() {
-            painted[y] = (row.clone(), ops, column);
+            let ops = Rc::clone(&prev[i].1);
+            next.push((row.clone(), ops, column));
         } else {
-            painted.push((row.clone(), ops, column));
+            let ops = Rc::new(row_ops(row, cell, column, window));
+            next.push((row.clone(), ops, column));
         }
+        next_pool.entry(hash).or_default().push(y);
     }
 
     // Paint all program backgrounds first, then search overlays, then text.
     // This lets a match highlight sit below glyphs without contaminating
     // cached RowOps or the terminal's own selection/copy state.
-    for (y, (_, ops, _)) in painted.iter().enumerate() {
+    for (y, (_, ops, _)) in next.iter().enumerate() {
         for op in ops.iter() {
             if let RowOp::Bg { from, to, color } = op {
                 let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
@@ -3668,7 +3683,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
             window.paint_quad(fill(snap_box(b), highlight));
         }
     }
-    for (y, (_, ops, _)) in painted.iter().enumerate() {
+    for (y, (_, ops, _)) in next.iter().enumerate() {
         for op in ops.iter() {
             match op {
                 RowOp::Bg { .. } => {}
@@ -3730,7 +3745,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     }
     {
         let mut g = grid.borrow_mut();
-        (g.painted, g.painted_with) = (painted, with);
+        (g.painted, g.painted_with) = (next, with);
     }
 
     for &(y, x0, x1) in &link_spans {
@@ -7581,6 +7596,42 @@ mod tests {
                 !Rc::ptr_eq(&g.painted[rows - 1].1, &old_ops[0]),
                 "the newly exposed bottom row is shaped anew"
             );
+        }
+
+        // Scroll UP into history: inserting a line at the top shifts every
+        // row's content DOWN. The previous frame must survive the fill, or the
+        // in-place overwrite would cascade misses down the screen.
+        {
+            let mut g = grid.borrow_mut();
+            let bottom = g.vt.rows;
+            g.vt.write(format!("\x1b[{bottom};1H").as_bytes());
+        }
+        cx.update_window(window.into(), |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .unwrap();
+        let up_prev_ops: Vec<std::rc::Rc<Vec<RowOp>>> =
+            grid.borrow().painted.iter().map(|(_, ops, _)| std::rc::Rc::clone(ops)).collect();
+        {
+            let mut g = grid.borrow_mut();
+            g.vt.write(b"\x1b[1;1H\x1b[1Lnew top line");
+        }
+        cx.update_window(window.into(), |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .unwrap();
+        {
+            let g = grid.borrow();
+            assert!(
+                !Rc::ptr_eq(&g.painted[0].1, &up_prev_ops[0]),
+                "the inserted top line is shaped anew"
+            );
+            for y in 1..rows {
+                assert!(
+                    Rc::ptr_eq(&g.painted[y].1, &up_prev_ops[y - 1]),
+                    "row {y} shifted down reuses the previous frame's RowOps"
+                );
+            }
         }
 
         // Wheel reports clamp into the grid even from beyond the right/bottom padding.
