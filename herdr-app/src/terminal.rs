@@ -6781,6 +6781,24 @@ mod tests {
         });
     }
 
+    /// A program's OSC 52 copy reaches the system clipboard (and Linux's
+    /// primary selection): BEL- or ST-terminated, ASCII or multi-byte UTF-8.
+    #[gpui::test]
+    fn osc52_reaches_the_clipboard_and_primary(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t_osc52".into(), (60, 12), cx));
+        terminal.update(cx, |t, cx| {
+            t.ingest([crate::hc::Stream::Data(b"\x1b]52;c;aGVsbG8=\x07".to_vec())], cx);
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("hello"));
+            t.ingest([crate::hc::Stream::Data(b"\x1b]52;c;5Lit5paH\x1b\\".to_vec())], cx);
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("中文"));
+            t.ingest([crate::hc::Stream::Data(b"\x1b]52;p;aGk=\x07".to_vec())], cx);
+            let expected = if cfg!(target_os = "linux") { Some("hi") } else { None };
+            assert_eq!(cx.read_from_primary().and_then(|item| item.text()).as_deref(), expected);
+        });
+    }
+
     #[test]
     fn cli_draft_tracker_tracks_typing_editing_paste_and_submit() {
         let mut t = super::CliDraftTracker::default();

@@ -454,7 +454,9 @@ unsafe extern "C" fn on_clipboard_write(_t: GhosttyTerminal, userdata: *mut c_vo
             return;
         }
         let mime = unsafe { std::slice::from_raw_parts(content.mime.ptr, content.mime.len) };
-        if mime != b"text/plain" {
+        // libghostty passes "text/plain"; accept parameterized text too
+        // ("text/plain;charset=utf-8") in case a future version carries it.
+        if mime != b"text/plain" && !mime.starts_with(b"text/plain;") {
             return;
         }
         let bytes = if content.data.len == 0 {
@@ -3134,6 +3136,8 @@ mod tests {
         assert_eq!(vt.take_clipboard(), [Some("hello".into()), None]);
         vt.write(b"\x1b]52;c;8J+YgA==\x1b\\");
         assert_eq!(vt.take_clipboard(), [Some("😀".into()), None]);
+        vt.write(b"\x1b]52;c;5Lit5paH\x1b\\");
+        assert_eq!(vt.take_clipboard(), [Some("中文".into()), None]);
         for selector in b"01234567" {
             vt.write(format!("\x1b]52;{};aGk=\x07", *selector as char).as_bytes());
             assert_eq!(vt.take_clipboard(), [Some("hi".into()), None]);

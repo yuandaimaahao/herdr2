@@ -12,6 +12,9 @@ pub mod fs_watch;
 mod round_file;
 pub(crate) use round_file::*;
 
+/// A wire-level probe of Wayland clipboard data-control support (Linux; `None` elsewhere).
+pub(crate) mod wayland;
+
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]

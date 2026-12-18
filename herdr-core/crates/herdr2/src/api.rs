@@ -63,7 +63,7 @@ use gateway::*;
 use im::*;
 use pair::*;
 use pty::*;
-pub(crate) use pty::{prepare_windows_pty_env, pty_child_env, terminal_env};
+pub(crate) use pty::{codex_wayland_display_quirk, prepare_windows_pty_env, pty_child_env, terminal_env};
 mod waiting;
 mod worktree;
 pub(crate) use run::{agent_env, child_env, not_stopping, tail_address};
