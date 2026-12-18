@@ -44,13 +44,7 @@ const PATHSPEC_CHUNK: usize = 200;
 // Public serializable types
 // ---------------------------------------------------------------------------
 
-/// The immutable Git objects retained by a workspace provider in one source repository.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
-pub struct RepositoryCommit {
-    pub base: String,
-    pub commit: String,
-    pub tree: String,
-}
+pub use provider::{RepositoryCommit, RepositoryLocation};
 
 /// A pinned worktree candidate: the complete diff of an isolated worker worktree against its
 /// immutable base, retained as a single child commit of that base.

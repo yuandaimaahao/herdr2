@@ -1,6 +1,6 @@
 //! Workspace provider v1. Only the owner can select an executable. Worker directories
 //! have an adjacent routing record, never an executable discovered by walking up.
-use super::{ChangedFile, RepositoryCommit, visibility::LiveDiff};
+use super::{ChangedFile, visibility::LiveDiff};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -9,6 +9,30 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+
+/// The immutable Git objects retained by a workspace provider in one source repository.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
+pub struct RepositoryCommit {
+    pub base: String,
+    pub commit: String,
+    pub tree: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<RepositoryLocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RepositoryLocation {
+    Local,
+    Remote,
+    /// Legacy wire value. New providers describe the transport separately.
+    #[serde(rename = "buildlink")]
+    LegacyRemote,
+}
 
 const HOOK: &str = ".herdr2/workspace-provider";
 const REQUIRED: &[&str] = &[
@@ -30,21 +54,64 @@ fn declared(root: &Path) -> bool {
     root.join(HOOK).symlink_metadata().is_ok()
 }
 
-// Recognize retired state only to keep it out of Git isolation and cleanup.
-// Never run the old tool or use its metadata to grant access to paths.
-fn retired_workspace(root: &Path) -> bool {
-    root.join(".harness-worktree.json").is_file()
-        || (root.join("harness.json").is_file()
-            && (root.join(".harness-target.json").is_file() || root.join("aosp").is_symlink()))
+mod legacy;
+
+const SESSION_PROVIDER: &str = "session_provider=v1";
+const SESSION_ROUTE: &str = "session_route=v1";
+
+/// Both session and fork checkouts carry their routing grant in Git's private directory.
+/// A missing parent must never convert an external checkout into a plain Git workspace.
+pub(crate) fn mark_session(
+    origin: &Path,
+    dir: &Path,
+    base: &str,
+    tag: &str,
+    caps: Option<&[String]>,
+) -> Result<(), String> {
+    use std::io::Write;
+    let owner = origin.canonicalize().map_err(|e| e.to_string())?;
+    if owner.to_string_lossy().contains(['\r', '\n']) || tag.contains(['\r', '\n']) {
+        return Err("invalid worktree marker fields".into());
+    }
+    let mut marker = format!("repo={}\nbase={base}\ncreated={tag}\n", owner.display());
+    if let Some(caps) = caps {
+        marker.push_str(SESSION_PROVIDER);
+        marker.push('\n');
+        if caps.iter().any(|c| c == "paired.route") {
+            marker.push_str(SESSION_ROUTE);
+            marker.push('\n');
+        }
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(super::ownership_marker_path(dir)?)
+        .and_then(|mut f| f.write_all(marker.as_bytes()))
+        .map_err(|e| format!("failed writing worktree ownership marker: {e}"))
+}
+
+fn session_marker(root: &Path) -> Option<String> {
+    if !root.join(".git").is_file() {
+        return None;
+    }
+    let marker = super::ownership_marker_path(root).ok()?;
+    if marker.is_symlink() {
+        return None;
+    }
+    fs::read_to_string(marker).ok().filter(|s| s.lines().any(|l| l == SESSION_PROVIDER))
+}
+
+pub(crate) fn paired_session(root: &Path) -> bool {
+    legacy::session(root) || session_marker(root).is_some()
 }
 
 pub(crate) fn bound(root: &Path) -> bool {
-    declared(root) || retired_workspace(root)
+    declared(root) || legacy::retired_workspace(root) || session_marker(root).is_some()
 }
 pub(crate) fn managed(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {
         let name = name.to_string_lossy();
-        name.starts_with(PREFIX) || name.starts_with("herdr2-wt-harness-")
+        name.starts_with(PREFIX) || legacy::retained_name(&name)
     })
 }
 pub(crate) fn check_command(cmd: &str) -> bool {
@@ -63,6 +130,17 @@ struct Route {
     review_hint: String,
     #[serde(default)]
     path_roots: BTreeMap<String, String>,
+    // A remote prefix is an opaque server path. Never canonicalize or mount it locally.
+    #[serde(default)]
+    remote_path_roots: BTreeMap<String, String>,
+    #[serde(default)]
+    repository_locations: BTreeMap<String, RepositoryLocation>,
+    #[serde(default)]
+    repository_backends: BTreeMap<String, String>,
+    #[serde(default)]
+    repository_profiles: BTreeMap<String, String>,
+    #[serde(default)]
+    rebase: bool,
     #[serde(default)]
     overlay_digest: Option<String>,
 }
@@ -85,19 +163,29 @@ fn trusted_hook(root: &Path) -> Result<PathBuf, String> {
     // Only Core-owned session checkouts may route through an authorized parent.
     // Never execute a hook or import Python modules from a derived checkout.
     let mut origin = root.clone();
-    if !allowed.contains(&root)
-        && paths.state.join("worktrees/sessions").canonicalize().ok().as_deref() == root.parent()
-        && root.join(".harness-worktree.json").is_file()
+    if paired_session(&root)
+        && ["sessions", "forks"].iter().any(|kind| {
+            paths.state.join("worktrees").join(kind).canonicalize().is_ok_and(|p| Some(p.as_path()) == root.parent())
+        })
     {
         let marker = super::ownership_marker_path(&root)?;
+        if marker.is_symlink() {
+            return Err("invalid session ownership marker".into());
+        }
         let contents = fs::read_to_string(marker).map_err(|e| format!("missing session ownership marker: {e}"))?;
         let parent = PathBuf::from(
             contents.lines().next().and_then(|s| s.strip_prefix("repo=")).ok_or("invalid session ownership marker")?,
         );
-        if allowed.contains(&parent) && parent.canonicalize().ok().as_ref() == Some(&parent) {
-            super::validate_owned_worktree(&parent, &root)?;
-            origin = parent;
+        if !allowed.contains(&parent) || parent.canonicalize().ok().as_ref() != Some(&parent) {
+            return Err("untrusted session workspace provider owner".into());
         }
+        if !(contents.lines().any(|l| l == SESSION_ROUTE)
+            || legacy::session(&root) && legacy::retired_workspace(&parent))
+        {
+            return Err("session owner does not support paired.route".into());
+        }
+        super::validate_owned_worktree(&parent, &root)?;
+        origin = parent;
     }
     let bin = origin.join(HOOK);
     if !declared(&origin) {
@@ -133,6 +221,12 @@ fn command(root: &Path, op: &str, mut params: Value) -> Result<Command, String> 
 
 fn error_text(op: &str, data: &Value) -> String {
     let mut text = format!("provider {op}: {}", data["error"].as_str().unwrap_or("operation failed"));
+    if let Some(id) = data["operationId"].as_str()
+        && super::require_hex_sha("operation", id).is_ok()
+        && !text.contains(id)
+    {
+        text.push_str(&format!(" (operation {id})"));
+    }
     let hint = data["fix_hint"].as_str().or_else(|| data["hint"].as_str()).unwrap_or("").trim();
     if !hint.is_empty() && !text.contains(hint) {
         text.push_str(&format!(" ({hint})"));
@@ -184,11 +278,46 @@ pub(crate) fn preflight(root: &Path) -> Result<(), String> {
     call::<Value>(root, "preflight", json!({})).map(drop)
 }
 
+fn mapping<T: DeserializeOwned>(data: &Value, key: &str) -> Result<BTreeMap<String, T>, String> {
+    match data.get(key) {
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("invalid provider {key}: {e}")),
+        None => Ok(BTreeMap::new()),
+    }
+}
+
+pub(crate) fn supports_rebase(dir: &Path) -> bool {
+    route(dir).is_some_and(|r| r.rebase)
+}
+
+pub(crate) fn validate_locations(dir: &Path, repos: &BTreeMap<String, RepositoryCommit>) -> Result<(), String> {
+    let route = route(dir).ok_or("missing Provider route")?;
+    let locations = &route.repository_locations;
+    if (!locations.is_empty() && repos.len() != locations.len())
+        || repos.iter().any(|(name, r)| {
+            (!locations.is_empty() && !locations.contains_key(name))
+                || r.location.as_ref() != locations.get(name)
+                || r.backend.as_ref() != route.repository_backends.get(name)
+                || r.profile.as_ref() != route.repository_profiles.get(name)
+        })
+    {
+        return Err("Provider repository location or membership changed (including backend/profile); inspect the retained checkout".into());
+    }
+    Ok(())
+}
+
+mod locations;
+
 pub(crate) fn prepare(root: &Path, dir: &Path, hints: &[String]) -> Result<String, String> {
     if dir.exists() || record(dir).exists() {
         return Err("provider destination exists".into());
     }
-    let data: Value = call(root, "prepare", json!({"worktree":dir,"hints":hints}))?;
+    let caps = capabilities(root);
+    let backends = caps.iter().any(|c| c == "repository-backends");
+    let mut client = vec!["repository-locations"];
+    if backends {
+        client.push("repository-backends");
+    }
+    let data: Value = call(root, "prepare", json!({"worktree":dir,"hints":hints,"clientCapabilities":client}))?;
     if !dir.is_dir() || dir.is_symlink() {
         return Err("provider did not create the requested isolated directory".into());
     }
@@ -197,23 +326,15 @@ pub(crate) fn prepare(root: &Path, dir: &Path, hints: &[String]) -> Result<Strin
         owner: root.canonicalize().map_err(|e| e.to_string())?,
         worker_hint: data["workerHint"].as_str().unwrap_or_default().into(),
         review_hint: data["reviewHint"].as_str().unwrap_or_default().into(),
-        path_roots: match data.get("pathRoots") {
-            Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("invalid provider pathRoots: {e}"))?,
-            None => BTreeMap::new(),
-        },
+        rebase: caps.iter().any(|c| c == "rebase"),
+        remote_path_roots: mapping(&data, "remotePathRoots")?,
+        repository_locations: mapping(&data, "repositoryLocations")?,
+        repository_backends: mapping(&data, "repositoryBackends")?,
+        repository_profiles: mapping(&data, "repositoryProfiles")?,
+        path_roots: mapping(&data, "pathRoots")?,
     };
-    for (prefix, logical) in &route.path_roots {
-        if !prefix.starts_with('/')
-            || prefix.trim_matches('/').is_empty()
-            || logical.starts_with('/')
-            || [prefix, logical]
-                .iter()
-                .any(|s| s.contains(['\\', '\0']) || s.split('/').any(|v| matches!(v, "." | "..")))
-        {
-            return Err("invalid provider path mapping".into());
-        }
-    }
-    if !route.path_roots.is_empty() {
+    locations::validate(&route, dir, backends)?;
+    if !route.path_roots.is_empty() || !route.remote_path_roots.is_empty() {
         // An unverifiable overlay can still be used, but cannot be automatically removed.
         route.overlay_digest = overlay_digest(dir, &route.path_roots, &[], false).ok();
     }
@@ -279,7 +400,7 @@ fn overlay_digest(
 /// Return false for providers without mapped roots, which use flat file coverage instead.
 pub(super) fn verify_overlay(dir: &Path, files: &[ChangedFile], index_recovery: bool) -> Result<bool, String> {
     let route = route(dir).ok_or("missing provider routing record")?;
-    if route.path_roots.is_empty() {
+    if route.path_roots.is_empty() && route.remote_path_roots.is_empty() {
         return Ok(false);
     }
     let expected = route.overlay_digest.ok_or("missing provider overlay baseline")?;
@@ -355,6 +476,7 @@ pub(crate) struct Pin {
 pub(crate) fn create(root: &Path, dir: &Path, base: Option<&str>) -> Result<Pin, String> {
     checkout(root, dir)?;
     let pin: Pin = call(root, "snapshot", json!({"worktree":dir,"base":base}))?;
+    validate_locations(dir, &pin.repos)?;
     super::require_branch_name(&pin.target)?;
     if pin.repos.is_empty() {
         return Err("provider returned no repositories".into());
@@ -391,6 +513,9 @@ pub(crate) fn rebase(root: &Path, dir: &Path, candidate: &super::Candidate) -> R
             "worktree":dir, "id":candidate.commit, "base":candidate.base_commit
         }),
     )?;
+    if let Some(pin) = &result.candidate {
+        validate_locations(dir, &pin.repos)?;
+    }
     super::require_hex_sha("Provider base", &result.base)?;
     Ok(result)
 }
@@ -476,7 +601,7 @@ pub(crate) struct ReleaseIfUnchanged {
 const PAIRED_REQUIRED: &[&str] = &["paired.create", "paired.status", "paired.merge", "paired.remove"];
 
 pub(crate) fn capabilities(root: &Path) -> Vec<String> {
-    if !declared(root) {
+    if !bound(root) {
         return Vec::new();
     }
     call::<Value>(root, "capabilities", json!({}))
@@ -486,12 +611,16 @@ pub(crate) fn capabilities(root: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub(crate) fn paired_supported(root: &Path) -> bool {
+pub(crate) fn paired_capabilities(root: &Path) -> Option<Vec<String>> {
     if !declared(root) || trusted_hook(root).is_err() {
-        return false;
+        return None;
     }
     let caps = capabilities(root);
-    PAIRED_REQUIRED.iter().all(|req| caps.iter().any(|c| c == req))
+    PAIRED_REQUIRED.iter().all(|req| caps.iter().any(|c| c == req)).then_some(caps)
+}
+
+pub(crate) fn paired_supported(root: &Path) -> bool {
+    paired_capabilities(root).is_some()
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -502,8 +631,8 @@ pub(crate) struct PairedCreateResult {
     pub worktree: String,
     #[serde(default)]
     pub branch: String,
-    #[serde(default, alias = "aosp_branch")]
-    pub aosp_branch: String,
+    #[serde(default, alias = "aosp_branch", alias = "aospBranch")]
+    pub repository_branch: String,
     #[serde(default)]
     pub feature: String,
     #[serde(default)]
@@ -695,6 +824,10 @@ mod tests {
 
     #[test]
     fn error_replies_preserve_provider_hint() {
+        let id = "ad".repeat(32);
+        let interrupted = json!({"version":1,"op":"merge","ok":false,"error":"interrupted","operationId":id});
+        let message = decode::<Value>("merge", &serde_json::to_vec(&interrupted).unwrap()).unwrap_err();
+        assert!(message.contains(&id));
         let fix = decode::<Value>(
             "merge",
             br#"{"version":1,"op":"merge","ok":false,"error":"dirty_main","fix_hint":"commit or stash owner edits"}"#,
@@ -749,7 +882,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(created.branch, "feat-a");
-        assert_eq!(created.aosp_branch, "feat-a");
+        assert_eq!(created.repository_branch, "feat-a");
         assert_eq!(created.feature, "dev-sidebar");
 
         let status: PairedStatusResult = decode(

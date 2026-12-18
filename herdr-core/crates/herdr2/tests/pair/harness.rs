@@ -60,6 +60,63 @@ fn git(s: &Session, dir: &Path, args: &[&str]) {
 }
 
 #[test]
+fn workspace_provider_generic_paired_session() {
+    for mode in ["paired", "paired-no-route"] {
+        let s = Session::new();
+        configure_fake_preset(&s);
+        let owner = workspace::fixture(&s);
+        workspace::trust(&s, &owner);
+        std::fs::write(owner.join("mode"), mode).unwrap();
+        init_git_repo(&owner);
+        let spawned = s.json(&[
+            "run",
+            "--agent",
+            "fake",
+            "--cwd",
+            owner.to_str().unwrap(),
+            "--worktree",
+            "always",
+            "--worktree-name",
+            "generic",
+            "--prompt",
+            "SH:echo ready",
+        ]);
+        let info = s.json(&["get", spawned["address"].as_str().unwrap()]);
+        let wt = Path::new(info["lineage"]["worktree_path"].as_str().unwrap());
+        assert!(!wt.join(".herdr2/workspace-provider").exists());
+        assert!(!wt.join(".harness-worktree.json").exists());
+        if mode == "paired-no-route" {
+            // A file from an untrusted child cannot grant routing to a generic owner.
+            std::fs::write(wt.join(".harness-worktree.json"), "{}").unwrap();
+            let main = spawn_mock_claude_terminal(&s, wt.to_str().unwrap());
+            s.err(&["--json", "pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+            assert!(!std::fs::read_to_string(owner.join("calls")).unwrap().contains("paired.route"));
+            continue;
+        }
+        let main = bind(&s, wt);
+        let candidate = dispatch(&s, &main, &["SH:echo generic > note"]);
+        let merge = [
+            "--json",
+            "pair",
+            "merge",
+            "--main",
+            &main,
+            "--candidate",
+            candidate["candidate"]["commit"].as_str().unwrap(),
+        ];
+        let hook = owner.join(".herdr2/workspace-provider");
+        std::fs::rename(&hook, owner.join("offline")).unwrap();
+        s.err(&merge);
+        assert!(!owner.join("published").exists());
+        std::fs::rename(owner.join("offline"), hook).unwrap();
+        assert_eq!(s.json(&merge[1..])["merged"], true);
+        assert_eq!(std::fs::read_to_string(owner.join("published")).unwrap(), "generic\n");
+        assert!(std::fs::read_to_string(owner.join("calls")).unwrap().contains("paired.route"));
+        s.json(&["pair", "unbind", "--main", &main]);
+    }
+}
+
+#[test]
 #[ignore = "set HARNESS_TEMPLATE_DIR to the sibling aosp-harness/harness template"]
 fn aosp_harness_commit_delivery() {
     let (s, owner, tree) = fixture();
@@ -372,4 +429,105 @@ fn aosp_harness_rebase() {
     wait_until("release rebased checkout", || !Path::new(first["worktree"].as_str().unwrap()).exists());
     assert!(repo.join("upstream").exists());
     assert_eq!(std::fs::read_to_string(repo.join("hello.txt")).unwrap(), "initial\n");
+}
+
+#[test]
+#[ignore = "use scripts/check-mixed-harness.py with the Buildlink checkout"]
+fn mixed_buildlink_loopback() {
+    let template = std::env::var("HARNESS_TEMPLATE_DIR").unwrap();
+    let mut s = Session::new();
+    for key in ["BUILDLINK_CONFIG_HOME", "BUILDLINK_RUNTIME_HOME", "TMUX_TMPDIR", "LD_LIBRARY_PATH"] {
+        if let Ok(value) = std::env::var(key) {
+            s.env.push((key.into(), value));
+        }
+    }
+    let root = PathBuf::from(std::env::var("PAIR_TEST_REMOTE").unwrap());
+    let external = PathBuf::from(std::env::var("PAIR_TEST_EXTERNAL").unwrap());
+    let base = root.join("frameworks/base");
+    let local = s.root.join("sdk");
+    let second = std::env::var_os("PAIR_TEST_SECOND").map(PathBuf::from);
+    let mut repos = vec![&base, &external, &local];
+    let mut names = vec![("@sdk", "local"), ("@core", "buildlink"), ("frameworks/base", "buildlink")];
+    let mut extra = String::new();
+    if let Some(dir) = &second {
+        repos.push(dir);
+        names.push(("@aux", "other"));
+        extra = format!("@aux\tAux\t{}\tbuildlink:other\n", dir.display());
+    }
+    for &repo in &repos {
+        assert!(!repo.join(".git").exists() && !repo.join("hello.txt").exists());
+        init_git_repo(repo);
+        git(&s, repo, &["config", "user.name", "Pair Test"]);
+        git(&s, repo, &["config", "user.email", "test@example.invalid"]);
+    }
+    configure_fake_preset(&s);
+    let owner = s.root.join("owner");
+    assert!(s.program("cp").arg("-a").arg(template).arg(&owner).status().unwrap().success());
+    workspace::trust(&s, &owner);
+    std::fs::write(
+        owner.join("features/dev-sidebar/repos.tsv"),
+        format!("frameworks/base\tbase\n@sdk\tSDK\t-\tlocal\n@core\tCore\t{}\tbuildlink\n{extra}", external.display()),
+    )
+    .unwrap();
+    init_harness_git_repo(&owner);
+    let setup = s
+        .program(owner.join("bin/harness"))
+        .current_dir(&owner)
+        .args([
+            "setup",
+            "--buildlink",
+            "--profile",
+            "buildlink",
+            "--remote-root",
+            root.to_str().unwrap(),
+            "--repo",
+            &format!("sdk={}", local.display()),
+            "--create-branches",
+        ])
+        .output()
+        .unwrap();
+    assert!(setup.status.success(), "{setup:?}");
+    let main = bind(&s, &owner);
+    let cmd = r#"SH:set -e; echo sdk >> ext/sdk/hello.txt; git -C ext/sdk commit -am sdk; root=$(python3 -c 'import json;print(json.load(open(".harness-worktree.json"))["remote_worktree"])'); buildlink --profile buildlink --root "$root" exec --lock write -- 'set -e; for repo in frameworks/base _ext/core; do echo remote >> "$repo/hello.txt"; git -C "$repo" commit -am remote; done'"#;
+    let mut command = cmd.to_owned();
+    if second.is_some() {
+        command.push_str(
+            r#"; ./bin/harness build-repo @aux -- bash -c 'set -e; echo remote >> hello.txt; git commit -am remote'"#,
+        );
+    }
+    let delivered = dispatch(&s, &main, &["--verify", "provider:check", &command]);
+    assert_eq!(delivered["status"], "pending", "{delivered}");
+    let candidate = &delivered["candidate"];
+    let modern = candidate["providerRepos"]["@core"]["backend"].is_string();
+    assert!(second.is_none() || modern, "{candidate}");
+    for &(name, profile) in &names {
+        let repo = &candidate["providerRepos"][name];
+        if modern {
+            let local = profile == "local";
+            assert_eq!(repo["location"], if local { "local" } else { "remote" }, "{repo}");
+            assert_eq!(repo["backend"], if local { "local" } else { "buildlink" }, "{repo}");
+            assert_eq!(repo["profile"].as_str(), (!local).then_some(profile), "{repo}");
+        } else {
+            assert_eq!(repo["location"], profile, "{repo}");
+        }
+    }
+    let diff = s.json(&["pair", "diff", "--main", &main]);
+    for (name, _) in names {
+        assert!(diff["patch"].as_str().unwrap().contains(&format!("{name}/hello.txt")), "{diff}");
+    }
+    let result = s.json(&["pair", "merge", "--main", &main, "--candidate", candidate["commit"].as_str().unwrap()]);
+    assert_eq!(result["merged"], true, "{result}");
+    for &repo in &repos {
+        let edit = if repo == &local { "sdk" } else { "remote" };
+        assert_eq!(std::fs::read_to_string(repo.join("hello.txt")).unwrap(), format!("initial\n{edit}\n"));
+    }
+    s.json(&["pair", "rollback", "--main", &main, "--dry-run"]);
+    s.json(&["pair", "rollback", "--main", &main]);
+    for &repo in &repos {
+        assert_eq!(std::fs::read_to_string(repo.join("hello.txt")).unwrap(), "initial\n");
+    }
+    s.json(&["pair", "unbind", "--main", &main]);
+    wait_until_for("release mixed checkout", std::time::Duration::from_secs(60), || {
+        !Path::new(delivered["worktree"].as_str().unwrap()).exists()
+    });
 }

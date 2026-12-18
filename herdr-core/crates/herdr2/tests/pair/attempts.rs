@@ -853,3 +853,69 @@ fn new_task_switch_preserves_ignored_artifacts_and_recovers_worker_edits() {
     assert_eq!(std::fs::read_to_string(wt.join("cache/a.bin")).unwrap(), "artifact\n");
     assert_eq!(std::fs::read_to_string(wt.join("b.txt")).unwrap(), "next\n");
 }
+
+#[test]
+fn workspace_provider_pins_repository_locations_and_refuses_drift() {
+    for mode in [
+        "mixed",
+        "mixed-duplicate",
+        "mixed-escape",
+        "mixed-drift",
+        "mixed-backends",
+        "mixed-backends-invalid",
+        "mixed-backends-missing",
+        "mixed-backends-drift",
+        "mixed-backends-type-drift",
+    ] {
+        let s = Session::new();
+        configure_fake_preset(&s);
+        let owner = workspace::fixture(&s);
+        workspace::trust(&s, &owner);
+        std::fs::write(owner.join("mode"), mode).unwrap();
+        let main = spawn_mock_claude_terminal(&s, owner.to_str().unwrap());
+        let bind = ["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"];
+        if matches!(mode, "mixed-duplicate" | "mixed-escape" | "mixed-backends-invalid" | "mixed-backends-missing") {
+            let (_, err) = s.err(&[&["--json"][..], &bind[..]].concat());
+            assert!(
+                err.to_string().contains(if mode.starts_with("mixed-backends") {
+                    "invalid provider backend"
+                } else if mode == "mixed-duplicate" {
+                    "duplicate provider"
+                } else {
+                    "outside checkout"
+                }),
+                "{err}"
+            );
+            continue;
+        }
+        s.json(&bind);
+        if mode.ends_with("-drift") {
+            let (_, err) = s.err(&[
+                "--json",
+                "pair",
+                "dispatch",
+                "--main",
+                &main,
+                "--sync-context",
+                "false",
+                "SH:echo change > note",
+            ]);
+            assert!(err.to_string().contains("location or membership changed"), "{err}");
+            assert!(!owner.join("published").exists());
+            continue;
+        }
+        let result = dispatch(&s, &main, &["SH:echo hello > note"]);
+        let repos = &result["candidate"]["providerRepos"];
+        assert_eq!(repos["@sdk"]["location"], "local", "{repos}");
+        if mode == "mixed-backends" {
+            assert_eq!(repos["doc"]["location"], "remote");
+            assert_eq!(repos["doc"]["backend"], "forge");
+            assert_eq!(repos["doc"]["profile"], "west");
+        } else {
+            assert_eq!(repos["doc"]["location"], "buildlink");
+        }
+        let digest = result["candidate"]["commit"].as_str().unwrap();
+        s.json(&["pair", "merge", "--main", &main, "--candidate", digest]);
+        assert!(owner.join("published").exists());
+    }
+}

@@ -255,16 +255,17 @@ fn create_session_worktree(
     };
     let tag = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or(dir_name);
     super::require_hex_sha("session base", &norm.head)?;
-    let paired = super::provider::paired_supported(&norm.repo_root);
+    let caps = super::provider::paired_capabilities(&norm.repo_root);
+    let paired = caps.is_some();
+    if !paired && super::provider::bound(&norm.repo_root) {
+        return Err("workspace provider unavailable; refusing plain Git fallback".into());
+    }
     if paired {
         super::provider::paired_create(&norm.repo_root, &dir, &branch, None, false)?;
     } else {
         git(&norm.repo_root, &["worktree", "add", "-b", &branch, &dir.to_string_lossy(), &norm.head], &[])?;
     }
-    let marked = ownership_marker_path(&dir).and_then(|p| {
-        std::fs::write(&p, format!("repo={}\nbase={}\ncreated={}\n", norm.repo_root.display(), norm.head, tag))
-            .map_err(|e| format!("failed writing worktree ownership marker: {e}"))
-    });
+    let marked = super::provider::mark_session(&norm.repo_root, &dir, &norm.head, &tag, caps.as_deref());
     if let Err(e) = marked {
         if paired {
             let _ = super::provider::paired_remove(&norm.repo_root, &dir, true, true, false);
@@ -298,6 +299,9 @@ pub fn cleanup_session_worktree_safe(origin: &str, wt_path: &Path, branch: Optio
     }
     if super::provider::paired_supported(&repo) {
         return super::provider::paired_remove(&repo, wt_path, false, true, true).map(|r| r.removed).unwrap_or(false);
+    }
+    if super::provider::paired_session(wt_path) {
+        return false;
     }
     if super::branch::clean_worktree_reason(wt_path).is_some() {
         return false;
@@ -382,7 +386,11 @@ pub(crate) fn merge_session_worktree(
     tag: &str,
     auto_resolve: bool,
 ) -> Result<SessionMergeOutcome, String> {
-    if super::provider::paired_supported(origin) {
+    let supported = super::provider::paired_supported(origin);
+    if !supported && super::provider::paired_session(wt) {
+        return Err("session provider unavailable; refusing plain Git merge".into());
+    }
+    if supported {
         let res = super::provider::paired_merge(origin, wt, false, false)?;
         return match res.status.as_str() {
             "up_to_date" => Ok(SessionMergeOutcome::UpToDate),
@@ -545,6 +553,22 @@ mod tests {
         )
         .unwrap();
         (dir, branch)
+    }
+
+    #[test]
+    fn provider_session_without_owner_hook_is_retained() {
+        let owner = init_repo("retired");
+        let base = commit_all(&owner, "hello", "hello", "init");
+        let (wt, branch) = make_session_wt(&owner, &base);
+        let marker = super::super::ownership_marker_path(&wt).unwrap();
+        std::fs::remove_file(&marker).unwrap();
+        super::super::provider::mark_session(&owner, &wt, &base, "test", Some(&[])).unwrap();
+        assert!(super::merge_session_worktree(&owner, &wt, Some(&branch), "test", false).is_err());
+        assert!(!super::cleanup_session_worktree_safe(owner.to_str().unwrap(), &wt, Some(&branch), true));
+        crate::drove::integrate::cleanup_fork_worktree(owner.to_str().unwrap(), &wt, Some(&branch));
+        assert!(wt.is_dir());
+        std::fs::remove_dir_all(wt.parent().unwrap()).unwrap();
+        std::fs::remove_dir_all(owner).unwrap();
     }
 
     fn test_core(tag: &str) -> std::sync::Arc<Core> {

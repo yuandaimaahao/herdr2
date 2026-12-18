@@ -222,6 +222,9 @@ h2 answer a2 --cancel
 
 Pair 和 Drove 使用同一套[工作区协议](../workspace-provider-v1.md)。如果工程提供 `.herdr2/workspace-provider`，先审查入口，再把主目录的绝对物理路径加入 Core 配置目录的 `workspace-providers.json` 数组。普通 Git 无需配置。旧版 Harness 请先用原版本处理待合入任务，再升级模板并授权 v1 入口。
 
+混合工作区的 Pair 卡片逐仓展示本机或远端、执行后端、可选 profile 以及提交范围。查看 `candidate.providerRepos` 核对完整标识。只在本机仓直接用 Git，远端仓按提供者提示操作。位置、后端或 profile 变化时应保留隔离目录并检查配置。旧提供者的 Buildlink 位置仍可识别。
+
+
 普通 Git 任务从固定的候选提交生成差异，无需传递本地补丁。完成本机 AOSP 或 Buildlink 绑定后，在已授权的主 Harness 目录运行 `./.herdr2/workspace-provider '{"version":1,"op":"preflight"}'` 检查工作区。通过后在这个目录启动主会话。Pair 自动为 feature 的各个子仓准备隔离目录。副手只编辑分配到的工作区，返工沿用这个目录。远端 Git 对象保存在源码机。
 
 CLI 副手等待启动确认时，派单返回 `blocked` 和 `pendingPermission`。先用 `h2 read <副手地址>` 核对目录和选项。只有提供允许选项且已获授权时，才运行 `h2 approve <副手地址>` 继续原派单。用 `h2 deny <副手地址>` 拒绝。遇到无法识别的选项时，取消本轮并在终端处理弹窗后再试。通过 `h2 pair status` 跟踪原 `dispatchId`。任务记录中的 `dispatched` 表示已创建派单，`submitted` 表示已向副手提交提示。两者都不代表已收到完成回执。若启动或授权在发送前中止，回执状态为 `not_submitted`，这次错误不会增加副手连续失败次数。

@@ -334,7 +334,12 @@ fn task_view(core: &Core, view: &PairBindingView) -> Option<super::types::PairTa
                 .ok()
                 .map(|v| String::from_utf8_lossy(&v).trim().to_string())
                 .is_some_and(|head| r.candidate.as_ref().is_some_and(|c| c.base_commit != head));
-        if rebaseable && checkout.is_some() && (r.status == "manual_required" || owner_moved) {
+        let provider_rebase = r.candidate.as_ref().is_some_and(|c| !c.provider_repos.is_empty())
+            && r.worktree.as_deref().is_some_and(|dir| crate::worktree::provider::supports_rebase(Path::new(dir)));
+        if checkout.is_some()
+            && ((rebaseable && (r.status == "manual_required" || owner_moved))
+                || (provider_rebase && (pending || r.status == "manual_required")))
+        {
             actions.push("rebase".into());
         }
         if checkout.is_some()

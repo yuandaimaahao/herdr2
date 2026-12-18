@@ -679,6 +679,9 @@ pub(crate) fn cleanup_fork_worktree(origin_cwd: &str, wt_dir: &Path, branch: Opt
         }
         return;
     }
+    if provider::paired_session(wt_dir) || is_external(origin_cwd) {
+        return;
+    }
     if wt_dir.exists() {
         let dirty = super::bg_std_command("git")
             .args(["-C", &wt_dir.display().to_string(), "status", "--porcelain"])
@@ -1044,7 +1047,7 @@ pub(crate) fn check_fork_worktree_ready(origin_cwd: &str) -> Result<String, Work
         && let Err(msg) = provider::preflight(Path::new(origin_cwd))
     {
         return Err(WorktreeBlocker {
-            code: "aosp_harness",
+            code: "workspace_provider",
             cwd: origin_cwd.to_string(),
             op: None,
             files: vec![msg],
@@ -1143,9 +1146,17 @@ pub(crate) fn create_fork_worktree(state_dir: &Path, origin_cwd: &str, tag: &str
     let wt_dir = wt_parent.join(format!("{repo_name}-{tag}"));
     let wt_str = wt_dir.display().to_string();
     let branch = format!("herdr/fork-{tag}");
-    if provider::paired_supported(Path::new(origin_cwd)) {
-        provider::paired_create(Path::new(origin_cwd), &wt_dir, &branch, None, false)?;
+    let origin = Path::new(origin_cwd);
+    if let Some(caps) = provider::paired_capabilities(origin) {
+        provider::paired_create(origin, &wt_dir, &branch, None, false)?;
+        if let Err(error) = provider::mark_session(origin, &wt_dir, &head_sha, tag, Some(&caps)) {
+            let _ = provider::paired_remove(origin, &wt_dir, true, true, false);
+            return Err(error);
+        }
         return Ok((wt_str, branch));
+    }
+    if is_external(origin_cwd) {
+        return Err("workspace provider unavailable; refusing plain Git fallback".into());
     }
     let out = super::bg_std_command("git")
         .args(["-C", origin_cwd, "worktree", "add", "-b", &branch, &wt_str, &head_sha])

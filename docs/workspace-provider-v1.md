@@ -50,6 +50,28 @@ id、tree 和每仓的 base、commit、tree 为 40 或 64 位小写十六进制�
 
 提供者返回 `pathRoots` 时，Core 会记录隔离目录内的配置文件摘要和软链接目标。自动清理前，Core 核对这些记录，并检查映射到本地的 Git 工作树里是否有清单未覆盖的文件，包括忽略文件。配置发生变化、缺少可验证的基线或发现额外文件时会保留目录，供人工检查。
 
+### 跨机器仓库映射
+
+Core 和提供者都在能力列表中声明 `repository-backends` 时，`prepare.clientCapabilities` 会包含该值和 `repository-locations`。提供者返回按逻辑仓名索引的位置、后端、可选远端 profile，以及分开记录的本机和远端路径。例如
+
+```json
+{
+  "pathRoots": {"/tmp/task/ext/sdk": "@sdk"},
+  "remotePathRoots": {"/srv/task/frameworks/base": "frameworks/base", "/srv/task/_ext/core": "@core"},
+  "repositoryLocations": {"@sdk": "local", "frameworks/base": "remote", "@core": "remote"},
+  "repositoryBackends": {"@sdk": "local", "frameworks/base": "buildlink", "@core": "buildlink"},
+  "repositoryProfiles": {"frameworks/base": "east", "@core": "west"}
+}
+```
+
+每个逻辑仓名只能出现一次，位置和后端表必须覆盖全部仓库。本机根必须位于隔离目录内，后端固定为 `local`。远端根仅由提供者解释，Core 不在本机解析或删除它。本机与远端允许出现相同绝对路径。远端映射按路径作键，提供者须为不同 profile 下的仓库生成互异的隔离路径。后端与 profile 用 1 到 128 个英数字、点、下划线或连字符，禁止单独的 `.` 和 `..`。每次 `snapshot.repos` 和 `rebase.candidate.repos` 都要逐仓回传相同的 `location`、`backend` 和已声明的 `profile`。Core 在固定候选和合入时核对仓库及路由。提供者负责远端文件和忽略项保护。
+
+只协商了 `repository-locations` 时，沿用 `local` 和 `buildlink` 的位置值，省略后端和 profile。旧版单端提供者可同时省略位置表、远端映射和快照位置。提供者在无法无损表达工作区时应在创建前拒绝请求。
+
+可选联调在 Herdr2 根目录执行。设置 `HARNESS_TEMPLATE_DIR` 指向模板、`BUILDLINK_SOURCE_DIR` 指向 Buildlink 源码，运行 `python3 herdr-core/scripts/check-mixed-harness.py`。加 `--multi-profile` 启用另一台回环服务和第四个仓库。脚本使用临时证书、tmux 和 Git 仓库，验证候选、合入、预览回滚、回滚与释放。
+
+中断时，提供者可在错误响应中附上十六进制 `operationId` 和 `fix_hint`。Core 保留错误和操作号。先在发起操作的工作区核对逐仓回执，再决定恢复或回滚。
+
 外部提供者还可声明 `job.start`、`job.status`、`job.logs`。当前由适配器直接提供，以 id 和 batch 关联任务，启动时另传 command。Core 尚未提供通用任务调度或桌面进度。真实编译与设备操作单独授权。
 
 ### 配对长期 Worktree 扩展（`paired.*`）
@@ -58,6 +80,7 @@ id、tree 和每仓的 base、commit、tree 为 40 或 64 位小写十六进制�
 
 | op | 请求 | 响应与约束 |
 | --- | --- | --- |
+| paired.route | sessionRoot、request | 可选，父入口校验会话归属，执行嵌套工作区请求并直接返回内层响应。Core 在 Git worktree 私有目录记录提供者归属与转发能力，只调用受信任且仍然注册的父入口。父入口失效时保留会话并拒绝普通 Git 合入或清理。 |
 | paired.create | worktree、branch、可选 feature、reuseBranch | 创建主仓真 Git worktree 及匹配分支的关联子仓 worktree，物化本地派生配置 |
 | paired.status | worktree | 聚合主仓与所有关联子仓的脏文件、未合入提交、diff 摘要及 `repos.tsv` 同步状态（`synced`、`sync_issues`、`combined`） |
 | paired.sync | worktree | 按当前 `repos.tsv` 补建缺失子仓 worktree 并刷新派生配置 |

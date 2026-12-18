@@ -10597,11 +10597,33 @@
       "RepositoryCommit": {
         "description": "The immutable Git objects retained by a workspace provider in one source repository.",
         "properties": {
+          "backend": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "base": {
             "type": "string"
           },
           "commit": {
             "type": "string"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RepositoryLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "tree": {
             "type": "string"
@@ -10613,6 +10635,22 @@
           "tree"
         ],
         "type": "object"
+      },
+      "RepositoryLocation": {
+        "oneOf": [
+          {
+            "enum": [
+              "local",
+              "remote"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "buildlink",
+            "description": "Legacy wire value. New providers describe the transport separately.",
+            "type": "string"
+          }
+        ]
       },
       "ReviewComment": {
         "properties": {

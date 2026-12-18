@@ -526,3 +526,20 @@ for (const lang of ["en", "zh-CN"]) {
     expect(calls).toEqual([]);
   });
 }
+
+test("mixed provider shows repository locations and bases without delegating provider conflicts", async () => {
+  const { tree, rec, binding, d } = await fixture("zh-CN");
+  binding.cwd = "/parent";
+  rec.candidate.providerRepos = {
+    "@sdk": { location: "local", base: "111", commit: "222" },
+    "frameworks/base": { location: "buildlink", base: "333", commit: "444" },
+    "@core": { location: "remote", backend: "forge", profile: "west", base: "555", commit: "555" },
+  };
+  d.rebaseConflict = { id: rec.id, files: ["@sdk/test"] };
+  const body = textOf(tree());
+  expect(body).toContain("本机 · @sdk · 111 → 222");
+  expect(body).toContain("远端 · Buildlink · frameworks/base · 333 → 444");
+  expect(body).toContain("远端 · forge · west · @core · 555 · 无改动");
+  expect(body).toContain("/parent ← /work");
+  expect(findById(tree(), "pair-rebase-delegate")).toBeNull();
+});

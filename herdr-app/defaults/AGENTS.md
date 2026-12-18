@@ -107,6 +107,8 @@ The Spaces sidebar hides a space used solely by a Pair worker, its optional
 reviewer or explorer, or a Drove worker. Expand the main session in Agents to
 see the worker. `spaces()` and `herdr2 ls` still include the space.
 
+The Pair task card lists provider repositories with their location, backend, optional profile and commit range. Verify the target and review the new candidate after a provider rebase. Provider conflicts require manual resolution.
+
 The Pair task card displays elapsed time, receipt state, worker-reported checks
 and independent Core checks separately. Model labels show the current request
 and a matching live worker's CLI status bar or ACP configuration. Neither

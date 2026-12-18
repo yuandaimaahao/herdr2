@@ -234,6 +234,7 @@ impl PairRuntime {
         let cand = candidate.clone();
         let outcome = tokio::task::spawn_blocking(move || {
             if provider {
+                worktree::provider::validate_locations(Path::new(&worktree_dir), &cand.provider_repos)?;
                 super::provider::action(Path::new(&owner), "merge", &cand.commit, Some(Path::new(&worktree_dir)))?;
                 Ok(MergeOutcome::Merged { landed_commit: cand.commit, target_branch: cand.target_branch })
             } else {

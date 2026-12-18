@@ -4,6 +4,7 @@ from pathlib import Path
 import hashlib
 import json
 import shutil
+import subprocess
 import sys
 
 request = json.loads(sys.argv[1])
@@ -11,6 +12,11 @@ op = request["op"]
 assert request["version"] == 1
 with Path("calls").open("a") as log:
     print(op, file=log)
+if op == "paired.route":
+    assert Path(request["sessionRoot"]).is_dir()
+    request = request["request"]
+    op = request["op"]
+    assert not op.startswith("paired.")
 result = dict(version=1, op=op, ok=True)
 wt = Path(request.get("worktree") or ".")
 mode = Path("mode").read_text() if Path("mode").exists() else ""
@@ -24,11 +30,21 @@ if op == "capabilities":
     caps = ("preflight prepare snapshot diff live status verify merge preview-rollback rollback release").split()
     if mode in ("v2", "v2-partial"):
         caps += ["inspect-release", "save-recovery", "release-if-unchanged"]
+    if mode.startswith("mixed-backends"):
+        caps += ["repository-backends"]
+    if mode.startswith("paired"):
+        caps += "paired.create paired.status paired.merge paired.remove".split()
+        if mode == "paired":
+            caps.append("paired.route")
     result["capabilities"] = caps
     if mode == "incomplete":
         result["capabilities"].remove("merge")
     elif mode == "incompatible":
         result["version"] = 2
+elif op == "paired.create":
+    subprocess.run(["git", "worktree", "add", "-b", request["branch"], str(wt)],
+                   check=True, stdout=subprocess.PIPE)
+    result.update(worktree=str(wt), branch=request["branch"])
 elif op == "preflight":
     if mode == "preflight_fail":
         result.update(ok=False, error="in_progress_op", fix_hint="finish the active operation in the workspace, then retry")
@@ -36,6 +52,26 @@ elif op == "preflight":
         sys.exit(1)
 elif op == "prepare":
     wt.mkdir()
+    if mode.startswith("mixed"):
+        # Same text in two namespaces. Never treat the remote path as a local root.
+        local = wt / "sdk"
+        local.mkdir()
+        result["pathRoots"] = {str(local): "@sdk"}
+        result["remotePathRoots"] = {str(local): "doc"}
+        result["repositoryLocations"] = {"@sdk": "local", "doc": "buildlink"}
+        if mode.startswith("mixed-backends"):
+            assert "repository-backends" in request["clientCapabilities"]
+            result["repositoryLocations"]["doc"] = "remote"
+            result["repositoryBackends"] = {"@sdk": "local", "doc": "forge"}
+            result["repositoryProfiles"] = {"doc": "west"}
+            if mode == "mixed-backends-invalid":
+                result["repositoryProfiles"]["@sdk"] = "west"
+            if mode == "mixed-backends-missing":
+                del result["repositoryBackends"]["doc"]
+        if mode == "mixed-duplicate":
+            result["remotePathRoots"] = {str(local): "@sdk"}
+        if mode == "mixed-escape":
+            result["pathRoots"] = {str(Path.cwd()): "@sdk"}
     if mode == "mapped":
         result["pathRoots"] = {"/remote/project/doc": "doc"}
         (wt / "note").symlink_to(source.resolve())
@@ -50,6 +86,15 @@ elif op == "snapshot":
     Path(current).write_text(content)
     result.update(id=current, tree=current, target="main", files=files,
                   repos={"doc": dict(base=base, tree=current, commit=current)})
+    if mode.startswith("mixed"):
+        result["repos"]["doc"]["location"] = "local" if mode == "mixed-drift" and content else "buildlink"
+        result["repos"]["@sdk"] = dict(base=base, tree=base, commit=base, location="local")
+        if mode.startswith("mixed-backends"):
+            result["repos"]["doc"].update(location="remote", backend="forge",
+                                           profile="east" if mode == "mixed-backends-drift" and content else "west")
+            if mode == "mixed-backends-type-drift" and content:
+                result["repos"]["doc"]["backend"] = "other"
+            result["repos"]["@sdk"]["backend"] = "local"
 elif op in ("diff", "live"):
     text = Path(request["id"]).read_text() if op == "diff" else content
     files = [dict(path="doc/note", change="added")]

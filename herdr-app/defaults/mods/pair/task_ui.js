@@ -450,6 +450,24 @@ function render(d, t) {
     card.child(line(tr("Expand the main session in Agents to read the worker or reviewer chat.", "在「智能体」中展开主会话，选择副手或审查员查看对话。")));
   }
   if (rec.candidate && phase === "pending") card.child(line((rec.candidate.targetBranch || "") + " ← " + rec.candidate.commit));
+  const providerRepos = Object.entries(rec.candidate?.providerRepos || {});
+  if (providerRepos.length) {
+    if (b.cwd && rec.worktree) card.child(line(b.cwd + " ← " + rec.worktree));
+    const state = phase === "merged" ? tr("Integrated", "已合入")
+      : phase === "rolled_back" ? tr("Rolled back", "已回滚")
+      : phase === "manual_required" ? tr("Check receipt", "需核对回执") : tr("Candidate", "候选");
+    for (const [id, repo] of providerRepos) {
+      const remote = repo.location === "remote" || repo.location === "buildlink";
+      const backend = repo.backend || (repo.location === "buildlink" ? "Buildlink" : "");
+      const location = repo.location === "local" ? tr("Local", "本机")
+        : remote ? [tr("Remote", "远端"), backend, repo.profile].filter(Boolean).join(" · ")
+          : tr("Provider", "工作区");
+      const changed = repo.commit !== repo.base;
+      const range = [repo.base, changed && repo.commit].filter(Boolean).map(v => String(v).slice(0, 12)).join(" → ");
+      card.child(line([location, id, range, changed ? state : tr("Unchanged", "无改动")].join(" · ")));
+    }
+    if (rec.priorEvidence?.length) card.child(line(tr("Prior candidate retained", "已保留变基前候选")));
+  }
   if (rec.reviewSkippedReason) card.child(line(rec.reviewSkippedReason));
   if (!b.takeover && rec.review?.handoffToMain) card.child(line(tr("Review limit reached. Main can take over.", "已达审查上限，可由主会话接管。"), "#f59e0b"));
   if (rec.workerCheck?.summary) card.child(line(rec.workerCheck.summary));
@@ -522,7 +540,7 @@ function render(d, t) {
   const actions = row();
   if (allowed("merge")) actions.child(button("pair-merge", tr("Confirm merge", "确认合入"), "merge", true));
   if (allowed("rebase") || mp) actions.child(button("pair-rebase", tr("Rebase to latest", "变基到最新"), "rebase"));
-  if (!d.manualCliMain && !unavailable(b) && (rc || mp?.preflight?.cleanMergeable === false)) actions.child(button("pair-rebase-delegate", tr("Delegate conflicts", "交给副手解冲突"), "rebase_delegate"));
+  if (!providerRepos.length && !d.manualCliMain && !unavailable(b) && (rc || mp?.preflight?.cleanMergeable === false)) actions.child(button("pair-rebase-delegate", tr("Delegate conflicts", "交给副手解冲突"), "rebase_delegate"));
   if (!d.manualCliMain && !unavailable(b) && allowed("reject")) actions.child(button("pair-reject", tr("Request edits", "退回修改"), "reject"));
   if (allowed("takeover")) actions.child(button("pair-takeover", tr("Take over checkout", "接管隔离工作区"), "takeover", true));
   if (allowed("rollback")) actions.child(d.pill("pair-task-rollback", tr("Preview rollback", "预览回滚"), false, (_e, cx) => d.doRollbackDispatch(cx, rec.id)));
