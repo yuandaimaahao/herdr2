@@ -18,6 +18,9 @@ export function renderSpaceGroupHeader(g, inDevice, {
   renderStatus,
   onMergeAll,
   onNotify,
+  topDivider = false,
+  hoveredKey = null,
+  onHover = null,
 }) {
   const open = !folded.has(g.id);
   const top = allMembers.reduce((m, a) => ((rankOfStatus[a.status] ?? 0) > (rankOfStatus[m] ?? 0) ? a.status : m), null);
@@ -26,13 +29,17 @@ export function renderSpaceGroupHeader(g, inDevice, {
   const dotColor = typeof rawColor === "string"
     ? (rawColor.startsWith("#") ? rawColor : (spaceMarks[rawColor] ?? t[rawColor] ?? t.dim))
     : null;
-  const mergeAllMeta = isSpaceGroup ? summarizeGroupWorktreeMerge(g, tr) : null;
   const key = g.spaceId || g.id;
+  // "Merge all" earns a place on the header only when several child worktrees share this workspace.
+  const mergeAllMeta = isSpaceGroup && Array.isArray(g.worktrees) && g.worktrees.length >= 2
+    ? summarizeGroupWorktreeMerge(g, tr)
+    : null;
+  const hovered = hoveredKey != null && hoveredKey === key;
 
   return h_flex()
     .id(g.id)
     .px(inDevice ? 6 : 8)
-    .pt(inDevice ? 6 : 8)
+    .pt(topDivider ? 8 : inDevice ? 4 : 6)
     .h(inDevice ? 26 : 30)
     .flex_none()
     .gap(5)
@@ -41,22 +48,24 @@ export function renderSpaceGroupHeader(g, inDevice, {
     .font_medium()
     .cursor_pointer()
     .hover((s) => s.text_color(t.foreground))
+    .when(topDivider, (el) => el.border_t(1).border_color(t.border))
     .when(isSpaceGroup && Boolean(g.spaceId), (el) => el.on_mouse_down("right", (_e, cx) => {
       cx.stop_propagation();
       openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: g.spaceId } } });
     }))
+    .when(isSpaceGroup && typeof onHover === "function", (el) => el.on_hover((on, cx) => onHover(key, on, cx)))
     .on_click((_e, cx) => {
       open ? folded.add(g.id) : folded.delete(g.id);
       onNotify(cx);
     })
+    .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim))
     .when(isSpaceGroup && Boolean(dotColor), (el) => el.child(div().size(7).rounded(2).flex_none().bg(dotColor)))
     .when(isSpaceGroup && !dotColor, (el) => el.child(svg("mods/workspace-chrome/folder.svg").size(11).flex_none().text_color(t.dim)))
-    .child(div().truncate().text_color(t[g.status] ?? t.dim).child(g.label))
-    .when(byPriority || !open, (el) => el.child(div().text_color(t.dim).child(String(allMembers.length))))
+    .child(div().truncate().text_color(open ? t.foreground : t.muted).child(g.label))
+    .child(div().flex_none().text_size(10.5).text_color(t.dim).child(String(allMembers.length)))
     .child(div().flex_1())
     .when(!open, (el) => el
-      .when(!byPriority && top && top !== "idle", (el2) => el2.child(renderStatus(t, { status: top }, true)))
-      .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim)))
+      .when(!byPriority && top && top !== "idle", (el2) => el2.child(renderStatus(t, { status: top }, true))))
     .when(Boolean(mergeAllMeta), (el) => el.child(
       h_flex()
         .id(`wt-merge-all-${key}`)
@@ -82,7 +91,7 @@ export function renderSpaceGroupHeader(g, inDevice, {
         })
         .child(mergeAllMeta.label),
     ))
-    .when(isSpaceGroup && Boolean(g.spaceId), (el) => el.child(
+    .when(isSpaceGroup && Boolean(g.spaceId) && hovered, (el) => el.child(
       div()
         .id(`close-space-${g.spaceId}`)
         .flex_none()
@@ -111,11 +120,14 @@ export function renderWorktreeSubHeader(wt, {
   onRemove,
   onClose,
   onNotify,
+  hoveredKey = null,
+  onHover = null,
 }) {
   const open = !folded.has(wt.id);
   const top = wt.members.reduce((m, a) => ((rankOfStatus[a.status] ?? 0) > (rankOfStatus[m] ?? 0) ? a.status : m), null);
   const ms = formatWorktreeMergeStatus(wt.mergeStatus, tr);
   const key = wt.spaceId || wt.id;
+  const hovered = hoveredKey != null && hoveredKey === key;
 
   return h_flex()
     .id(wt.id)
@@ -133,6 +145,7 @@ export function renderWorktreeSubHeader(wt, {
       cx.stop_propagation();
       openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: wt.spaceId } } });
     }))
+    .when(typeof onHover === "function", (el) => el.on_hover((on, cx) => onHover(key, on, cx)))
     .on_click((_e, cx) => {
       open ? folded.add(wt.id) : folded.delete(wt.id);
       onNotify(cx);
@@ -148,7 +161,9 @@ export function renderWorktreeSubHeader(wt, {
         .bg(ms.bg).border_1().border_color(ms.border).text_size(9.5).font_semibold().text_color(ms.color)
         .tooltip(ms.tooltip).child(ms.badge),
     ))
-    .child(
+    // Merge stays visible while changes are unmerged; once clean it (and the
+    // remove/close actions) only appear while the pointer is on the sub-header.
+    .when(Boolean(ms?.needsMerge) || hovered, (el) => el.child(
       h_flex()
         .id(`wt-merge-${key}`)
         .h(20)
@@ -172,8 +187,8 @@ export function renderWorktreeSubHeader(wt, {
           onMerge(wt);
         })
         .child(tr("Merge", "合入")),
-    )
-    .when(typeof onRemove === "function", (el) => el.child(
+    ))
+    .when(typeof onRemove === "function" && hovered, (el) => el.child(
       div()
         .id(`wt-remove-${key}`)
         .flex_none()
@@ -193,7 +208,7 @@ export function renderWorktreeSubHeader(wt, {
         })
         .child(svg("mods/files/trash.svg").size(10.5)),
     ))
-    .child(
+    .when(hovered, (el) => el.child(
       div()
         .id(`wt-close-${key}`)
         .flex_none()
@@ -209,5 +224,5 @@ export function renderWorktreeSubHeader(wt, {
           onClose(wt);
         })
         .child(svg("mods/pane/close.svg").size(10.5)),
-    );
+    ));
 }

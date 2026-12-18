@@ -140,9 +140,11 @@ const statusItems = () => [
   { id: "done", label: tr("Done", "已完成") },
   { id: "auto", label: tr("Auto detect", "自动识别") },
 ];
+// Grouped by workspace leads and is the default: an unset or unknown stored
+// sort falls back to list[0] in sortOf().
 const sorts = () => [
-  { id: "priority", label: tr("Priority", "按优先级"), icon: "clock" },
   { id: "grouped", label: tr("Grouped by space", "按工作区分组"), icon: "layers" },
+  { id: "priority", label: tr("Priority", "按优先级"), icon: "clock" },
 ];
 const sortOf = () => {
   const list = sorts();
@@ -1915,7 +1917,9 @@ export default class Agents extends View {
     const showSubHoverRemove = !isFloating && this.hoveredSub === k.address;
     return h_flex()
       .id(isFloating ? `float-sub-${k.address}` : `sub-${k.address}`)
-      .pl(39)
+      // Priority nests under a plain row; grouped rows already sit inside workspace
+      // (and child worktree) indentation, so a fixed deep inset would push names out of view.
+      .pl(compact ? 39 : 26)
       .pr(8)
       .rounded(8)
       .h(26)
@@ -2355,7 +2359,10 @@ export default class Agents extends View {
       // Under a space header the space goes without saying; an automatic tab number says nothing.
       // Without a space header above (priority, pinned) the row names its space.
       const full = byPriority || isPinned;
-      const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
+      let name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
+      // A bare auto tab number ("1") says nothing: pair it with the program ("Claude Code · 1").
+      if (!full && /^\d+$/.test(String(name)) && a.program?.name) name = `${a.program.name} · ${name}`;
+      const inWorktreeSub = !isFloating && !full && Boolean(dragCtx?.group?.worktreeFolder);
       const shortId = shortAgentId(a.address);
       const showId = Boolean(shortId) && name !== shortId && name !== a.address;
       const mono = (typeof settings === "function" ? settings()?.font_family : null) ?? "JetBrains Mono";
@@ -2589,7 +2596,7 @@ export default class Agents extends View {
               .child(badgeText),
           );
         })
-        .when(Boolean(all.find((x) => x.address === a.address)?.lineage?.worktree_path), (el) => {
+        .when(Boolean(all.find((x) => x.address === a.address)?.lineage?.worktree_path) && !inWorktreeSub, (el) => {
           const wtPath = all.find((x) => x.address === a.address)?.lineage?.worktree_path;
           return el.child(
             div()
@@ -2694,7 +2701,18 @@ export default class Agents extends View {
     ];
 
     // A group's header; it folds the group. Folded, it says how many and the most urgent state.
-    const header = (g, inDevice = false) => renderSpaceGroupHeader(g, inDevice, {
+    // Destructive header actions (close ×, worktree remove/close, merge when clean) are hover-only:
+    // this.hoveredGroup tracks which group header the pointer is on.
+    const groupHover = {
+      hoveredKey: this.hoveredGroup ?? null,
+      onHover: (key, on, evCx) => {
+        const prev = this.hoveredGroup;
+        if (on) this.hoveredGroup = key;
+        else if (this.hoveredGroup === key) this.hoveredGroup = null;
+        if (this.hoveredGroup !== prev) evCx.notify();
+      },
+    };
+    const header = (g, inDevice = false, topDivider = false) => renderSpaceGroupHeader(g, inDevice, {
       t,
       tr,
       byPriority,
@@ -2706,6 +2724,8 @@ export default class Agents extends View {
       renderStatus: (themeArg, item, compact) => this.status(themeArg, item, compact),
       onMergeAll: (grp) => this.openWorktreeBatchMergeDialog(grp, spaceById),
       onNotify: (evCx) => evCx.notify(),
+      topDivider,
+      ...groupHover,
     });
 
     const worktreeHeader = (wt) => renderWorktreeSubHeader(wt, {
@@ -2718,13 +2738,14 @@ export default class Agents extends View {
       onRemove: (item) => this.openWorktreeRemoveDialog(item),
       onClose: (item) => this.openWorktreeCloseDialog(item),
       onNotify: (evCx) => evCx.notify(),
+      ...groupHover,
     });
     if (this.agentDrag && !list.some((a) => a.address === this.agentDrag.id)) {
       this.agentDrag = null;
     }
     const activeMotion = this.agentDrag?.moving ? this.agentDrag : this.agentSettling;
 
-    const renderGroupBody = (g) => {
+    const renderGroupBody = (g, indent = 0) => {
       const groupSig = g.members.map((m) => m.address).join(",");
       const snap =
         this.agentSnapFromOrder?.groupId === g.id &&
@@ -2796,14 +2817,16 @@ export default class Agents extends View {
         .id(`agent-group-body-${g.id}`)
         .flex_none()
         .relative()
+        .ml(indent)
         .children(units)
         .when(Boolean(floatCard), (el) => el.child(floatCard));
     };
 
-    const renderGroupEntries = (g, inDevice = false) => {
-      if (this.folded.has(g.id)) return [header(g, inDevice)];
-      const out = [header(g, inDevice)];
-      if (g.members.length > 0) out.push(renderGroupBody(g));
+    const renderGroupEntries = (g, inDevice = false, groupIdx = 0) => {
+      const topDivider = !byPriority && groupIdx > 0;
+      if (this.folded.has(g.id)) return [header(g, inDevice, topDivider)];
+      const out = [header(g, inDevice, topDivider)];
+      if (g.members.length > 0) out.push(renderGroupBody(g, byPriority ? 0 : 10));
       if (Array.isArray(g.worktrees) && g.worktrees.length > 0) {
         out.push(
           v_flex()
@@ -2826,9 +2849,11 @@ export default class Agents extends View {
       return out;
     };
 
-    const showDeviceSections = !byPriority && hasRemote;
     const pinnedGroup = groups.find((g) => g.id === "pinned") ?? null;
     const nonPinnedGroups = groups.filter((g) => g.id !== "pinned");
+    // Wrap groups in device sections only when some active group really holds
+    // remote agents — not merely because a remote machine is configured.
+    const showDeviceSections = !byPriority && nonPinnedGroups.some((g) => g.machine != null);
     const deviceSections = [];
     if (showDeviceSections) {
       for (const g of nonPinnedGroups) {
@@ -2860,19 +2885,20 @@ export default class Agents extends View {
       const connected = !isRemote || layoutState !== "unavailable";
       const iconPath = `mods/workspace-chrome/${isRemote ? "server" : "monitor"}.svg`;
       const showDivider = secIdx > 0 || Boolean(pinnedGroup);
+      // A quiet label row, not a card: device chrome must not compete with
+      // workspace headers or the worktree guide rail below it.
       const devHeader = h_flex()
         .id(`dev-${sec.slug}`)
-        .h(26)
+        .h(24)
         .px(8)
-        .gap(6)
+        .gap(5)
         .flex_none()
-        .rounded(6)
         .items_center()
-        .bg(t.raised)
-        .border_1()
-        .border_color(t.border)
+        .text_size(10.5)
+        .font_medium()
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover))
+        .rounded(5)
+        .hover((s) => s.text_color(t.foreground))
         .tooltip(
           tr(
             `Device: ${sec.label} (${sec.spaces.length} spaces, ${sec.agentCount} agents)`,
@@ -2883,35 +2909,30 @@ export default class Agents extends View {
           open ? this.folded.add(sec.foldId) : this.folded.delete(sec.foldId);
           cx.notify();
         })
-        .child(svg(iconPath).size(12.5).flex_none().text_color(isRemote ? (t.accent ?? t.muted) : t.muted))
-        .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_semibold().text_color(t.foreground).child(sec.label))
+        .child(svg(iconPath).size(12).flex_none().text_color(isRemote ? (t.accent ?? t.muted) : t.dim))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(sec.label))
         .when(!open && sec.topStatus && sec.topStatus !== "idle", (el) =>
           el.child(this.status(t, { status: sec.topStatus }, true)),
         )
-        .child(div().flex_none().text_size(10.5).text_color(t.dim).child(String(sec.agentCount)))
+        .child(div().flex_none().text_size(10).text_color(t.dim).child(String(sec.agentCount)))
         .child(div().size(6).rounded(3).flex_none().bg(connected ? (t.ansi2 ?? "#3fae6a") : t.dim))
-        .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim));
+        .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(10.5).flex_none().text_color(t.dim));
 
       const spaceChildren = open
-        ? sec.spaces.flatMap((g) => renderGroupEntries(g, true))
+        ? sec.spaces.flatMap((g, gi) => renderGroupEntries(g, true, gi))
         : [];
 
       return v_flex()
         .id(`dev-section-${sec.slug}`)
         .flex_none()
-        .when(showDivider, (el) => el.mt(8).pt(8).border_t(1).border_color(t.border))
-        .when(!showDivider, (el) => el.mt(4))
+        .when(showDivider, (el) => el.mt(8).pt(6).border_t(1).border_color(t.border))
+        .when(!showDivider, (el) => el.mt(2))
         .child(devHeader)
         .when(open, (el) =>
           el.child(
             v_flex()
               .id(`dev-body-${sec.slug}`)
               .flex_none()
-              .mt(2)
-              .ml(7)
-              .pl(6)
-              .border_l(1)
-              .border_color(t.border)
               .children(spaceChildren),
           ),
         );
@@ -2971,7 +2992,7 @@ export default class Agents extends View {
             ...(pinnedGroup ? renderGroupEntries(pinnedGroup, false) : []),
             ...deviceSections.map(renderDeviceSection),
           ]
-        : groups.flatMap((g) => renderGroupEntries(g, false));
+        : groups.flatMap((g, gi) => renderGroupEntries(g, false, gi));
 
     const awayBanner = typeof shared === "function" ? shared("briefing.away") : null;
     const briefingBtn = summarizeBriefingButtonState({
