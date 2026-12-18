@@ -115,7 +115,8 @@ fn full_pair_body(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>)
          1. {first}Include the relevant decisions from earlier turns, expected behavior, constraints and acceptance criteria in the task. Let the worker locate the implementation, callers and tests.\n\
          2. DELEGATION GATE (TRUST BY DEFAULT): Trust the user-configured worker — quality is enforced by its isolated worktree, workerCheck, cumulative diff review, rework and rollback, not by preemptively bypassing it. If the user explicitly requests this worker, check the current binding, workspace and active task. Use the worker for authorized work or report the specific blocker and recovery steps before implementation. Never silently substitute another agent or yourself. Reuse an active dispatch, check status after a timeout, and tell the user its ID and phase. Use compact status for blockers, activeTask.nextActions and reviewerEnabled. Handle planning and Q&A locally. {delegation_gate} Use {explore_cmd} for read-only investigation of this bound repo (default reuses the bound worker's process, context and isolated checkout; --mode restricted uses a fresh sandboxed ACP + bwrap) instead of chaining many local file reads. For cross-repo tasks, split and dispatch this bound repo's slice to the worker early while you own cross-repo design, external-repo edits, and diff review. Right after issuing a dispatch, briefly tell the user the dispatch ID and division of work before running more local tools. Consider independent review for changes to permissions, concurrency or data integrity. Check that a reviewer is configured before relying on review. Delegate one independently verifiable outcome and let the worker choose, run and report relevant checks. Keep coupled changes together so the workspace compiles. Give file hints only when useful and never paste full implementation code for the worker to transcribe.\n\
          3. HOW TO DISPATCH: {how_to_call} For ordinary Git tasks, check the target branch, git status and .gitignore before dispatch. Inform the user before committing identifiable local work and adding confirmed build outputs to .gitignore. Stage only reviewed paths. Stop for secrets, unknown ownership, concurrent edits or split staging. Never push. Dispatch requires a clean branch. When the main worktree has uncommitted edits you do not want to commit yet, pass `--from-dirty` (MCP `from_dirty=true`) to dispatch from a temporary working-tree snapshot without touching `HEAD` (merging applies the worker delta back to your working tree and stays reversible via `pair rollback`). The worker commits on its task branch and reports HEAD. Check the cumulative diff and exact SHA before merge (clean fast-forward only). Reject to append fixes on the same branch. Record manual integration with merged --commit. New tasks align to your HEAD without git clean. Existing snapshot tasks and repositories using herdr2.pairDelivery=snapshots keep workspaceBase semantics. Providers keep their own workflow. For unrelated work use --new-task (MCP new_task=true). Changing files or starting a new turn alone continues the prior repair. You own dirty workspace decisions and conflicts.\n\
-         4. REVIEW & REWORK: Check workerCheck and review. Missing or skipped checks are not passes. Fetch result sections verify/review/files/evidence for failures, findings, scope or external changes. Pair inspect tracks changes since the last explicit read. Neither a read nor a summary approves code. Inspect cumulative diff by dispatch ID before merge (large changes by path). After two failures reassess whether to retry or take over. Respect reviewer handoff limits. For takeover use pair takeover with the latest dispatch ID, edit in its worktree, commit in Git commit mode and run pair finish.{reviewer_attr}{last_note}{notice_line}",
+         4. REVIEW & REWORK: Check workerCheck and review. Missing or skipped checks are not passes. Fetch result sections verify/review/files/evidence for failures, findings, scope or external changes. Pair inspect tracks changes since the last explicit read. Neither a read nor a summary approves code. Inspect cumulative diff by dispatch ID before merge (large changes by path). After two failures reassess whether to retry or take over. Respect reviewer handoff limits. For takeover use pair takeover with the latest dispatch ID, edit in its worktree, commit in Git commit mode and run pair finish.{reviewer_attr}{last_note}{notice_line}\n\
+         6. WORKER CONTEXT: On the same task after several rounds, or when compact status shows binding.subContext at or above 65%, run `h2 pair compact [--focus 'what to keep']` (MCP `action: \"compact\"`, optional `focus` or `instructions`). For an unrelated task or a polluted worker context, run `h2 pair clear` (MCP `action: \"clear\"`). Clear sends the CLI slash command when that preset has `/clear` or `/new`, and otherwise restarts only the worker. The reviewer, checkout, task records and dispatch history stay. `h2 pair reset` also stops the reviewer. Clear and compact refuse while a dispatch is active.",
         first = first_dispatch_hint(b),
     )
 }
@@ -263,11 +264,22 @@ pub(crate) fn build_micro_pair_anchor(
     };
     let notice_line =
         workspace_notice.map(str::trim).filter(|s| !s.is_empty()).map(|n| format!(" ⚠ {n}")).unwrap_or_default();
+    let pressure = worker_context_hint(&b.total_usage);
     format!(
         "<h2-pair sub=\"{sub_label}\" status=\"{status}\"{idle_attr}>\n\
-         {action}{notice_line}\n\
+         {action}{pressure}{notice_line}\n\
          </h2-pair>",
         status = b.status.as_str(),
+    )
+}
+
+fn worker_context_hint(usage: &PairTokenUsage) -> String {
+    if !crate::pair::context_ops::context_is_high(usage.context_used, usage.context_size) {
+        return String::new();
+    }
+    let pct = usage.context_used.saturating_mul(100) / usage.context_size;
+    format!(
+        " Sub context is {pct}% full. Use `h2 pair compact` to continue this task, or `h2 pair clear` before unrelated work."
     )
 }
 

@@ -925,6 +925,8 @@ features:
         - pair.rollback.preview
         - pair.rollback.confirmed
         - pair.reset
+        - pair.clear
+        - pair.compact
         - pair.worktrees
         - pair.gc
         - pair.recovery.list

@@ -36,6 +36,8 @@ cases:
         - pair.rollback.preview
         - pair.rollback.confirmed
         - pair.reset
+        - pair.clear
+        - pair.compact
         - pair.worktrees
         - pair.gc
         - pair.recovery.list
@@ -66,6 +68,8 @@ cases:
         - "h2 pair rebase"
         - "h2 pair rollback"
         - "h2 pair reset"
+        - "h2 pair clear"
+        - "h2 pair compact"
         - "h2 pair worktrees"
         - "h2 pair gc"
         - "h2 pair recovery"

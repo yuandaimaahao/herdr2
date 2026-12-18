@@ -3405,6 +3405,8 @@ Commands:
   reject       Owner-only: return a pending candidate to the worker for edits (rework, nothing discarded)
   rebase       Rebase a pinned task-branch candidate onto the current target branch tip (owner only, inside the isolated worktree)
   rollback     Discard unmerged edits, undo an applied delta or revert an isolated commit. Legacy records use saved patches
+  clear        Clear the paired worker's context. Restarts only that worker when in-place clear is unsupported
+  compact      Ask the paired worker to compact its context in place
   reset        Terminate the live paired sub-agent and clear its context while keeping the binding
   patch        Sub-agent-authored per-dispatch `.patch` recorder & scoped exporter (zero-RPC local Git helper)
   help         Print this message or the help of the given subcommand(s)
@@ -3579,6 +3581,37 @@ Options:
       --reason <REASON>  Short reason why direct local editing is needed for this turn (e.g. user explicitly waived delegation)
       --on <MACHINE>     Target remote machine (`h2 machine ls`)
   -h, --help             Print help
+```
+
+## h2 pair clear
+
+```text
+Clear the paired worker's context. Restarts only that worker when in-place clear is unsupported
+
+Usage: h2 pair clear [OPTIONS]
+
+Options:
+      --json               JSON output even in a terminal
+      --main <MAIN>        Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --timeout <TIMEOUT>  Seconds to wait for an in-place CLI clear to settle (1-600)
+      --on <MACHINE>       Target remote machine (`h2 machine ls`)
+  -h, --help               Print help
+```
+
+## h2 pair compact
+
+```text
+Ask the paired worker to compact its context in place
+
+Usage: h2 pair compact [OPTIONS]
+
+Options:
+      --focus <FOCUS>      What the summary should keep. One line
+      --json               JSON output even in a terminal
+      --main <MAIN>        Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --timeout <TIMEOUT>  Seconds to wait for compact to settle (1-600)
+      --on <MACHINE>       Target remote machine (`h2 machine ls`)
+  -h, --help               Print help
 ```
 
 ## h2 pair config

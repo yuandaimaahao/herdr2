@@ -221,6 +221,16 @@ fn cmd(name: &str, description: &str, input_hint: Option<&str>) -> AcpAvailableC
     }
 }
 
+/// Built-in slash commands for a known preset. Unknown and generic agents return `None`
+/// so a custom argv is not assumed to implement `/clear` or `/compact`.
+pub fn known_builtin_commands(kind: &str) -> Option<Vec<AcpAvailableCommand>> {
+    let kind = normalize_kind_token(kind);
+    match kind.as_str() {
+        "claude" | "codex" | "agy" | "opencode" | "cursor" | "grok" => Some(builtin_commands_for(&kind)),
+        _ => None,
+    }
+}
+
 fn builtin_commands_for(kind: &str) -> Vec<AcpAvailableCommand> {
     match kind {
         "claude" => vec![

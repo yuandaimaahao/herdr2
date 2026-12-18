@@ -601,6 +601,33 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
+    /// Clear the paired worker's context. Restarts only that worker when in-place clear is unsupported.
+    Clear {
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Seconds to wait for an in-place CLI clear to settle (1-600).
+        #[arg(long)]
+        timeout: Option<f64>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Ask the paired worker to compact its context in place.
+    Compact {
+        /// What the summary should keep. One line.
+        #[arg(long)]
+        focus: Option<String>,
+        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+        #[arg(long)]
+        main: Option<String>,
+        /// Seconds to wait for compact to settle (1-600).
+        #[arg(long)]
+        timeout: Option<f64>,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
     /// Terminate the live paired sub-agent and clear its context while keeping the binding.
     Reset {
         /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.

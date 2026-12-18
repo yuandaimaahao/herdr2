@@ -290,6 +290,30 @@ pub(super) async fn pair_rollback_preview(
     core.pair.rollback(core.core, p).await
 }
 
+pub(super) async fn pair_clear(
+    core: Ctx<'_>,
+    p: crate::pair::context_ops::PairClearParams,
+) -> Result<crate::pair::context_ops::PairClearResult, RpcError> {
+    if let Some(r) =
+        forward_if_remote(core, p.on.as_deref(), "pair.clear", serde_json::to_value(&p).unwrap_or_default()).await?
+    {
+        return Ok(r);
+    }
+    core.pair.clear(core.core, p).await
+}
+
+pub(super) async fn pair_compact(
+    core: Ctx<'_>,
+    p: crate::pair::context_ops::PairCompactParams,
+) -> Result<crate::pair::context_ops::PairCompactResult, RpcError> {
+    if let Some(r) =
+        forward_if_remote(core, p.on.as_deref(), "pair.compact", serde_json::to_value(&p).unwrap_or_default()).await?
+    {
+        return Ok(r);
+    }
+    core.pair.compact(core.core, p).await
+}
+
 pub(super) async fn pair_reset(core: Ctx<'_>, p: PairResetParams) -> Result<PairResetResult, RpcError> {
     if let Some(r) =
         forward_if_remote(core, p.on.as_deref(), "pair.reset", serde_json::to_value(&p).unwrap_or_default()).await?

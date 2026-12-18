@@ -551,6 +551,12 @@ methods! { 'a => Ctx<'a>;
     "pair.reset" => pair_reset, crate::pair::types::PairResetParams => crate::pair::types::PairResetResult,
         "Terminate the current paired sub-agent process and clear its context while keeping the binding.",
         errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.clear" => pair_clear, crate::pair::context_ops::PairClearParams => crate::pair::context_ops::PairClearResult,
+        "Ask the paired sub-agent to clear its context. Restarts only that worker when in-place clear is unsupported.",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
+    "pair.compact" => pair_compact, crate::pair::context_ops::PairCompactParams => crate::pair::context_ops::PairCompactResult,
+        "Ask the paired sub-agent to compact its context in place when that agent supports it.",
+        errors ["not_found", "invalid_params", "machine_unknown", "unavailable"];
     "pair.worktrees" => pair_worktrees, crate::pair::types::PairWorktreesParams => crate::pair::types::PairWorktreesResult,
         "Read-only inventory of active, hibernated, retired, quarantined, and on-disk orphan Pair worktrees.",
         errors ["machine_unknown", "unavailable"];

@@ -16,6 +16,7 @@ use cli_startup::*;
 mod bindings;
 pub(crate) mod cli_telemetry;
 mod context;
+pub(crate) mod context_ops;
 mod gc;
 pub(crate) mod guard;
 mod history;

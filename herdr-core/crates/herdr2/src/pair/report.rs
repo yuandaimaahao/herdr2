@@ -53,6 +53,18 @@ fn count(value: &Value) -> usize {
     value.as_array().map_or(0, Vec::len)
 }
 
+/// Omit when both sides are unknown or zero so fresh compact status stays unchanged.
+fn sub_context(used: u64, size: u64) -> Option<Value> {
+    if used == 0 && size == 0 {
+        return None;
+    }
+    let mut ctx = json!({"used": used, "size": size});
+    if let Some(pct) = used.saturating_mul(100).checked_div(size) {
+        ctx["percent"] = json!(pct);
+    }
+    Some(ctx)
+}
+
 fn verification_mismatch(r: &Value) -> bool {
     matches!((r["verify"]["verifiedCommit"].as_str(), r["candidate"]["commit"].as_str()),
         (Some(checked), Some(current)) if checked != current)
@@ -127,6 +139,11 @@ pub(crate) fn summary(r: &Value) -> Value {
     } else {
         Value::Null
     };
+    if let Some(ctx) =
+        sub_context(r["usage"]["contextUsed"].as_u64().unwrap_or(0), r["usage"]["contextSize"].as_u64().unwrap_or(0))
+    {
+        out["subContext"] = ctx;
+    }
     out["acceptance"] = acceptance(r);
     let review = &r["review"];
     out["review"] = if review.is_object() {
@@ -384,6 +401,11 @@ pub(crate) fn status(r: &Value) -> Value {
         if !b["lastError"].is_null() {
             binding["lastError"] = short(&b["lastError"]);
         }
+        if let Some(ctx) =
+            sub_context(b["subContextUsed"].as_u64().unwrap_or(0), b["subContextSize"].as_u64().unwrap_or(0))
+        {
+            binding["subContext"] = ctx;
+        }
         if let Some(last) = b["history"].as_array().and_then(|h| h.last())
             && b["activeDispatchId"].as_str().is_none_or(|active| last["id"] == active)
         {
@@ -618,6 +640,14 @@ mod tests {
         let legacy = status(&json!({"bound":true,"binding":{"status":"ready","history":[]}}));
         assert!(legacy["binding"].get("subModel").is_none());
         assert!(legacy["binding"].get("bindNotice").is_none());
+        assert!(legacy["binding"].get("subContext").is_none());
+        let pressured = status(
+            &json!({"bound":true,"binding":{"status":"ready","subContextUsed":80,"subContextSize":100,"history":[]}}),
+        );
+        assert_eq!(pressured["binding"]["subContext"]["percent"], 80);
+        let dispatch = summary(&json!({"id":"dp","status":"pending","usage":{"contextUsed":65,"contextSize":100}}));
+        assert_eq!(dispatch["subContext"]["used"], 65);
+        assert!(summary(&json!({"id":"dp","status":"pending"})).get("subContext").is_none());
     }
 
     #[test]

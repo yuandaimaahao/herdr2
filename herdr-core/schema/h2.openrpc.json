@@ -6942,6 +6942,136 @@
         ],
         "type": "object"
       },
+      "PairClearResult": {
+        "properties": {
+          "cleared": {
+            "type": "boolean"
+          },
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contextBefore": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairContextTokens"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fallbackReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "mode": {
+            "description": "`\"in_place\"` | `\"restarted_fallback\"` | `\"already_idle\"`.",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "subAddr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "mainAddr",
+          "cleared",
+          "mode",
+          "status"
+        ],
+        "type": "object"
+      },
+      "PairCompactResult": {
+        "properties": {
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "compacted": {
+            "type": "boolean"
+          },
+          "contextAfter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairContextTokens"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "contextBefore": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairContextTokens"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mainAddr": {
+            "type": "string"
+          },
+          "mode": {
+            "description": "`\"in_place\"` | `\"unsupported\"` | `\"not_running\"`.",
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "subAddr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "supported": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mainAddr",
+          "compacted",
+          "supported",
+          "mode",
+          "status"
+        ],
+        "type": "object"
+      },
       "PairConfig": {
         "description": "Persistent user configuration stored in `~/.config/herdr2/pair.json`.",
         "properties": {
@@ -6973,6 +7103,25 @@
             "type": "object"
           }
         },
+        "type": "object"
+      },
+      "PairContextTokens": {
+        "properties": {
+          "size": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "used": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "used",
+          "size"
+        ],
         "type": "object"
       },
       "PairDiffResult": {
@@ -28093,6 +28242,186 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PairResetResult"
+        }
+      }
+    },
+    {
+      "description": "Ask the paired sub-agent to clear its context. Restarts only that worker when in-place clear is unsupported.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.clear",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Seconds to wait for an in-place CLI clear to settle (1–600). Default 120.",
+          "name": "timeout",
+          "required": false,
+          "schema": {
+            "description": "Seconds to wait for an in-place CLI clear to settle (1–600). Default 120.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairClearResult"
+        }
+      }
+    },
+    {
+      "description": "Ask the paired sub-agent to compact its context in place when that agent supports it.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.compact",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "focus",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "main",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "on",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "timeout",
+          "required": false,
+          "schema": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairCompactResult"
         }
       }
     },

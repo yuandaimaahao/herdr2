@@ -33,7 +33,7 @@
 | `F17` | `herdr-app` | 桌面控制套接字、自检截图、设置与热更新链路 | L2-app-sandbox | 5 | 3 / 22 / 0 / 3 |
 | `F18` | `drove-web` | Drove Web 只读可观测工作台与 HTTP/SSE 联邦 | L1-core-isolated, L3-web-e2e | 6 | 3 / 0 / 0 / 0 |
 | `F19` | `cross-cutting` | 跨仓协议契约、OpenRPC/App Commands/Defaults 一致性与双版本隔离 | L0-static | 3 | 3 / 0 / 0 / 0 |
-| `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode，CLI/ACP 主副会话） | L0-static, L1-core-isolated, L2-app-sandbox | 7 | 38 / 1 / 5 / 0 |
+| `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode，CLI/ACP 主副会话） | L0-static, L1-core-isolated, L2-app-sandbox | 7 | 40 / 1 / 5 / 0 |
 | `F21` | `cross-cutting` | 原生 Cron 定时调度器、回收站生命周期与桌面 Cron 面板 | L0-static, L1-core-isolated, L2-app-sandbox | 4 | 18 / 3 / 1 / 0 |
 | `F22` | `herdr-core` | 多平台 IM 机器人桥接网关（飞书 / Telegram / 微信 / QQ） | L1-core-isolated, L2-app-sandbox | 2 | 16 / 0 / 0 / 0 |
 | `F23` | `herdr-core` | 远程 HTTP/WebSocket 移动网关与设备配对授权 | L1-core-isolated | 1 | 5 / 0 / 0 / 0 |
@@ -331,7 +331,7 @@ Cross-repo static and contract invariants: `herdr-core/schema/h2.openrpc.json` (
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
-| `TC-PAIR-001` | CLI 主 Agent 绑定 ACP 副手（默认立即启动与 --lazy 懒启动）、热复用、增量安全回滚与快照 GC | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:34, mods:1 |
+| `TC-PAIR-001` | CLI 主 Agent 绑定 ACP 副手（默认立即启动与 --lazy 懒启动）、热复用、增量安全回滚与快照 GC | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:36, mods:1 |
 | `TC-PAIR-002` | ACP 主 Agent 经内置 MCP `h2_pair` 委托编码、Schema 隔离与防递归护栏 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:4 |
 | `TC-PAIR-003` | 跨端每轮无感协议注入（ACP 与 Claude/Codex/AGY/DSH 钩子）、/compact 重水合与 /clear 回收 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:4 |
 | `TC-PAIR-004` | 异常与质量护栏：异步派发收敛、超时自动中断、verify_failed、两轮熔断、越界审计与冲突回滚保护 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:4 |

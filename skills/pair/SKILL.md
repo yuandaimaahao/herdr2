@@ -55,7 +55,7 @@ For rework, run `h2 pair inspect --id ID`. Check `scope`, `reason`, `truncated`,
 
 ## 2. How to Call Pair Tools
 
-- **If you are an ACP Main Agent (`a*`)**: use the built-in MCP tool **`h2_pair`** (`action`: `status | result | bind | dispatch | steer | diff | takeover | finish | merge | merged | reject | rebase | rollback | reset | unbind`; supports `kind: "acp" | "cli"` and `argv`).
+- **If you are an ACP Main Agent (`a*`)**: use the built-in MCP tool **`h2_pair`** (`action`: `status | result | bind | dispatch | steer | diff | takeover | finish | merge | merged | reject | rebase | rollback | reset | clear | compact | unbind`; supports `kind: "acp" | "cli"` and `argv`).
 - **If you are a CLI Main Agent (`t*`)**: run `h2 pair ...` via shell (your `$H2_TERMINAL_ID` is detected automatically; **always single-quote `--title`/`--acceptance`/`--constraints`/`--verify` and use `<<'EOF'` so bash never expands backticks or `$VAR`**):
   ```bash
   h2 pair status --compact                         # Current task and latest summary
@@ -82,7 +82,9 @@ For rework, run `h2 pair inspect --id ID`. Check `scope`, `reason`, `truncated`,
   h2 pair rollback --id ID                           # Undo a clean landing after preview
   h2 pair unbind --keep-sub                          # Detach an idle worker, stop review and keep its cwd until exit
   h2 pair rollback --force                              # Legacy records only, restores the entire snapshot
-  h2 pair reset                                    # Clear sub-agent context & respawn fresh next time
+  h2 pair compact --focus 'keep the public API'   # Same task, high sub context: summarize in place
+  h2 pair clear                                    # Drop worker context; restarts only the worker if in-place clear is unavailable
+  h2 pair reset                                    # Stop the worker and the reviewer, then respawn fresh next time
   ```
 
 Check `h2 pair result --id ID --section task` after compaction or takeover. It shows effective requirements, recent progress, attempts and outstanding acknowledgements. A plain steer appends. For a correction or replacement, pin `--rev-task-id TASK --rev-kind correct|replace --target-version N` to the revision being rewritten. Version 0 is the original goal. Delivery, worker confirmation and owner acceptance are separate. Use `metrics.exploreAcrossBinding` for the most recent 32 investigations even when reading one task's stats.

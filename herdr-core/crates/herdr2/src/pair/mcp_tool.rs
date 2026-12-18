@@ -17,10 +17,16 @@ pub(crate) fn invoke(
     let compact = match obj.remove("compact") {
         None => false,
         Some(Value::Bool(flag)) => flag,
-        _ => return Err(RpcError::invalid_params("compact must be boolean")),
+        other => {
+            if let Some(v) = other {
+                obj.insert("compact".into(), v);
+            }
+            false
+        }
     };
     let action = obj.get("action").and_then(Value::as_str).unwrap_or_default();
-    if compact && !matches!(action, "status" | "get" | "dispatch" | "plan") {
+    // `action: "compact"` is the context operation. A boolean `compact` flag is only the status/dispatch view.
+    if compact && action != "compact" && !matches!(action, "status" | "get" | "dispatch" | "plan") {
         return Err(RpcError::invalid_params("compact requires status or dispatch"));
     }
     if matches!(action, "plan" | "stats") {
@@ -187,10 +193,19 @@ pub(crate) fn route_with_role(
         "reject" => "pair.reject",
         "rebase" => "pair.rebase",
         "reset" => "pair.reset",
+        "clear" => "pair.clear",
+        "compact" => {
+            if !obj.contains_key("focus")
+                && let Some(v) = obj.remove("instructions")
+            {
+                obj.insert("focus".into(), v);
+            }
+            "pair.compact"
+        }
         "config" => "pair.config.get",
         other => {
             return Err(format!(
-                "unknown h2_pair action {other:?} (use status, acknowledge, bypass, result, plan, stats, explore, inspect, list, bind, unbind, dispatch, steer, diff, takeover, finish, merge, merged, reject, rebase, rollback, reset, config)"
+                "unknown h2_pair action {other:?} (use status, acknowledge, bypass, result, plan, stats, explore, inspect, list, bind, unbind, dispatch, steer, diff, takeover, finish, merge, merged, reject, rebase, rollback, reset, clear, compact, config)"
             ));
         }
     };
@@ -202,7 +217,7 @@ pub(crate) fn pair_tool_definition() -> Value {
     let mut props = json!({
         "action": {
             "type": "string",
-            "enum": ["status", "acknowledge", "bypass", "result", "plan", "stats", "explore", "inspect", "list", "bind", "unbind", "dispatch", "steer", "diff", "takeover", "finish", "merge", "merged", "reject", "rebase", "rollback", "reset", "config"]
+            "enum": ["status", "acknowledge", "bypass", "result", "plan", "stats", "explore", "inspect", "list", "bind", "unbind", "dispatch", "steer", "diff", "takeover", "finish", "merge", "merged", "reject", "rebase", "rollback", "reset", "clear", "compact", "config"]
         },
         "main": { "type": "string" },
         "agent": { "type": "string", "description": "ACP preset (codex, claude, agy, qwen, ...); omit for default" },
@@ -244,6 +259,9 @@ pub(crate) fn pair_tool_definition() -> Value {
         "dry_run": { "type": "boolean", "description": "Preview rollback mode/affectedFiles/conflicts/warnings without side effects" },
         "kill_sub": { "type": "boolean" }
     });
+    props["focus"] = json!({"type":"string","description":"What pair compact should keep. One line."});
+    props["instructions"] = json!({"type":"string","description":"Alias of focus for pair compact."});
+    props["timeout"] = json!({"type":"number","description":"Seconds to wait for pair clear or compact (1-600, default 120). Also used by other pair actions that already accept timeout."});
     props["from_dirty"] = json!({
         "type": "boolean",
         "description": "Dispatch from a temporary working-tree snapshot when the main worktree has uncommitted edits, without touching HEAD, branch or index. Merging applies the worker delta to the working tree and stays reversible via rollback."
@@ -405,5 +423,27 @@ mod tests {
         let rm = &def["inputSchema"]["properties"]["review_mode"];
         assert_eq!(rm["type"], "string");
         assert_eq!(rm["enum"], json!(["auto", "force", "skip"]), "{def}");
+    }
+
+    #[test]
+    fn clear_and_compact_are_main_only_and_accept_focus_aliases() {
+        let def = pair_tool_definition();
+        let actions = def["inputSchema"]["properties"]["action"]["enum"].as_array().unwrap();
+        assert!(actions.iter().any(|v| v == "clear") && actions.iter().any(|v| v == "compact"));
+        let (method, params) = route_with_role(
+            Some("a1"),
+            &json!({"action": "compact", "instructions": "keep the API", "timeout": 30}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(method, "pair.compact");
+        assert_eq!(params["focus"], "keep the API");
+        assert_eq!(params["timeout"], 30);
+        let (method, _) = route_with_role(Some("t1"), &json!({"action": "clear", "timeout": 10}), None).unwrap();
+        assert_eq!(method, "pair.clear");
+        for role in ["sub", "reviewer", "explorer"] {
+            assert!(route_with_role(None, &json!({"action": "clear"}), Some(role)).is_err(), "{role}");
+            assert!(route_with_role(None, &json!({"action": "compact", "focus": "x"}), Some(role)).is_err(), "{role}");
+        }
     }
 }

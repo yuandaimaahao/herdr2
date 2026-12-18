@@ -125,6 +125,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("pair rebase", "pair.rebase"),
     ("pair rollback", "pair.rollback"),
     ("pair reset", "pair.reset"),
+    ("pair clear", "pair.clear"),
+    ("pair compact", "pair.compact"),
     ("pair worktrees", "pair.worktrees"),
     ("pair gc", "pair.gc"),
     ("pair recovery list", "pair.recovery.list"),

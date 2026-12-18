@@ -17,6 +17,8 @@ use std::time::Duration;
 #[path = "pair_args.rs"]
 mod pair_args;
 pub use pair_args::*;
+#[path = "pair_context.rs"]
+mod pair_context;
 #[path = "pair_worktrees.rs"]
 mod pair_worktrees;
 
@@ -1062,6 +1064,8 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             };
             Ok(Out { json: r, human })
         }
+        PairSub::Clear { main, on, timeout } => pair_context::clear(paths, caller, main, on, timeout),
+        PairSub::Compact { focus, main, on, timeout } => pair_context::compact(paths, caller, focus, main, on, timeout),
         PairSub::Reset { main, on } => {
             let mut params = json!({});
             if let Some(m) = main {

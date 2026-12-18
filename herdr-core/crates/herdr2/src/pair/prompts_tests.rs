@@ -224,3 +224,27 @@ fn dispatch_prompt_distinguishes_explicit_inferred_and_strict_focus_files() {
     assert!(strict.contains("Edit only these paths") && strict.contains("- src/limit/*.rs"));
     assert!(!strict.contains("Suggested starting points"));
 }
+
+#[test]
+fn worker_context_guidance_appears_when_usage_is_high() {
+    let binding: PairBinding = serde_json::from_value(json!({
+        "mainAddr": "t1", "cwd": "/tmp", "spec": {"agent": "claude"}, "boundMs": 0, "updatedMs": 0,
+        "totalUsage": {"contextUsed": 70, "contextSize": 100}
+    }))
+    .unwrap();
+    let full = build_full_pair_context(&binding, false, None);
+    assert!(
+        full.contains("h2 pair compact") && full.contains("h2 pair clear") && full.contains("h2 pair reset"),
+        "{full}"
+    );
+    let micro = build_micro_pair_anchor(&binding, true, None, 0);
+    assert!(
+        micro.contains("70% full") && micro.contains("h2 pair compact") && micro.contains("h2 pair clear"),
+        "{micro}"
+    );
+    let quiet: PairBinding = serde_json::from_value(json!({
+        "mainAddr": "t1", "cwd": "/tmp", "spec": {"agent": "claude"}, "boundMs": 0, "updatedMs": 0
+    }))
+    .unwrap();
+    assert!(!build_micro_pair_anchor(&quiet, false, None, 0).contains("70% full"));
+}
