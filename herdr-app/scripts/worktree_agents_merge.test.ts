@@ -205,7 +205,7 @@ test("agents sidebar nests child worktree under main workspace and opens merge d
     ],
     terminals: () => [
       { address: "t1", state: "live", status: "idle", program: claude, labels: {} },
-      { address: "t2", state: "live", status: "working", program: claude, labels: {} },
+      { address: "t2", state: "live", status: "working", program: claude, labels: {}, lineage: { worktree_path: "/home/u/.herdr/worktrees/herdr2/feat-wt", worktree_origin: "/home/u/Project/herdr2" } },
     ],
     panes: () => [
       { pane: "p1", tab: "tb1", terminal: "t1", program: claude },
@@ -262,6 +262,190 @@ test("agents sidebar nests child worktree under main workspace and opens merge d
   expect(overlays[0].props.worktreeBranch).toBe("feat-wt");
   // Clicking Merge must not fold the worktree group.
   expect(view.folded.has("sp-sp-wt1")).toBe(false);
+
+  // An agent nested in a child worktree sub-group drops the redundant WT pill…
+  expect(findById(root, "ag-wt-t2")).toBeNull();
+  // …while the same agent keeps it in priority mode, outside the worktree context.
+  sharedMap["agents.sort"] = "priority";
+  const prioTree = view.render({}).node;
+  expect(findById(prioTree, "ag-wt-t2")).not.toBeNull();
+  expect(textOf(findById(prioTree, "ag-wt-t2"))).toContain("WT");
+  sharedMap["agents.sort"] = "grouped";
+});
+
+test("grouped is the default sort; bare tab numbers pair with the program; header close is hover-only", async () => {
+  const claude = { key: "claude", name: "Claude Code", agent: true };
+  const sharedMap: Record<string, unknown> = {};
+  const globals: Record<string, unknown> = {
+    View: class {},
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    props: () => ({}),
+    run() {},
+    resolveSemanticLabel,
+    resolveSubAgentLabel,
+    buildHoverTooltip,
+    buildLocalFallbackBriefing,
+    mergeBriefingSnapshots,
+    summarizeBriefingButtonState,
+    isAutoCustomName,
+    isTellingTitle,
+    buildGroupedSpaceTree,
+    worktreeMetaForAgent,
+    buildWorktreeMergeOverlaySpec,
+    buildWorktreeCloseOverlaySpec,
+    buildWorktreeRemoveOverlaySpec,
+    buildWorktreeBatchMergeOverlaySpec,
+    ...(await loadSpaceHeaders({ formatWorktreeMergeStatus, summarizeGroupWorktreeMerge }, () => {}, () => {})),
+    ...pairHelpers,
+    checking: () => true,
+    agents: () => [
+      { address: "t1", pane: "p1", tab: "tb1", space: "sp-main", space_name: "herdr2", program: claude, title: "t1", status: "idle", seq: 1 },
+      { address: "t2", pane: "p2", tab: "tb2", space: "sp-main", space_name: "herdr2", program: claude, title: "t2", status: "idle", seq: 2 },
+      { address: "t3", pane: "p3", tab: "tb3", space: "sp-two", space_name: "Docs", program: claude, title: "t3", status: "working", seq: 3 },
+    ],
+    terminals: () => [
+      { address: "t1", state: "live", status: "idle", program: claude, labels: {} },
+      { address: "t2", state: "live", status: "idle", program: claude, labels: {} },
+      { address: "t3", state: "live", status: "working", program: claude, labels: {} },
+    ],
+    panes: () => [
+      { pane: "p1", tab: "tb1", terminal: "t1", program: claude },
+      { pane: "p2", tab: "tb2", terminal: "t2", program: claude },
+      { pane: "p3", tab: "tb3", terminal: "t3", program: claude },
+    ],
+    focused: () => ({ space: "sp-main", tab: "tb1", pane: "p1", terminal: "t1" }),
+    spaces: () => [
+      { id: "sp-main", name: "herdr2", folder: "/repo/herdr2", machine: null, tabs: [{ id: "tb1", name: "1", named: false }, { id: "tb2", name: "2", named: false }] },
+      { id: "sp-two", name: "Docs", folder: "/repo/docs", machine: null, tabs: [{ id: "tb3", name: "1", named: false }] },
+    ],
+    // A remote machine is configured, but every active agent is local.
+    machines: () => [{ name: null, layout: "ready" }, { name: "cloud", layout: "ready" }],
+    settings: () => ({ language: "zh-CN" }),
+    layout: () => ({ id: "sidebar", size: { px: 268 } }),
+    shared: (k: string) => sharedMap[k] ?? null,
+    setShared(k: string, v: unknown) { sharedMap[k] = v; },
+    setAgentOrder() {},
+    openOverlay: () => "ov-1",
+    closeOverlay() {},
+    notify() {},
+    h2: async () => ({ code: 0, stdout: "{}" }),
+    keys: () => [],
+    window: () => ({ platform: "linux" }),
+    theme: () => ({ blocked: "#f59e0b", done: "#22c55e", working: "#3b82f6", dim: "#777", muted: "#888", foreground: "#fff", hover: "#222", selected: "#333", raised: "#1a1a1a", border: "#444", chrome: "#111", input: "#555", accent: "#3b82f6", popover: "#101010" }),
+    div: element,
+    v_flex: element,
+    h_flex: element,
+    svg: element,
+    image: element,
+    InputState: { new: () => ({ on() {}, value: () => "", set_value() {} }) },
+    Input: { new: () => element() },
+    Popup: { new: () => element() },
+  };
+  const Agents = new Function(...Object.keys(globals), `${agentsSource}; return Agents;`)(...Object.values(globals));
+  const view = new Agents();
+  view.init({}, { timer: { every() {} } });
+  const collectIds = (n: any, prefix: string, out: string[] = []): string[] => {
+    if (typeof n?.id === "string" && n.id.startsWith(prefix)) out.push(n.id);
+    for (const c of n?.children ?? []) collectIds(c, prefix, out);
+    return out;
+  };
+
+  // No stored sort: grouped renders by default, with no priority sections and
+  // no device wrapper despite the configured (but agent-less) remote machine.
+  const root = view.render({}).node;
+  expect(findById(root, "sp-sp-main")).not.toBeNull();
+  expect(findById(root, "sp-sp-two")).not.toBeNull();
+  expect(collectIds(root, "sec-")).toEqual([]);
+  expect(collectIds(root, "dev-section-")).toEqual([]);
+
+  // Two unnamed tabs in one workspace read "Program · N"; a lone one keeps the program name.
+  expect(textOf(findById(root, "ag-t1"))).toContain("Claude Code · 1");
+  expect(textOf(findById(root, "ag-t2"))).toContain("Claude Code · 2");
+  expect(textOf(findById(root, "ag-t3"))).toContain("Claude Code");
+  expect(textOf(findById(root, "ag-t3"))).not.toContain("Claude Code · 1");
+
+  // Workspace close × only renders while the pointer is on the header.
+  // hoveredGroup tracks the header key (spaceId || id), not the group id.
+  expect(findById(root, "close-space-sp-main")).toBeNull();
+  view.hoveredGroup = "sp-main";
+  expect(findById(view.render({}).node, "close-space-sp-main")).not.toBeNull();
+  view.hoveredGroup = null;
+
+  // An explicit priority sort still switches the layout to urgency sections.
+  sharedMap["agents.sort"] = "priority";
+  const prioRoot = view.render({}).node;
+  expect(collectIds(prioRoot, "sec-").length).toBeGreaterThan(0);
+  expect(findById(prioRoot, "sp-sp-main")).toBeNull();
+});
+
+test("workspace Merge all needs two or more child worktrees", async () => {
+  const headers = await loadSpaceHeaders({ formatWorktreeMergeStatus, summarizeGroupWorktreeMerge });
+  const wt = (id: string) => ({ id, spaceId: id, label: id, mainName: "Main", mergeStatus: null, members: [{ status: "idle" }] });
+  const group = (worktrees: unknown[]) => ({
+    id: "sp-s1",
+    spaceId: "s1",
+    machine: null,
+    label: "Main",
+    status: null,
+    members: [{ status: "idle" }],
+    worktrees,
+  });
+  const base = {
+    t: {},
+    tr: (en: string) => en,
+    byPriority: false,
+    folded: new Set<string>(),
+    rankOfStatus: { idle: 1, working: 2 },
+    spaceColors: {},
+    spaceMarks: {},
+    allMembers: [{ status: "idle" }],
+    renderStatus: () => element(),
+    onMergeAll: () => {},
+    onNotify: () => {},
+  };
+  expect(findById(headers.renderSpaceGroupHeader(group([wt("w1")]), false, base).node, "wt-merge-all-s1")).toBeNull();
+  expect(findById(headers.renderSpaceGroupHeader(group([wt("w1"), wt("w2")]), false, base).node, "wt-merge-all-s1")).not.toBeNull();
+});
+
+test("priority section headers keep semantic status colors; workspace headers stay high contrast", async () => {
+  const headers = await loadSpaceHeaders({ formatWorktreeMergeStatus, summarizeGroupWorktreeMerge });
+  const t = { foreground: "#fff", muted: "#888", dim: "#777", blocked: "#f59e0b" };
+  const base = {
+    t,
+    tr: (en: string) => en,
+    folded: new Set<string>(),
+    rankOfStatus: { idle: 1, working: 2, blocked: 4 },
+    spaceColors: {},
+    spaceMarks: {},
+    renderStatus: () => element(),
+    onMergeAll: () => {},
+    onNotify: () => {},
+  };
+  const ownText = (n: any): string => (Array.isArray(n?.children) ? n.children.filter((c: any) => typeof c === "string").join("") : "");
+  const labelOf = (n: any, text: string): any => {
+    if (ownText(n) === text) return n;
+    for (const c of n?.children ?? []) {
+      const hit = labelOf(c, text);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  // A priority urgency section keeps its semantic status color…
+  const section = headers.renderSpaceGroupHeader(
+    { id: "sec-4", spaceId: null, machine: null, label: "Needs you", status: "blocked", members: [{ status: "blocked" }], worktrees: [] },
+    false,
+    { ...base, byPriority: true, allMembers: [{ status: "blocked" }] },
+  ).node;
+  expect(labelOf(section, "Needs you")?.color).toBe(t.blocked);
+
+  // …while workspace headers read foreground when open and muted once folded.
+  const wsLabel = (folded: Set<string>) => headers.renderSpaceGroupHeader(
+    { id: "sp-s1", spaceId: "s1", machine: null, label: "Proj", status: null, members: [{ status: "idle" }], worktrees: [] },
+    false,
+    { ...base, byPriority: false, folded, allMembers: [{ status: "idle" }] },
+  ).node;
+  expect(labelOf(wsLabel(new Set()), "Proj")?.color).toBe(t.foreground);
+  expect(labelOf(wsLabel(new Set(["sp-s1"])), "Proj")?.color).toBe(t.muted);
 });
 
 test("formatWorktreeMergeStatus covers merged, unmerged commits, uncommitted dirty, and unknown states", () => {

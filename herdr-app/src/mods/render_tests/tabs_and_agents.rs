@@ -1058,6 +1058,34 @@ fn agents_worktree_nesting_and_merge_dialog_render_cleanly(cx: &mut TestAppConte
             && agents_tree.contains("合入"),
         "agents sidebar must nest child worktree under main workspace with merge status and Merge button: {agents_tree}"
     );
+    // Workspace headers always carry their fold chevron (left of the title).
+    assert!(
+        agents_tree.contains("chevron-down.svg"),
+        "open workspace headers show chevron-down: {agents_tree}"
+    );
+
+    // Grouped by workspace is the default: without the stored sort the same
+    // grouped tree renders and no urgency sections appear.
+    let mut default_vals = vals.clone();
+    if let Some(obj) = default_vals.get_mut("shared").and_then(Value::as_object_mut) {
+        obj.remove("agents.sort");
+    }
+    let default_tree = describe_with_values(cx, &staged, "mods/agents", default_vals, None).unwrap();
+    assert!(
+        default_tree.contains("wt-children-sp-sp-main") && !default_tree.contains("sec-2"),
+        "agents sidebar must default to grouped by workspace: {default_tree}"
+    );
+
+    // An explicit priority sort still switches to urgency sections (sec-*).
+    let mut prio_vals = vals.clone();
+    if let Some(obj) = prio_vals.get_mut("shared").and_then(Value::as_object_mut) {
+        obj.insert("agents.sort".into(), json!("priority"));
+    }
+    let prio_tree = describe_with_values(cx, &staged, "mods/agents", prio_vals, None).unwrap();
+    assert!(
+        prio_tree.contains("sec-2") && !prio_tree.contains("wt-children-sp-sp-main"),
+        "priority sort must render urgency sections without worktree nesting: {prio_tree}"
+    );
 
     let mut merge_vals = vals;
     merge_vals.insert("checking".into(), json!(true));

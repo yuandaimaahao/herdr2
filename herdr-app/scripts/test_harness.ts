@@ -16,6 +16,7 @@ export function element() {
       if (method === "on_mouse_down") (node as any).mouseDown = args;
       if (method === "on_hover") (node as any).hover = args[0];
       if (method === "bg") (node as any).bg = args[0];
+      if (method === "text_color") (node as any).color = args[0];
       if (method === "h") (node as any).height = args[0];
       if (method === "tooltip") (node as any).tooltip = args[0];
       if (method === "size_full") (node as any).sizeFull = true;

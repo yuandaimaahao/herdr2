@@ -317,8 +317,19 @@ test("agents space headers expose Merge All, main workspace close, and child wor
   expect(folded.has("sp-sp-main")).toBe(false);
 
   const mainCloseBtn = findById(mainHeader, "close-space-sp-main");
-  expect(mainCloseBtn).not.toBeNull();
-  mainCloseBtn.click({}, { stop_propagation() {} });
+  // Close is hover-only: absent until the pointer is on the header.
+  expect(mainCloseBtn).toBeNull();
+  const hoveredMainHeader = headers.renderSpaceGroupHeader(group, false, {
+    t, tr, byPriority: false, folded, rankOfStatus: { working: 3, idle: 1 },
+    spaceColors: {}, spaceMarks: {}, allMembers: [...group.members, ...wt1.members, ...wt2.members],
+    renderStatus: () => element(),
+    onMergeAll: (grp: any) => { mergeAllOpened = buildWorktreeBatchMergeOverlaySpec(grp, { spaceById }); },
+    onNotify: () => {},
+    hoveredKey: "sp-main",
+  }).node;
+  const hoveredCloseBtn = findById(hoveredMainHeader, "close-space-sp-main");
+  expect(hoveredCloseBtn).not.toBeNull();
+  hoveredCloseBtn.click({}, { stop_propagation() {} });
   expect(ran).toEqual([["space.close", { id: "sp-main" }]]);
 
   let closedWt: any = null;
@@ -332,15 +343,29 @@ test("agents space headers expose Merge All, main workspace close, and child wor
     onNotify: () => {},
   }).node;
   const subRemoveBtn = findById(subHeader, "wt-remove-wt-session:/wt/sess-2");
-  expect(subRemoveBtn).not.toBeNull();
-  subRemoveBtn.click({}, { stop_propagation() {} });
+  // Remove/close (and Merge on an already-merged worktree) are hover-only too.
+  expect(subRemoveBtn).toBeNull();
+  expect(findById(subHeader, "wt-close-wt-session:/wt/sess-2")).toBeNull();
+  expect(findById(subHeader, "wt-merge-wt-session:/wt/sess-2")).toBeNull();
+  const hoveredSubHeader = headers.renderWorktreeSubHeader(wt2, {
+    t, tr, folded, rankOfStatus: { working: 3, idle: 1 },
+    renderStatus: () => element(),
+    onMerge: () => {},
+    onRemove: (item: any) => { removedWt = buildWorktreeRemoveOverlaySpec(item); },
+    onClose: (item: any) => { closedWt = buildWorktreeCloseOverlaySpec(item); },
+    onNotify: () => {},
+    hoveredKey: "wt-session:/wt/sess-2",
+  }).node;
+  const hoveredRemoveBtn = findById(hoveredSubHeader, "wt-remove-wt-session:/wt/sess-2");
+  expect(hoveredRemoveBtn).not.toBeNull();
+  hoveredRemoveBtn.click({}, { stop_propagation() {} });
   expect(removedWt?.props.action).toBe("remove");
   expect(removedWt?.props.deleteBranch).toBe(true);
   expect(removedWt?.props.removeAgents).toBe(true);
   expect(removedWt?.props.folder).toBe("/wt/sess-2");
   expect(folded.has(wt2.id)).toBe(false);
 
-  const subCloseBtn = findById(subHeader, "wt-close-wt-session:/wt/sess-2");
+  const subCloseBtn = findById(hoveredSubHeader, "wt-close-wt-session:/wt/sess-2");
   expect(subCloseBtn).not.toBeNull();
   subCloseBtn.click({}, { stop_propagation() {} });
   expect(closedWt?.props.action).toBe("close");
