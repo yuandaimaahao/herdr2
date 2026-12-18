@@ -1,4 +1,5 @@
 import { describe, test, expect } from "bun:test";
+import { readFile } from "node:fs/promises";
 import {
   isQuestionTool,
   extractStructuredBlockQuestion,
@@ -536,5 +537,150 @@ describe("keyboard ↑↓ focus stepping on question cards", () => {
     const wrap = stepQuestionFocus(qItem, draft, 1)!;
     expect(wrap.nextIdx).toBe(0);
     expect(wrap.isCustom).toBe(false);
+  });
+});
+
+describe("declarative nested summaries are not chat_fallback question cards", () => {
+  test("numbered headings with declarative prose bullets never become cards", () => {
+    const summary = turn(
+      [
+        "以下修改已完成：",
+        "",
+        "1. 去掉接口名前缀假设",
+        "   - findTargetInterfaceName() (657 行) 不再判断 eth/usb/rndis 前缀。",
+        "   - 现在遍历所有非 loopback、isUp() 的网卡。",
+        "",
+        "2. 无 IPv4 时 bootstrap DHCP",
+        "   - 先 udhcpc 申请地址，超时后再回退静态配置。",
+        "   - 失败时保留上一轮可用地址。",
+      ].join("\n"),
+    );
+    expect(normalizePendingQuestion(null, summary, "idle")).toBeNull();
+    expect(normalizePendingQuestion(null, summary, "done")).toBeNull();
+  });
+
+  test("declarative English bullets without any cue stay informational too", () => {
+    const summary = turn(
+      [
+        "Changes made:",
+        "",
+        "1. Refactored the interface probe",
+        "   - findTargetInterfaceName() no longer special-cases prefixes.",
+        "   - Iterates every non-loopback interface that is up.",
+      ].join("\n"),
+    );
+    expect(normalizePendingQuestion(null, summary, "idle")).toBeNull();
+  });
+
+  test("genuine nested-option questionnaires still produce cards", () => {
+    const nested = turn(
+      [
+        "1. **横屏 90° 偏转（Case 2 & 3）**",
+        "   - A. 方案 1：内置横屏 90° 补偿",
+        "   - B. 方案 2：先只做黑边裁剪",
+        "",
+        "2. **`FancPlatApi.aar` 衔接**",
+        "   - A. 方式 A",
+        "   - B. 方式 B",
+      ].join("\n"),
+    );
+    const q = normalizePendingQuestion(null, nested, "idle")!;
+    expect(q.questions).toHaveLength(2);
+    expect(q.questions[0].options.map((o: any) => o.label)).toEqual(["方案 1", "方案 2"]);
+    expect(q.questions[1].options.map((o: any) => o.label)).toEqual(["方式 A", "方式 B"]);
+  });
+});
+
+describe("peek question card dismissal (mod class)", async () => {
+  const peekSource = await readFile(new URL("../defaults/mods/peek/main.js", import.meta.url), "utf8");
+
+  function loadPeekMod(hostValues: Record<string, unknown>) {
+    const allValues = {
+      View: class {},
+      normalizePendingQuestion,
+      createQuestionDraft,
+      getQuestionFocusIndex,
+      stepQuestionFocus,
+      buildQuestionSubmission,
+      ...hostValues,
+    };
+    const transformed = peekSource
+      .replace(/^import .*;\n/gm, "")
+      .replace(/^export \{.*\} from .*;\n/gm, "")
+      .replace(/^export function /gm, "function ")
+      .replace(/^export default class Peek/m, "return class Peek");
+    return new Function(...Object.keys(allValues), transformed)(...Object.values(allValues));
+  }
+
+  function makeView(h2Mock: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>) {
+    const Peek = loadPeekMod({ h2: h2Mock, checking: () => false });
+    const view = new Peek();
+    view.cx = { notify() {} };
+    view.activeTerminal = () => "t1";
+    view.busyAction = false;
+    return view;
+  }
+
+  test("cancelling an already-gone elicitation keeps the card dismissed and clears stale state", async () => {
+    const reloads: Array<any> = [];
+    const view = makeView(async () => ({
+      code: 1,
+      stdout: JSON.stringify({ error: { code: "invalid_state", message: "t1 has no pending question prompt" } }),
+      stderr: "",
+    }));
+    view.scheduleReload = (cx: any, opts: any) => reloads.push(opts);
+    view.agentDetail = { pending_question: { request_id: "req-1", mode: "elicitation" } };
+    view.terminalViewCache = new Map([
+      ["t1", { agentDetail: { pending_question: { request_id: "req-1" } } }],
+    ]);
+
+    await view.cancelActiveQuestion({ request_id: "req-1", mode: "elicitation" }, "t1", view.cx);
+
+    expect(view.isQuestionDismissed("t1", "req-1")).toBe(true);
+    expect(view.dismissedQuestionId).toBe("req-1");
+    expect(view.agentDetail.pending_question).toBeNull();
+    expect(view.terminalViewCache.get("t1").agentDetail.pending_question).toBeNull();
+    expect(reloads.some((opts: any) => opts?.forceDetail === true)).toBe(true);
+    // A stale `not_found` from a dropped terminal also keeps the dismissal.
+    const view2 = makeView(async () => ({ code: 1, stdout: "", stderr: '{"error":{"code":"not_found"}}' }));
+    view2.scheduleReload = () => {};
+    await view2.cancelActiveQuestion({ request_id: "req-2", mode: "elicitation" }, "t1", view2.cx);
+    expect(view2.isQuestionDismissed("t1", "req-2")).toBe(true);
+    expect(view2.error).toBeUndefined();
+  });
+
+  test("cancelling works even while an unrelated action is in flight", async () => {
+    const view = makeView(async () => ({ code: 0, stdout: "", stderr: "" }));
+    view.scheduleReload = () => {};
+    view.busyAction = true;
+    await view.cancelActiveQuestion({ request_id: "req-busy", mode: "elicitation" }, "t1", view.cx);
+    expect(view.isQuestionDismissed("t1", "req-busy")).toBe(true);
+    expect(view.questionDraft).toBeNull();
+  });
+
+  test("dismissal survives tab switches and ckptChanged wipes; a new request_id still shows", () => {
+    const view = makeView(async () => ({ code: 0, stdout: "", stderr: "" }));
+    view.status = () => "idle";
+    view.isPtyMode = () => false;
+    const pending = (reqId: string) => ({
+      pending_question: {
+        request_id: reqId,
+        mode: "chat_fallback",
+        title: "pick",
+        questions: [{ id: "q1", question: "pick", options: [{ id: "a", label: "A" }], allow_custom: false }],
+      },
+    });
+    view.term = () => pending("req-old");
+    view.dismissQuestion("t1", "req-old");
+    // Simulate the dismissedQuestionId wipe both the tab switch and ckptChanged perform.
+    view.dismissedQuestionId = null;
+    expect(view.isQuestionDismissed("t1", "req-old")).toBe(true);
+    expect(view.activeQuestionFor()).toBeNull();
+    // A genuinely new question (different request_id) still shows.
+    view.term = () => pending("req-new");
+    expect(view.activeQuestionFor()?.request_id).toBe("req-new");
+    // Switching away and back keeps the old dismissal for that terminal.
+    view.saveTerminalViewState?.("t1");
+    expect(view.isQuestionDismissed("t1", "req-old")).toBe(true);
   });
 });
