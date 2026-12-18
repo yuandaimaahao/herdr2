@@ -159,8 +159,10 @@ struct Grid {
     /// coordinates (wider than the few px drawn).
     thumb: Option<Bounds<Pixels>>,
     track: Option<Bounds<Pixels>>,
-    /// Each row's drawing by position, kept while the row is the same (`Rc`).
-    painted: Vec<(Rc<Vec<vt::Cell>>, Vec<RowOp>, Option<usize>)>,
+    /// Each row's drawing by position. The `RowOp`s are shared (`Rc`) so a
+    /// row whose content merely moved (alt-screen scrolling) reuses the
+    /// previous frame's shaping instead of re-running it.
+    painted: Vec<(Rc<Vec<vt::Cell>>, Rc<Vec<RowOp>>, Option<usize>)>,
     /// Font size, cell size, cell font, loaded fonts and ligature setting used to draw.
     painted_with: (u32, Size<Pixels>, Font, u64, bool),
     /// True once `vt` has been attached/used at least once so a later reconnect replaces it.
@@ -198,6 +200,10 @@ pub struct TerminalView {
     shown_in: Cell<u64>,
     /// When the person last typed here: output right after is shown at once.
     typed_at: Cell<Option<Instant>>,
+    /// The last forwarded wheel/arrow scroll (mouse tracking or alt screen):
+    /// the program is about to repaint, so the response draws at once and its
+    /// redraw is not mistaken for new working output.
+    scrolled_at: Cell<Option<Instant>>,
     /// Best-effort live tracker of what the person has typed into the CLI prompt since last submit/clear.
     draft: RefCell<CliDraftTracker>,
     /// When the person last pressed Enter/newline in this pane.
@@ -1246,6 +1252,7 @@ impl TerminalView {
             was_focused: false,
             shown_in: Cell::new(0),
             typed_at: Cell::new(None),
+            scrolled_at: Cell::new(None),
             draft: RefCell::new(CliDraftTracker::default()),
             last_enter_at: Cell::new(None),
             last_submit_at: Cell::new(None),
@@ -1631,12 +1638,16 @@ impl TerminalView {
                             saw_data = true;
                             let settled = now.saturating_duration_since(self.attached_at) >= Duration::from_millis(450);
                             let just_typed = self.typed_at.get().is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(280));
+                            let just_scrolled = self.scrolled_at.get().is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(280));
                             let just_entered = self.last_enter_at.get().is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(350));
                             let already_working = self.has_active_output(now) || self.has_recent_submit(now);
                             // Full-screen TUI CLIs (Cursor/Ink, Grok/Ratatui) under Windows ConPTY redraw
                             // full-width bordered input rows (>256B) on each keystroke; treat non-Enter
                             // typing redraws on an idle screen as echo rather than a new working turn.
-                            let echo_only = just_typed && !just_entered && (bytes.len() <= 256 || !already_working);
+                            // A wheel scroll in a mouse-tracking/alt-screen TUI repaints the whole
+                            // screen without any new output: echo too, not a working turn.
+                            let echo_only = (just_typed && !just_entered && (bytes.len() <= 256 || !already_working))
+                                || (just_scrolled && !just_entered && !already_working);
                             if settled && !echo_only {
                                 candidate_output = true;
                             }
@@ -1674,10 +1685,17 @@ impl TerminalView {
                 }
             }
             let text_changed = if saw_data {
-                let fp = g.vt.active_text_fingerprint();
-                let changed = self.last_text_fingerprint != Some(fp);
-                self.last_text_fingerprint = Some(fp);
-                changed
+                if self.last_text_fingerprint.is_some() && !candidate_output {
+                    // Typing echo and scroll redraws skip the expensive screen
+                    // formatter; the fingerprint refreshes with the next real
+                    // output, which still compares against the last real one.
+                    false
+                } else {
+                    let fp = g.vt.active_text_fingerprint();
+                    let changed = self.last_text_fingerprint != Some(fp);
+                    self.last_text_fingerprint = Some(fp);
+                    changed
+                }
             } else {
                 false
             };
@@ -1720,7 +1738,8 @@ impl TerminalView {
     /// Output is drawn on a shared clock (~30 a second), so panes printing
     /// out of step share window frames; right after typing, at once.
     fn redraw_soon(&self, cx: &mut Context<Self>) {
-        if self.typed_at.get().is_some_and(|t| t.elapsed() < Duration::from_millis(200)) {
+        let quick = |at: Option<Instant>| at.is_some_and(|t| t.elapsed() < Duration::from_millis(200));
+        if quick(self.typed_at.get()) || quick(self.scrolled_at.get()) {
             cx.notify();
             return;
         }
@@ -2297,9 +2316,12 @@ impl TerminalView {
             return;
         }
         let up = steps.y > 0;
+        let mut forwarded = 0usize;
+        let mut local = false;
         if g.vt.mouse_tracking() {
-            let ((x, y), size) = mouse_at(&g, ev.position);
+            let ((x, y), size) = mouse_at_clamped(&g, ev.position);
             let out = scroll_mouse_bytes(&mut g.vt, steps, ev.modifiers, x, y, size);
+            forwarded = out.len();
             if let Some(ch) = g.channel {
                 g.core.input(ch, &out);
             }
@@ -2311,15 +2333,23 @@ impl TerminalView {
             for _ in 0..n {
                 out.extend(g.vt.encode_key(key, 0, 0, None, None));
             }
+            forwarded = out.len();
             if let Some(ch) = g.channel {
                 g.core.input(ch, &out);
             }
         } else {
             g.vt.scroll_viewport(if up { -(n as isize) } else { n as isize });
+            local = true;
         }
         drop(g);
-        self.publish_scroll_if_changed(cx);
-        cx.notify();
+        if local {
+            self.publish_scroll_if_changed(cx);
+            cx.notify();
+        } else if forwarded > 0 {
+            // The local VT is unchanged: notifying now would paint the stale
+            // frame again. The program's response redraws through redraw_soon.
+            self.scrolled_at.set(Some(Instant::now()));
+        }
     }
 
     pub fn scroll_history(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
@@ -2786,6 +2816,11 @@ fn scroll_steps(scrolled: &mut f32, phase: TouchPhase, lines: f32, rows: f32) ->
             0
         }
         TouchPhase::Moved => {
+            // Wayland/X11 gestures have no Started phase: reversing direction
+            // must not coast on the old remainder (a dead zone of up to 2 lines).
+            if lines != 0.0 && *scrolled != 0.0 && lines.signum() != scrolled.signum() {
+                *scrolled = 0.0;
+            }
             let before = scrolled.trunc() as i32;
             *scrolled += lines;
             let after = scrolled.trunc() as i32;
@@ -2815,8 +2850,22 @@ fn mouse_at(g: &Grid, p: Point<Pixels>) -> ((f32, f32), (u32, u32, f32, f32)) {
     ((x * s, y * s), (g.vt.cols as u32, g.vt.rows as u32, f32::from(g.cell.width) * s, f32::from(g.cell.height) * s))
 }
 
+/// Like [`mouse_at`], with the position clamped into the cell grid: hovering
+/// in the right/bottom padding (or a zoom rounding margin) must still report
+/// coordinates inside the viewport, or Ghostty drops the wheel event.
+fn mouse_at_clamped(g: &Grid, p: Point<Pixels>) -> ((f32, f32), (u32, u32, f32, f32)) {
+    let ((x, y), s) = (local(g, p), g.scale);
+    let max_x = (f32::from(g.cell.width) * g.vt.cols as f32 * s - 0.5).max(0.0);
+    let max_y = (f32::from(g.cell.height) * g.vt.rows as f32 * s - 0.5).max(0.0);
+    (
+        ((x * s).min(max_x), (y * s).min(max_y)),
+        (g.vt.cols as u32, g.vt.rows as u32, f32::from(g.cell.width) * s, f32::from(g.cell.height) * s),
+    )
+}
+
 /// An icon's glyph in the bundled symbols font, with its outline's bounds in
 /// font units (y up).
+#[derive(Clone, Copy, PartialEq)]
 struct IconGlyph {
     id: u32,
     units_per_em: f32,
@@ -3264,9 +3313,83 @@ enum RowOp {
 /// A row's drawing: its backgrounds, merged into runs of one color, then its
 /// text in runs of one style (wide characters, sprites and icons on their own),
 /// then its underlines and strikethroughs.
+/// A stable FNV-1a hash over a row's visible fields, so paint_grid can reuse
+/// a previous frame's shaped drawing when identical content merely moved
+/// (alt-screen scrolling). Matches are verified with a full compare, so the
+/// hash only trades lookup speed, never correctness.
+fn row_hash(row: &[vt::Cell]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    let mut mix = |bytes: &[u8]| {
+        for b in bytes {
+            hash ^= u64::from(*b);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x100000001b3);
+    };
+    for c in row {
+        mix(c.text.as_bytes());
+        mix(&[c.fg.0, c.fg.1, c.fg.2]);
+        match c.bg {
+            Some(bg) => mix(&[1, bg.0, bg.1, bg.2]),
+            None => mix(&[0]),
+        }
+        mix(&[u8::from(c.bold), u8::from(c.italic), u8::from(c.faint), u8::from(c.strike), u8::from(c.wide)]);
+        match (c.underline, c.underline_color) {
+            (Some(u), Some(col)) => mix(&[1, u as u8, col.0, col.1, col.2]),
+            (Some(u), None) => mix(&[2, u as u8]),
+            (None, _) => mix(&[0]),
+        }
+    }
+    hash
+}
+
+/// Per-cell shaping route, computed once per row so the text-run lookahead
+/// and the outer pass share one set of fallback probes (icon fit + font-size
+/// fallback are expensive `TextSystem` calls on non-ASCII cells).
+#[derive(Clone, Copy, PartialEq)]
+enum RowCellKind {
+    /// No glyphs and no rules to draw.
+    Empty,
+    /// A Nerd-Font sprite.
+    Sprite,
+    /// Missing from all fonts: fitted from the bundled symbols font.
+    Icon(IconGlyph),
+    /// Non-ASCII the primary font can't fit at full size, with its fitted size.
+    Fitted(Pixels),
+    /// Everything else shapes as a normal run.
+    Plain,
+}
+
+fn classify_row_cells(row: &[vt::Cell], cell: Size<Pixels>, ts: &gpui::WindowTextSystem) -> Vec<RowCellKind> {
+    row.iter()
+        .map(|c| {
+            if c.text.is_empty() && c.underline.is_none() && !c.strike {
+                RowCellKind::Empty
+            } else if crate::sprites::is_sprite(&c.text) {
+                RowCellKind::Sprite
+            } else {
+                let font = cell_font(c.bold, c.italic);
+                if let Some(icon) = fallback_icon(&c.text, &font, ts) {
+                    RowCellKind::Icon(icon)
+                } else if let Some(size) = fallback_size(c, &font, cell.width, ts) {
+                    RowCellKind::Fitted(size)
+                } else {
+                    RowCellKind::Plain
+                }
+            }
+        })
+        .collect()
+}
+
 fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: &mut Window) -> Vec<RowOp> {
     crate::bench::count(&crate::bench::ROWS);
     let ligatures = crate::settings::get().font_ligatures;
+    let kinds = classify_row_cells(row, cell, window.text_system());
+    let fitted = |kind: &RowCellKind| match kind {
+        RowCellKind::Fitted(size) => Some(*size),
+        _ => None,
+    };
     let mut ops = Vec::new();
     let mut x = 0;
     while x < row.len() {
@@ -3290,13 +3413,17 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
         if c.text.is_empty() && c.underline.is_none() && !c.strike {
             continue;
         }
-        let color = cell_color(c);
-        if crate::sprites::is_sprite(&c.text) {
-            ops.push(RowOp::Sprite { x: start, text: c.text.clone(), color });
-            continue;
+        match kinds[start] {
+            RowCellKind::Empty => continue,
+            RowCellKind::Sprite => {
+                ops.push(RowOp::Sprite { x: start, text: c.text.clone(), color: cell_color(c) });
+                continue;
+            }
+            _ => {}
         }
+        let color = cell_color(c);
         let mut text_font = cell_font(c.bold, c.italic);
-        if let Some(icon) = fallback_icon(&c.text, &text_font, window.text_system()) {
+        if let RowCellKind::Icon(icon) = kinds[start] {
             // Fit missing icons from the bundled font by their outlines:
             // centered, as tall as fits, two cells wide when a space
             // follows (prompts, statuslines, file trees).
@@ -3315,7 +3442,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             ops.push(RowOp::Icon { x: start, offset: point(px(left), px(baseline)), font, glyph: GlyphId(icon.id), size, color });
             continue;
         }
-        let fitted_size = fallback_size(c, &text_font, cell.width, window.text_system());
+        let fitted_size = fitted(&kinds[start]);
         let mut text = if c.text.is_empty() { " ".to_owned() } else { c.text.clone() };
         let mut positions = vec![(0, px(0.0))];
         // Shape the cursor cell separately, so its plain glyph doesn't cover a ligature.
@@ -3331,7 +3458,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
                     && d.underline == c.underline
                     && d.strike == c.strike;
                 // Bundled fallback icons are fitted separately from the text run.
-                if !same || cursor == Some(x) || (d.text.is_empty() && d.underline.is_none() && !d.strike) || crate::sprites::is_sprite(&d.text) || fallback_icon(&d.text, &text_font, window.text_system()).is_some() || fallback_size(d, &text_font, cell.width, window.text_system()).is_some() {
+                if !same || cursor == Some(x) || kinds[x] != RowCellKind::Plain {
                     break;
                 }
                 positions.push((text.len(), cell.width * (x - start) as f32));
@@ -3469,22 +3596,49 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     let cursor = frame.cursor_cell.filter(|_| ligatures);
     // The whole cell font, so a weight change redraws kept rows too.
     let with = (crate::settings::font_size().to_bits(), cell, cell_font(false, false), crate::settings::fonts_added(), ligatures);
-    // When every row changed (output scrolling), nothing is kept: the next
-    // frame would find none of them the same.
+    // Rows survive frames as a pool: the same row at the same position is
+    // reused as before, and identical content anywhere in the pool (a row
+    // alt-screen scrolled up or down) reuses its shaped drawing too. The pool
+    // only drops when the drawing parameters changed.
     let mut painted = std::mem::take(&mut grid.borrow_mut().painted);
-    if grid.borrow().painted_with != with || frame.all {
+    if grid.borrow().painted_with != with {
         painted.clear();
     }
     painted.truncate(frame.rows.len());
+    let mut pool: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (i, (r, _, _)) in painted.iter().enumerate() {
+        pool.entry(row_hash(r)).or_default().push(i);
+    }
     for (y, row) in frame.rows.iter().enumerate() {
         let column = cursor.filter(|(_, cy)| *cy as usize == y).map(|(x, _)| x as usize);
-        if frame.all || painted.get(y).is_none_or(|(r, _, c)| !Rc::ptr_eq(r, row) || *c != column) {
-            let ops = row_ops(row, cell, column, window);
+        if !frame.all
+            && let Some((r, _, c)) = painted.get(y)
+            && Rc::ptr_eq(r, row)
+            && *c == column
+        {
+            continue;
+        }
+        let hash = row_hash(row);
+        let hit = pool.get(&hash).and_then(|candidates| {
+            candidates.iter().copied().find(|&i| painted[i].2 == column && painted[i].0.as_ref() == row.as_ref())
+        });
+        if let Some(i) = hit {
+            let ops = Rc::clone(&painted[i].1);
+            let entry = (row.clone(), ops, column);
             if y < painted.len() {
-                painted[y] = (row.clone(), ops, column);
+                painted[y] = entry;
             } else {
-                painted.push((row.clone(), ops, column));
+                painted.push(entry);
             }
+            pool.entry(hash).or_default().push(y);
+            continue;
+        }
+        let ops = Rc::new(row_ops(row, cell, column, window));
+        pool.entry(hash).or_default().push(y);
+        if y < painted.len() {
+            painted[y] = (row.clone(), ops, column);
+        } else {
+            painted.push((row.clone(), ops, column));
         }
     }
 
@@ -3492,13 +3646,10 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     // This lets a match highlight sit below glyphs without contaminating
     // cached RowOps or the terminal's own selection/copy state.
     for (y, (_, ops, _)) in painted.iter().enumerate() {
-        for op in ops {
-            match op {
-                RowOp::Bg { from, to, color } => {
-                    let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
-                    window.paint_quad(fill(snap_box(b), *color));
-                }
-                _ => {}
+        for op in ops.iter() {
+            if let RowOp::Bg { from, to, color } = op {
+                let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
+                window.paint_quad(fill(snap_box(b), *color));
             }
         }
     }
@@ -3518,7 +3669,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
         }
     }
     for (y, (_, ops, _)) in painted.iter().enumerate() {
-        for op in ops {
+        for op in ops.iter() {
             match op {
                 RowOp::Bg { .. } => {}
                 RowOp::Sprite { x, text, color } => crate::sprites::paint(text, Bounds::new(at(*x, y), cell), *color, window),
@@ -7304,5 +7455,194 @@ mod tests {
         assert_eq!(draft.text(), "hi");
         let (sub, non_empty) = draft.feed(b"\x1b[13;28;13;1;32;1_");
         assert_eq!((sub, non_empty), (true, true));
+    }
+
+    fn paint_test_grid() -> std::rc::Rc<std::cell::RefCell<super::Grid>> {
+        use super::*;
+        Rc::new(RefCell::new(Grid {
+            vt: Vt::new(10, 4),
+            core: crate::hc::offline(),
+            channel: None,
+            attach_ready: false,
+            fit_ready: None,
+            cell: size(px(9.0), px(18.0)),
+            scale: 1.0,
+            vt_cell: (9, 18),
+            told_display: None,
+            origin: Point::default(),
+            buttons_down: Vec::new(),
+            images: HashMap::new(),
+            hover: None,
+            link_spans: Vec::new(),
+            marked: None,
+            cursor_at: None,
+            thumb: None,
+            track: None,
+            painted: Vec::new(),
+            painted_with: (0, Size::default(), font(""), 0, false),
+            vt_dirty: false,
+        }))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn alt_screen_scrolling_reuses_shifted_rows_and_clamps_wheel_reports() {
+        use super::*;
+        use std::borrow::Cow;
+
+        struct Painter {
+            grid: Rc<RefCell<Grid>>,
+        }
+        impl Render for Painter {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let grid_paint = self.grid.clone();
+                let grid = self.grid.clone();
+                div()
+                    .size_full()
+                    .bg(rgb(0x000000))
+                    .child(canvas(
+                        move |_, window, _| {
+                            // A fixed grid: the headless window's layout bounds
+                            // are not what this test is about.
+                            grid.borrow_mut().fit(20, 12, cell_size(window), window.scale_factor());
+                        },
+                        move |bounds, _, window, cx| paint_grid(bounds, &grid_paint, false, window, cx),
+                    ))
+            }
+        }
+
+        let platform = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT));
+        let system = TextSystem::new(platform.clone());
+        system.add_fonts(vec![Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf"))]).unwrap();
+        let mut cx = HeadlessAppContext::with_platform(platform, Arc::new(()), gpui_platform::current_headless_renderer);
+        let original = crate::settings::get();
+        let mut settings = (*original).clone();
+        settings.font_family = crate::settings::DEFAULT_FONT.into();
+        settings.font_size = 12.;
+        crate::settings::set(settings.clone());
+
+        let grid = paint_test_grid();
+        let window = cx.open_window(size(px(160.), px(400.)), |_, cx| cx.new(|_| Painter { grid: grid.clone() })).unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .unwrap();
+
+        // A mouse-tracking alt-screen program (Codex shape): fit first, then
+        // fill every row with distinct content, two of them identical.
+        cx.update_window(window.into(), |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .unwrap();
+        let rows = grid.borrow().vt.rows as usize;
+        assert!(rows >= 6, "the fixed test grid has rows ({rows})");
+        {
+            let mut g = grid.borrow_mut();
+            g.vt.write(b"\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+            for y in 1..=rows {
+                let text = if y == 6 || y == 7 { "dup line ab".to_owned() } else { format!("row {y:02} content") };
+                g.vt.write(format!("\x1b[{y};1H{text}").as_bytes());
+            }
+            g.vt.write(b"\x1b[1;1H");
+        }
+        cx.update_window(window.into(), |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .unwrap();
+        // Identical rows share one shaped drawing within a frame.
+        {
+            let g = grid.borrow();
+            assert!(Rc::ptr_eq(&g.painted[5].1, &g.painted[6].1), "identical rows reuse one RowOp list");
+        }
+        let old_ops: Vec<std::rc::Rc<Vec<RowOp>>> =
+            grid.borrow().painted.iter().map(|(_, ops, _)| std::rc::Rc::clone(ops)).collect();
+
+        // Scroll the content up one line: park the cursor on the bottom row,
+        // then newline (the alt screen scrolls) and write the exposed line.
+        {
+            let mut g = grid.borrow_mut();
+            let bottom = g.vt.rows;
+            g.vt.write(format!("\x1b[{bottom};1H").as_bytes());
+            g.vt.write(b"\nnew bottom line");
+        }
+        cx.update_window(window.into(), |_, window, cx| {
+            let _ = window.draw(cx);
+        })
+        .unwrap();
+        {
+            let g = grid.borrow();
+            for y in 0..rows - 2 {
+                assert!(
+                    Rc::ptr_eq(&g.painted[y].1, &old_ops[y + 1]),
+                    "row {y} shifted up reuses the previous frame's RowOps"
+                );
+            }
+            assert!(
+                !Rc::ptr_eq(&g.painted[rows - 1].1, &old_ops[0]),
+                "the newly exposed bottom row is shaped anew"
+            );
+        }
+
+        // Wheel reports clamp into the grid even from beyond the right/bottom padding.
+        {
+            let mut g = grid.borrow_mut();
+            let beyond = point(
+                g.origin.x + px(f32::from(g.cell.width) * f32::from(g.vt.cols) + 40.0),
+                g.origin.y + px(f32::from(g.cell.height) * f32::from(g.vt.rows) + 40.0),
+            );
+            let ((x, y), size) = mouse_at_clamped(&g, beyond);
+            let (_, _, cell_w, cell_h) = size;
+            assert!(x <= size.0 as f32 * cell_w - 0.5, "x {x} never reaches Ghostty's out-of-viewport margin");
+            assert!(y <= size.1 as f32 * cell_h - 0.5, "y {y} never reaches Ghostty's out-of-viewport margin");
+            let out = scroll_mouse_bytes(&mut g.vt, point(0, 3), Default::default(), x, y, size);
+            assert!(!out.is_empty(), "clamped coordinates encode valid SGR wheel bytes");
+        }
+
+        crate::settings::set((*original).clone());
+    }
+
+    #[test]
+    fn scroll_steps_reverses_direction_without_a_dead_zone() {
+        use super::*;
+        let mut scrolled = 0.0f32;
+        // A Wayland touchpad streams small moves with no Started phase.
+        for lines in [0.4f32, 0.4, 0.4, 0.4, 0.4] {
+            scroll_steps(&mut scrolled, TouchPhase::Moved, lines, 40.0);
+        }
+        // Fractions add up to whole lines: the sixth notch crosses the second line.
+        assert_eq!(scroll_steps(&mut scrolled, TouchPhase::Moved, 0.4, 40.0), 0);
+        // Reversing resets the remainder: no dead zone coasting through zero.
+        assert_eq!(scroll_steps(&mut scrolled, TouchPhase::Moved, -0.45, 40.0), 0, "the reversal resets the remainder");
+        assert_eq!(scroll_steps(&mut scrolled, TouchPhase::Moved, -0.45, 40.0), 0);
+        assert_eq!(scroll_steps(&mut scrolled, TouchPhase::Moved, -0.45, 40.0), -1, "the reverse direction accumulates from zero");
+        assert_eq!(scroll_steps(&mut scrolled, TouchPhase::Moved, -0.45, 40.0), 0);
+        assert_eq!(scroll_steps(&mut scrolled, TouchPhase::Moved, -0.45, 40.0), -1);
+        assert_eq!(scroll_steps(&mut scrolled, TouchPhase::Moved, 0.45, 40.0), 0, "reversing again starts clean");
+        assert_eq!(scroll_steps(&mut scrolled, TouchPhase::Moved, 0.45, 40.0), 0);
+        assert_eq!(scroll_steps(&mut scrolled, TouchPhase::Moved, 0.45, 40.0), 1);
+        assert_eq!(scroll_steps(&mut scrolled, TouchPhase::Moved, 0.45, 40.0), 0);
+    }
+
+    #[gpui::test]
+    fn mouse_tracking_scroll_keeps_idle_terminals_idle(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t_scroll".into(), (20, 6), cx));
+        terminal.update(cx, |t, cx| {
+            t.attached_at = Instant::now() - Duration::from_secs(30);
+            t.grid.borrow_mut().vt.write(b"\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[Hready> ");
+            t.redraw_soon(cx);
+            // A forwarded wheel scroll: the local VT is unchanged, the program is
+            // about to repaint, and the redraw must not read as new working output.
+            t.scrolled_at.set(Some(Instant::now()));
+            assert!(t.ingest([crate::hc::Stream::Data(b"\x1b[?25l\x1b[3;1Hfull screen repaint\x1b[?25h".to_vec())], cx));
+            assert!(t.last_output_at().is_none(), "a scroll redraw on an idle terminal is not working output");
+            assert!(!t.has_active_output(Instant::now()));
+
+            // Real output after the scroll window closed still lands: the
+            // fingerprint refreshes on candidate output.
+            t.scrolled_at.set(Some(Instant::now() - Duration::from_millis(400)));
+            assert!(t.ingest([crate::hc::Stream::Data(b"\x1b[2J\x1b[H\x1b[4;1Hactually finished> ".to_vec())], cx));
+            assert!(t.last_output_at().is_some(), "genuine output after scrolling still marks the turn");
+        });
     }
 }

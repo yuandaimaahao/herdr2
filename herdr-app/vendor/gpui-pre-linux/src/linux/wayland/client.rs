@@ -31,6 +31,90 @@ use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_data_device_manager::DndAction;
 use wayland_client::protocol::wl_data_offer::WlDataOffer;
 use wayland_client::protocol::wl_pointer::AxisSource;
+
+// HERDR: wheel frames must resolve no matter how the compositor orders
+// wl_pointer events. AxisSource may arrive after Axis, wheel devices may send
+// plain Axis without AxisValue120/AxisDiscrete, and touchpads stream
+// continuous motion only; nothing is dropped and discrete steps always win
+// within a frame (see `resolve_wayland_scroll_frame`).
+#[derive(Default)]
+struct ScrollFrame {
+    /// `None` until the compositor reports a source; reset after every frame.
+    axis_source: Option<AxisSource>,
+    continuous_scroll_delta: Option<Point<Pixels>>,
+    discrete_scroll_delta: Option<Point<f32>>,
+    scroll_event_received: bool,
+}
+
+/// Picks the scroll delta a completed frame reports: discrete wheel steps
+/// (`AxisValue120` / `AxisDiscrete`) always win over concurrent continuous
+/// motion, whatever order the events came in; touchpad and plain-Axis wheels
+/// report their continuous motion as pixels.
+fn resolve_wayland_scroll_frame(
+    axis_source: Option<AxisSource>,
+    discrete: Option<Point<f32>>,
+    continuous: Option<Point<Pixels>>,
+) -> Option<ScrollDelta> {
+    let _ = axis_source;
+    if let Some(lines) = discrete {
+        return Some(ScrollDelta::Lines(lines));
+    }
+    continuous.map(ScrollDelta::Pixels)
+}
+
+impl ScrollFrame {
+    fn set_source(&mut self, source: AxisSource) {
+        self.axis_source = Some(source);
+    }
+
+    /// wl_pointer::Axis: continuous motion in surface coordinates.
+    fn add_axis(&mut self, horizontal: bool, value: f32, axis_modifier: f32) {
+        self.scroll_event_received = true;
+        let delta = self.continuous_scroll_delta.get_or_insert(point(px(0.0), px(0.0)));
+        let moved = px(value * 3.0 * axis_modifier);
+        if horizontal {
+            delta.x += moved;
+        } else {
+            delta.y += moved;
+        }
+    }
+
+    /// wl_pointer::AxisDiscrete: whole wheel notches.
+    fn add_discrete(&mut self, horizontal: bool, steps: f32, axis_modifier: f32) {
+        self.scroll_event_received = true;
+        let delta = self.discrete_scroll_delta.get_or_insert(point(0.0, 0.0));
+        let moved = steps * axis_modifier * SCROLL_LINES;
+        if horizontal {
+            delta.x += moved;
+        } else {
+            delta.y += moved;
+        }
+    }
+
+    /// wl_pointer::AxisValue120: wheel motion in 120ths of a notch.
+    fn add_value120(&mut self, horizontal: bool, value120: i32, axis_modifier: f32) {
+        self.scroll_event_received = true;
+        let delta = self.discrete_scroll_delta.get_or_insert(point(0.0, 0.0));
+        let moved = value120 as f32 / 120.0 * axis_modifier * SCROLL_LINES;
+        if horizontal {
+            delta.x += moved;
+        } else {
+            delta.y += moved;
+        }
+    }
+
+    /// wl_pointer::Frame: resolve the frame and reset the per-frame state.
+    fn take_frame(&mut self) -> Option<ScrollDelta> {
+        if !self.scroll_event_received {
+            return None;
+        }
+        self.scroll_event_received = false;
+        let source = self.axis_source.take();
+        let discrete = self.discrete_scroll_delta.take();
+        let continuous = self.continuous_scroll_delta.take();
+        resolve_wayland_scroll_frame(source, discrete, continuous)
+    }
+}
 use wayland_client::protocol::{
     wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_output, wl_region,
 };
@@ -381,13 +465,10 @@ pub(crate) struct WaylandClientState {
     repeat: KeyRepeat,
     pub modifiers: Modifiers,
     pub capslock: Capslock,
-    axis_source: AxisSource,
     pub mouse_location: Option<Point<Pixels>>,
-    continuous_scroll_delta: Option<Point<Pixels>>,
-    discrete_scroll_delta: Option<Point<f32>>,
     vertical_modifier: f32,
     horizontal_modifier: f32,
-    scroll_event_received: bool,
+    scroll: ScrollFrame,
     enter_token: Option<()>,
     button_pressed: Option<MouseButton>,
     mouse_focused_window: Option<WaylandWindowStatePtr>,
@@ -1071,13 +1152,10 @@ impl WaylandConnection {
                 platform: false,
             },
             capslock: Capslock { on: false },
-            scroll_event_received: false,
-            axis_source: AxisSource::Wheel,
             mouse_location: None,
-            continuous_scroll_delta: None,
-            discrete_scroll_delta: None,
             vertical_modifier: -1.0,
             horizontal_modifier: -1.0,
+            scroll: ScrollFrame::default(),
             button_pressed: None,
             mouse_focused_window: None,
             keyboard_focused_window: None,
@@ -2515,16 +2593,14 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
             wl_pointer::Event::AxisSource {
                 axis_source: WEnum::Value(axis_source),
             } => {
-                state.axis_source = axis_source;
+                state.scroll.set_source(axis_source);
             }
             wl_pointer::Event::Axis {
                 axis: WEnum::Value(axis),
                 value,
                 ..
             } => {
-                if state.axis_source == AxisSource::Wheel {
-                    return;
-                }
+                // HERDR: never dropped, whatever the (possibly unreported) source says.
                 let axis = if state.modifiers.shift {
                     wl_pointer::Axis::HorizontalScroll
                 } else {
@@ -2535,26 +2611,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     wl_pointer::Axis::HorizontalScroll => state.horizontal_modifier,
                     _ => 1.0,
                 };
-                state.scroll_event_received = true;
-                let scroll_delta = state
-                    .continuous_scroll_delta
-                    .get_or_insert(point(px(0.0), px(0.0)));
-                let modifier = 3.0;
-                match axis {
-                    wl_pointer::Axis::VerticalScroll => {
-                        scroll_delta.y += px(value as f32 * modifier * axis_modifier);
-                    }
-                    wl_pointer::Axis::HorizontalScroll => {
-                        scroll_delta.x += px(value as f32 * modifier * axis_modifier);
-                    }
-                    _ => unreachable!(),
-                }
+                state.scroll.add_axis(axis == wl_pointer::Axis::HorizontalScroll, value as f32, axis_modifier);
             }
             wl_pointer::Event::AxisDiscrete {
                 axis: WEnum::Value(axis),
                 discrete,
             } => {
-                state.scroll_event_received = true;
                 let axis = if state.modifiers.shift {
                     wl_pointer::Axis::HorizontalScroll
                 } else {
@@ -2566,22 +2628,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     _ => 1.0,
                 };
 
-                let scroll_delta = state.discrete_scroll_delta.get_or_insert(point(0.0, 0.0));
-                match axis {
-                    wl_pointer::Axis::VerticalScroll => {
-                        scroll_delta.y += discrete as f32 * axis_modifier * SCROLL_LINES;
-                    }
-                    wl_pointer::Axis::HorizontalScroll => {
-                        scroll_delta.x += discrete as f32 * axis_modifier * SCROLL_LINES;
-                    }
-                    _ => unreachable!(),
-                }
+                state.scroll.add_discrete(axis == wl_pointer::Axis::HorizontalScroll, discrete as f32, axis_modifier);
             }
             wl_pointer::Event::AxisValue120 {
                 axis: WEnum::Value(axis),
                 value120,
             } => {
-                state.scroll_event_received = true;
                 let axis = if state.modifiers.shift {
                     wl_pointer::Axis::HorizontalScroll
                 } else {
@@ -2593,46 +2645,20 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     _ => unreachable!(),
                 };
 
-                let scroll_delta = state.discrete_scroll_delta.get_or_insert(point(0.0, 0.0));
-                let wheel_percent = value120 as f32 / 120.0;
-                match axis {
-                    wl_pointer::Axis::VerticalScroll => {
-                        scroll_delta.y += wheel_percent * axis_modifier * SCROLL_LINES;
-                    }
-                    wl_pointer::Axis::HorizontalScroll => {
-                        scroll_delta.x += wheel_percent * axis_modifier * SCROLL_LINES;
-                    }
-                    _ => unreachable!(),
-                }
+                state.scroll.add_value120(axis == wl_pointer::Axis::HorizontalScroll, value120, axis_modifier);
             }
             wl_pointer::Event::Frame => {
-                if state.scroll_event_received {
-                    state.scroll_event_received = false;
-                    let continuous = state.continuous_scroll_delta.take();
-                    let discrete = state.discrete_scroll_delta.take();
-                    if let Some(continuous) = continuous {
-                        if let Some(window) = state.mouse_focused_window.clone() {
-                            let input = PlatformInput::ScrollWheel(ScrollWheelEvent {
-                                position: state.mouse_location.unwrap(),
-                                delta: ScrollDelta::Pixels(continuous),
-                                modifiers: state.modifiers,
-                                touch_phase: TouchPhase::Moved,
-                            });
-                            drop(state);
-                            window.handle_input(input);
-                        }
-                    } else if let Some(discrete) = discrete
-                        && let Some(window) = state.mouse_focused_window.clone()
-                    {
-                        let input = PlatformInput::ScrollWheel(ScrollWheelEvent {
-                            position: state.mouse_location.unwrap(),
-                            delta: ScrollDelta::Lines(discrete),
-                            modifiers: state.modifiers,
-                            touch_phase: TouchPhase::Moved,
-                        });
-                        drop(state);
-                        window.handle_input(input);
-                    }
+                if let Some(delta) = state.scroll.take_frame()
+                    && let Some(window) = state.mouse_focused_window.clone()
+                {
+                    let input = PlatformInput::ScrollWheel(ScrollWheelEvent {
+                        position: state.mouse_location.unwrap(),
+                        delta,
+                        modifiers: state.modifiers,
+                        touch_phase: TouchPhase::Moved,
+                    });
+                    drop(state);
+                    window.handle_input(input);
                 }
             }
             _ => {}
@@ -3119,6 +3145,62 @@ mod tests {
         assert!(wl_output_version(1).is_err());
         assert_eq!(wl_seat_version(5).expect("minimum seat version"), 5);
         assert_eq!(wl_output_version(2).expect("minimum output version"), 2);
+    }
+
+    // HERDR: wheel frames resolve no matter how wl_pointer orders the events.
+    #[test]
+    fn wheel_frames_resolve_discrete_steps_in_any_event_order() {
+        // Axis first, source last — the order the Wayland spec permits.
+        let mut late_source = ScrollFrame::default();
+        late_source.add_axis(false, 15.0, 1.0);
+        late_source.add_value120(false, 120, 1.0);
+        late_source.set_source(AxisSource::Wheel);
+        assert!(
+            matches!(late_source.take_frame(), Some(ScrollDelta::Lines(_))),
+            "discrete steps win over concurrent continuous motion"
+        );
+        assert_eq!(late_source.axis_source, None, "the source resets with the frame");
+
+        // Source first, then Axis, then the notch.
+        let mut early_source = ScrollFrame::default();
+        early_source.set_source(AxisSource::Wheel);
+        early_source.add_axis(false, 15.0, 1.0);
+        early_source.add_value120(false, -120, 1.0);
+        let delta = early_source.take_frame().expect("a well-formed wheel frame scrolls");
+        match delta {
+            ScrollDelta::Lines(lines) => assert!(lines.y < 0.0, "the notch direction survives"),
+            _ => panic!("discrete steps must resolve as lines"),
+        }
+    }
+
+    #[test]
+    fn wheel_frames_with_plain_axis_still_scroll() {
+        let mut frame = ScrollFrame::default();
+        frame.set_source(AxisSource::Wheel);
+        frame.add_axis(false, 10.0, 1.0);
+        let delta = frame.take_frame().expect("a wheel without discrete steps must not be dropped");
+        assert!(matches!(delta, ScrollDelta::Pixels(_)));
+        assert_eq!(frame.continuous_scroll_delta, None, "the frame resets its deltas");
+    }
+
+    #[test]
+    fn touchpad_frames_report_pixels_and_reset_between_gestures() {
+        let mut frame = ScrollFrame::default();
+        frame.set_source(AxisSource::Finger);
+        frame.add_axis(false, 5.0, 1.0);
+        frame.add_axis(true, 2.0, 1.0);
+        let delta = frame.take_frame().expect("touchpad motion scrolls");
+        match delta {
+            ScrollDelta::Pixels(p) => {
+                assert!(p.y != px(0.0) && p.x != px(0.0));
+            }
+            _ => panic!("continuous motion must resolve as pixels"),
+        }
+        // A wheel notch in the next frame resolves as lines again.
+        frame.add_value120(false, 120, 1.0);
+        assert!(matches!(frame.take_frame(), Some(ScrollDelta::Lines(_))));
+        // And a sourceless frame without events sends nothing.
+        assert!(frame.take_frame().is_none());
     }
 
     #[test]
