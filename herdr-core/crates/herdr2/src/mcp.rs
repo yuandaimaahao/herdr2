@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Write};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Framing {
+pub(crate) enum Framing {
     ContentLength,
     Ndjson,
 }
@@ -17,7 +17,7 @@ pub fn serve_stdio() -> Result<(), RpcError> {
     serve_stdio_profile(None)
 }
 
-/// Serves MCP JSON-RPC 2.0 for the requested tool surface profile (`None`/`"default"` or `"drove-worker"`).
+/// Serves MCP JSON-RPC 2.0 for the requested tool surface profile (`None`/`"default"`, `"drove-worker"`, or `"pair-worker"`).
 pub fn serve_stdio_profile(profile: Option<&str>) -> Result<(), RpcError> {
     let effective = profile
         .map(|s| s.trim().to_ascii_lowercase())
@@ -29,12 +29,22 @@ pub fn serve_stdio_profile(profile: Option<&str>) -> Result<(), RpcError> {
         return serve_drove_worker_streams(BufReader::new(stdin.lock()), stdout.lock(), &drove_worker_http_post)
             .map_err(|e| RpcError::internal(format!("drove-worker mcp stdio failed: {e}")));
     }
+    let pair_worker_identity = if effective.as_deref() == Some("pair-worker") {
+        Some(crate::pair_worker_mcp::PairWorkerIdentity::from_env()?)
+    } else {
+        None
+    };
     let paths = Paths::from_env()?;
-    serve_streams(BufReader::new(stdin.lock()), stdout.lock(), &|method, params| {
+    let call = |method: &str, params: Value| {
         let stream = client::connect_or_start(&paths)?;
         client::call(&stream, method, params).map_err(|e| client::explain_closed(&paths, e))
-    })
-    .map_err(|e| RpcError::internal(format!("mcp stdio failed: {e}")))
+    };
+    if let Some(identity) = pair_worker_identity {
+        return crate::pair_worker_mcp::serve_streams(BufReader::new(stdin.lock()), stdout.lock(), &identity, &call)
+            .map_err(|e| RpcError::internal(format!("pair-worker mcp stdio failed: {e}")));
+    }
+    serve_streams(BufReader::new(stdin.lock()), stdout.lock(), &call)
+        .map_err(|e| RpcError::internal(format!("mcp stdio failed: {e}")))
 }
 
 fn serve_streams<R: BufRead, W: Write>(
@@ -55,7 +65,7 @@ fn serve_streams<R: BufRead, W: Write>(
     Ok(())
 }
 
-fn read_message<R: BufRead>(reader: &mut R, hint: Option<Framing>) -> io::Result<Option<(Value, Framing)>> {
+pub(crate) fn read_message<R: BufRead>(reader: &mut R, hint: Option<Framing>) -> io::Result<Option<(Value, Framing)>> {
     let mut first = String::new();
     loop {
         first.clear();
@@ -98,7 +108,7 @@ fn parse_content_length(line: &str) -> Option<usize> {
     k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok()).flatten()
 }
 
-fn write_message<W: Write>(writer: &mut W, msg: &Value, framing: Framing) -> io::Result<()> {
+pub(crate) fn write_message<W: Write>(writer: &mut W, msg: &Value, framing: Framing) -> io::Result<()> {
     let json = serde_json::to_string(msg).map_err(io::Error::other)?;
     match framing {
         Framing::ContentLength => {
@@ -311,7 +321,7 @@ fn dispatch_tool(params: &Value, call: &impl Fn(&str, Value) -> Result<Value, Rp
     tool_response(call(rpc.0, rpc.1))
 }
 
-fn tool_response(response: Result<Value, RpcError>) -> Value {
+pub(crate) fn tool_response(response: Result<Value, RpcError>) -> Value {
     match response {
         Ok(res) => {
             let text = serde_json::to_string_pretty(&res).unwrap_or_else(|_| res.to_string());
@@ -328,7 +338,7 @@ fn tool_response(response: Result<Value, RpcError>) -> Value {
     }
 }
 
-fn tool_error(text: String) -> Value {
+pub(crate) fn tool_error(text: String) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": true })
 }
 

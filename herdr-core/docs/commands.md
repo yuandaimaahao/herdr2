@@ -3365,7 +3365,7 @@ Usage: h2 mcp [OPTIONS]
 
 Options:
       --json               JSON output even in a terminal
-      --profile <PROFILE>  Tool surface profile (`default` or `drove-worker`)
+      --profile <PROFILE>  Tool surface profile (`default`, `drove-worker`, or `pair-worker`)
   -h, --help               Print help
 ```
 
