@@ -19,38 +19,13 @@ import {
   resolveMainWorkspaceAgents, resolveWorktreeAgents, buildWorktreeMergePrompt, buildNewAgentTabArgs,
 } from "./merge_model.js";
 import { renderMergeSummaryCard, renderMergeCleanupToggle } from "./merge_summary_ui.js";
+import { withAlpha, runGit, statusBadgeMeta, mergeCleanupAgentsList } from "./merge_helpers.js";
 
 const CATALOG_CACHE_KEY = "handoff.agentCatalogByMachine";
 const KNOWN_CACHE_KEY = "new-menu.agents";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
-
-function withAlpha(hex, alphaHex) {
-  if (typeof hex !== "string") return null;
-  if (/^#[0-9a-fA-F]{6}$/.test(hex)) return `${hex}${alphaHex}`;
-  if (/^#[0-9a-fA-F]{8}$/.test(hex)) return `${hex.slice(0, 7)}${alphaHex}`;
-  return null;
-}
-
-async function runGit(cwd, args, on) {
-  if (!cwd) return { ok: false, out: "", err: "" };
-  try {
-    const r = await exec("git", args, { cwd, on: on || undefined });
-    return { ok: r.code === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? r.stdout ?? "").trim() };
-  } catch (e) {
-    return { ok: false, out: "", err: String(e?.message ?? e) };
-  }
-}
-
-function statusBadgeMeta(t, status) {
-  switch (status) {
-    case "working": return { label: tr("Working", "运行中"), color: t.working ?? t.accent ?? "#3b82f6" };
-    case "blocked": return { label: tr("Needs you", "待确认"), color: t.blocked ?? "#f59e0b" };
-    case "done": return { label: tr("Done", "已完成"), color: t.done ?? "#22c55e" };
-    default: return { label: tr("Idle", "空闲"), color: t.muted ?? t.dim };
-  }
-}
 
 export class WorktreeMergeController {
   constructor(initialProps, cx) {
@@ -67,6 +42,11 @@ export class WorktreeMergeController {
     this.mainSpaceId = this.props.mainSpaceId ?? null;
     this.mainSpaceName = String(this.props.mainSpaceName ?? "").trim();
     this.mainFolder = normalizePath(this.props.mainFolder);
+    this.isTempWorktree = Boolean(this.props.isTempWorktree);
+    this.preferredTargetAgent = String(this.props.preferredTargetAgent ?? this.props.mainAgentAddr ?? "").trim();
+    this.mainAgentAddr = String(this.props.mainAgentAddr ?? this.props.preferredTargetAgent ?? "").trim() || null;
+    this.subAgents = Array.isArray(this.props.subAgents) ? this.props.subAgents : [];
+    this.wtHeadCommit = String(this.props.wtHeadCommit ?? "").trim();
 
     const rawBatch = Array.isArray(this.props.worktrees) ? this.props.worktrees : [];
     this.batchItems = rawBatch.map((w, idx) => {
@@ -92,7 +72,7 @@ export class WorktreeMergeController {
     this.handle = cx.focus_handle?.();
     this.handle?.focus?.();
 
-    this.targetMode = "new"; // "new" | "existing"
+    this.targetMode = this.preferredTargetAgent ? "existing" : "new"; // "new" | "existing"
     this.runtimeMode = "acp"; // "acp" | "cli"
     this.preset = "";
     this.model = "";
@@ -200,6 +180,10 @@ export class WorktreeMergeController {
     const list = this.mainWorkspaceAgents();
     if (list.length === 0) {
       this.selectedExisting = "";
+      return list;
+    }
+    if (this.preferredTargetAgent && list.some((a) => a.address === this.preferredTargetAgent) && !this.selectedExisting) {
+      this.selectedExisting = this.preferredTargetAgent;
       return list;
     }
     if (!this.selectedExisting || !list.some((a) => a.address === this.selectedExisting)) {
@@ -362,7 +346,7 @@ export class WorktreeMergeController {
   }
 
   worktreeCleanupAgents(excludeAddresses = []) {
-    return resolveWorktreeAgents({
+    const resolved = resolveWorktreeAgents({
       worktreeSpaceId: this.isBatch ? null : this.worktreeSpaceId,
       worktreeFolder: this.isBatch ? "" : this.worktreeFolder,
       worktrees: this.isBatch ? this.selectedBatchItems() : null,
@@ -371,6 +355,13 @@ export class WorktreeMergeController {
       terminalsList: typeof terminals === "function" ? terminals() : [],
       panesList: typeof panes === "function" ? panes() : [],
       spacesList: typeof spaces === "function" ? spaces() : [],
+      excludeAddresses,
+    });
+    return mergeCleanupAgentsList({
+      isBatch: this.isBatch,
+      isTempWorktree: this.isTempWorktree,
+      subAgents: this.subAgents,
+      resolvedAgents: resolved,
       excludeAddresses,
     });
   }
@@ -410,6 +401,9 @@ export class WorktreeMergeController {
       mainFolder,
       mainBranch,
       cleanupAfterMerge: this.cleanupAfterMerge,
+      isTempWorktree: this.isTempWorktree,
+      mainAgentAddr: this.mainAgentAddr,
+      wtHeadCommit: this.wtHeadCommit,
       extraNote: String(this.extraInput?.value?.() ?? ""),
       isZh: isZh(),
     });
@@ -468,7 +462,7 @@ export class WorktreeMergeController {
       return;
     }
 
-    const launchInSpace = (spaceId) => {
+    const launchInSpace = (spaceId, notifyCx) => {
       const built = buildNewAgentTabArgs({
         mainSpaceId: spaceId,
         mainFolder,
@@ -486,7 +480,7 @@ export class WorktreeMergeController {
       if (!built) {
         this.error = tr("Could not build agent launch command.", "无法构造智能体启动参数。");
         this.busy = false;
-        cx?.notify?.();
+        notifyCx?.notify?.();
         return;
       }
       if (spaceId) run("space.select", { id: spaceId });
@@ -501,7 +495,7 @@ export class WorktreeMergeController {
     };
 
     if (mainSp?.id) {
-      launchInSpace(mainSp.id);
+      launchInSpace(mainSp.id, cx);
       return;
     }
 
@@ -522,7 +516,7 @@ export class WorktreeMergeController {
           if (typeof tcx?.sleep === "function") await tcx.sleep(40);
           else break;
         }
-        launchInSpace(foundId);
+        launchInSpace(foundId, tcx);
       } catch (err) {
         this.error = String(err?.message ?? err ?? "");
         this.busy = false;
@@ -951,7 +945,7 @@ export class WorktreeMergeController {
                 .children(
                   existingList.map((ag) => {
                     const picked = this.selectedExisting === ag.address;
-                    const st = statusBadgeMeta(t, ag.status);
+                    const st = statusBadgeMeta(t, ag.status, tr);
                     const pic = ag.program?.icon
                       ? (ag.program.tint ? svg(ag.program.icon).size(14).flex_none().text_color(t.foreground) : image(ag.program.icon).w(14).h(14).flex_none())
                       : svg("mods/workspace-chrome/terminal.svg").size(13).flex_none().text_color(t.muted);

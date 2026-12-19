@@ -6,7 +6,7 @@ import { agents, terminals, panes, focused, spaces, machines, run, h2, checking,
 import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "./briefing_model.js";
 import { qualifyPeerAddr, isPairChild, lineageBadgeInfo, synthesizePairPendingKids, openPairDialogFor, launchPendingPairSub, launchPendingPairReviewer } from "./pair_helpers.js";
 import { buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec, buildWorktreeCloseOverlaySpec, buildWorktreeRemoveOverlaySpec, buildWorktreeBatchMergeOverlaySpec } from "./worktree_tree.js";
-import { renderSpaceGroupHeader, renderWorktreeSubHeader } from "./space_headers.js";
+import { renderSpaceGroupHeader, renderWorktreeSubHeader, renderWorktreeCategoryChildren } from "./space_headers.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -2209,6 +2209,7 @@ export default class Agents extends View {
         spaceById,
         allByAddr,
         spaceWorktrees,
+        discoveredWorktrees: typeof shared === "function" ? (shared("space.discoveredWorktrees") ?? {}) : {},
         hasRemote,
         machineOf,
         orderComparator,
@@ -2837,13 +2838,7 @@ export default class Agents extends View {
             .pl(6)
             .border_l(1)
             .border_color(t.border)
-            .children(
-              g.worktrees.flatMap((wt) => (
-                this.folded.has(wt.id)
-                  ? [worktreeHeader(wt)]
-                  : [worktreeHeader(wt), renderGroupBody(wt)]
-              )),
-            ),
+            .children(renderWorktreeCategoryChildren(g, { t, tr, folded: this.folded, worktreeHeader, renderGroupBody })),
         );
       }
       return out;

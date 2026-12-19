@@ -191,6 +191,7 @@ export function buildGroupedSpaceTree({
   spaceById = new Map(),
   allByAddr = new Map(),
   spaceWorktrees = {},
+  discoveredWorktrees = {},
   hasRemote = false,
   machineOf,
   orderComparator,
@@ -315,6 +316,70 @@ export function buildGroupedSpaceTree({
       });
     }
 
+    // Pass 3: mount discovered sub-agent temporary worktrees under their owner (or repo main) workspace.
+    if (discoveredWorktrees && typeof discoveredWorktrees === "object") {
+      const seenTempPaths = new Set();
+      for (const grp of devGroups) {
+        for (const wt of grp.worktrees) {
+          if (wt.worktreeFolder) seenTempPaths.add(normalizePath(wt.worktreeFolder));
+        }
+      }
+      for (const entries of Object.values(discoveredWorktrees)) {
+        for (const wt of Array.isArray(entries) ? entries : []) {
+          if (!wt?.isTempWorktree || !wt?.path) continue;
+          const wtMachine = typeof wt.machine === "string" && wt.machine.trim() ? wt.machine.trim() : null;
+          if (hasRemote && wtMachine !== dev) continue;
+          const wtPath = normalizePath(wt.path);
+          if (seenTempPaths.has(wtPath)) continue;
+          const ownerFolder = normalizePath(wt.mainAgentFolder || wt.mainFolder || "");
+          let targetGrp = (wt.mainSpaceId && parentMap.get(`sp-${wt.mainSpaceId}`)) || null;
+          if (!targetGrp && ownerFolder) {
+            targetGrp = devGroups.find((grp) => {
+              const sp = grp.spaceId ? spaceById.get(grp.spaceId) : null;
+              return sp && samePath(sp.folder, ownerFolder);
+            }) ?? null;
+          }
+          if (!targetGrp && wt.mainFolder) {
+            const mf = normalizePath(wt.mainFolder);
+            targetGrp = devGroups.find((grp) => {
+              const sp = grp.spaceId ? spaceById.get(grp.spaceId) : null;
+              return sp && samePath(sp.folder, mf);
+            }) ?? null;
+          }
+          if (!targetGrp && wt.repo) {
+            targetGrp = devGroups.find((grp) => {
+              const info = grp.spaceId ? spaceWorktrees?.[grp.spaceId] : null;
+              return info?.repo === wt.repo;
+            }) ?? null;
+          }
+          if (!targetGrp) continue;
+          seenTempPaths.add(wtPath);
+          targetGrp.worktrees.push({
+            id: `wt-temp:${wtPath}`,
+            spaceId: null,
+            parentSpaceId: targetGrp.spaceId ?? wt.mainSpaceId ?? null,
+            machine: wtMachine ?? dev,
+            label: wt.subAgentName || wt.name || folderBaseName(wtPath),
+            mainName: wt.mainSpaceName || targetGrp.label || folderBaseName(ownerFolder) || "Main",
+            mainFolder: ownerFolder,
+            worktreeFolder: wtPath,
+            branch: wt.detached ? "" : String(wt.branch || "").trim(),
+            isSessionWorktree: false,
+            isTempWorktree: true,
+            category: "temp",
+            subAgentAddr: wt.subAgentAddr ?? null,
+            subAgents: Array.isArray(wt.subAgents) ? wt.subAgents : [],
+            mainAgentAddr: wt.mainAgentAddr ?? null,
+            mainAgentName: wt.mainAgentName ?? "",
+            hasLiveSub: Boolean(wt.hasLiveSub),
+            mergeStatus: null,
+            members: [],
+            _rank: Number.POSITIVE_INFINITY,
+          });
+        }
+      }
+    }
+
     devGroups.sort((a, b) => a._rank - b._rank);
     for (const grp of devGroups) {
       grp.worktrees.sort((a, b) => (a._rank ?? Number.POSITIVE_INFINITY) - (b._rank ?? Number.POSITIVE_INFINITY));
@@ -418,16 +483,17 @@ export function buildWorktreeMergeOverlaySpec(wt) {
   };
 }
 
-/** Builds the `openOverlay` spec for closing a child worktree workspace with parent diff preview. */
+/** Builds the `openOverlay` spec for closing a child worktree workspace or Pair temp worktree. */
 export function buildWorktreeCloseOverlaySpec(wt) {
   if (!wt) return null;
   const key = wt.spaceId || wt.worktreeSpaceId || wt.worktreeFolder || wt.id || "default";
+  const isTemp = Boolean(wt.isTempWorktree || wt.category === "temp");
   return {
     mod: "worktree",
     kind: "dialog",
-    key: `wt-close-${key}`,
+    key: `wt-close-${isTemp ? "temp-" : ""}${key}`,
     width: 580,
-    height: 540,
+    height: isTemp ? 580 : 540,
     props: {
       action: "close",
       space: wt.spaceId ?? wt.worktreeSpaceId ?? null,
@@ -440,6 +506,12 @@ export function buildWorktreeCloseOverlaySpec(wt) {
       mainFolder: wt.mainFolder || "",
       machine: wt.machine ?? null,
       isSessionWorktree: Boolean(wt.isSessionWorktree),
+      isTempWorktree: isTemp,
+      subAgentAddr: wt.subAgentAddr ?? null,
+      subAgents: Array.isArray(wt.subAgents) ? wt.subAgents : [],
+      mainAgentAddr: wt.mainAgentAddr ?? null,
+      mainAgentName: wt.mainAgentName ?? "",
+      ...(isTemp ? { deleteWorktree: true, deleteBranch: true } : {}),
     },
   };
 }
@@ -464,9 +536,9 @@ export function buildWorktreeRemoveOverlaySpec(wt) {
   };
 }
 
-/** Summarizes a main workspace group's child worktrees for the "Merge all" action button. */
+/** Summarizes a main workspace group's formal child worktrees for the "Merge all" action button. */
 export function summarizeGroupWorktreeMerge(group, tr = (en) => en) {
-  const list = Array.isArray(group?.worktrees) ? group.worktrees : [];
+  const list = (Array.isArray(group?.worktrees) ? group.worktrees : []).filter((wt) => !wt?.isTempWorktree && wt?.category !== "temp");
   if (list.length === 0) return null;
   const unmerged = list.filter((wt) => wt?.mergeStatus?.state !== "merged").length;
   const mainName = group.label || list[0]?.mainName || tr("main workspace", "主工作区");
@@ -487,9 +559,9 @@ export function summarizeGroupWorktreeMerge(group, tr = (en) => en) {
   };
 }
 
-/** Builds the `openOverlay` spec for batch-merging all child worktrees under a main workspace. */
+/** Builds the `openOverlay` spec for batch-merging all formal child worktrees under a main workspace. */
 export function buildWorktreeBatchMergeOverlaySpec(group, { spaceById } = {}) {
-  const list = Array.isArray(group?.worktrees) ? group.worktrees : [];
+  const list = (Array.isArray(group?.worktrees) ? group.worktrees : []).filter((wt) => !wt?.isTempWorktree && wt?.category !== "temp");
   if (list.length === 0) return null;
   const first = list[0];
   const mainSpaceId = group.spaceId ?? first.parentSpaceId ?? null;
