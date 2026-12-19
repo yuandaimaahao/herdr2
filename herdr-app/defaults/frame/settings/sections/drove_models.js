@@ -377,6 +377,7 @@ export const droveModelsMethods = {
         out.push(id);
       }
     };
+    for (const m of this.aiModelsResult?.models ?? []) add(m);
     for (const m of this.aiTestResult?.availableModels ?? []) add(m);
     if (this.aiTestResult?.discoveredModel) add(this.aiTestResult.discoveredModel);
     for (const m of this.droveTestResult?.availableModels ?? []) add(m);

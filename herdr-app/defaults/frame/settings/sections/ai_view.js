@@ -10,7 +10,9 @@ export const aiViewMethods = {
     const usage = st.usage ?? {};
     const aiOn = st.enabled !== false;
     const detectedProtocol = this.aiProtocolLabel(
-      (this.aiTestResult?.ok ? this.aiTestResult.protocol : null) ?? st.protocol,
+      (this.aiTestResult?.ok ? this.aiTestResult.protocol : null) ??
+        (this.aiModelsResult?.ok ? this.aiModelsResult.protocol : null) ??
+        st.protocol,
     );
     const ptyArb = switches.ptyStatusArbitration !== false;
     const notesDigest = switches.notesDigest !== false;
@@ -236,22 +238,77 @@ export const aiViewMethods = {
                   ),
               )
               .child(
-                this.droveCardRow(
-                  t,
-                  this.tr("Model", "使用模型"),
-                  aiModels.length > 0
-                    ? this.tr(`${aiModels.length} model(s) discovered from endpoint`, `已从服务端拉取 ${aiModels.length} 个可用模型`)
-                    : this.tr("Save or test connection to load models, or type a custom model ID", "保存或测试连通性后自动拉取模型列表，也可直接输入自定义模型"),
-                  this.drovePicker(
-                    t,
-                    "core-ai-model",
-                    currentAiModel || this.tr("Auto (first available)", "自动选择（首个可用）"),
-                    aiModelItems,
-                    (model, cx) => this.selectAiModel(model || "", cx),
-                    { width: 240, popupWidth: 380, anchor: "bottom_right", allowCustom: true },
-                    cx,
+                h_flex()
+                  .w_full()
+                  .px(14)
+                  .py(11)
+                  .gap(16)
+                  .border_t(1)
+                  .border_color(t.border)
+                  .items_center()
+                  .justify_between()
+                  .child(
+                    v_flex()
+                      .flex_1()
+                      .min_w(0)
+                      .gap(2)
+                      .child(div().text_size(13).text_color(t.foreground).child(this.tr("Model", "使用模型")))
+                      .child(
+                        div()
+                          .text_size(11.5)
+                          .line_height("16px")
+                          .text_color(t.dim)
+                          .child(
+                            aiModels.length > 0
+                              ? this.tr(`${aiModels.length} model(s) discovered from endpoint`, `已从服务端拉取 ${aiModels.length} 个可用模型`)
+                              : this.tr("Click Fetch Models to load from endpoint, or type a custom model ID", "点击「获取模型列表」直接拉取，也可手动输入自定义模型"),
+                          ),
+                      )
+                      .when(Boolean(this.aiModelsResult), (el) => {
+                        const mRes = this.aiModelsResult;
+                        const count = Array.isArray(mRes.models) ? mRes.models.length : 0;
+                        const protoTag = this.aiProtocolLabel(mRes.protocol);
+                        const okWithModels = Boolean(mRes.ok) && count > 0;
+                        const text = okWithModels
+                          ? `✓ ${count} ${this.tr("models", "个模型")}${mRes.latencyMs != null ? ` (${mRes.latencyMs}ms)` : ""}${protoTag ? ` · ${protoTag}` : ""}`
+                          : mRes.ok
+                            ? `⚠ ${this.tr("No models returned", "未返回可用模型")}${mRes.latencyMs != null ? ` (${mRes.latencyMs}ms)` : ""}`
+                            : `✗ ${mRes.error ?? this.tr("Failed to fetch models", "获取模型列表失败")}`;
+                        return el.child(
+                          div()
+                            .id("st-ai-models-status")
+                            .text_size(11.5)
+                            .line_height("16px")
+                            .text_color(okWithModels ? t.ansi2 : t.blocked)
+                            .child(text),
+                        );
+                      }),
+                  )
+                  .child(
+                    h_flex()
+                      .flex_none()
+                      .gap(8)
+                      .items_center()
+                      .child(
+                        this.button(
+                          t,
+                          "st-ai-fetch-models",
+                          this.aiModelsLoading ? this.tr("Fetching…", "获取中…") : this.tr("Fetch Models", "获取模型列表"),
+                          (_e, cx) => this.fetchAiModels(cx),
+                        ).flex_none(),
+                      )
+                      .child(
+                        this.drovePicker(
+                          t,
+                          "core-ai-model",
+                          currentAiModel || this.tr("Auto (first available)", "自动选择（首个可用）"),
+                          aiModelItems,
+                          (model, cx) => this.selectAiModel(model || "", cx),
+                          { width: 240, popupWidth: 380, anchor: "bottom_right", allowCustom: true },
+                          cx,
+                        ),
+                      ),
                   ),
-                ),
               )
               .child(
                 this.droveCardRow(
