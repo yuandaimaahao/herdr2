@@ -601,13 +601,19 @@ fn machine_add_install_auto_installs_skills_only_for_detected_remote_agents() {
 }
 
 #[test]
-fn ai_config_is_shared_and_auto_synced_across_all_connected_machines() {
+fn ai_config_stays_independent_across_connected_machines() {
+    let write_patch = |s: &Session, name: &str, body: serde_json::Value| -> std::path::PathBuf {
+        let path = s.root.join(name);
+        std::fs::write(&path, serde_json::to_vec(&body).unwrap()).unwrap();
+        path
+    };
+
     let rohan = Session::new();
     let gondor = Session::new();
     let mut hub = Session::new();
     hub.env.push(fake_ssh(&hub, &[("rohan", &rohan), ("gondor", &gondor)]));
 
-    // Connect rohan first while hub has no AI config yet.
+    // Connect unconfigured rohan to hub.
     hub.json(&["machine", "add", "rohan"]);
     wait_until("rohan connected", || {
         hub.json(&["machine", "ls"])["machines"]
@@ -615,89 +621,129 @@ fn ai_config_is_shared_and_auto_synced_across_all_connected_machines() {
             .is_some_and(|ms| ms.iter().any(|m| m["name"] == "rohan" && m["state"] == "connected"))
     });
 
-    // 1. Saving AI settings on hub broadcasts to already-connected rohan.
-    let patch_file = hub.root.join("ai-shared.json");
-    std::fs::write(
-        &patch_file,
-        serde_json::to_vec(&json!({
+    // 1. Updating AI settings on hub persists locally and does NOT modify already-connected rohan.
+    let hub_patch = write_patch(
+        &hub,
+        "ai-hub.json",
+        json!({
             "enabled": true,
-            "baseUrl": "https://api.example.com/v1",
+            "baseUrl": "https://hub.example.com/v1",
             "model": "deepseek-chat",
             "effort": "medium",
             "contextWindow": "64k",
             "maxTokens": 2048,
             "language": "zh-CN",
-            "apiKey": "sk-shared-1234567890",
+            "apiKey": "sk-hub-1234567890",
             "ptyStatusArbitration": false,
             "promptMode": "compact"
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let hub_st = hub.json(&["ai", "settings-set", "--file", patch_file.to_str().unwrap(), "--consume"]);
+        }),
+    );
+    let hub_st = hub.json(&["ai", "settings-set", "--file", hub_patch.to_str().unwrap(), "--consume"]);
     assert_eq!(hub_st["configured"], true);
-    assert_eq!(hub_st["baseUrl"], "https://api.example.com/v1");
+    assert_eq!(hub_st["baseUrl"], "https://hub.example.com/v1");
+    assert_eq!(hub_st["model"], "deepseek-chat");
+    assert_eq!(hub_st["effort"], "medium");
+    assert_eq!(hub_st["language"], "zh-CN");
+    assert_eq!(hub_st["switches"]["ptyStatusArbitration"], false);
+    assert_eq!(hub_st["switches"]["promptMode"], "compact");
 
     let rohan_st = rohan.json(&["ai", "status"]);
-    assert_eq!(rohan_st["configured"], true, "rohan should receive broadcast: {rohan_st}");
-    assert_eq!(rohan_st["baseUrl"], "https://api.example.com/v1");
-    assert_eq!(rohan_st["model"], "deepseek-chat");
-    assert_eq!(rohan_st["effort"], "medium");
-    assert_eq!(rohan_st["contextWindow"], "64k");
-    assert_eq!(rohan_st["maxTokens"], 2048);
-    assert_eq!(rohan_st["language"], "zh-CN");
-    assert_eq!(rohan_st["keyMasked"], hub_st["keyMasked"]);
-    assert_eq!(rohan_st["switches"]["ptyStatusArbitration"], false);
-    assert_eq!(rohan_st["switches"]["promptMode"], "compact");
+    assert_eq!(rohan_st["configured"], false, "rohan must stay unconfigured: {rohan_st}");
+    assert_eq!(rohan_st["baseUrl"], "");
+    assert_eq!(rohan_st["model"], "");
+    assert!(rohan_st["keyMasked"].is_null());
+    assert_eq!(rohan_st["switches"]["ptyStatusArbitration"], true);
+    assert_eq!(rohan_st["switches"]["promptMode"], "auto");
 
-    // 2. Adding a brand-new machine (gondor) automatically pushes hub's AI config on connect.
-    hub.json(&["machine", "add", "gondor"]);
-    wait_until("gondor receives synced AI config on connect", || {
-        let st = gondor.json(&["ai", "status"]);
-        st["configured"] == true
-            && st["baseUrl"] == "https://api.example.com/v1"
-            && st["model"] == "deepseek-chat"
-            && st["keyMasked"] == hub_st["keyMasked"]
-    });
-    let gondor_st = gondor.json(&["ai", "status"]);
-    assert_eq!(gondor_st["switches"]["ptyStatusArbitration"], false);
-    assert_eq!(gondor_st["switches"]["promptMode"], "compact");
-
-    // 3. Clearing the API key on hub propagates to all connected machines.
-    let clear_file = hub.root.join("ai-clear.json");
-    std::fs::write(&clear_file, serde_json::to_vec(&json!({ "clearKey": true })).unwrap()).unwrap();
-    hub.json(&["ai", "settings-set", "--file", clear_file.to_str().unwrap(), "--consume"]);
-    assert!(rohan.json(&["ai", "status"])["keyMasked"].is_null());
-    assert!(gondor.json(&["ai", "status"])["keyMasked"].is_null());
-
-    // 4. An unconfigured hub connecting to a legacy pre-configured remote must NOT wipe its config.
-    let legacy = Session::new();
-    let legacy_patch = legacy.root.join("legacy-ai.json");
-    std::fs::write(
-        &legacy_patch,
-        serde_json::to_vec(&json!({
+    // 2. Connecting a pre-configured remote (gondor) does NOT push hub's config or overwrite gondor.
+    let gondor_patch = write_patch(
+        &gondor,
+        "ai-gondor.json",
+        json!({
             "enabled": true,
-            "baseUrl": "https://legacy.example.com/v1",
-            "apiKey": "sk-legacy-9999999999"
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    legacy.json(&["ai", "settings-set", "--file", legacy_patch.to_str().unwrap(), "--consume"]);
-
-    let mut fresh_hub = Session::new();
-    fresh_hub.env.push(fake_ssh(&fresh_hub, &[("legacy", &legacy)]));
-    fresh_hub.json(&["machine", "add", "legacy"]);
-    wait_until("fresh_hub connected to legacy", || {
-        fresh_hub.json(&["machine", "ls"])["machines"]
+            "baseUrl": "https://gondor.example.com/v1",
+            "model": "gondor-model",
+            "effort": "high",
+            "contextWindow": "32k",
+            "maxTokens": 1024,
+            "language": "en",
+            "apiKey": "sk-gondor-9999999999",
+            "ptyStatusArbitration": true,
+            "promptMode": "shared_prefix"
+        }),
+    );
+    let gondor_initial = gondor.json(&["ai", "settings-set", "--file", gondor_patch.to_str().unwrap(), "--consume"]);
+    hub.json(&["machine", "add", "gondor"]);
+    wait_until("gondor connected", || {
+        hub.json(&["machine", "ls"])["machines"]
             .as_array()
-            .is_some_and(|ms| ms.iter().any(|m| m["name"] == "legacy" && m["state"] == "connected"))
+            .is_some_and(|ms| ms.iter().any(|m| m["name"] == "gondor" && m["state"] == "connected"))
     });
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    let legacy_after = legacy.json(&["ai", "status"]);
-    assert_eq!(legacy_after["configured"], true, "unconfigured hub must not wipe legacy remote: {legacy_after}");
-    assert_eq!(legacy_after["baseUrl"], "https://legacy.example.com/v1");
-    assert!(!legacy_after["keyMasked"].is_null());
+    std::thread::sleep(std::time::Duration::from_millis(250));
+
+    let gondor_after_connect = gondor.json(&["ai", "status"]);
+    assert_eq!(gondor_after_connect["baseUrl"], "https://gondor.example.com/v1");
+    assert_eq!(gondor_after_connect["model"], "gondor-model");
+    assert_eq!(gondor_after_connect["effort"], "high");
+    assert_eq!(gondor_after_connect["contextWindow"], "32k");
+    assert_eq!(gondor_after_connect["maxTokens"], 1024);
+    assert_eq!(gondor_after_connect["language"], "en");
+    assert_eq!(gondor_after_connect["keyMasked"], gondor_initial["keyMasked"]);
+    assert_eq!(gondor_after_connect["switches"]["ptyStatusArbitration"], true);
+    assert_eq!(gondor_after_connect["switches"]["promptMode"], "shared_prefix");
+
+    // 3. Clearing API key, probing prompt mode, and calling drove.settings.set touching AI on hub
+    //    do NOT affect connected remotes.
+    let clear_file = write_patch(&hub, "ai-clear.json", json!({ "clearKey": true }));
+    hub.json(&["ai", "settings-set", "--file", clear_file.to_str().unwrap(), "--consume"]);
+    assert!(hub.json(&["ai", "status"])["keyMasked"].is_null());
+    assert_eq!(gondor.json(&["ai", "status"])["keyMasked"], gondor_initial["keyMasked"]);
+
+    let disable_file = write_patch(&hub, "ai-disable.json", json!({ "enabled": false }));
+    hub.json(&["ai", "settings-set", "--file", disable_file.to_str().unwrap(), "--consume"]);
+    let probe_res = hub.json(&["ai", "probe-prompt-mode"]);
+    assert_eq!(probe_res["ok"], true, "probe failed: {probe_res}");
+    assert_eq!(hub.json(&["ai", "status"])["switches"]["promptMode"], "auto");
+    assert_eq!(gondor.json(&["ai", "status"])["enabled"], true);
+    assert_eq!(gondor.json(&["ai", "status"])["switches"]["promptMode"], "shared_prefix");
+
+    let drove_patch = write_patch(
+        &hub,
+        "drove-ai.json",
+        json!({
+            "ai": {
+                "model": "hub-drove-model",
+                "effort": "low",
+                "language": "zh-CN"
+            }
+        }),
+    );
+    hub.json(&["drove", "settings-set", "--file", drove_patch.to_str().unwrap(), "--consume"]);
+    assert_eq!(hub.json(&["ai", "status"])["model"], "hub-drove-model");
+    assert_eq!(gondor.json(&["ai", "status"])["model"], "gondor-model");
+    assert_eq!(gondor.json(&["ai", "status"])["language"], "en");
+    assert_eq!(rohan.json(&["ai", "status"])["model"], "");
+
+    // 4. Reconnecting gondor (after hub restart) still does NOT push hub's config to gondor.
+    hub.h2(&["server", "restart"]);
+    wait_until("gondor reconnected", || {
+        hub.json(&["machine", "ls"])["machines"]
+            .as_array()
+            .is_some_and(|ms| ms.iter().any(|m| m["name"] == "gondor" && m["state"] == "connected"))
+    });
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    assert_eq!(gondor.json(&["ai", "status"])["model"], "gondor-model");
+    assert_eq!(gondor.json(&["ai", "status"])["keyMasked"], gondor_initial["keyMasked"]);
+    assert_eq!(rohan.json(&["ai", "status"])["configured"], false);
+
+    // 5. Explicit --on <remote> updates only that remote and leaves hub and other remotes untouched.
+    let explicit_patch = write_patch(&hub, "ai-gondor-explicit.json", json!({ "model": "gondor-explicit-model" }));
+    let explicit_res =
+        hub.json(&["ai", "settings-set", "--on", "gondor", "--file", explicit_patch.to_str().unwrap(), "--consume"]);
+    assert_eq!(explicit_res["model"], "gondor-explicit-model");
+    assert_eq!(gondor.json(&["ai", "status"])["model"], "gondor-explicit-model");
+    assert_eq!(hub.json(&["ai", "status"])["model"], "hub-drove-model");
+    assert_eq!(rohan.json(&["ai", "status"])["model"], "");
 }
 
 #[test]

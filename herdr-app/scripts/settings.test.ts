@@ -708,7 +708,7 @@ test("triggerUpdateCheck persists edited releases_url and opens modal when check
   expect(view.updateModal?.kind).toBe("up_to_date");
 });
 
-test("AI settings are global across all machines and never forward --on even when droveMachine is remote", async () => {
+test("AI settings stay local to this machine and never forward --on even when droveMachine is remote", async () => {
   expect(source).not.toContain("st-ai-m-");
 
   const calls: string[][] = [];
@@ -758,7 +758,7 @@ test("AI settings are global across all machines and never forward --on even whe
   expect(calls[0]).toEqual(["ai", "status", "--json"]);
   expect(urlVal).toBe("https://api.example.com/v1");
 
-  // Switching/loading Drove on a remote machine must not overwrite global AI inputs.
+  // Switching/loading Drove on a remote machine must not overwrite local AI inputs.
   view.syncDroveInputs({ config: { ai: { baseUrl: "http://other.invalid" }, magpie: { gatewayUrl: "http://127.0.0.1:3425" } } });
   expect(urlVal).toBe("https://api.example.com/v1");
   expect(magpieVal).toBe("http://127.0.0.1:3425");

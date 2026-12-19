@@ -723,7 +723,7 @@ export const droveRoleCardMethods = {
         v_flex()
           .w_full()
           .gap(8)
-          .child(this.heading(t, this.tr("AI Assistant (Shared Core)", "智能辅助模型（全局共享）")))
+          .child(this.heading(t, this.tr("AI Assistant (Local Core)", "智能辅助模型（本机独立）")))
           .child(
             v_flex()
               .w_full()
@@ -740,15 +740,15 @@ export const droveRoleCardMethods = {
                         `Ready · ${currentAiModel || aiModels[0] || "Auto"}`,
                         `已就绪 · ${currentAiModel || aiModels[0] || "自动模型"}`,
                       )
-                    : this.tr("AI Assistant not configured", "尚未配置全局 AI 助手"),
+                    : this.tr("AI Assistant not configured", "尚未配置本机 AI 助手"),
                   (sharedAi.configured || aiStatus.configured)
                     ? this.tr(
-                        `Shared across all machines & Drove (${sharedAi.baseUrl || cfg.ai?.baseUrl || aiStatus.baseUrl || "local"}). Edit endpoint, API key, cache & core switches in Settings → AI.`,
-                        `所有主机与 Drove 共用一套配置（${sharedAi.baseUrl || cfg.ai?.baseUrl || aiStatus.baseUrl || "本地"}）。前往「设置 → AI 助手」管理接口地址、Key 与缓存统计。`,
+                        `Local to this machine & Drove (${sharedAi.baseUrl || cfg.ai?.baseUrl || aiStatus.baseUrl || "local"}). Independent from SSH remote machines; edit endpoint, API key, cache & core switches in Settings → AI.`,
+                        `仅用于本机及本机 Drove（${sharedAi.baseUrl || cfg.ai?.baseUrl || aiStatus.baseUrl || "本地"}），与 SSH 远程主机相互独立。前往「设置 → AI 助手」管理接口地址、Key 与缓存统计。`,
                       )
                     : this.tr(
-                        "Configure an OpenAI-compatible helper once in Settings → AI — shared automatically across all machines for Drove orchestration, conflict/loop checks, and PTY state arbitration.",
-                        "在「设置 → AI 助手」中配置一次轻量 OpenAI 兼容模型，所有主机自动共用，同时启用 Drove 编排辅助、死循环/冲突分析与终端状态仲裁。",
+                        "Configure an OpenAI-compatible helper in Settings → AI for this machine (independent from SSH remote machines) to enable Drove orchestration, conflict/loop checks, and PTY state arbitration.",
+                        "在「设置 → AI 助手」中为本机配置轻量 OpenAI 兼容模型（与 SSH 远程主机相互独立），同时启用 Drove 编排辅助、死循环/冲突分析与终端状态仲裁。",
                       ),
                   h_flex()
                     .gap(8)

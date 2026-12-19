@@ -4,7 +4,6 @@ import { keys } from "herdr";
 
 export const aiViewMethods = {
   ai(t, cx) {
-    const machines = (this.machineList ?? []).filter((m) => !m.temporary);
     const st = this.aiStatus ?? {};
     const switches = st.switches ?? {};
     const usage = st.usage ?? {};
@@ -67,7 +66,6 @@ export const aiViewMethods = {
         active: true,
       });
     }
-    const remoteCount = machines.length;
     const totalCalls = Number(usage.totalCalls ?? 0);
     const localHits = Number(usage.localCacheHits ?? 0);
     const sessionsReused = Number(usage.sessionsReused ?? 0);
@@ -108,7 +106,7 @@ export const aiViewMethods = {
     return v_flex()
       .w_full()
       .gap(16)
-      // 0. Global Shared Status Bar
+      // 0. Local Status Bar
       .child(
         h_flex()
           .w_full()
@@ -140,15 +138,10 @@ export const aiViewMethods = {
                   .text_size(12)
                   .text_color(t.dim)
                   .child(
-                    remoteCount > 0
-                      ? this.tr(
-                          `Shared across this computer and ${remoteCount} remote machine(s) — synced automatically`,
-                          `所有主机共用一套配置（自动同步至本机及 ${remoteCount} 台远程主机）`,
-                        )
-                      : this.tr(
-                          "Shared across all machines — synced automatically",
-                          "所有主机共用一套配置，修改后自动同步",
-                        ),
+                    this.tr(
+                      "Saved locally on this machine — independent from remote SSH machines",
+                      "仅保存在本机，与 SSH 远程主机相互独立",
+                    ),
                   ),
               ),
           )
@@ -179,7 +172,7 @@ export const aiViewMethods = {
                 this.droveCardRow(
                   t,
                   this.tr("Enable Core AI assistant", "启用全局 AI 助手"),
-                  this.tr("Shared lightweight AI runtime (auto-detects OpenAI & Claude protocols) used by PTY status arbitration, parent note digests, and Drove orchestration.", "全局共享的轻量 AI 运行时（自动识别 OpenAI 与 Claude 协议），同时服务于终端状态仲裁、子 Agent 摘要与 Drove 编排。"),
+                  this.tr("Local lightweight AI runtime (auto-detects OpenAI & Claude protocols) used by PTY status arbitration, parent note digests, and Drove orchestration on this machine.", "本机独立的轻量 AI 运行时（自动识别 OpenAI 与 Claude 协议），服务于本机的终端状态仲裁、子 Agent 摘要与 Drove 编排。"),
                   this.toggle(t, "st-ai-on", aiOn, (_e, cx) => this.saveAiPatch({ enabled: !aiOn }, cx)),
                   true,
                 ),
