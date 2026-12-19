@@ -23,6 +23,11 @@ pub struct CheckpointFileStat {
     pub binary: bool,
 }
 
+pub use crate::workspace_repos::{
+    MultiRepoCheckpointMeta, RepoCheckpointMeta, RepoCheckpointSnapshot, multi_repo_checkpoint_meta,
+    repo_checkpoint_meta, repo_checkpoint_ref,
+};
+
 /// Persisted metadata for a single turn/manual checkpoint.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct CheckpointMeta {
