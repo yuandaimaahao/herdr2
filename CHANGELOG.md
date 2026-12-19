@@ -1,14 +1,30 @@
 # Changelog
 
-## Unreleased
+## v2.0.59
 
 ### 中文
 
-- Pair 新增可选 Provider `verification` 验收门禁（`op=verification`，与自述 `workerCheck` 分离，支持 `build`/`deploy`/`device-check`/`feature-check` 子集，跨返工、变基、恢复、`takeover`/`finish` 与合入前再核验保留）及 `pair_progress` 可选结构化 `stage`，并在桌面时间线展示。
+#### 新增功能
+
+- **Pair Provider `verification` 验收门禁与结构化进展阶段**：新增可选 Provider `verification` 验收门禁（`op=verification`，与自述 `workerCheck` 分离，支持 `build`/`deploy`/`device-check`/`feature-check` 子集，跨返工、变基、恢复、`takeover`/`finish` 与合入前再核验保留），以及 `pair_progress` 可选结构化 `stage`，并在桌面时间线展示。
+- **AI 助手设置支持一键拉取模型列表**：在设置页 AI 助手配置中新增「拉取模型」按钮，支持协议探测、加载态反馈与状态提示，并在修改地址或密钥时清理过期结果。
+
+#### 问题修复
+
+- **Peek CLI 消息即时乐观回显**：为 CLI 智能体消息增加即时乐观回显，提升发送交互响应体验。
+- **工作区分类头按所属机器隔离**：修复多机器场景下远程工作区分类头泄漏到本机或同路径/裸键碰撞的问题，避免本地 Pair 记录误绑远程 Worktree。
 
 ### English
 
-- Pair adds an optional provider `verification` gate (`op=verification`, distinct from self-reported `workerCheck`, supporting subsets of `build`/`deploy`/`device-check`/`feature-check` and preserved across rework, rebase, resume, `takeover`/`finish`, and pre-merge re-checks) plus optional structured `stage` values on `pair_progress` shown in the desktop timeline.
+#### New Features
+
+- **Pair Provider `verification` Gate & Structured Progress Stages**: Add an optional provider `verification` gate (`op=verification`, distinct from self-reported `workerCheck`, supporting subsets of `build`/`deploy`/`device-check`/`feature-check` and preserved across rework, rebase, resume, `takeover`/`finish`, and pre-merge re-checks) plus optional structured `stage` values on `pair_progress` shown in the desktop timeline.
+- **Fetch Models Button in AI Assistant Settings**: Add a Fetch Models button to AI assistant settings with protocol detection, loading and status feedback, and automatic clearing of stale results when endpoint or key changes.
+
+#### Bug Fixes
+
+- **Immediate Optimistic Echo in Peek for CLI Agents**: Render sent CLI agent messages immediately in Peek for snappier feedback.
+- **Machine-Scoped Worktree Category Headers**: Keep remote repository category headers scoped to their owning machine, prevent `wt-cat` ID collisions on identical paths or bare keys across machines, and avoid binding local Pair entries to remote worktrees.
 
 ## v2.0.58
 
