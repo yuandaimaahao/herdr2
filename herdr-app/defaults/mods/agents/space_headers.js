@@ -3,8 +3,8 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { run, openOverlay } from "herdr";
-import { formatWorktreeMergeStatus, summarizeGroupWorktreeMerge } from "./worktree_tree.js";
+import { run, openOverlay, shared } from "herdr";
+import { buildWorktreeCloseOverlaySpec, formatWorktreeMergeStatus, summarizeGroupWorktreeMerge } from "./worktree_tree.js";
 
 export function renderSpaceGroupHeader(g, inDevice, {
   t,
@@ -106,6 +106,26 @@ export function renderSpaceGroupHeader(g, inDevice, {
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => {
           cx.stop_propagation();
+          // A standalone linked worktree space closes through the child-workspace
+          // dialog, so its worktree and branch deletion can be chosen just like in
+          // the Spaces sidebar; plain workspaces close directly.
+          const wt = typeof shared === "function" ? shared("space.worktrees")?.[g.spaceId] : null;
+          if (wt?.linked) {
+            const spec = buildWorktreeCloseOverlaySpec({
+              spaceId: g.spaceId,
+              label: g.label,
+              worktreeFolder: wt.worktreeFolder,
+              branch: wt.branch,
+              parentSpaceId: wt.parentSpaceId,
+              mainName: wt.mainName,
+              mainFolder: wt.mainFolder,
+              machine: wt.machine,
+            });
+            if (spec) {
+              openOverlay(spec);
+              return;
+            }
+          }
           run("space.close", { id: g.spaceId });
         })
         .child(svg("mods/pane/close.svg").size(10.5)),

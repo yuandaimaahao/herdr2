@@ -919,7 +919,7 @@ export default class Spaces extends View {
               .on_click((_e, cx) => {
                 cx.stop_propagation();
                 this.hoveredSpace = null;
-                closeSpaceEntry(w, g, this.mainByRepo, { openOverlay, run });
+                closeSpaceEntry(w, g, this.mainByRepo, { openOverlay, run, shared });
                 cx.notify();
               })
               .child(svg("mods/pane/close.svg").size(11)),

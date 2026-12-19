@@ -8,6 +8,11 @@ import { normalizePath, resolveWorktreeAgents, samePath } from "../defaults/mods
 const source = (await readFile(new URL("../defaults/mods/worktree/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Worktree", "class Worktree");
 
+// The dialog's git plumbing, built per harness so every git call routes through
+// the harness's recording exec answerer exactly like the app's `exec` did.
+const gitHelpersSource = (await readFile(new URL("../defaults/mods/worktree/git_helpers.js", import.meta.url), "utf8"))
+  .replace(/^import[\s\S]*?from\s+["'][^"']+["'];?\s*\n/gm, "").replace(/^export /gm, "");
+
 // Execute conditional builders and retain text and handlers, without native GPUI layout.
 function element() {
   const node = { id: "", children: [] as any[], onClick: null as ((e: any, cx: any) => void) | null };
@@ -76,6 +81,16 @@ function harness(focusedMachine: string | null = null, raw: string | null = null
     normalizePath,
     resolveWorktreeAgents,
     samePath,
+    // git plumbing now lives in git_helpers.js; build it over this harness's
+    // recording exec answerer so fixtures answer the same calls the app makes.
+    ...(() => {
+      const execShim = async (command: string, args: string[], options: any) => {
+        executions.push({ command, args, ...options });
+        if (opts.exec) return opts.exec(command, args, options);
+        return { code: 0, stdout: "", stderr: "" };
+      };
+      return new Function("exec", "normalizePath", "samePath", `${gitHelpersSource}; return { git, isManagedWorkerWorktreePath, isWorktreeAlreadyRemoved, repoOf, submodules, currentBranch, isBranchUnmerged };`)(execShim, normalizePath, samePath);
+    })(),
     h2: async (args: string[], options?: any) => {
       h2Calls.push(args);
       if (opts.h2) return opts.h2(args, options);
