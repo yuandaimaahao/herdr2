@@ -42,3 +42,35 @@ export function closeSpaceEntry(w, g, mainByRepo, { openOverlay, run, shared } =
   }
   run("space.close", { id: w.id });
 }
+
+// A discovered (not-yet-opened) worktree row has no space: its hover × opens the
+// same close/diff dialog with deletion pre-checked, so the worktree and branch
+// can be removed right from the workspace list.
+export function openDiscoveredWorktreeClose(wt, { openOverlay, mainSpace = null } = {}) {
+  if (!wt?.path || typeof openOverlay !== "function") return;
+  const mainFolder = wt.mainFolder || "";
+  const mainSpaceName = mainSpace?.name
+    || (mainFolder ? mainFolder.replace(/\\/g, "/").replace(/\/+$/, "").split("/").pop() : "")
+    || "";
+  openOverlay({
+    mod: "worktree",
+    kind: "dialog",
+    key: `wt-close-${wt.machine ?? "local"}-${wt.path}`,
+    width: 580,
+    height: 540,
+    props: {
+      action: "close",
+      space: null,
+      worktreeSpaceId: null,
+      worktreeName: wt.name || "",
+      worktreeFolder: wt.path,
+      worktreeBranch: wt.detached ? "" : (wt.branch || ""),
+      mainSpaceId: mainSpace?.id ?? null,
+      mainSpaceName,
+      mainFolder,
+      machine: wt.machine ?? null,
+      isSessionWorktree: false,
+      deleteWorktree: true,
+    },
+  });
+}

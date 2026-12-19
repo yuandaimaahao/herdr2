@@ -3,7 +3,9 @@ import { readFile } from "node:fs/promises";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isManagedWorkerWorktreePath as realIsManagedWorkerWorktreePath, place as realPlace, where as realWhere, base as realBase } from "../defaults/mods/spaces/list_model.js";
+import { isManagedWorkerWorktreePath as realIsManagedWorkerWorktreePath, managedWorkerSpaces as realManagedWorkerSpaces, place as realPlace, where as realWhere, base as realBase } from "../defaults/mods/spaces/list_model.js";
+import { mergeWorktreeRows as realMergeWorktreeRows, parseWorktreeListPorcelain as realParseWorktreeListPorcelain, probeMergeStatus as realProbeMergeStatus } from "../defaults/mods/spaces/worktree_discovery.js";
+import { openDiscoveredWorktreeClose as realOpenDiscoveredWorktreeClose } from "../defaults/mods/spaces/close_helper.js";
 import {
   buildGroupedSpaceTree,
   worktreeMetaForAgent,
@@ -763,7 +765,8 @@ test("spaces check() tracks real git worktree mergeStatus across dirty, committe
       "View", "hc", "localStorage", "spaces", "panes", "terminals", "run",
       "v_flex", "h_flex", "div", "svg", "shared", "machines", "exec",
       "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared", "ScrollKeep",
-      "isManagedWorkerWorktreePath", "place", "where", "base",
+      "isManagedWorkerWorktreePath", "managedWorkerSpaces", "place", "where", "base",
+      "openDiscoveredWorktreeClose", "parseWorktreeListPorcelain", "mergeWorktreeRows", "probeMergeStatus",
       `${spacesSource}; return Spaces;`,
     )(
       class {}, async () => ({ code: 0, stdout: "{}" }), { getItem: () => null, setItem() {} },
@@ -773,7 +776,8 @@ test("spaces check() tracks real git worktree mergeStatus across dirty, committe
       { new: () => ({ scroll_to_item() {}, on_scroll: () => true }) },
       () => ({}), () => ({}), (k: string, v: any) => { if (k === "space.worktrees") publishedWorktrees = v; },
       class { userMoved() {} reveal() { return null; } shrank() { return null; } },
-      realIsManagedWorkerWorktreePath, realPlace, realWhere, realBase,
+      realIsManagedWorkerWorktreePath, realManagedWorkerSpaces, realPlace, realWhere, realBase,
+      realOpenDiscoveredWorktreeClose, realParseWorktreeListPorcelain, realMergeWorktreeRows, realProbeMergeStatus,
     );
 
     const view = new Spaces();

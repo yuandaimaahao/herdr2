@@ -49,6 +49,31 @@ export function place(s, ps) {
 export const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 export const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 
+// A Pair worker, its reviewer or explorer, and a Drove worker can each hold a
+// dedicated space. Any space backed by a daemon-managed Pair/Drove worktree path
+// is ALWAYS hidden regardless of labels, snapshot completeness, or extra panes.
+// For other dedicated spaces without a managed worktree path, keep the space
+// visible if it also holds a regular pane or tab, or once labels are cleared.
+export function managedWorkerSpaces(sp, ps, terminalsList) {
+  const workers = new Set();
+  for (const t of terminalsList ?? []) {
+    const labels = t.labels ?? {};
+    const role = labels["pair.role"];
+    const drove = [labels["drove.worker"], labels["drove.run"]].some(v => typeof v === "string" && v.trim());
+    if (role === "sub" || role === "reviewer" || role === "explorer" || drove) workers.add(t.address);
+  }
+  const workerPanes = new Map();
+  for (const p of ps) {
+    if (workers.has(p.terminal)) workerPanes.set(p.tab, (workerPanes.get(p.tab) ?? 0) + 1);
+  }
+  return new Set(sp.filter(s => {
+    if (isManagedWorkerWorktreePath(s.folder)) return true;
+    if (!s.folder && isManagedWorkerWorktreePath(place(s, ps))) return true;
+    return (s.tabs?.length ?? 0) > 0
+      && s.tabs.every(tab => tab.panes > 0 && workerPanes.get(tab.id) === tab.panes);
+  }).map(s => s.id));
+}
+
 // Decides when the spaces list may scroll the active workspace into view. The list
 // reveals the active row when the active space changes (or its row is first drawn),
 // and after a genuine viewport shrink — but never again once the person has scrolled

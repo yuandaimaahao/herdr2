@@ -1,0 +1,201 @@
+// Pure helpers for discovering git worktrees of open repositories and merging
+// them into the Spaces sidebar as virtual rows (no Herdr space id yet). Kept
+// free of GPUI/herdr imports so the logic is directly unit-testable.
+
+import { base, isManagedWorkerWorktreePath, place } from "./list_model.js";
+
+export function normPath(p) {
+  return String(p ?? "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+}
+
+export function samePath(a, b) {
+  const na = normPath(a);
+  const nb = normPath(b);
+  return Boolean(na) && na === nb;
+}
+
+// Parses `git worktree list --porcelain` for one repository into its linked
+// worktrees, leaving out the main checkout and daemon-managed Pair/Drove
+// sub-agent temp worktrees. `repo` is the key the caller stores entries under.
+export function parseWorktreeListPorcelain(stdout, { mainFolder = "", repo = "", machine = null } = {}) {
+  const main = normPath(mainFolder);
+  const blocks = String(stdout ?? "").split(/\r?\n\r?\n+/).map((b) => b.trim()).filter(Boolean);
+  const out = [];
+  blocks.forEach((block, index) => {
+    const lines = block.split(/\r?\n/);
+    const path = lines.find((l) => l.startsWith("worktree "))?.slice(9).trim() ?? "";
+    if (!path) return;
+    if (lines.some((l) => l === "bare" || l.startsWith("prunable"))) return;
+    // The main checkout is always the first block; drop it by path too in case
+    // the listing was sliced or reordered.
+    if (index === 0 || samePath(path, main)) return;
+    if (isManagedWorkerWorktreePath(path)) return;
+    const branchLine = lines.find((l) => l.startsWith("branch "));
+    const branch = branchLine ? branchLine.slice(7).trim().replace(/^refs\/heads\//, "") : "";
+    out.push({
+      path: normPath(path),
+      branch: branch || "(detached)",
+      detached: !branch,
+      name: base(normPath(path)),
+      mainFolder: main,
+      repo,
+      machine: machine ?? null,
+    });
+  });
+  return out;
+}
+
+// Stable order so newly discovered rows never jitter between renders.
+export function sortWorktreeEntries(entries) {
+  return [...(entries ?? [])].sort((a, b) => (
+    a.name < b.name ? -1 : a.name > b.name ? 1
+      : a.path < b.path ? -1 : a.path > b.path ? 1 : 0
+  ));
+}
+
+// A virtual row draws like a linked worktree child but has no Herdr space: its
+// pseudo-space carries a stable id derived from machine + path for GPUI keys.
+export function virtualWorktreeRow(wt, repo) {
+  const id = `wt:${wt.machine ?? "local"}:${wt.path}`;
+  return {
+    virtual: true,
+    wt,
+    i: -1,
+    w: {
+      id,
+      name: wt.name,
+      folder: wt.path,
+      machine: wt.machine ?? null,
+      active: false,
+      tabs: [],
+    },
+    g: {
+      name: base(wt.mainFolder),
+      branch: wt.branch,
+      top: wt.path,
+      mainFolder: wt.mainFolder,
+      repo,
+      linked: true,
+      ahead: 0,
+      behind: 0,
+      mergeStatus: null,
+    },
+  };
+}
+
+const openKey = (machine, path) => `${machine ?? ""}|${normPath(path)}`;
+const link = (kids) => kids.map((k, n) => ({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
+
+// Merges open worktree spaces (nested under their repo's main checkout) with the
+// discovered worktree rows of those repos. `list`: visible open rows in model
+// order; `mainByRepo`: repo -> main-checkout space; `extraByRepo`: repo -> the
+// discovered entries for it; `ps`: panes() for place().
+export function mergeWorktreeRows(list, mainByRepo, extraByRepo, ps) {
+  const mains = new Set(mainByRepo.keys());
+  const nested = (r) => Boolean(r.g?.linked) && mains.has(r.g.repo);
+
+  // Paths of open spaces on each machine: a worktree already shown as its own
+  // space is never repeated as a virtual row.
+  const seenOpen = new Set();
+  for (const r of list) {
+    const m = r.w.machine ?? null;
+    if (r.g?.top) seenOpen.add(openKey(m, r.g.top));
+    const at = place(r.w, ps);
+    if (at) seenOpen.add(openKey(m, at));
+    if (r.w.folder) seenOpen.add(openKey(m, r.w.folder));
+  }
+  const seenVirtual = new Set();
+  const virtualByRepo = new Map();
+  for (const [repo, entries] of Object.entries(extraByRepo ?? {})) {
+    const rows = [];
+    for (const wt of sortWorktreeEntries(entries)) {
+      const k = openKey(wt.machine ?? null, wt.path);
+      if (seenOpen.has(k) || seenVirtual.has(k)) continue;
+      seenVirtual.add(k);
+      rows.push(virtualWorktreeRow(wt, repo));
+    }
+    if (rows.length) virtualByRepo.set(repo, rows);
+  }
+
+  const out = [];
+  const consumed = new Set();
+  const placed = new Set(); // repos whose main checkout was already grouped
+  for (const r of list) {
+    if (consumed.has(r) || nested(r)) continue;
+    const repo = r.g?.repo ?? null;
+    if (r.g && !r.g.linked && repo && !placed.has(repo)) {
+      placed.add(repo);
+      out.push({ ...r, tree: null });
+      const kids = list.filter((k) => nested(k) && k.g?.repo === repo);
+      kids.forEach((k) => consumed.add(k));
+      out.push(...link([...kids, ...(virtualByRepo.get(repo) ?? [])]));
+      continue;
+    }
+    if (r.g?.linked && repo && !mains.has(repo)) {
+      const extra = virtualByRepo.get(repo) ?? [];
+      if (!extra.length) {
+        // Unchanged: a lone orphan worktree space stays a plain top-level row.
+        out.push({ ...r, tree: null });
+        continue;
+      }
+      // No main checkout open: the first open worktree space anchors the group
+      // and its siblings + discovered worktrees follow nested under it.
+      const later = list.filter((k) => k !== r && !consumed.has(k) && k.g?.linked && k.g.repo === repo);
+      later.forEach((k) => consumed.add(k));
+      out.push({ ...r, tree: null });
+      out.push(...link([...later, ...extra]));
+      continue;
+    }
+    out.push({ ...r, tree: null });
+  }
+  return out;
+}
+
+const PORCELAIN_RE = /^[ MADRCU?!]{2} /;
+const SHA_RE = /^[0-9a-f]{7,64}$/i;
+
+// Checks whether a linked worktree's working tree and commits are already merged
+// into its parent checkout's current branch (`HEAD`), keeping concurrency <= 2
+// per space. `execFn`/`bothFn` are the app's exec and the paired-run helper.
+export async function probeMergeStatus(execFn, bothFn, top, mainFolder, on) {
+  try {
+    const [wtStatus, parentBranchRes] = await bothFn(
+      execFn("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], { cwd: top, on }),
+      execFn("git", ["symbolic-ref", "--short", "-q", "HEAD"], { cwd: mainFolder, on }),
+    );
+    const [parentHeadRes, wtHeadRes] = await bothFn(
+      execFn("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd: mainFolder, on }),
+      execFn("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd: top, on }),
+    );
+    const dirtyCount = wtStatus.code === 0
+      ? wtStatus.stdout.split("\n").filter((l) => PORCELAIN_RE.test(l)).length
+      : null;
+    const parentBranch = parentBranchRes.code === 0 ? parentBranchRes.stdout.trim() : "";
+    const parentHead = parentHeadRes.code === 0 ? parentHeadRes.stdout.trim() : "";
+    const wtHead = wtHeadRes.code === 0 ? wtHeadRes.stdout.trim() : "";
+    if (!SHA_RE.test(parentHead) || !SHA_RE.test(wtHead)) {
+      if (typeof dirtyCount === "number" && dirtyCount > 0) {
+        return { state: "unmerged", dirtyCount, unmergedCommits: 0, parentBranch };
+      }
+      return null;
+    }
+    let unmergedCommits = 0;
+    if (parentHead !== wtHead) {
+      const countRes = await execFn("git", ["rev-list", "--count", `${parentHead}..${wtHead}`], { cwd: mainFolder, on });
+      if (countRes.code !== 0 || !/^\d+$/.test(countRes.stdout.trim())) return null;
+      const ahead = Number.parseInt(countRes.stdout.trim(), 10);
+      unmergedCommits = ahead;
+      if (ahead > 0 && ahead <= 50) {
+        const cherryRes = await execFn("git", ["cherry", parentHead, wtHead], { cwd: mainFolder, on });
+        if (cherryRes.code === 0) {
+          unmergedCommits = cherryRes.stdout.split("\n").filter((l) => l.startsWith("+ ")).length;
+        }
+      }
+    }
+    const dirty = typeof dirtyCount === "number" ? dirtyCount : 0;
+    const state = dirty === 0 && unmergedCommits === 0 ? "merged" : "unmerged";
+    return { state, dirtyCount: dirty, unmergedCommits, parentBranch };
+  } catch {
+    return null;
+  }
+}
