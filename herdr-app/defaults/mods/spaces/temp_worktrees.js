@@ -102,7 +102,7 @@ export function enrichDiscoveredWorktrees(entries, {
 } = {}) {
   const pairByPath = new Map();
   for (const pe of Array.isArray(pairEntries) ? pairEntries : []) {
-    if (pe?.path) pairByPath.set(normPath(pe.path), pe);
+    if (pe?.path) pairByPath.set(`${pe.machine ?? ""}|${normPath(pe.path)}`, pe);
   }
   const termByAddr = new Map();
   for (const t of Array.isArray(terminalsList) ? terminalsList : []) {
@@ -133,7 +133,7 @@ export function enrichDiscoveredWorktrees(entries, {
       };
     }
 
-    const pe = pairByPath.get(wtPath) ?? null;
+    const pe = pairByPath.get(`${wt.machine ?? ""}|${wtPath}`) ?? null;
     const subAgents = [];
     const seenSub = new Set();
 
@@ -251,15 +251,44 @@ export function enrichDiscoveredWorktrees(entries, {
   });
 }
 
+function inferCategoryMachine(repoKey, kids, explicitMachine) {
+  if (explicitMachine !== undefined) return explicitMachine || null;
+  for (const k of kids ?? []) {
+    const m = k?.w?.machine ?? k?.wt?.machine ?? null;
+    if (m) return m;
+  }
+  try {
+    const parsed = JSON.parse(repoKey);
+    if (Array.isArray(parsed) && typeof parsed[0] === "string" && parsed[0]) {
+      return parsed[0];
+    }
+  } catch {}
+  return null;
+}
+
+function repoKeyEncodesMachine(repoKey, machine) {
+  if (!machine) return true;
+  try {
+    const parsed = JSON.parse(repoKey);
+    return Array.isArray(parsed) && parsed[0] === machine;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Splits a repo's child rows into formal vs temp sections with non-draggable category headers.
  * Single-category repos still show their header when temp rows are present (or always when requested).
  */
-export function groupDiscoveredWorktreesByCategory(repoKey, kids, { showSingleFormal = false } = {}) {
+export function groupDiscoveredWorktreesByCategory(repoKey, kids, { showSingleFormal = false, machine } = {}) {
   const formal = kids.filter((k) => !(k.wt?.isTempWorktree || k.g?.isTempWorktree));
   const temp = kids.filter((k) => Boolean(k.wt?.isTempWorktree || k.g?.isTempWorktree));
   const link = (arr) => arr.map((k, n) => ({ ...k, tree: n === arr.length - 1 ? "└─" : "├─" }));
   if (temp.length === 0 && !showSingleFormal) return link(formal);
+  const ownerMachine = inferCategoryMachine(repoKey, kids, machine);
+  const catId = (cat) => (ownerMachine && !repoKeyEncodesMachine(repoKey, ownerMachine)
+    ? `wt-cat:${ownerMachine}:${repoKey}:${cat}`
+    : `wt-cat:${repoKey}:${cat}`);
   const out = [];
   if (formal.length > 0) {
     out.push({
@@ -268,7 +297,7 @@ export function groupDiscoveredWorktreesByCategory(repoKey, kids, { showSingleFo
       virtual: true,
       tree: "├─",
       count: formal.length,
-      w: { id: `wt-cat:${repoKey}:formal`, name: "", folder: "", machine: null, active: false, tabs: [] },
+      w: { id: catId("formal"), name: "", folder: "", machine: ownerMachine, active: false, tabs: [] },
       g: { repo: repoKey, linked: true, isTempWorktree: false },
     });
     out.push(...link(formal));
@@ -280,7 +309,7 @@ export function groupDiscoveredWorktreesByCategory(repoKey, kids, { showSingleFo
       virtual: true,
       tree: "├─",
       count: temp.length,
-      w: { id: `wt-cat:${repoKey}:temp`, name: "", folder: "", machine: null, active: false, tabs: [] },
+      w: { id: catId("temp"), name: "", folder: "", machine: ownerMachine, active: false, tabs: [] },
       g: { repo: repoKey, linked: true, isTempWorktree: true },
     });
     out.push(...link(temp));
