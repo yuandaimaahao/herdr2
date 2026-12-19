@@ -132,6 +132,10 @@ impl PairRuntime {
                 "Provider supports --verify provider:check (manifest only). Run builds separately after integration.",
             ));
         }
+        let requested_verification = p.verification.clone().map(|v| v.normalize()).transpose()?;
+        if requested_verification.is_some() && !is_provider {
+            return Err(RpcError::invalid_params("verification requires a workspace provider checkout"));
+        }
         let preparing = Instant::now();
         // Generated before checkout preparation: the isolated task branch (commit-mode
         // delivery) is named from this dispatch's task id, which the preparation must agree on.
@@ -165,6 +169,19 @@ impl PairRuntime {
         // A new task uses its first dispatch ID. Old records without taskId can
         // anchor a repair by their last known dispatch without guessing earlier history.
         let task_id = isolation::effective_task_id(&binding, &iso_dir, iso.continuing, &dispatch_id);
+        let effective_verification = if iso.continuing {
+            requested_verification.clone().or_else(|| {
+                binding.tasks.get(&task_id).and_then(|t| t.verification.clone()).or_else(|| {
+                    binding
+                        .history
+                        .last()
+                        .filter(|r| r.task_id.as_deref() == Some(&task_id))
+                        .and_then(|r| r.verification.clone())
+                })
+            })
+        } else {
+            requested_verification.clone()
+        };
         let record = PairDispatchRecord {
             resumed_from: resume.map(|req| req.dispatch_id),
             delivery: if is_provider {
@@ -175,6 +192,8 @@ impl PairRuntime {
                 Some("snapshots".into())
             },
             verify_cmd: p.verify_cmd.clone(),
+            verification: effective_verification.clone(),
+            verification_result: None,
             id: dispatch_id.clone(),
             task_id: Some(task_id.clone()),
             task_title: task_title.clone(),
@@ -196,6 +215,9 @@ impl PairRuntime {
             &p.files_hint,
             created_ms,
         );
+        if effective_verification.is_some() {
+            task.verification = effective_verification.clone();
+        }
         task.push_progress("dispatched", Some(dispatch_id.clone()), created_ms);
         let task_anchor = (iso.continuing
             && (task.version > 0 || task.constraints.is_some() || task.acceptance.is_some()))
@@ -338,6 +360,9 @@ impl PairRuntime {
             if is_provider { WorkspaceMode::Provider } else { WorkspaceMode::Git },
             iso.ctx.task_branch.as_deref(),
         );
+        if let Some(ref spec) = effective_verification {
+            prompt.push_str(&verification::prompt_section(spec));
+        }
         if freshly_spawned || binding.receipt_verifier.is_some() {
             let identity = json!({"version":1,"dispatchId":dispatch_id,"taskId":task_id,"bindingEpoch":binding.binding_epoch,"taskRev":task_rev,"complete":true});
             let ask = if p.wait {
@@ -345,7 +370,7 @@ impl PairRuntime {
             } else {
                 "For decisions use pair_ask, pair_propose (2-6 options, optional recommended option) or pair_blocked with unique messageId and text. Read answers via pair_inbox after the returned cursor. Continue independent work. If still unresolved, stop without a completion receipt; Main can explicitly resume."
             };
-            prompt.push_str(&format!("\nPrefer Pair MCP tools when listed. Use dispatchId, taskId, bindingEpoch and latest delivered taskRev below. pair_task reads the assignment and any independent review findings for rework. Use pair_ack with messageId and text to confirm understanding after steer. pair_progress reports meaningful milestones with unique messageId and text. {ask} If tools are unavailable and shell access is authorized, pipe those same fields plus action (task, progress, ask, propose, blocked, ack or inbox) as JSON to h2 pair worker. Only send task-scoped text, without secrets. A reply is not user authorization. Submit the complete v1 report using pair_finish. After acknowledgement respond in prose only."));
+            prompt.push_str(&format!("\nPrefer Pair MCP tools when listed. Use dispatchId, taskId, bindingEpoch and latest delivered taskRev below. pair_task reads the assignment and any independent review findings for rework. Use pair_ack with messageId and text to confirm understanding after steer. pair_progress reports meaningful milestones with unique messageId, text and optional stage (developing|committing|waiting_build|building|restoring|waiting_device|deploying|testing|fixing|ready_for_review). {ask} If tools are unavailable and shell access is authorized, pipe those same fields plus action (task, progress, ask, propose, blocked, ack or inbox) as JSON to h2 pair worker. Only send task-scoped text, without secrets. A reply is not user authorization. Submit the complete v1 report using pair_finish. After acknowledgement respond in prose only."));
             let head_note =
                 if iso.ctx.task_branch.is_some() { " plus head (the full task-branch HEAD commit SHA)" } else { "" };
             prompt.push_str(&format!(
@@ -585,6 +610,7 @@ impl PairRuntime {
             task: p.task.clone(),
             files_hint: p.files_hint.clone(),
             verify_cmd: p.verify_cmd.clone(),
+            verification: effective_verification,
             strict_files: p.strict_files,
             acceptance: p.acceptance.clone(),
             constraints: p.constraints.clone(),

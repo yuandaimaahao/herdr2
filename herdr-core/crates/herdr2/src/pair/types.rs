@@ -565,6 +565,12 @@ pub struct PairDispatchRecord {
     /// Optional command hint sent to the worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_cmd: Option<String>,
+    /// Optional provider verification requirement persisted across rework, rebase, resume and merge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<super::verification::PairVerificationSpec>,
+    /// Provider-verified evidence evaluated separately from worker self-reports (`workerCheck`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_result: Option<super::verification::PairVerificationOutcome>,
     pub id: String,
     /// First dispatch of the current task. Stable across rework, absent on older cores.
     #[serde(default, skip_serializing_if = "Option::is_none")]

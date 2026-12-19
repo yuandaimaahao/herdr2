@@ -109,6 +109,19 @@ fn redact_tool_response(mut resp: Value, identity: &PairWorkerIdentity) -> Value
     resp
 }
 
+const PROGRESS_STAGES: &[&str] = &[
+    "developing",
+    "committing",
+    "waiting_build",
+    "building",
+    "restoring",
+    "waiting_device",
+    "deploying",
+    "testing",
+    "fixing",
+    "ready_for_review",
+];
+
 fn build_worker_request(
     action: &str,
     args: &Value,
@@ -122,6 +135,7 @@ fn build_worker_request(
         let allowed = base_fields.contains(&key.as_str())
             || required_strings.contains(&key.as_str())
             || optional_ints.contains(&key.as_str())
+            || (action == "progress" && key == "stage")
             || (action == "propose" && matches!(key.as_str(), "options" | "recommended"));
         if !allowed {
             return Err(format!("unexpected argument {key:?}"));
@@ -146,6 +160,13 @@ fn build_worker_request(
     for field in required_strings {
         let val = req_string(obj, field, identity)?;
         payload.insert((*field).into(), json!(val));
+    }
+    if action == "progress" && obj.contains_key("stage") {
+        let stage = req_string(obj, "stage", identity)?;
+        if !PROGRESS_STAGES.contains(&stage.as_str()) {
+            return Err(format!("invalid progress stage {stage:?}"));
+        }
+        payload.insert("stage".into(), json!(stage));
     }
     if action == "propose" {
         let options = obj.get("options").and_then(Value::as_array).ok_or("proposal requires options")?;
@@ -240,6 +261,9 @@ pub(crate) fn tool_definitions() -> Value {
             required.extend(["messageId", "text"]);
             props["messageId"] = json!({"type":"string","pattern":"^[A-Za-z0-9_.-]{1,64}$"});
             props["text"] = json!({"type":"string","minLength":1,"maxLength":2048});
+            if name == "pair_progress" {
+                props["stage"] = json!({"type":"string","enum":PROGRESS_STAGES});
+            }
             if name == "pair_propose" {
                 required.push("options");
                 props["options"] = json!({"type":"array","minItems":2,"maxItems":6,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":256}});
@@ -399,6 +423,18 @@ mod tests {
                     "dispatchId": "dp_1", "taskId": "tk_1", "taskRev": 2, "bindingEpoch": 1
                 }),
             ),
+            (
+                "pair_progress",
+                json!({
+                    "dispatchId": "dp_1", "taskId": "tk_1", "taskRev": 2, "bindingEpoch": 1,
+                    "messageId": "m_3", "text": "compiling services", "stage": "building"
+                }),
+                json!({
+                    "main": "t116", "caller": "a7", "key": TEST_KEY, "action": "progress",
+                    "dispatchId": "dp_1", "taskId": "tk_1", "taskRev": 2, "bindingEpoch": 1,
+                    "messageId": "m_3", "text": "compiling services", "stage": "building"
+                }),
+            ),
         ];
 
         for (idx, (name, args, _)) in cases.iter().enumerate() {
@@ -502,6 +538,15 @@ mod tests {
             (
                 "pair_inbox",
                 json!({"dispatchId": "dp_1", "taskId": "tk_1", "taskRev": 0, "bindingEpoch": 1, "after": "5"}),
+            ),
+            // Invalid stage or stage on non-progress message
+            (
+                "pair_progress",
+                json!({"dispatchId": "dp_1", "taskId": "tk_1", "taskRev": 0, "bindingEpoch": 1, "messageId": "m", "text": "t", "stage": "merging"}),
+            ),
+            (
+                "pair_ask",
+                json!({"dispatchId": "dp_1", "taskId": "tk_1", "taskRev": 0, "bindingEpoch": 1, "messageId": "m", "text": "q", "stage": "building"}),
             ),
             // Extra field on pair_finish
             (

@@ -7585,6 +7585,28 @@
               }
             ]
           },
+          "verification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairVerificationSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional provider verification requirement persisted across rework, rebase, resume and merge."
+          },
+          "verificationResult": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairVerificationOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Provider-verified evidence evaluated separately from worker self-reports (`workerCheck`)."
+          },
           "verify": {
             "anyOf": [
               {
@@ -8321,6 +8343,16 @@
           "timedOut": {
             "type": "boolean"
           },
+          "verification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairVerificationSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "version": {
             "format": "uint8",
             "maximum": 255,
@@ -8497,6 +8529,16 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProgressStage"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "taskRev": {
             "format": "uint64",
@@ -9942,6 +9984,16 @@
             "minimum": 0,
             "type": "integer"
           },
+          "verification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairVerificationSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "version": {
             "description": "Monotonic revision version; `0` = original goal only.",
             "format": "uint64",
@@ -10136,6 +10188,110 @@
         "required": [
           "mainAddr",
           "unbound"
+        ],
+        "type": "object"
+      },
+      "PairVerificationCheck": {
+        "description": "One supported verification check in a provider verification requirement.",
+        "enum": [
+          "build",
+          "deploy",
+          "device-check",
+          "feature-check"
+        ],
+        "type": "string"
+      },
+      "PairVerificationEvidence": {
+        "description": "Structured evidence returned by a workspace provider (`op=verification`).",
+        "properties": {
+          "buildId": {
+            "default": "",
+            "type": "string"
+          },
+          "candidate": {
+            "default": "",
+            "type": "string"
+          },
+          "checks": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "type": "object"
+          },
+          "fresh": {
+            "default": false,
+            "type": "boolean"
+          },
+          "sourceRestored": {
+            "default": false,
+            "type": "boolean"
+          },
+          "target": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PairVerificationOutcome": {
+        "description": "Evaluated provider verification outcome stored separately from `workerCheck`.",
+        "properties": {
+          "candidate": {
+            "type": "string"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairVerificationEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "description": "Always `\"provider_verified\"` so callers distinguish this from `\"self_report\"`.",
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "kind",
+          "target",
+          "candidate"
+        ],
+        "type": "object"
+      },
+      "PairVerificationSpec": {
+        "additionalProperties": false,
+        "description": "Optional dispatch-level verification requirement passed to workspace providers (`op=verification`).",
+        "properties": {
+          "required": {
+            "items": {
+              "$ref": "#/components/schemas/PairVerificationCheck"
+            },
+            "type": "array"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "required"
         ],
         "type": "object"
       },
@@ -10382,6 +10538,16 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "verification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairVerificationSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -10608,6 +10774,21 @@
           "installed"
         ],
         "type": "object"
+      },
+      "ProgressStage": {
+        "enum": [
+          "developing",
+          "committing",
+          "waiting_build",
+          "building",
+          "restoring",
+          "waiting_device",
+          "deploying",
+          "testing",
+          "fixing",
+          "ready_for_review"
+        ],
+        "type": "string"
       },
       "PromptCapabilities": {
         "properties": {
@@ -26901,6 +27082,22 @@
           }
         },
         {
+          "description": "Optional provider verification requirement (`{target, required}`). Does not grant device permissions.",
+          "name": "verification",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairVerificationSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional provider verification requirement (`{target, required}`). Does not grant device permissions."
+          }
+        },
+        {
           "description": "Optional check requested of the worker. Pair never executes this command.",
           "name": "verifyCmd",
           "required": false,
@@ -27141,6 +27338,20 @@
             "type": [
               "string",
               "null"
+            ]
+          }
+        },
+        {
+          "name": "stage",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProgressStage"
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         },

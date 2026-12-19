@@ -292,6 +292,21 @@ pub(crate) fn pair_tool_definition() -> Value {
     props["wake_main"] = json!({ "type": "boolean", "description": "Allow one automatic ACP Main turn on completion. Requires wait=false." });
     props["risk"] = json!({"type":"string","enum":["low","normal","high","unknown"],"description":"Ignored legacy plan option. Main assesses risk from the task and code."});
     props["compact"] = json!({"type":"boolean","description":"Prefer true for status and coding dispatches. Omits history, worker reply, diff and logs. Inspect diff before merge."});
+    props["verification"] = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["target", "required"],
+        "description": "Optional provider verification requirement (does not grant device or build permissions). Persisted across rework, rebase, resume and merge checks.",
+        "properties": {
+            "target": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "required": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "type": "string", "enum": ["build", "deploy", "device-check", "feature-check"] }
+            }
+        }
+    });
     props["section"] = json!({"type":"string","enum":["summary","verify","review","files","evidence","task"],"description":"result only, requires dispatch_id. task returns the persistent requirement record with revisions and progress"});
     props["evidence_digest"] = json!({"type":"string","description":"inspect with candidate for external patches"});
     props["external_repo"] = json!({"type":"string","description":"diff only the named external repository"});

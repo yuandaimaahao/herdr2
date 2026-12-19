@@ -561,6 +561,13 @@ pub(crate) fn action(root: &Path, op: &str, id: &str, dir: Option<&Path>) -> Res
     Ok(())
 }
 
+/// Calls the trusted provider hook (`op=verification`, routed via `paired.route` for session
+/// checkouts) and returns the raw validated v1 response wrapper for evidence evaluation.
+pub(crate) fn verify_evidence(root: &Path, dir: &Path, id: &str, verification: &Value) -> Result<Value, String> {
+    checkout(root, dir)?;
+    call(root, "verification", json!({"id": id, "worktree": dir, "verification": verification}))
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReleaseInspection {

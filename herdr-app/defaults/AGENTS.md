@@ -140,9 +140,12 @@ clipboard; they never send terminal input, change hook trust or modify settings.
 
 The Pair dialog also includes a compact **Task timeline** powered by `h2 pair status`
 showing `binding.mailbox` counts (unresolved, decision wait, rework, duplicate
-dispatches), elapsed time, token usage, ordered task messages (`progress`,
-`question`, `proposal`, `blocked`, `decision`, `ack`), and collapsible older
-dispatches with review verdicts and findings. For local bindings only, when
+dispatches), elapsed time, token usage, ordered task messages (`progress` with
+optional structured `stage` such as `developing`, `committing`, `waiting_build`,
+`building`, `restoring`, `waiting_device`, `deploying`, `testing`, `fixing`, or
+`ready_for_review`, plus `question`, `proposal`, `blocked`, `decision`, `ack`),
+provider verification evidence (distinct from self-reported `workerCheck`), and
+collapsible older dispatches with review verdicts and findings. For local bindings only, when
 `binding.mailbox.canReply` is true and a pending `question`, `proposal` (option
 selection required), or `blocked` message matches the latest `dispatchId` and
 `taskRev`, you can submit an explicit reply via `h2 pair reply`. Replying never
