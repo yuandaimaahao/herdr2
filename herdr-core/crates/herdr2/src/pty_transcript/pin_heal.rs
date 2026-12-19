@@ -8,7 +8,10 @@
 
 use super::*;
 
-pub(super) fn parse_candidate(best: &Candidate) -> (Vec<Entry>, ReadSessionMeta) {
+pub(super) type ParsedTranscript = (Vec<Entry>, ReadSessionMeta);
+pub(super) type ResolvedCandidate = (Candidate, Option<ParsedTranscript>);
+
+pub(super) fn parse_candidate(best: &Candidate) -> ParsedTranscript {
     match best.provider {
         Provider::Claude | Provider::Qoder | Provider::QoderCn => parse_claude_jsonl(&best.path),
         Provider::Codex => parse_codex_jsonl(&best.path),
@@ -117,7 +120,7 @@ pub(super) fn resolve_pinned_or_heal(
     snap: &PtySnapshot,
     pinned: Candidate,
     mut others: Vec<Candidate>,
-) -> (Candidate, Option<(Vec<Entry>, ReadSessionMeta)>) {
+) -> ResolvedCandidate {
     if others.is_empty() {
         return (pinned, None);
     }
@@ -174,6 +177,93 @@ pub(super) fn resolve_pinned_or_heal(
     (pinned, None)
 }
 
+fn same_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+fn path_matches_provider(path: &Path, provider: Provider) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    match provider {
+        Provider::Codex => ext == "jsonl" && codex_sid_from_header(path).is_some(),
+        Provider::Agy => agy_cid_from_path(path).is_some(),
+        Provider::Pi => ext == "jsonl" && pi_sid_from_header(path).is_some(),
+        Provider::Grok => grok_sid_from_path(path).is_some(),
+        Provider::Claude | Provider::Qoder | Provider::QoderCn | Provider::Codebuddy => {
+            ext == "jsonl" && !stem.is_empty() && !stem.starts_with("agent-")
+        }
+        Provider::Cursor => ext == "jsonl" && !stem.is_empty(),
+        Provider::Qwen => matches!(ext, "jsonl" | "json") && !stem.is_empty(),
+    }
+}
+
+/// Attempts to recover when `snap.pinned_session_id` has no matching file on disk (for example,
+/// when an ephemeral background helper hook overwrote `cli_session_id` while `cli_transcript_path`
+/// still points to the real session file).
+///
+/// Order:
+/// 1. `snap.pinned_transcript_path` if it matches a non-excluded candidate or a valid on-disk file
+///    for `provider` (not in `excluded_session_ids`).
+/// 2. Up to 6 newest non-excluded `candidates` whose parsed entries match `sent_prompts` or
+///    overlap distinctive live `screen_lines` (skipping files strictly older than `session_cleared_ms`).
+/// 3. `None`, so a fresh empty session never hijacks an unrelated older conversation.
+pub(super) fn resolve_missing_pinned(
+    snap: &PtySnapshot,
+    provider: Provider,
+    mut candidates: Vec<Candidate>,
+) -> Option<ResolvedCandidate> {
+    if let Some(ref tp) = snap.pinned_transcript_path {
+        if let Some(idx) = candidates.iter().position(|c| same_path(&c.path, tp)) {
+            return Some((candidates.remove(idx), None));
+        }
+        if path_matches_provider(tp, provider) {
+            let cand = Candidate { path: tp.clone(), provider, mtime_ms: mtime_ms(tp), first_ts_ms: 0 };
+            let excluded =
+                candidate_session_id(&cand).as_deref().is_some_and(|sid| snap.excluded_session_ids.contains(sid));
+            if !excluded {
+                return Some((cand, None));
+            }
+        }
+    }
+
+    let prompts: Vec<&str> = snap
+        .sent_prompts
+        .iter()
+        .rev()
+        .filter(|(_, _, text)| !text.trim().is_empty())
+        .map(|(_, _, text)| text.as_str())
+        .take(4)
+        .collect();
+    let screen = distinctive_screen_lines(&snap.screen_lines);
+    if prompts.is_empty() && screen.is_empty() {
+        return None;
+    }
+
+    if let Some(cleared_ms) = snap.session_cleared_ms {
+        let floor = cleared_ms.saturating_sub(CLEAR_SLACK_MS);
+        candidates.retain(|c| c.mtime_ms >= floor);
+    }
+    candidates.sort_by_key(|c| std::cmp::Reverse(c.mtime_ms));
+    for cand in candidates.into_iter().take(6) {
+        let (entries, meta) = parse_candidate(&cand);
+        let prompt_hit = prompts.iter().any(|p| entries_contain_prompt(&entries, p));
+        let screen_hit = !screen.is_empty() && screen_entry_overlap(&entries, &screen) > 0;
+        if prompt_hit || screen_hit {
+            return Some((cand, Some((entries, meta))));
+        }
+    }
+    None
+}
+
 pub(super) fn populate_screen_lines_if_pinned(
     snap: &mut PtySnapshot,
     target: Option<&crate::terminals::Terminal>,
@@ -216,15 +306,28 @@ pub(crate) fn record_healed_session(
     }
     let mut tc = core.target_checkpoints(st, term_addr);
     if tc.cli_session_id.as_deref() == Some(old_sid) || tc.cli_session_id.is_none() {
+        let kind = tc.cli_kind.clone();
+        let keep_tc_path = tc.cli_transcript_path.as_deref().is_some_and(|tp| {
+            let p = Path::new(tp);
+            p.is_file() && session_id_from_transcript_path(p, kind.as_deref()).as_deref() == Some(new_sid)
+        });
         tc.cli_session_id = Some(new_sid.to_string());
-        tc.cli_transcript_path = None;
+        if !keep_tc_path {
+            tc.cli_transcript_path = None;
+        }
         core.save_target_checkpoints(st, tc);
     }
     if let Some(t) = st.pty_reg.terminals.get_mut(&id)
         && let Some(saved) = t.saved_cli.as_mut()
     {
+        let keep_saved_path = saved.transcript_path.as_deref().is_some_and(|tp| {
+            let p = Path::new(tp);
+            p.is_file() && session_id_from_transcript_path(p, Some(saved.kind.as_str())).as_deref() == Some(new_sid)
+        });
         saved.session_id = Some(new_sid.to_string());
-        saved.transcript_path = None;
+        if !keep_saved_path {
+            saved.transcript_path = None;
+        }
         core.save_pty_soon();
     }
 }

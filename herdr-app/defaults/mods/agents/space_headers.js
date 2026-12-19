@@ -30,8 +30,11 @@ export function renderSpaceGroupHeader(g, inDevice, {
     ? (rawColor.startsWith("#") ? rawColor : (spaceMarks[rawColor] ?? t[rawColor] ?? t.dim))
     : null;
   const key = g.spaceId || g.id;
-  // "Merge all" earns a place on the header only when several child worktrees share this workspace.
-  const mergeAllMeta = isSpaceGroup && Array.isArray(g.worktrees) && g.worktrees.length >= 2
+  // "Merge all" earns a place on the header only when several formal child worktrees share this workspace.
+  const formalWorktrees = isSpaceGroup && Array.isArray(g.worktrees)
+    ? g.worktrees.filter((wt) => !wt?.isTempWorktree && wt?.category !== "temp")
+    : [];
+  const mergeAllMeta = formalWorktrees.length >= 2
     ? summarizeGroupWorktreeMerge(g, tr)
     : null;
   const hovered = hoveredKey != null && hoveredKey === key;
@@ -145,9 +148,10 @@ export function renderWorktreeSubHeader(wt, {
   hoveredKey = null,
   onHover = null,
 }) {
+  const isTemp = Boolean(wt.isTempWorktree || wt.category === "temp");
   const open = !folded.has(wt.id);
   const top = wt.members.reduce((m, a) => ((rankOfStatus[a.status] ?? 0) > (rankOfStatus[m] ?? 0) ? a.status : m), null);
-  const ms = formatWorktreeMergeStatus(wt.mergeStatus, tr);
+  const ms = isTemp ? null : formatWorktreeMergeStatus(wt.mergeStatus, tr);
   const key = wt.spaceId || wt.id;
   const hovered = hoveredKey != null && hoveredKey === key;
 
@@ -169,12 +173,22 @@ export function renderWorktreeSubHeader(wt, {
     }))
     .when(typeof onHover === "function", (el) => el.on_hover((on, cx) => onHover(key, on, cx)))
     .on_click((_e, cx) => {
+      if (isTemp) {
+        const target = (wt.hasLiveSub ? wt.subAgentAddr : null) || wt.mainAgentAddr || null;
+        if (target) run("agent.focus", { terminal: target });
+        else onClose(wt);
+        return;
+      }
       open ? folded.add(wt.id) : folded.delete(wt.id);
       onNotify(cx);
     })
-    .child(svg("mods/workspace-chrome/branch.svg").size(11.5).flex_none().text_color(ms?.needsMerge ? ms.color : t.dim))
+    .child(svg("mods/workspace-chrome/branch.svg").size(11.5).flex_none().text_color(isTemp ? "#f59e0b" : (ms?.needsMerge ? ms.color : t.dim)))
     .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(wt.label))
-    .when(!open, (el) => el
+    .when(isTemp, (el) => el.child(
+      div().flex_none().px(4).py(0.5).rounded(3).bg("#f59e0b22").text_size(9.5).font_semibold().text_color("#f59e0b")
+        .child(tr("Temp", "临时")),
+    ))
+    .when(!isTemp && !open, (el) => el
       .child(div().flex_none().text_color(t.dim).child(String(wt.members.length)))
       .when(Boolean(top && top !== "idle"), (el2) => el2.child(renderStatus(t, { status: top }, true)))
       .child(svg("mods/workspace-chrome/chevron-right.svg").size(10.5).flex_none().text_color(t.dim)))
@@ -185,7 +199,7 @@ export function renderWorktreeSubHeader(wt, {
     ))
     // Merge stays visible while changes are unmerged; once clean it (and the
     // remove/close actions) only appear while the pointer is on the sub-header.
-    .when(Boolean(ms?.needsMerge) || hovered, (el) => el.child(
+    .when(!isTemp && (Boolean(ms?.needsMerge) || hovered), (el) => el.child(
       h_flex()
         .id(`wt-merge-${key}`)
         .h(20)
@@ -210,7 +224,7 @@ export function renderWorktreeSubHeader(wt, {
         })
         .child(tr("Merge", "合入")),
     ))
-    .when(typeof onRemove === "function" && hovered, (el) => el.child(
+    .when(!isTemp && typeof onRemove === "function" && hovered, (el) => el.child(
       div()
         .id(`wt-remove-${key}`)
         .flex_none()
@@ -239,7 +253,7 @@ export function renderWorktreeSubHeader(wt, {
         .text_color(t.dim)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .tooltip(tr("Close child workspace", "关闭子工作区"))
+        .tooltip(isTemp ? tr("Close temporary worktree", "关闭临时工作树") : tr("Close child workspace", "关闭子工作区"))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -247,4 +261,29 @@ export function renderWorktreeSubHeader(wt, {
         })
         .child(svg("mods/pane/close.svg").size(10.5)),
     ));
+}
+
+/** Renders a group's child worktrees separated into formal vs sub-agent temporary sections. */
+export function renderWorktreeCategoryChildren(group, { t, tr, folded, worktreeHeader, renderGroupBody }) {
+  const list = Array.isArray(group?.worktrees) ? group.worktrees : [];
+  const formal = list.filter((wt) => !wt?.isTempWorktree && wt?.category !== "temp");
+  const temp = list.filter((wt) => Boolean(wt?.isTempWorktree || wt?.category === "temp"));
+  const showHeaders = temp.length > 0;
+  const catLabel = (isTemp, count) => h_flex()
+    .id(`wt-cat-${group.id}-${isTemp ? "temp" : "formal"}`)
+    .px(6)
+    .h(20)
+    .flex_none()
+    .gap(5)
+    .items_center()
+    .text_size(10)
+    .font_medium()
+    .text_color(isTemp ? "#f59e0b" : t.dim)
+    .child(isTemp ? tr("Sub-agent temp worktrees", "副手临时工作树") : tr("Formal worktrees", "正式工作树"))
+    .child(div().text_color(t.dim).child(String(count)));
+  const renderWt = (wt) => (wt.isTempWorktree || folded.has(wt.id) ? [worktreeHeader(wt)] : [worktreeHeader(wt), renderGroupBody(wt)]);
+  return [
+    ...(formal.length > 0 ? [...(showHeaders ? [catLabel(false, formal.length)] : []), ...formal.flatMap(renderWt)] : []),
+    ...(temp.length > 0 ? [...(showHeaders ? [catLabel(true, temp.length)] : []), ...temp.flatMap(renderWt)] : []),
+  ];
 }

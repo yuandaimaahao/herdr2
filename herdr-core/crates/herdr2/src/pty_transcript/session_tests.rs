@@ -497,3 +497,172 @@ fn stale_pinned_codex_rollout_self_heals_from_sent_prompts_and_screen() {
 
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn missing_pinned_session_heals_via_transcript_path_or_live_signals_without_hijacking() {
+    let root = tmp_dir("missing-pinned-heal");
+    let project = "/tmp/herdr-missing-pinned";
+    let day = root.join("sessions/2026/12/19");
+    fs::create_dir_all(&day).unwrap();
+
+    let real_sid = "01a28c46-159e-7f22-8eb8-794a91593e3e";
+    let poisoned_sid = "01a28d26-1e98-7971-a9ed-1ff580dd8ae0";
+    let other_sid = "01a28b00-0000-7000-8000-000000000001";
+    let real_path = day.join(format!("rollout-2026-12-19T10-00-00-{real_sid}.jsonl"));
+    let other_path = day.join(format!("rollout-2026-12-19T09-00-00-{other_sid}.jsonl"));
+
+    let write_codex = |path: &Path, sid: &str, user_msg: &str, reply_msg: &str| {
+        let lines = [
+            serde_json::json!({
+                "timestamp": "2026-12-19T10:00:00.000Z",
+                "type": "session_meta",
+                "payload": { "id": sid, "cwd": project }
+            }),
+            serde_json::json!({
+                "timestamp": "2026-12-19T10:00:05.000Z",
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": user_msg }]
+                }
+            }),
+            serde_json::json!({
+                "timestamp": "2026-12-19T10:00:10.000Z",
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{ "type": "output_text", "text": reply_msg }]
+                }
+            }),
+        ];
+        fs::write(path, lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+    };
+    write_codex(
+        &real_path,
+        real_sid,
+        "修复终端视图和对话视图不同步",
+        "已经定位到 catch-up helper hook 污染了 session id。",
+    );
+    write_codex(&other_path, other_sid, "Unrelated earlier task", "Completed the earlier unrelated task.");
+
+    // 1. Missing pinned_session_id heals directly via pinned_transcript_path (matching candidate).
+    let snap_tp = PtySnapshot {
+        cwd: project.into(),
+        agent_hint: Some("codex".into()),
+        pinned_session_id: Some(poisoned_sid.into()),
+        pinned_transcript_path: Some(real_path.clone()),
+        ..Default::default()
+    };
+    let (entries, meta) = extract_transcript_with_home(&snap_tp, &root, None, Some(&root));
+    assert_eq!(meta.as_ref().and_then(|m| m.session_id.as_deref()), Some(real_sid));
+    assert!(entries.iter().any(|e| matches!(e, Entry::Assistant { text, .. } if text.contains("catch-up helper"))));
+
+    // 2. Also heals via pinned_transcript_path when the file is outside discovery cwd,
+    //    while rejecting excluded sessions and wrong-provider files.
+    let outside_path = root.join(format!("outside-{real_sid}.jsonl"));
+    write_codex(&outside_path, real_sid, "Outside rollout prompt", "Outside rollout answer.");
+    let snap_outside = PtySnapshot { pinned_transcript_path: Some(outside_path), ..snap_tp.clone() };
+    let (_, meta_out) = extract_transcript_with_home(&snap_outside, &root, None, Some(&root));
+    assert_eq!(meta_out.as_ref().and_then(|m| m.session_id.as_deref()), Some(real_sid));
+
+    let wrong_provider = root.join("claude-style.jsonl");
+    fs::write(&wrong_provider, "{\"type\":\"user\",\"message\":{\"content\":\"not codex\"}}\n").unwrap();
+    let snap_wrong = PtySnapshot { pinned_transcript_path: Some(wrong_provider), ..snap_tp.clone() };
+    let (entries_w, meta_w) = extract_transcript_with_home(&snap_wrong, &root, None, Some(&root));
+    assert!(entries_w.is_empty());
+    assert!(meta_w.and_then(|m| m.session_id).is_none());
+
+    let snap_excluded_tp = PtySnapshot { excluded_session_ids: HashSet::from([real_sid.to_string()]), ..snap_tp };
+    let (entries_ex, meta_ex) = extract_transcript_with_home(&snap_excluded_tp, &root, None, Some(&root));
+    assert!(entries_ex.is_empty());
+    assert!(meta_ex.and_then(|m| m.session_id).is_none());
+
+    // 3. Without pinned_transcript_path, heals via live screen_lines overlap.
+    let snap_screen = PtySnapshot {
+        cwd: project.into(),
+        agent_hint: Some("codex".into()),
+        pinned_session_id: Some(poisoned_sid.into()),
+        screen_lines: vec!["已经定位到 catch-up helper hook 污染了 session id。".into()],
+        ..Default::default()
+    };
+    let (entries_s, meta_s) = extract_transcript_with_home(&snap_screen, &root, None, Some(&root));
+    assert_eq!(meta_s.as_ref().and_then(|m| m.session_id.as_deref()), Some(real_sid));
+    assert!(entries_s.iter().any(|e| matches!(e, Entry::User { text, .. } if text.contains("不同步"))));
+
+    // 4. Without pinned_transcript_path, heals via sent_prompts overlap.
+    let snap_prompt = PtySnapshot {
+        cwd: project.into(),
+        agent_hint: Some("codex".into()),
+        pinned_session_id: Some(poisoned_sid.into()),
+        sent_prompts: vec![(1, 1_700_000_000_000, "修复终端视图和对话视图不同步".into())],
+        ..Default::default()
+    };
+    let (_, meta_p) = extract_transcript_with_home(&snap_prompt, &root, None, Some(&root));
+    assert_eq!(meta_p.as_ref().and_then(|m| m.session_id.as_deref()), Some(real_sid));
+
+    // 5. No overlap with live screen/prompts MUST NOT hijack an unrelated older session.
+    let snap_no_match = PtySnapshot {
+        cwd: project.into(),
+        agent_hint: Some("codex".into()),
+        pinned_session_id: Some(poisoned_sid.into()),
+        screen_lines: vec!["Completely different live terminal text here".into()],
+        sent_prompts: vec![(1, 1_700_000_000_000, "Brand new unrelated user question".into())],
+        ..Default::default()
+    };
+    let (entries_nm, meta_nm) = extract_transcript_with_home(&snap_no_match, &root, None, Some(&root));
+    assert!(entries_nm.is_empty(), "non-matching live signals must not hijack older session: {entries_nm:?}");
+    assert!(meta_nm.and_then(|m| m.session_id).is_none());
+
+    // 6. record_healed_session keeps cli_transcript_path when it matches new_sid and clears stale ones.
+    let state_root = tmp_dir("record-healed-tp");
+    let paths = crate::paths::Paths {
+        socket: state_root.join("core.sock"),
+        holder_socket: state_root.join("holder.sock"),
+        state: state_root.clone(),
+        config: state_root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core =
+        crate::runtime::Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let id = {
+        let mut st = core.lock();
+        st.pty_reg
+            .create(
+                crate::terminals::NewTerminal {
+                    argv: vec!["codex".into()],
+                    cwd: project.into(),
+                    cols: 80,
+                    rows: 24,
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap()
+    };
+    let addr = crate::terminals::address(id);
+    {
+        let mut st = core.lock();
+        let mut tc = core.target_checkpoints(&mut st, &addr);
+        tc.cli_kind = Some("codex".into());
+        tc.cli_session_id = Some(poisoned_sid.into());
+        tc.cli_transcript_path = Some(real_path.to_string_lossy().to_string());
+        core.save_target_checkpoints(&mut st, tc);
+        record_healed_session(&core, &mut st, id, &addr, Some(poisoned_sid), real_sid);
+        let healed = core.target_checkpoints(&mut st, &addr);
+        assert_eq!(healed.cli_session_id.as_deref(), Some(real_sid));
+        assert_eq!(healed.cli_transcript_path.as_deref(), Some(real_path.to_string_lossy().as_ref()));
+        assert!(st.pty_session_resets[&id].excluded_sids.contains(poisoned_sid));
+
+        // Healing to a different session whose transcript differs clears the stale path.
+        record_healed_session(&core, &mut st, id, &addr, Some(real_sid), other_sid);
+        let healed2 = core.target_checkpoints(&mut st, &addr);
+        assert_eq!(healed2.cli_session_id.as_deref(), Some(other_sid));
+        assert!(healed2.cli_transcript_path.is_none());
+    }
+
+    drop(core);
+    fs::remove_dir_all(state_root).ok();
+    fs::remove_dir_all(root).ok();
+}

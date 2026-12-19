@@ -449,6 +449,8 @@ export function formatRemoveAgentCommand(addr) {
 function buildCleanupLines({
   items,
   cleanupAgents = [],
+  isTempWorktree = false,
+  mainAgentAddr = null,
   isZh = false,
 }) {
   const uniqueAgents = [];
@@ -461,39 +463,48 @@ function buildCleanupLines({
   }
   const cmds = uniqueAgents.map((ag) => formatRemoveAgentCommand(ag.address)).filter(Boolean);
   const spaceIds = [...new Set(items.map((it) => it.worktreeSpaceId).filter(Boolean))];
+  const unbindCmd = isTempWorktree && mainAgentAddr ? `h2 pair unbind --main "${mainAgentAddr}"` : "";
 
   if (isZh) {
     const parts = [];
+    if (unbindCmd) parts.push(`先执行 \`${unbindCmd}\` 解绑副手`);
     if (uniqueAgents.length > 0) {
       const idList = uniqueAgents.map((ag) => ag.address).join("、");
-      parts.push(`先彻底移除对应的智能体（${idList}，直接删除不进回收站）：依次执行 ${cmds.map((c) => `\`${c}\``).join("；")}`);
+      parts.push(`${unbindCmd ? "再" : "先"}彻底移除对应的智能体（${idList}，直接删除不进回收站）：依次执行 ${cmds.map((c) => `\`${c}\``).join("；")}`);
     }
     if (spaceIds.length > 0) {
       parts.push(`如对应子工作区仍有残留壳终端未关闭，可执行 ${spaceIds.map((id) => `\`herdr2 do space.close --id "${id}" --confirmed true\``).join("、")}`);
     }
     if (items.length === 1) {
       const it = items[0];
-      parts.push(`再移除该子 Worktree（${it.wtPath ? `git worktree remove "${it.wtPath}"` : "git worktree remove"}）并删除已合入的本地分支（${it.wtBranch ? `git branch -d "${it.wtBranch}"` : "git branch -d"}）`);
+      const brPart = it.wtBranch && it.wtBranch !== "(detached)"
+        ? `并删除已合入的本地分支（\`git branch -d "${it.wtBranch}"\`）`
+        : "";
+      parts.push(`再移除该${isTempWorktree ? "临时" : "子"} Worktree（${it.wtPath ? `git worktree remove "${it.wtPath}"` : "git worktree remove"}）${brPart}`);
     } else {
-      const rmList = items.map((it) => `${it.wtPath ? `git worktree remove "${it.wtPath}"` : "git worktree remove"}${it.wtBranch ? ` && git branch -d "${it.wtBranch}"` : ""}`);
+      const rmList = items.map((it) => `${it.wtPath ? `git worktree remove "${it.wtPath}"` : "git worktree remove"}${it.wtBranch && it.wtBranch !== "(detached)" ? ` && git branch -d "${it.wtBranch}"` : ""}`);
       parts.push(`再依次移除每个已合入的子 Worktree 并删除对应本地分支：${rmList.map((c) => `\`${c}\``).join("；")}`);
     }
     return `4. 确认合入已提交且验证通过后，${parts.join("；")}。`;
   }
 
   const parts = [];
+  if (unbindCmd) parts.push(`first unbind the pair sub-agent via \`${unbindCmd}\``);
   if (uniqueAgents.length > 0) {
     const idList = uniqueAgents.map((ag) => ag.address).join(", ");
-    parts.push(`first permanently remove the corresponding agent(s) (${idList}, bypassing the recycle bin) by running ${cmds.map((c) => `\`${c}\``).join("; ")}`);
+    parts.push(`${unbindCmd ? "then" : "first"} permanently remove the corresponding agent(s) (${idList}, bypassing the recycle bin) by running ${cmds.map((c) => `\`${c}\``).join("; ")}`);
   }
   if (spaceIds.length > 0) {
     parts.push(`if any child workspace still has lingering shell tabs, close it via ${spaceIds.map((id) => `\`herdr2 do space.close --id "${id}" --confirmed true\``).join(", ")}`);
   }
   if (items.length === 1) {
     const it = items[0];
-    parts.push(`then clean up the child worktree (${it.wtPath ? `git worktree remove "${it.wtPath}"` : "git worktree remove"}) and delete the merged branch (${it.wtBranch ? `git branch -d "${it.wtBranch}"` : "git branch -d"})`);
+    const brPart = it.wtBranch && it.wtBranch !== "(detached)"
+      ? ` and delete the merged branch (\`git branch -d "${it.wtBranch}"\`)`
+      : "";
+    parts.push(`then clean up the ${isTempWorktree ? "temporary" : "child"} worktree (${it.wtPath ? `git worktree remove "${it.wtPath}"` : "git worktree remove"})${brPart}`);
   } else {
-    const rmList = items.map((it) => `${it.wtPath ? `git worktree remove "${it.wtPath}"` : "git worktree remove"}${it.wtBranch ? ` && git branch -d "${it.wtBranch}"` : ""}`);
+    const rmList = items.map((it) => `${it.wtPath ? `git worktree remove "${it.wtPath}"` : "git worktree remove"}${it.wtBranch && it.wtBranch !== "(detached)" ? ` && git branch -d "${it.wtBranch}"` : ""}`);
     parts.push(`then remove each merged child worktree and delete its local branch: ${rmList.map((c) => `\`${c}\``).join("; ")}`);
   }
   return `4. Once the merge is committed and verified, ${parts.join("; ")}.`;
@@ -512,6 +523,9 @@ export function buildWorktreeMergePrompt({
   mainFolder = "",
   mainBranch = "",
   cleanupAfterMerge = false,
+  isTempWorktree = false,
+  mainAgentAddr = null,
+  wtHeadCommit = "",
   extraNote = "",
   isZh = false,
 } = {}) {
@@ -583,23 +597,37 @@ export function buildWorktreeMergePrompt({
   }
 
   const { wtBranch, wtPath, wtLabel } = items[0];
+  const isDetached = !wtBranch || wtBranch === "(detached)";
+  const commitRef = String(wtHeadCommit || "").trim();
+  const mergeTargetRef = isDetached
+    ? (commitRef || "HEAD")
+    : wtBranch;
+  const kindZh = isTempWorktree ? "临时工作树" : "子 Worktree";
+  const kindZhSp = isTempWorktree ? "临时工作树" : "子 Worktree ";
+  const kindEn = isTempWorktree ? "temporary worktree" : "child worktree";
   const cleanupStep = cleanupAfterMerge
-    ? buildCleanupLines({ items, cleanupAgents, isZh })
+    ? buildCleanupLines({ items, cleanupAgents, isTempWorktree, mainAgentAddr, isZh })
     : isZh
-      ? `4. 合入完成后请保留该子 Worktree 目录、原分支及对应智能体，不要自动删除。`
-      : `4. Keep the child worktree directory, branch, and agent(s) intact after merging (do not delete them).`;
+      ? `4. 合入完成后请保留该${kindZhSp}目录、原分支及对应智能体，不要自动删除。`
+      : `4. Keep the ${kindEn} directory, branch, and agent(s) intact after merging (do not delete them).`;
 
   if (isZh) {
+    const refDesc = isDetached
+      ? `游离 HEAD${commitRef ? `（${commitRef}）` : ""}${wtPath ? ` — 目录：${wtPath}` : ""}`
+      : `${wtLabel}${wtBranch !== wtLabel ? `（分支：${wtBranch}）` : ""}`;
+    const mergeStep = isDetached
+      ? `2. 确认主工作区位于目标分支${targetBranch ? `（${targetBranch}）` : ""}后，将${kindZh}提交 ${commitRef || `$(git -C "${wtPath}" rev-parse HEAD)`} 合入（或 cherry-pick）到当前工作树。若出现合并冲突，请结合两边意图谨慎解决并确保逻辑完整。`
+      : `2. 确认主工作区位于目标分支${targetBranch ? `（${targetBranch}）` : ""}后，将${kindZhSp}分支（${mergeTargetRef}）合入主工作区当前分支。若出现合并冲突，请结合两边意图谨慎解决并确保逻辑完整。`;
     const lines = [
-      `请在当前主工作区完成子 Worktree 的代码合入任务：`,
-      `- 子 Worktree 名称/分支：${wtLabel}${wtBranch && wtBranch !== wtLabel ? `（分支：${wtBranch}）` : ""}`,
-      ...(wtPath ? [`- 子 Worktree 目录：${wtPath}`] : []),
-      ...(mainPath ? [`- 主工作区目录：${mainPath}`] : []),
-      ...(targetBranch ? [`- 主工作区当前分支：${targetBranch}`] : []),
+      `请在当前${isTempWorktree ? "上级/主 Agent 工作树" : "主工作区"}完成${kindZh}的代码合入任务：`,
+      `- ${kindZhSp}名称/引用：${refDesc}`,
+      ...(wtPath ? [`- ${kindZhSp}目录：${wtPath}`] : []),
+      ...(mainPath ? [`- 目标工作树目录：${mainPath}`] : []),
+      ...(targetBranch ? [`- 目标工作树当前分支：${targetBranch}`] : []),
       ``,
       `执行步骤与要求：`,
-      `1. 先检查子 Worktree（${wtPath ? `git -C "${wtPath}" status --short` : "git status"}）和主工作区的 git status。若子 Worktree 中有未提交改动，请先审查并在子 Worktree 分支上整理提交；主工作区若有未提交改动，不要贸然丢弃。`,
-      `2. 确认主工作区位于目标分支${targetBranch ? `（${targetBranch}）` : ""}后，将子 Worktree 分支（${wtBranch || wtLabel}）合入主工作区当前分支。若出现合并冲突，请结合两边意图谨慎解决并确保逻辑完整。`,
+      `1. 先检查${kindZh}（${wtPath ? `git -C "${wtPath}" status --short` : "git status"}）和目标工作树的 git status。若${kindZhSp}中有未提交改动，请先审查并整理提交；目标工作树若有未提交改动，不要贸然丢弃。`,
+      mergeStep,
       `3. 合入完成后检查 git diff / git log，并按需运行相关构建或测试进行验证。`,
       cleanupStep,
       `5. 最后汇报合入的提交摘要、解决的冲突（如有）以及验证结果。`,
@@ -610,16 +638,22 @@ export function buildWorktreeMergePrompt({
     return lines.join("\n");
   }
 
+  const refDescEn = isDetached
+    ? `detached HEAD${commitRef ? ` (${commitRef})` : ""}${wtPath ? ` — path: ${wtPath}` : ""}`
+    : `${wtLabel}${wtBranch !== wtLabel ? ` (branch: ${wtBranch})` : ""}`;
+  const mergeStepEn = isDetached
+    ? `2. Verify the target worktree is on the intended branch${targetBranch ? ` (${targetBranch})` : ""} and merge (or cherry-pick) commit \`${commitRef || (wtPath ? `$(git -C "${wtPath}" rev-parse HEAD)` : "HEAD")}\` from the ${kindEn}. Carefully resolve any merge conflicts while preserving both sides' intent.`
+    : `2. Verify the target worktree is on the intended branch${targetBranch ? ` (${targetBranch})` : ""} and merge branch \`${mergeTargetRef}\` into it. Carefully resolve any merge conflicts while preserving both sides' intent.`;
   const lines = [
-    `Please merge the child Git worktree into this main workspace:`,
-    `- Child worktree / branch: ${wtLabel}${wtBranch && wtBranch !== wtLabel ? ` (branch: ${wtBranch})` : ""}`,
-    ...(wtPath ? [`- Child worktree path: ${wtPath}`] : []),
-    ...(mainPath ? [`- Main workspace path: ${mainPath}`] : []),
-    ...(targetBranch ? [`- Main workspace branch: ${targetBranch}`] : []),
+    `Please merge the ${kindEn} into this ${isTempWorktree ? "parent/main agent worktree" : "main workspace"}:`,
+    `- ${isTempWorktree ? "Temporary" : "Child"} worktree / ref: ${refDescEn}`,
+    ...(wtPath ? [`- ${isTempWorktree ? "Temporary" : "Child"} worktree path: ${wtPath}`] : []),
+    ...(mainPath ? [`- Target worktree path: ${mainPath}`] : []),
+    ...(targetBranch ? [`- Target worktree branch: ${targetBranch}`] : []),
     ``,
     `Steps & requirements:`,
-    `1. Inspect \`git status\` in both the child worktree (${wtPath ? `git -C "${wtPath}" status --short` : "child worktree"}) and the main workspace. If the child worktree has uncommitted changes, review and commit them cleanly on the worktree branch first; do not discard uncommitted work in the main workspace.`,
-    `2. Verify the main workspace is on the intended target branch${targetBranch ? ` (${targetBranch})` : ""} and merge branch \`${wtBranch || wtLabel}\` into it. Carefully resolve any merge conflicts while preserving both sides' intent.`,
+    `1. Inspect \`git status\` in both the ${kindEn} (${wtPath ? `git -C "${wtPath}" status --short` : kindEn}) and the target worktree. If the ${kindEn} has uncommitted changes, review and commit them cleanly first; do not discard uncommitted work in the target worktree.`,
+    mergeStepEn,
     `3. Review the merged \`git diff\` / \`git log\` and run relevant build or test checks to verify the merge.`,
     cleanupStep,
     `5. Summarize the merged commits, any resolved conflicts, and verification results.`,

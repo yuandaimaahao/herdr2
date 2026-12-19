@@ -8,7 +8,7 @@ import { qualifyPeerAddr, isPairChild, lineageBadgeInfo, synthesizePairPendingKi
 import { UI_FEATURES } from "@herdr/shared/ui_features.js";
 import { resolvePairUiState } from "@herdr/shared/pair.js";
 import { buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec, buildWorktreeCloseOverlaySpec, buildWorktreeRemoveOverlaySpec, buildWorktreeBatchMergeOverlaySpec } from "./worktree_tree.js";
-import { renderSpaceGroupHeader, renderWorktreeSubHeader } from "./space_headers.js";
+import { renderSpaceGroupHeader, renderWorktreeSubHeader, renderWorktreeCategoryChildren } from "./space_headers.js";
 
 const droveUiEnabled = () => typeof UI_FEATURES !== "undefined" && Boolean(UI_FEATURES?.drove);
 
@@ -2223,6 +2223,7 @@ export default class Agents extends View {
         spaceById,
         allByAddr,
         spaceWorktrees,
+        discoveredWorktrees: typeof shared === "function" ? (shared("space.discoveredWorktrees") ?? {}) : {},
         hasRemote,
         machineOf,
         orderComparator,
@@ -2851,13 +2852,7 @@ export default class Agents extends View {
             .pl(6)
             .border_l(1)
             .border_color(t.border)
-            .children(
-              g.worktrees.flatMap((wt) => (
-                this.folded.has(wt.id)
-                  ? [worktreeHeader(wt)]
-                  : [worktreeHeader(wt), renderGroupBody(wt)]
-              )),
-            ),
+            .children(renderWorktreeCategoryChildren(g, { t, tr, folded: this.folded, worktreeHeader, renderGroupBody })),
         );
       }
       return out;

@@ -7,6 +7,12 @@ import { isManagedWorkerWorktreePath as realIsManagedWorkerWorktreePath, managed
 import { mergeWorktreeRows as realMergeWorktreeRows, parseWorktreeListPorcelain as realParseWorktreeListPorcelain, probeMergeStatus as realProbeMergeStatus } from "../defaults/mods/spaces/worktree_discovery.js";
 import { openDiscoveredWorktreeClose as realOpenDiscoveredWorktreeClose } from "../defaults/mods/spaces/close_helper.js";
 import {
+  buildAndPublishDiscoveredWorktrees as realBuildAndPublishDiscoveredWorktrees,
+  focusTempWorktree as realFocusTempWorktree,
+  refreshPairWorktreesCache as realRefreshPairWorktreesCache,
+  renderWorktreeCategoryRow as realRenderWorktreeCategoryRow,
+} from "../defaults/mods/spaces/temp_worktrees.js";
+import {
   buildGroupedSpaceTree,
   worktreeMetaForAgent,
   buildWorktreeMergeOverlaySpec,
@@ -43,13 +49,19 @@ import {
   mergeAgentCatalogs,
   needsCatalogFullProbe,
 } from "@herdr/shared/agent_catalog.js";
-import { element, findById, textOf, loadStrippedMod, loadSpaceHeaders } from "./test_harness.ts";
+import { element, findById, textOf, loadStrippedMod, loadSpaceHeaders, makeStrictCx } from "./test_harness.ts";
 
 const { renderMergeSummaryCard, renderMergeCleanupToggle } = await loadStrippedMod(
   "../defaults/mods/worktree/merge_summary_ui.js",
   ["div", "svg", "v_flex", "h_flex"],
   [element, element, element, element],
   ["renderMergeSummaryCard", "renderMergeCleanupToggle"],
+);
+const mergeHelpersMod = await loadStrippedMod(
+  "../defaults/mods/worktree/merge_helpers.js",
+  ["exec"],
+  [async () => ({ code: 0, stdout: "", stderr: "" })],
+  ["withAlpha", "runGit", "statusBadgeMeta", "mergeCleanupAgentsList"],
 );
 
 const { formatModelCountBadge, renderModelDropdownPanel } = await loadStrippedMod(
@@ -660,6 +672,7 @@ test("WorktreeMergeController launches new agent in main workspace or sends to e
     resolveWorktreeAgents,
     renderMergeSummaryCard,
     renderMergeCleanupToggle,
+    ...mergeHelpersMod,
     buildWorktreeMergePrompt,
     buildNewAgentTabArgs,
   };
@@ -715,6 +728,33 @@ test("WorktreeMergeController launches new agent in main workspace or sends to e
   expect(ran).toEqual([["agent.focus", { terminal: "a10" }]]);
   expect(closedCount).toBe(2);
   expect(notifications).toHaveLength(2);
+
+  // Verify createAndLaunch error branch uses tcx (never stale outer cx) under strict StaleContext mock.
+  const origBuilt = globals.buildNewAgentTabArgs;
+  globals.buildNewAgentTabArgs = () => null;
+  const StrictMerge = new Function(...Object.keys(globals), `${mergeDialogSource}; return WorktreeMergeController;`)(...Object.values(globals));
+  const strictCtrl = new StrictMerge({
+    overlay: "ov-merge-strict",
+    mainSpaceId: null,
+    mainFolder: "/nonexistent/main-wt",
+    worktreeFolder: "/wt/sub",
+    isTempWorktree: true,
+    preferredTargetAgent: "t9c",
+  }, makeStrictCx().cx);
+  strictCtrl.targetMode = "new";
+  let alive = true;
+  const tasks: Promise<unknown>[] = [];
+  const strictCx = {
+    notify() { if (!alive) throw new Error("cx is no longer valid"); },
+    spawn(fn: any) {
+      tasks.push(Promise.resolve().then(() => fn({ notify() {}, sleep: async () => {} })));
+    },
+  };
+  strictCtrl.submit(strictCx);
+  alive = false;
+  await Promise.all(tasks);
+  expect(strictCtrl.error).toContain("无法构造");
+  globals.buildNewAgentTabArgs = origBuilt;
 });
 
 test("spaces check() tracks real git worktree mergeStatus across dirty, committed, and merged states", async () => {
@@ -767,6 +807,8 @@ test("spaces check() tracks real git worktree mergeStatus across dirty, committe
       "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared", "ScrollKeep",
       "isManagedWorkerWorktreePath", "managedWorkerSpaces", "place", "where", "base",
       "openDiscoveredWorktreeClose", "parseWorktreeListPorcelain", "mergeWorktreeRows", "probeMergeStatus",
+      "buildAndPublishDiscoveredWorktrees", "focusTempWorktree", "refreshPairWorktreesCache", "renderWorktreeCategoryRow",
+      "agents", "h2",
       `${spacesSource}; return Spaces;`,
     )(
       class {}, async () => ({ code: 0, stdout: "{}" }), { getItem: () => null, setItem() {} },
@@ -778,6 +820,8 @@ test("spaces check() tracks real git worktree mergeStatus across dirty, committe
       class { userMoved() {} reveal() { return null; } shrank() { return null; } },
       realIsManagedWorkerWorktreePath, realManagedWorkerSpaces, realPlace, realWhere, realBase,
       realOpenDiscoveredWorktreeClose, realParseWorktreeListPorcelain, realMergeWorktreeRows, realProbeMergeStatus,
+      realBuildAndPublishDiscoveredWorktrees, realFocusTempWorktree, realRefreshPairWorktreesCache, realRenderWorktreeCategoryRow,
+      () => [], async () => ({ code: 0, stdout: "{}" }),
     );
 
     const view = new Spaces();

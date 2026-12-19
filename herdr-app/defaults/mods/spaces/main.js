@@ -5,11 +5,12 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, settings, keys } from "herdr";
+import { spaces, machines, panes, terminals, agents, run, openOverlay, exec, hc, h2, theme, shared, setShared, watchFolder, window, layout, settings, keys } from "herdr";
 import { closeSpaceEntry, openDiscoveredWorktreeClose } from "./close_helper.js";
 import { isHarnessRepo, pairedStatus, mergeStatusFromPaired } from "@herdr/shared/harness_paired.js";
 import { base, isManagedWorkerWorktreePath, managedWorkerSpaces, place, ScrollKeep, where } from "./list_model.js";
 import { mergeWorktreeRows, parseWorktreeListPorcelain, probeMergeStatus } from "./worktree_discovery.js";
+import { buildAndPublishDiscoveredWorktrees, focusTempWorktree, refreshPairWorktreesCache, renderWorktreeCategoryRow } from "./temp_worktrees.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -51,7 +52,7 @@ function find(node, id) {
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
-const rowHeight = ({ tree }) => (tree ? 28 : 30);
+const rowHeight = ({ tree, categoryHeader }) => (categoryHeader ? 22 : tree ? 28 : 30);
 const zoomScale = () => Math.max(0.25, Number(settings?.()?.zoom ?? 1) || 1);
 const RAIL_CELL = 32;
 // A space's name and its git tail never shrink below this, so a short one ("api")
@@ -284,6 +285,9 @@ export default class Spaces extends View {
           repos.set(g.repo, [g.mainFolder, on]);
         }
         await Promise.all([...repos].map(([repo, [mainFolder, on]]) => this.refreshRepoWorktrees(repo, mainFolder, on, cx)));
+        if ([...Object.values(this.repoWorktrees ?? {})].some((arr) => (arr ?? []).some((e) => e.isTempWorktree))) {
+          await refreshPairWorktreesCache(this, h2, cx);
+        }
       }
       this.refreshing = false;
       cx.notify();
@@ -456,7 +460,16 @@ export default class Spaces extends View {
         setShared("space.worktrees", wtMap);
       }
     }
-    const out = mergeWorktreeRows(list, mainByRepo, this.repoWorktrees ?? {}, ps);
+    const enrichedByRepo = buildAndPublishDiscoveredWorktrees(this, this.repoWorktrees, {
+      pairEntries: this.pairWorktrees ?? [],
+      agentsList: typeof agents === "function" ? agents() : [],
+      terminalsList: typeof terminals === "function" ? terminals() : [],
+      panesList: ps,
+      spacesList: sp,
+      mainByRepo,
+      setShared,
+    });
+    const out = mergeWorktreeRows(list, mainByRepo, enrichedByRepo, ps);
     const real = out.filter((r) => !r.virtual);
     // Simulate the batch so later indexes include earlier moves. An attempted
     // write can lose a sync conflict: allow the echo to settle before retrying.
@@ -788,7 +801,8 @@ export default class Spaces extends View {
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
 
-  row({ w, i, g, tree, virtual = false, wt = null }, t, opts = {}) {
+  row({ w, i, g, tree, virtual = false, wt = null, categoryHeader = false, category = null, count = 0 }, t, opts = {}) {
+    if (categoryHeader) return renderWorktreeCategoryRow(h_flex, div, { id: w.id, category, count, t, tr });
     const {
       groupKey = null,
       groupRows = null,
@@ -837,9 +851,12 @@ export default class Spaces extends View {
           .when(fromIndex > i, line => line.top(0)),
       ))
       .when(!isFloating && !isHiddenSource, (n) => n.cursor_pointer())
-      .when(virtual, (n) => n
+      .when(virtual && !wt?.isTempWorktree, (n) => n
         .tooltip(tr("Open worktree \u00b7 " + wt.path, "打开工作树 \u00b7 " + wt.path))
         .on_click(() => run("space.new", { folder: wt.path, machine: wt.machine ?? "" })))
+      .when(virtual && Boolean(wt?.isTempWorktree), (n) => n
+        .tooltip(tr("Temp worktree \u00b7 " + wt.path, "副手临时工作树 \u00b7 " + wt.path))
+        .on_click(() => focusTempWorktree(wt, { run, openOverlay, mainSpace: this.mainByRepo?.get(g.repo) ?? null })))
       .on_mouse_down("left", (e) => {
         if (virtual || isFloating || isHiddenSource) return;
         this.flushSettle?.();
@@ -913,6 +930,7 @@ export default class Spaces extends View {
           .when(Boolean(tree), n => n.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
           .when(!tree, n => n.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...(w.name ?? "")][0]?.toUpperCase() ?? "?")))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(virtual ? t.muted : t.foreground).child(w.name))
+          .when(Boolean(wt?.isTempWorktree), n => n.child(div().flex_none().px(4).py(0.5).rounded(3).bg("#f59e0b22").text_size(9.5).font_semibold().text_color("#f59e0b").child(tr("Temp", "临时"))))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
           .when(!isFloating && !this.drag?.moving && this.hoveredSpace === w.id, (n) => n.child(
             div().id(`space-close-${w.id}`).flex_none().p(2).rounded(4).text_color(t.dim).cursor_pointer()

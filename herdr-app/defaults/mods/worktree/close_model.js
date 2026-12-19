@@ -151,13 +151,30 @@ export function buildMergeAndCloseOverlaySpec(wt) {
       mainFolder: normalizePath(wt.mainFolder || ""),
       machine: wt.machine ?? null,
       isSessionWorktree: Boolean(wt.isSessionWorktree),
+      isTempWorktree: Boolean(wt.isTempWorktree),
+      preferredTargetAgent: wt.preferredTargetAgent ?? wt.mainAgentAddr ?? null,
+      mainAgentAddr: wt.mainAgentAddr ?? null,
+      subAgents: Array.isArray(wt.subAgents) ? wt.subAgents : [],
+      wtHeadCommit: String(wt.wtHeadCommit ?? "").trim(),
       cleanupAfterMerge: true,
     },
   };
 }
 
 /** The confirm button's label for a close dialog, reflecting the chosen deletion options. */
-export function closeActionLabel({ deleteWorktree = false, deleteBranch = false, hasOpenSpace = false, isSessionWorktree = false, hasDiff = false } = {}, tr = (en) => en) {
+export function closeActionLabel({
+  deleteWorktree = false,
+  deleteBranch = false,
+  hasOpenSpace = false,
+  isSessionWorktree = false,
+  isTempWorktree = false,
+  hasDiff = false,
+} = {}, tr = (en) => en) {
+  if (isTempWorktree) {
+    if (!deleteWorktree) return hasDiff ? tr("Close Without Merging", "仅关闭并解绑") : tr("Close & Unbind", "关闭并解绑");
+    if (deleteBranch) return tr("Close & Delete Temp Worktree + Branch", "关闭并删除临时工作树和分支");
+    return tr("Close & Delete Temp Worktree", "关闭并删除临时工作树");
+  }
   if (!deleteWorktree) return hasDiff ? tr("Close Without Merging", "仅关闭工作区") : tr("Close Workspace", "关闭工作区");
   const justDelete = !hasOpenSpace && !isSessionWorktree;
   if (deleteBranch) return justDelete ? tr("Delete Worktree & Branch", "删除 Worktree 和分支") : tr("Close & Delete Worktree + Branch", "关闭并删除 Worktree 和分支");

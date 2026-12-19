@@ -86,7 +86,7 @@ fn discovers_and_reads_workspace_scoped_claude_codex_and_grok_sessions() {
     .unwrap();
 
     let listed_claude =
-        list_cli_sessions_in(&home, &state, &cwd_a, "claude", Some("claude"), Some("sid-alpha-1"), None);
+        list_cli_sessions_in(&home, &state, &cwd_a, "claude", Some("claude"), Some("sid-alpha-1"), None, None);
     assert_eq!(listed_claude.agent, "claude");
     assert_eq!(listed_claude.agent_name, "Claude Code");
     assert_eq!(listed_claude.sessions.len(), 2);
@@ -132,7 +132,7 @@ fn discovers_and_reads_workspace_scoped_claude_codex_and_grok_sessions() {
     )
     .unwrap();
 
-    let listed_codex = list_cli_sessions_in(&home, &state, &cwd_a, "codex", None, None, None);
+    let listed_codex = list_cli_sessions_in(&home, &state, &cwd_a, "codex", None, None, None, None);
     assert_eq!(listed_codex.sessions.len(), 1);
     assert_eq!(listed_codex.sessions[0].session_id, "codex-sid-a");
     assert_eq!(listed_codex.sessions[0].title, "Refactor DAG scheduler");
@@ -156,7 +156,7 @@ fn discovers_and_reads_workspace_scoped_claude_codex_and_grok_sessions() {
         ),
     )
     .unwrap();
-    let listed_cursor = list_cli_sessions_in(&home, &state, &cwd_a, "cursor", None, None, None);
+    let listed_cursor = list_cli_sessions_in(&home, &state, &cwd_a, "cursor", None, None, None, None);
     assert_eq!(listed_cursor.sessions.len(), 1);
     assert_eq!(listed_cursor.sessions[0].title, "Add dark mode toggle");
     assert_eq!(listed_cursor.sessions[0].resume_command, "cursor-agent --yolo --trust --resume cur-sid-9");
@@ -175,7 +175,7 @@ fn discovers_and_reads_workspace_scoped_claude_codex_and_grok_sessions() {
         ),
     )
     .unwrap();
-    let listed_grok = list_cli_sessions_in(&home, &state, &cwd_a, "grok", None, None, None);
+    let listed_grok = list_cli_sessions_in(&home, &state, &cwd_a, "grok", None, None, None, None);
     assert_eq!(listed_grok.sessions.len(), 1);
     assert_eq!(listed_grok.sessions[0].title, "Add dark mode toggle");
     assert_eq!(listed_grok.sessions[0].resume_command, "grok --always-approve --resume grok-sid-9");
@@ -192,7 +192,7 @@ fn discovers_and_reads_workspace_scoped_claude_codex_and_grok_sessions() {
         ),
     )
     .unwrap();
-    let listed_qcn = list_cli_sessions_in(&home, &state, &cwd_a, "qoderclicn", None, None, None);
+    let listed_qcn = list_cli_sessions_in(&home, &state, &cwd_a, "qoderclicn", None, None, None, None);
     assert_eq!(listed_qcn.agent, "qodercn");
     assert_eq!(listed_qcn.agent_name, "Qoder CN");
     assert_eq!(listed_qcn.sessions.len(), 1);
@@ -202,7 +202,8 @@ fn discovers_and_reads_workspace_scoped_claude_codex_and_grok_sessions() {
     assert_eq!(read_qcn.entries.len(), 2);
 
     // 5. Unified `all` listing aggregates every CLI agent's sessions for `cwd_a` only.
-    let listed_all = list_cli_sessions_in(&home, &state, &cwd_a, "all", Some("claude"), Some("sid-alpha-1"), None);
+    let listed_all =
+        list_cli_sessions_in(&home, &state, &cwd_a, "all", Some("claude"), Some("sid-alpha-1"), None, None);
     assert_eq!(listed_all.agent, "all");
     assert_eq!(listed_all.sessions.len(), 6);
     assert!(listed_all.sessions[0].current);
@@ -226,7 +227,7 @@ fn discovers_and_reads_workspace_scoped_claude_codex_and_grok_sessions() {
         ),
     )
     .unwrap();
-    let listed_cb = list_cli_sessions_in(&home, &state, &cwd_a, "codebuddy", None, None, None);
+    let listed_cb = list_cli_sessions_in(&home, &state, &cwd_a, "codebuddy", None, None, None, None);
     assert_eq!(listed_cb.sessions.len(), 1);
     assert_eq!(listed_cb.sessions[0].agent, "codebuddy");
     assert_eq!(listed_cb.sessions[0].title, "Implement codebuddy support");
@@ -295,7 +296,7 @@ fn worktree_sessions_are_discovered_attributed_and_readable_from_both_sides() {
     .unwrap();
 
     // From the main repository: both sessions, correctly attributed.
-    let listed = list_cli_sessions_in(&home, &state, &repo_cwd, "all", None, None, None);
+    let listed = list_cli_sessions_in(&home, &state, &repo_cwd, "all", None, None, None, None);
     let main = listed.sessions.iter().find(|s| s.session_id == "sid-main-1").expect("main session");
     assert!(!main.is_worktree);
     assert!(main.worktree_name.is_none() && main.worktree_branch.is_none());
@@ -311,7 +312,7 @@ fn worktree_sessions_are_discovered_attributed_and_readable_from_both_sides() {
     assert_eq!(linked.worktree_branch.as_deref(), Some("feature/wt"));
 
     // From the linked worktree: the same attribution, both sides visible.
-    let listed_wt = list_cli_sessions_in(&home, &state, &wt_cwd, "all", None, None, None);
+    let listed_wt = list_cli_sessions_in(&home, &state, &wt_cwd, "all", None, None, None, None);
     let main_from_wt = listed_wt
         .sessions
         .iter()
@@ -328,6 +329,88 @@ fn worktree_sessions_are_discovered_attributed_and_readable_from_both_sides() {
     let read_via_main = read_cli_session_in(&home, &state, Some(&repo_cwd), "claude", "sid-wt-1", None)
         .expect("a worktree session is readable via its repository's other worktree");
     assert_eq!(read_via_main.session_id, "sid-wt-1");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn list_cli_sessions_reconciles_poisoned_active_session_from_transcript_path() {
+    let root =
+        crate::test_tmp().join(format!("h2-cli-reconcile-{}-{}", std::process::id(), crate::platform::random_hex()));
+    let home = root.join("home");
+    let state = root.join("state");
+    let cwd = root.join("repo");
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir_all(&state).unwrap();
+    let cwd_s = cwd.to_string_lossy().to_string();
+
+    let codex_day = home.join(".codex/sessions/2026/12/19");
+    fs::create_dir_all(&codex_day).unwrap();
+    let real_sid = "01a28c46-159e-7f22-8eb8-794a91593e3e";
+    let real_path = codex_day.join(format!("rollout-2026-12-19T10-00-00-{real_sid}.jsonl"));
+    fs::write(
+        &real_path,
+        format!(
+            "{}\n{}\n",
+            json!({"type":"session_meta","payload":{"id":real_sid,"cwd":cwd_s}}),
+            json!({"type":"event_msg","payload":{"type":"user_message","message":"Fix view desync"}}),
+        ),
+    )
+    .unwrap();
+    let other_sid = "01a28c00-0000-7000-8000-000000000001";
+    let other_path = codex_day.join(format!("rollout-2026-12-19T11-00-00-{other_sid}.jsonl"));
+    fs::write(
+        &other_path,
+        format!(
+            "{}\n{}\n",
+            json!({"type":"session_meta","payload":{"id":other_sid,"cwd":cwd_s}}),
+            json!({"type":"event_msg","payload":{"type":"user_message","message":"Newer unrelated task"}}),
+        ),
+    )
+    .unwrap();
+    let real_tp = real_path.to_string_lossy().to_string();
+
+    // Poisoned ephemeral active_session_id (not on disk) reconciles via cli_transcript_path.
+    let listed = list_cli_sessions_in(
+        &home,
+        &state,
+        &cwd_s,
+        "codex",
+        Some("codex"),
+        Some("01a28d26-1e98-7971-a9ed-1ff580dd8ae0"),
+        Some(&real_tp),
+        None,
+    );
+    assert_eq!(listed.active_session_id.as_deref(), Some(real_sid));
+    assert_eq!(listed.sessions[0].session_id, real_sid);
+    assert!(listed.sessions[0].current);
+    assert!(!listed.sessions[1].current);
+
+    // A valid active_session_id that IS discovered is never overridden by cli_transcript_path.
+    let valid =
+        list_cli_sessions_in(&home, &state, &cwd_s, "codex", Some("codex"), Some(other_sid), Some(&real_tp), None);
+    assert_eq!(valid.active_session_id.as_deref(), Some(other_sid));
+    assert_eq!(valid.sessions[0].session_id, other_sid);
+    assert!(valid.sessions[0].current);
+
+    // Missing active_session_id also reconciles via cli_transcript_path.
+    let missing_sid = list_cli_sessions_in(&home, &state, &cwd_s, "codex", Some("codex"), None, Some(&real_tp), None);
+    assert_eq!(missing_sid.active_session_id.as_deref(), Some(real_sid));
+    assert!(missing_sid.sessions[0].current);
+
+    // Unrelated/missing transcript path leaves poisoned active_session_id untouched.
+    let no_match = list_cli_sessions_in(
+        &home,
+        &state,
+        &cwd_s,
+        "codex",
+        Some("codex"),
+        Some("01a28d26-1e98-7971-a9ed-1ff580dd8ae0"),
+        Some(&root.join("missing.jsonl").to_string_lossy()),
+        None,
+    );
+    assert_eq!(no_match.active_session_id.as_deref(), Some("01a28d26-1e98-7971-a9ed-1ff580dd8ae0"));
+    assert!(no_match.sessions.iter().all(|s| !s.current));
 
     let _ = fs::remove_dir_all(&root);
 }

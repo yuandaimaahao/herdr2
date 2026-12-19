@@ -62,6 +62,42 @@ export async function loadSpaceHeaders(
     "../defaults/mods/agents/space_headers.js",
     ["div", "svg", "h_flex", "run", "openOverlay", "shared", "buildWorktreeCloseOverlaySpec", "formatWorktreeMergeStatus", "summarizeGroupWorktreeMerge"],
     [element, element, element, run, openOverlay, shared, buildWorktreeCloseOverlaySpec, formatWorktreeMergeStatus, summarizeGroupWorktreeMerge],
-    ["renderSpaceGroupHeader", "renderWorktreeSubHeader"],
+    ["renderSpaceGroupHeader", "renderWorktreeSubHeader", "renderWorktreeCategoryChildren"],
   );
+}
+
+export const STALE_CX_MESSAGE =
+  "cx is no longer valid: it was captured during an earlier call and used later. " +
+  "Use cx.spawn or take cx from the callback arguments instead.";
+
+/** Creates a strict gpui-kit-like `cx` whose outer `notify()` throws StaleContext after the
+ * current synchronous turn completes, while `tcx` passed into `cx.spawn` stays valid. */
+export function makeStrictCx(onNotify: () => void = () => {}) {
+  let alive = true;
+  const tasks: Promise<unknown>[] = [];
+  const cx = {
+    focus_handle: () => ({ focus() {} }),
+    notify() {
+      if (!alive) throw new Error(STALE_CX_MESSAGE);
+      onNotify();
+    },
+    spawn(fn: (tcx: any) => Promise<unknown>) {
+      const tcx = {
+        notify: () => onNotify(),
+        sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)),
+      };
+      const p = Promise.resolve().then(() => fn(tcx));
+      tasks.push(p);
+      return p;
+    },
+  };
+  return {
+    cx,
+    tasks,
+    expire() { alive = false; },
+    async flush() {
+      alive = false;
+      await Promise.all(tasks);
+    },
+  };
 }

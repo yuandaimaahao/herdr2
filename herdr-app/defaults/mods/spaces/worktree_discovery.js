@@ -3,6 +3,7 @@
 // free of GPUI/herdr imports so the logic is directly unit-testable.
 
 import { base, isManagedWorkerWorktreePath, place } from "./list_model.js";
+import { groupDiscoveredWorktreesByCategory } from "./temp_worktrees.js";
 
 export function normPath(p) {
   return String(p ?? "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
@@ -15,8 +16,8 @@ export function samePath(a, b) {
 }
 
 // Parses `git worktree list --porcelain` for one repository into its linked
-// worktrees, leaving out the main checkout and daemon-managed Pair/Drove
-// sub-agent temp worktrees. `repo` is the key the caller stores entries under.
+// worktrees, leaving out the main checkout and classifying Pair/Drove temp
+// worktrees (`category: "temp"`, `isTempWorktree: true`) vs formal worktrees.
 export function parseWorktreeListPorcelain(stdout, { mainFolder = "", repo = "", machine = null } = {}) {
   const main = normPath(mainFolder);
   const blocks = String(stdout ?? "").split(/\r?\n\r?\n+/).map((b) => b.trim()).filter(Boolean);
@@ -29,7 +30,7 @@ export function parseWorktreeListPorcelain(stdout, { mainFolder = "", repo = "",
     // The main checkout is always the first block; drop it by path too in case
     // the listing was sliced or reordered.
     if (index === 0 || samePath(path, main)) return;
-    if (isManagedWorkerWorktreePath(path)) return;
+    const isTemp = isManagedWorkerWorktreePath(path);
     const branchLine = lines.find((l) => l.startsWith("branch "));
     const branch = branchLine ? branchLine.slice(7).trim().replace(/^refs\/heads\//, "") : "";
     out.push({
@@ -40,6 +41,8 @@ export function parseWorktreeListPorcelain(stdout, { mainFolder = "", repo = "",
       mainFolder: main,
       repo,
       machine: machine ?? null,
+      category: isTemp ? "temp" : "formal",
+      isTempWorktree: isTemp,
     });
   });
   return out;
@@ -56,26 +59,29 @@ export function sortWorktreeEntries(entries) {
 // A virtual row draws like a linked worktree child but has no Herdr space: its
 // pseudo-space carries a stable id derived from machine + path for GPUI keys.
 export function virtualWorktreeRow(wt, repo) {
-  const id = `wt:${wt.machine ?? "local"}:${wt.path}`;
+  const isTemp = Boolean(wt.isTempWorktree || wt.category === "temp" || isManagedWorkerWorktreePath(wt.path));
+  const id = `wt:${isTemp ? "temp:" : ""}${wt.machine ?? "local"}:${wt.path}`;
   return {
     virtual: true,
-    wt,
+    wt: { ...wt, category: isTemp ? "temp" : "formal", isTempWorktree: isTemp },
     i: -1,
     w: {
       id,
-      name: wt.name,
+      name: isTemp && wt.subAgentName ? wt.subAgentName : wt.name,
       folder: wt.path,
       machine: wt.machine ?? null,
       active: false,
       tabs: [],
     },
     g: {
-      name: base(wt.mainFolder),
+      name: base(wt.mainAgentFolder || wt.mainFolder || ""),
       branch: wt.branch,
       top: wt.path,
-      mainFolder: wt.mainFolder,
+      mainFolder: wt.mainAgentFolder || wt.mainFolder,
       repo,
       linked: true,
+      isTempWorktree: isTemp,
+      category: isTemp ? "temp" : "formal",
       ahead: 0,
       behind: 0,
       mergeStatus: null,
@@ -84,18 +90,13 @@ export function virtualWorktreeRow(wt, repo) {
 }
 
 const openKey = (machine, path) => `${machine ?? ""}|${normPath(path)}`;
-const link = (kids) => kids.map((k, n) => ({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
 
 // Merges open worktree spaces (nested under their repo's main checkout) with the
-// discovered worktree rows of those repos. `list`: visible open rows in model
-// order; `mainByRepo`: repo -> main-checkout space; `extraByRepo`: repo -> the
-// discovered entries for it; `ps`: panes() for place().
+// discovered worktree rows of those repos (both formal and sub-agent temp).
 export function mergeWorktreeRows(list, mainByRepo, extraByRepo, ps) {
   const mains = new Set(mainByRepo.keys());
   const nested = (r) => Boolean(r.g?.linked) && mains.has(r.g.repo);
 
-  // Paths of open spaces on each machine: a worktree already shown as its own
-  // space is never repeated as a virtual row.
   const seenOpen = new Set();
   for (const r of list) {
     const m = r.w.machine ?? null;
@@ -119,7 +120,7 @@ export function mergeWorktreeRows(list, mainByRepo, extraByRepo, ps) {
 
   const out = [];
   const consumed = new Set();
-  const placed = new Set(); // repos whose main checkout was already grouped
+  const placed = new Set();
   for (const r of list) {
     if (consumed.has(r) || nested(r)) continue;
     const repo = r.g?.repo ?? null;
@@ -128,22 +129,19 @@ export function mergeWorktreeRows(list, mainByRepo, extraByRepo, ps) {
       out.push({ ...r, tree: null });
       const kids = list.filter((k) => nested(k) && k.g?.repo === repo);
       kids.forEach((k) => consumed.add(k));
-      out.push(...link([...kids, ...(virtualByRepo.get(repo) ?? [])]));
+      out.push(...groupDiscoveredWorktreesByCategory(repo, [...kids, ...(virtualByRepo.get(repo) ?? [])]));
       continue;
     }
     if (r.g?.linked && repo && !mains.has(repo)) {
       const extra = virtualByRepo.get(repo) ?? [];
       if (!extra.length) {
-        // Unchanged: a lone orphan worktree space stays a plain top-level row.
         out.push({ ...r, tree: null });
         continue;
       }
-      // No main checkout open: the first open worktree space anchors the group
-      // and its siblings + discovered worktrees follow nested under it.
       const later = list.filter((k) => k !== r && !consumed.has(k) && k.g?.linked && k.g.repo === repo);
       later.forEach((k) => consumed.add(k));
       out.push({ ...r, tree: null });
-      out.push(...link([...later, ...extra]));
+      out.push(...groupDiscoveredWorktreesByCategory(repo, [...later, ...extra]));
       continue;
     }
     out.push({ ...r, tree: null });

@@ -63,6 +63,9 @@ pub struct PtySnapshot {
     pub fg_pid: Option<u32>,
     /// Session ID pinned to this terminal (from checkpoint/hook capture), when known.
     pub pinned_session_id: Option<String>,
+    /// Explicit transcript path recorded alongside `pinned_session_id` (used to self-heal
+    /// when `pinned_session_id` is absent on disk, e.g. poisoned by an ephemeral helper hook).
+    pub pinned_transcript_path: Option<PathBuf>,
     /// Session IDs owned by other agents/terminals (e.g. ACP side-chat/handoff agents in the same cwd)
     /// or cleared in-process via `/clear` that must never be attributed to this PTY terminal.
     pub excluded_session_ids: HashSet<String>,
@@ -243,6 +246,7 @@ pub fn snapshot_from_terminal(t: &Terminal, sent_prompts: Option<&Vec<(u64, u64,
         resumed,
         fg_pid,
         pinned_session_id: None,
+        pinned_transcript_path: None,
         excluded_session_ids: HashSet::new(),
         session_cleared_ms: None,
         last_activity_ms: t.status_ms,
@@ -516,6 +520,12 @@ pub fn populate_session_affinity(
         },
         &blocked_pin_sids,
     );
+    snap.pinned_transcript_path = effective_ckpt_sid
+        .filter(|sid| snap.pinned_session_id.as_deref() == Some(*sid))
+        .and(own_tc.cli_transcript_path.as_deref())
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from);
     for (addr, tc) in &st.checkpoints {
         if addr == target_addr {
             continue;
@@ -679,7 +689,10 @@ pub(super) fn extract_transcript_with_home(
                     let (chosen, parsed) = pin_heal::resolve_pinned_or_heal(snap, pinned, candidates);
                     (Some(chosen), parsed)
                 }
-                None => (None, None),
+                None => match pin_heal::resolve_missing_pinned(snap, provider, candidates) {
+                    Some((chosen, parsed)) => (Some(chosen), parsed),
+                    None => (None, None),
+                },
             }
         } else {
             (

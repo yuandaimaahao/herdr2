@@ -163,3 +163,44 @@ pub(super) fn sync_tc_session_affinity(
     core.save_target_checkpoints(st, tc);
     resolved
 }
+
+/// Returns `true` when `incoming_sid` names a different Codex session with no rollout file on
+/// disk while `addr` already holds an active backed Codex session, preventing ephemeral background
+/// helper threads (title, catch-up, recap) from poisoning `cli_session_id` or capturing bogus
+/// checkpoints. When `allow_fg_pid_change` is true (used on `UserPromptSubmit`), a changed
+/// foreground PID bypasses the guard so a restarted Codex process can report its new session
+/// before flushing its rollout file.
+pub(super) fn is_unbacked_foreign_codex_sid(
+    core: &Core,
+    st: &mut crate::runtime::State,
+    id: u32,
+    addr: &str,
+    cwd: &str,
+    incoming_sid: Option<&str>,
+    allow_fg_pid_change: bool,
+) -> bool {
+    let Some(new_sid) = incoming_sid.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let tc = core.target_checkpoints(st, addr);
+    let Some(active) = tc.cli_session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if active == new_sid {
+        return false;
+    }
+    if st.pty_session_resets.get(&id).is_some_and(|r| r.excluded_sids.contains(active)) {
+        return false;
+    }
+    if allow_fg_pid_change {
+        let fg_pid = terminal_cli_fg_pid(st, id);
+        if let (Some(old_pid), Some(cur_pid)) = (tc.cli_fg_pid, fg_pid)
+            && old_pid != cur_pid
+        {
+            return false;
+        }
+    }
+    let active_backed = tc.cli_transcript_path.as_deref().map(Path::new).is_some_and(Path::is_file)
+        || find_codex_rollout_by_sid(cwd, active).is_some();
+    active_backed && find_codex_rollout_by_sid(cwd, new_sid).is_none()
+}

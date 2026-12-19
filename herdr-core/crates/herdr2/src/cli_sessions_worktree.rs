@@ -162,6 +162,37 @@ pub(crate) fn first_locate<T>(cwds: &[Option<String>], locate: impl Fn(Option<&s
     cwds.iter().find_map(|c| locate(c.as_deref()))
 }
 
+/// Reconciles `active_sid` when it does not match any discovered session in `sessions` (e.g.
+/// when an ephemeral helper hook overwrote `cli_session_id`) by checking whether `transcript_path`
+/// maps to one of the discovered sessions.
+pub(crate) fn reconcile_active_session_id(
+    sessions: &[crate::cli_sessions::CliSessionSummary],
+    active_sid: &mut Option<String>,
+    norm_active_agent: Option<&str>,
+    canon_agent: &str,
+    transcript_path: Option<&str>,
+) {
+    let agent_matches = |s: &crate::cli_sessions::CliSessionSummary| match norm_active_agent {
+        Some(act) => s.agent == act,
+        None => true,
+    };
+    if let Some(cur) = active_sid.as_deref()
+        && sessions.iter().any(|s| agent_matches(s) && s.session_id == cur)
+    {
+        return;
+    }
+    let Some(tp) = transcript_path.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let hint = norm_active_agent.or_else(|| (canon_agent != "all").then_some(canon_agent));
+    let Some(tp_sid) = crate::pty_transcript::session_id_from_transcript_path(Path::new(tp), hint) else {
+        return;
+    };
+    if sessions.iter().any(|s| agent_matches(s) && s.session_id == tp_sid) {
+        *active_sid = Some(tp_sid);
+    }
+}
+
 fn folder_basename(path: &str) -> String {
     let trimmed = path.trim_end_matches(['/', '\\']);
     Path::new(trimmed)

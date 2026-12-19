@@ -1,6 +1,9 @@
 // Workspace close routing helper for the Spaces sidebar.
 // Keeps spaces/main.js under the 48 KiB hard cap.
 
+import { isManagedWorkerWorktreePath } from "./list_model.js";
+import { buildTempWorktreeCloseOverlaySpec } from "./temp_worktrees.js";
+
 export function closeSpaceEntry(w, g, mainByRepo, { openOverlay, run, shared } = {}) {
   if (!w?.id) return;
   // `g` is the sidebar's live git knowledge; when it hasn't loaded yet, the
@@ -44,10 +47,14 @@ export function closeSpaceEntry(w, g, mainByRepo, { openOverlay, run, shared } =
 }
 
 // A discovered (not-yet-opened) worktree row has no space: its hover × opens the
-// same close/diff dialog with deletion pre-checked, so the worktree and branch
-// can be removed right from the workspace list.
+// close/diff dialog with deletion pre-checked; temp worktrees route to temp mode.
 export function openDiscoveredWorktreeClose(wt, { openOverlay, mainSpace = null } = {}) {
   if (!wt?.path || typeof openOverlay !== "function") return;
+  if (wt.isTempWorktree || wt.category === "temp" || isManagedWorkerWorktreePath(wt.path)) {
+    const spec = buildTempWorktreeCloseOverlaySpec(wt, { mainSpace });
+    if (spec) openOverlay(spec);
+    return;
+  }
   const mainFolder = wt.mainFolder || "";
   const mainSpaceName = mainSpace?.name
     || (mainFolder ? mainFolder.replace(/\\/g, "/").replace(/\/+$/, "").split("/").pop() : "")
@@ -71,6 +78,7 @@ export function openDiscoveredWorktreeClose(wt, { openOverlay, mainSpace = null 
       machine: wt.machine ?? null,
       isSessionWorktree: false,
       deleteWorktree: true,
+      deleteBranch: true,
     },
   });
 }
