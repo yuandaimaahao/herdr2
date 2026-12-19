@@ -557,7 +557,7 @@ pub async fn handle_checkpoint_hook(
                     payload.get("prompt").and_then(Value::as_str).map(strip_h2_envelope).filter(|s| !s.is_empty());
                 // Only a user submission may consume onboarding or switch the bound session.
                 // Older clients omit the event name and send just the prompt and session ID.
-                if source == "codex" && hook_event.is_some_and(|e| e != "UserPromptSubmit") {
+                if source == "codex" && (hook_event.is_some_and(|e| e != "UserPromptSubmit") || prompt.is_none()) {
                     return json!({});
                 }
                 // Pin the reported session (and reset on an in-process `/clear` / `/new`) at
