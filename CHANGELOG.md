@@ -6,11 +6,13 @@
 
 - Pair 新增主副会话专属 MCP 工具和 CLI 收件箱。副手可在异步任务中提问、报告进展并提交回执，主会话可以限时等待并答复。消息随派单保存。
 - Pair 时间线支持人工答复和方案选择。副手可确认需求版本、报告阻塞并在返工时读取独立审查意见。主会话可显式恢复已答复的暂停任务，查看等待、恢复、返工和重复派单统计。
+- Pair 新增可选 Provider `verification` 验收门禁（`op=verification`，与自述 `workerCheck` 分离，支持 `build`/`deploy`/`device-check`/`feature-check` 子集，跨返工、变基、恢复、`takeover`/`finish` 与合入前再核验保留）及 `pair_progress` 可选结构化 `stage`，并在桌面时间线展示。
 
 ### English
 
 - Pair adds role-specific MCP tools and a CLI inbox. Workers can ask questions during asynchronous dispatches, report progress and submit receipts. Main sessions can wait for messages and reply. Each dispatch retains its messages.
 - The Pair timeline supports manual replies and option selection. Workers can acknowledge revisions, report blockers and read independent review findings during rework. Main can explicitly resume an answered pause and track decision wait, resumptions, rework and repeated assignments.
+- Pair adds an optional provider `verification` gate (`op=verification`, distinct from self-reported `workerCheck`, supporting subsets of `build`/`deploy`/`device-check`/`feature-check` and preserved across rework, rebase, resume, `takeover`/`finish`, and pre-merge re-checks) plus optional structured `stage` values on `pair_progress` shown in the desktop timeline.
 
 ## v2.0.57
 
