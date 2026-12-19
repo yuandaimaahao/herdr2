@@ -157,6 +157,23 @@ pub(super) async fn pair_dispatch(core: Ctx<'_>, p: PairDispatchParams) -> Resul
     core.pair.dispatch(core.core, p).await
 }
 
+use crate::pair::mailbox::{PairMailboxParams, PairMailboxResult, PairWorkerParams};
+
+pub(super) async fn pair_resume(
+    core: Ctx<'_>,
+    p: crate::pair::dialogue::PairResumeParams,
+) -> Result<PairDispatchResult, RpcError> {
+    core.pair.resume_dialogue(core.core, p).await
+}
+
+pub(super) async fn pair_worker(core: Ctx<'_>, p: PairWorkerParams) -> Result<PairMailboxResult, RpcError> {
+    core.pair.worker_message(core.core, p).await
+}
+
+pub(super) async fn pair_mailbox(core: Ctx<'_>, p: PairMailboxParams) -> Result<PairMailboxResult, RpcError> {
+    core.pair.mailbox(core.core, p).await
+}
+
 pub(super) async fn pair_receipt(core: Ctx<'_>, p: PairReceiptParams) -> Result<PairReceiptAck, RpcError> {
     core.pair.record_receipt(core.core, p)
 }

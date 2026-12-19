@@ -1100,3 +1100,6 @@ mod async_notice;
 
 #[path = "pair/receipt_channel.rs"]
 mod receipt_channel;
+
+#[path = "pair/mailbox.rs"]
+mod mailbox;

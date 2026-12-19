@@ -101,7 +101,7 @@ impl PairRuntime {
         };
         let outgoing = match steer_version {
             Some(v) => format!(
-                "{}\n[Pair revision v{v}: {kind_label}. Cite taskRev {v} in your final receipt.]",
+                "{}\n[Pair revision v{v}: {kind_label}. Confirm via pair_ack if available. Cite taskRev {v} in your final receipt.]",
                 p.text.trim()
             ),
             None => p.text.clone(),

@@ -3365,7 +3365,7 @@ Usage: h2 mcp [OPTIONS]
 
 Options:
       --json               JSON output even in a terminal
-      --profile <PROFILE>  Tool surface profile (`default` or `drove-worker`)
+      --profile <PROFILE>  Tool surface profile (`default`, `drove-worker`, `pair-main` or `pair-worker`)
   -h, --help               Print help
 ```
 
@@ -3394,6 +3394,11 @@ Commands:
   refs         Read-only cross-session aware inventory of hidden `refs/herdr2/*` refs in a repository
   explore      Investigate code read-only: default reuses the bound worker and its isolated checkout; restricted starts a fresh read-only ACP process (Linux bwrap and sandbox required)
   receipt      Submit a version 1 completion report as JSON on stdin. Only for the assigned local Pair worker
+  worker       Run task, progress, ask, propose, blocked, ack or inbox as the assigned worker. Pipe a JSON object on stdin
+  inbox        Read dispatch messages for this main after a sequence number
+  wait         Wait for messages or settlement for up to 30 seconds
+  reply        Answer an open question for this main without modifying requirements
+  resume       Explicitly continue the latest paused task asynchronously after all answers
   dispatch     Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and reported checks
   steer        Send mid-turn steering guidance to the paired sub-agent
   inspect      Show changes since the last recorded read. Does not approve or merge
@@ -3938,6 +3943,20 @@ Options:
   -h, --help                   Print help
 ```
 
+## h2 pair inbox
+
+```text
+Read dispatch messages for this main after a sequence number
+
+Usage: h2 pair inbox [OPTIONS] --id <ID>
+
+Options:
+      --id <ID>        Dispatch ID from this main
+      --json           JSON output even in a terminal
+      --after <AFTER>  Last read sequence number [default: 0]
+  -h, --help           Print help
+```
+
 ## h2 pair inspect
 
 ```text
@@ -4210,6 +4229,26 @@ Options:
   -h, --help                       Print help
 ```
 
+## h2 pair reply
+
+```text
+Answer an open question for this main without modifying requirements
+
+Usage: h2 pair reply [OPTIONS] --id <ID> --task-rev <TASK_REV> --reply-to <REPLY_TO> <TEXT>
+
+Arguments:
+  <TEXT>  Clarification for the worker
+
+Options:
+      --json                 JSON output even in a terminal
+      --main <MAIN>          Local main address for a desktop reply outside an agent session
+      --selected <SELECTED>  Exact option text (required for proposals)
+      --id <ID>              Dispatch ID from this main
+      --task-rev <TASK_REV>  Current task revision of the question
+      --reply-to <REPLY_TO>  Question message ID
+  -h, --help                 Print help
+```
+
 ## h2 pair reset
 
 ```text
@@ -4238,6 +4277,20 @@ Options:
       --main <MAIN>        Main agent or terminal. Defaults to current session
       --on <MACHINE>       Target remote machine
   -h, --help               Print help
+```
+
+## h2 pair resume
+
+```text
+Explicitly continue the latest paused task asynchronously after all answers
+
+Usage: h2 pair resume [OPTIONS] --id <ID> --task-rev <TASK_REV>
+
+Options:
+      --id <ID>              Paused dispatch ID from this main
+      --json                 JSON output even in a terminal
+      --task-rev <TASK_REV>  Current task revision
+  -h, --help                 Print help
 ```
 
 ## h2 pair rollback
@@ -4339,6 +4392,33 @@ Options:
       --force         Force destructive unbind even if a pending candidate or Main takeover is unresolved
       --on <MACHINE>  Target remote machine (`h2 machine ls`)
   -h, --help          Print help
+```
+
+## h2 pair wait
+
+```text
+Wait for messages or settlement for up to 30 seconds
+
+Usage: h2 pair wait [OPTIONS] --id <ID>
+
+Options:
+      --id <ID>            Dispatch ID from this main
+      --json               JSON output even in a terminal
+      --after <AFTER>      Last read sequence number [default: 0]
+      --timeout <TIMEOUT>  Seconds to wait (0-30) [default: 15]
+  -h, --help               Print help
+```
+
+## h2 pair worker
+
+```text
+Run task, progress, ask, propose, blocked, ack or inbox as the assigned worker. Pipe a JSON object on stdin
+
+Usage: h2 pair worker [OPTIONS]
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
 ```
 
 ## h2 pair worktrees

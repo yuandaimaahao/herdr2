@@ -81,6 +81,7 @@ pub(crate) fn summary(r: &Value) -> Value {
             "status",
             "elapsedMs",
             "byMain",
+            "resumedFrom",
             "pendingPermission",
             "pendingQuestion",
             "consecutiveFailures",
@@ -278,7 +279,10 @@ pub(crate) fn acceptance(r: &Value) -> Value {
     if receipt_state.as_deref() == Some("not_submitted") {
         blockers.push("prompt_not_submitted");
     }
-    if awaiting_main && !receipt_received && !conflict {
+    let paused = status == "changes_requested" && r["paused"].is_object();
+    if paused && !taken_over {
+        blockers.push("decision_pause");
+    } else if awaiting_main && !receipt_received && !conflict {
         blockers.push("receipt_not_received");
     }
     if reviewer_failed && !concluded {
@@ -296,6 +300,9 @@ pub(crate) fn acceptance(r: &Value) -> Value {
             }
             "pending" => next.push(
                 "inspect `h2 pair diff --id ID`, then `h2 pair merge --id ID --candidate SHA` or `h2 pair reject`".into(),
+            ),
+            "changes_requested" if paused => next.push(
+                "check the latest inbox, reply within scope, then use `h2 pair resume --id ID --task-rev REV` only if canResume".into()
             ),
             "changes_requested" if r["review"]["handoffToMain"] == true => {
                 next.push("review limit reached: use `h2 pair takeover --id ID` to continue this task".into());
@@ -410,6 +417,9 @@ pub(crate) fn status(r: &Value) -> Value {
             && b["activeDispatchId"].as_str().is_none_or(|active| last["id"] == active)
         {
             binding["latest"] = summary(last);
+            if b["mailbox"].is_object() {
+                binding["mailbox"] = b["mailbox"].clone();
+            }
         }
         out["binding"] = binding;
     }

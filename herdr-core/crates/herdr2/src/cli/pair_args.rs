@@ -368,6 +368,16 @@ pub enum PairSub {
     },
     /// Submit a version 1 completion report as JSON on stdin. Only for the assigned local Pair worker.
     Receipt,
+    /// Run task, progress, ask, propose, blocked, ack or inbox as the assigned worker. Pipe a JSON object on stdin.
+    Worker,
+    /// Read dispatch messages for this main after a sequence number.
+    Inbox(PairInboxArgs),
+    /// Wait for messages or settlement for up to 30 seconds.
+    Wait(PairWaitArgs),
+    /// Answer an open question for this main without modifying requirements.
+    Reply(PairReplyArgs),
+    /// Explicitly continue the latest paused task asynchronously after all answers.
+    Resume(PairResumeArgs),
     /// Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and reported checks.
     Dispatch {
         /// Return a summary without worker reply, patch or logs. Inspect pair diff and pair result by ID.
@@ -733,4 +743,58 @@ pub enum PairRecoverySub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
+}
+
+#[derive(Args)]
+pub struct PairReplyArgs {
+    /// Local main address for a desktop reply outside an agent session.
+    #[arg(long)]
+    pub main: Option<String>,
+    /// Exact option text (required for proposals).
+    #[arg(long, allow_hyphen_values = true)]
+    pub selected: Option<String>,
+    /// Dispatch ID from this main.
+    #[arg(long)]
+    pub id: String,
+    /// Current task revision of the question.
+    #[arg(long)]
+    pub task_rev: u64,
+    /// Question message ID.
+    #[arg(long, allow_hyphen_values = true)]
+    pub reply_to: String,
+    /// Clarification for the worker.
+    pub text: String,
+}
+
+#[derive(Args)]
+pub struct PairResumeArgs {
+    /// Paused dispatch ID from this main.
+    #[arg(long)]
+    pub id: String,
+    /// Current task revision.
+    #[arg(long)]
+    pub task_rev: u64,
+}
+
+#[derive(Args)]
+pub struct PairWaitArgs {
+    /// Dispatch ID from this main.
+    #[arg(long)]
+    pub id: String,
+    /// Last read sequence number.
+    #[arg(long, default_value_t = 0)]
+    pub after: u64,
+    /// Seconds to wait (0-30).
+    #[arg(long, default_value_t = 15)]
+    pub timeout: u64,
+}
+
+#[derive(Args)]
+pub struct PairInboxArgs {
+    /// Dispatch ID from this main.
+    #[arg(long)]
+    pub id: String,
+    /// Last read sequence number.
+    #[arg(long, default_value_t = 0)]
+    pub after: u64,
 }

@@ -4779,6 +4779,38 @@
         ],
         "type": "object"
       },
+      "Feedback": {
+        "properties": {
+          "dispatchId": {
+            "type": "string"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/PairReviewFinding"
+            },
+            "type": "array"
+          },
+          "round": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "dispatchId",
+          "round",
+          "verdict",
+          "summary",
+          "findings"
+        ],
+        "type": "object"
+      },
       "FileChange": {
         "description": "Kind of change relative to the base commit.",
         "enum": [
@@ -6373,6 +6405,94 @@
         ],
         "type": "object"
       },
+      "MailboxView": {
+        "properties": {
+          "acknowledgements": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "canReply": {
+            "type": "boolean"
+          },
+          "canResume": {
+            "type": "boolean"
+          },
+          "cursor": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "decisionWaitMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "decisions": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dispatchId": {
+            "type": "string"
+          },
+          "duplicateDispatches": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pending": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resumptions": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reworkCount": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "taskRev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unresolved": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dispatchId",
+          "taskRev",
+          "cursor",
+          "pending",
+          "unresolved",
+          "canReply",
+          "canResume",
+          "decisionWaitMs",
+          "decisions",
+          "resumptions",
+          "reworkCount",
+          "duplicateDispatches",
+          "acknowledgements"
+        ],
+        "type": "object"
+      },
+      "MainAction": {
+        "enum": [
+          "inbox",
+          "wait",
+          "reply"
+        ],
+        "type": "string"
+      },
       "MergePreflight": {
         "description": "Read-only diagnosis of integrating a candidate into the current target branch tip.\nProduced without mutating anything; `conflict_files` comes from a real in-memory merge.",
         "properties": {
@@ -6414,6 +6534,17 @@
           "conflictFiles"
         ],
         "type": "object"
+      },
+      "MessageKind": {
+        "enum": [
+          "progress",
+          "question",
+          "proposal",
+          "blocked",
+          "ack",
+          "decision"
+        ],
+        "type": "string"
       },
       "PairAcknowledgement": {
         "properties": {
@@ -6672,6 +6803,16 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "mailbox": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MailboxView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "mainAddr": {
             "type": "string"
@@ -7286,6 +7427,12 @@
             ],
             "description": "Landing registration once the candidate reached the owner branch (auto ff or manual)."
           },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/PairMessage"
+            },
+            "type": "array"
+          },
           "meter": {
             "anyOf": [
               {
@@ -7314,6 +7461,16 @@
             "description": "`true` when the saved `.patch` file exceeded the 2 MiB safety cap and was truncated.",
             "type": "boolean"
           },
+          "paused": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Pause"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "postRef": {
             "type": [
               "string",
@@ -7334,6 +7491,13 @@
           },
           "receiptState": {
             "description": "Structured completion-receipt state for this dispatch: `received`, `missing`, `stale`\n(named another dispatch), `echo` (the prompt's own template) or `invalid` (malformed or\nconflicting). `not_submitted` means setup stopped before the prompt was sent.\nLegacy records without it derive from `workerCheck` presence.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resumedFrom": {
+            "description": "Explicit continuation after a decision pause, excluded from duplicate/rework counts.",
             "type": [
               "string",
               "null"
@@ -8102,6 +8266,82 @@
         ],
         "type": "object"
       },
+      "PairMailboxResult": {
+        "properties": {
+          "canResume": {
+            "type": "boolean"
+          },
+          "cursor": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dispatchId": {
+            "type": "string"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/PairMessage"
+            },
+            "type": "array"
+          },
+          "pending": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Feedback"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "task": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "taskRev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "timedOut": {
+            "type": "boolean"
+          },
+          "version": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "dispatchId",
+          "taskId",
+          "taskRev",
+          "status",
+          "cursor",
+          "messages",
+          "pending",
+          "timedOut",
+          "canResume"
+        ],
+        "type": "object"
+      },
       "PairMergeResult": {
         "properties": {
           "dispatchId": {
@@ -8213,6 +8453,67 @@
           "landedCommit",
           "targetBranch",
           "exact"
+        ],
+        "type": "object"
+      },
+      "PairMessage": {
+        "properties": {
+          "atMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MessageKind"
+          },
+          "messageId": {
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "recommended": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replyTo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "selected": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sequence": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "taskRev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sequence",
+          "taskRev",
+          "atMs",
+          "kind",
+          "messageId",
+          "text"
         ],
         "type": "object"
       },
@@ -10043,6 +10344,52 @@
           "stateLoadStatus",
           "protectionMode",
           "entries"
+        ],
+        "type": "object"
+      },
+      "Pause": {
+        "properties": {
+          "acceptance": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "constraints": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "epoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "filesHint": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reviewMode": {
+            "$ref": "#/components/schemas/PairReviewMode"
+          },
+          "strictFiles": {
+            "type": "boolean"
+          },
+          "taskRev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "epoch",
+          "taskRev",
+          "filesHint",
+          "strictFiles",
+          "reviewMode"
         ],
         "type": "object"
       },
@@ -12495,6 +12842,18 @@
         ],
         "type": "object"
       },
+      "WorkerAction": {
+        "enum": [
+          "task",
+          "progress",
+          "ask",
+          "propose",
+          "blocked",
+          "ack",
+          "inbox"
+        ],
+        "type": "string"
+      },
       "WorkspaceBlocker": {
         "description": "Another live process/agent sharing or nesting the workspace that prevents destructive file restore.",
         "properties": {
@@ -12744,7 +13103,7 @@
       "name": "Apache-2.0"
     },
     "title": "herdr2",
-    "version": "2.0.56"
+    "version": "2.0.57"
   },
   "methods": [
     {
@@ -26578,6 +26937,367 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PairDispatchResult"
+        }
+      }
+    },
+    {
+      "description": "Continue the latest answered decision pause in the same checkout asynchronously.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "spawn_failed"
+          },
+          "message": "spawn_failed"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "review_handoff"
+          },
+          "message": "review_handoff"
+        }
+      ],
+      "name": "pair.resume",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "dispatchId",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "taskRev",
+          "required": true,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairDispatchResult"
+        }
+      }
+    },
+    {
+      "description": "Read the assigned task or exchange messages as its active local worker.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.worker",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "action",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/WorkerAction"
+          }
+        },
+        {
+          "name": "after",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "bindingEpoch",
+          "required": true,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "name": "caller",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "dispatchId",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "key",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "main",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "messageId",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "options",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "recommended",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "taskId",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "taskRev",
+          "required": true,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "name": "text",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairMailboxResult"
+        }
+      }
+    },
+    {
+      "description": "Read, wait for or answer messages for the calling local main session.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "pair.mailbox",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "action",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/MainAction"
+          }
+        },
+        {
+          "name": "after",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "caller",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "dispatchId",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "replyTo",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "selected",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "taskRev",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "text",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "timeout",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairMailboxResult"
         }
       }
     },

@@ -118,6 +118,7 @@ pub(crate) fn parse_tui_status_bar_model(raw_screen: &str) -> Option<String> {
 pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingView {
     let mut binding = binding;
     apply_live_elapsed(&mut binding, crate::runtime::now_ms());
+    let mailbox = super::dialogue::view(&core.pair, &binding);
     let st = core.lock();
     let awareness_samples = binding.notice.as_ref().map(|n| n.samples.clone()).unwrap_or_default();
     let mut awareness = super::acknowledge::view(&st, &mut binding);
@@ -242,6 +243,7 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
         .flatten();
 
     let mut view = PairBindingView {
+        mailbox,
         awareness_samples,
         awareness: Some(awareness),
         active_task: None,
@@ -313,6 +315,14 @@ fn task_view(core: &Core, view: &PairBindingView) -> Option<super::types::PairTa
         && core.pair.can_steer_worker(&b.main_addr, Some(&r.id));
     if can_steer {
         actions.push("steer".into())
+    }
+    if let Some(mail) = &view.mailbox {
+        if mail.can_reply {
+            actions.extend(["inbox".into(), "reply".into()]);
+        }
+        if mail.can_resume {
+            actions.push("resume".into());
+        }
     }
     if !running && !waiting {
         if checkout.is_some() && pending && r.candidate.is_some() {

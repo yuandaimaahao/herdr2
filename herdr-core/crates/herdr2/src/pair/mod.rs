@@ -32,12 +32,14 @@ pub(crate) mod diff_parse;
 mod dispatch;
 mod eligibility;
 pub(crate) use eligibility::MANUAL_CLI_MESSAGE;
+pub mod dialogue;
 mod evidence;
 mod explore;
 mod explore_env;
 mod finalize;
 pub(crate) mod insights;
 pub(crate) mod live_status;
+pub mod mailbox;
 pub(crate) mod mcp_tool;
 pub(crate) mod meter;
 pub(crate) mod patch_file;
@@ -165,6 +167,7 @@ pub struct PairRuntime {
     mid_turn_notices: Mutex<HashMap<String, u64>>,
     /// Runtime-only anti-amnesia, PreToolUse guardrail, bypass, and post-turn drift state.
     guard: Mutex<HashMap<String, guard::PairGuardState>>,
+    mail_changed: tokio::sync::Notify,
     event_seq: AtomicU64,
 }
 
@@ -195,6 +198,7 @@ impl PairRuntime {
             mid_turn_bind_pending: Mutex::new(HashMap::new()),
             mid_turn_notices: Mutex::new(HashMap::new()),
             guard: Mutex::new(HashMap::new()),
+            mail_changed: tokio::sync::Notify::new(),
             event_seq: AtomicU64::new(0),
         }))
     }
@@ -419,6 +423,7 @@ impl PairRuntime {
     }
 
     fn notify_change(&self, core: &Core) {
+        self.mail_changed.notify_waiters();
         let ver = self.event_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let mut st = core.lock();
         core.doc_event(&mut st, "herdr.pair", json!({ "name": "herdr.pair", "version": ver }), None);

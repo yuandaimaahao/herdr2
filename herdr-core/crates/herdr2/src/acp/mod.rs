@@ -3,6 +3,7 @@
 pub mod adapters;
 pub mod commands;
 pub mod media;
+mod pair_server;
 pub mod presets;
 pub mod proto;
 pub mod transport;
@@ -889,6 +890,8 @@ async fn setup_session(
             args: vec!["mcp".into(), "--profile".into(), "drove-worker".into()],
             env,
         })
+    } else if spec.mcp_profile.as_deref() == Some("pair-worker") {
+        Some(pair_server::worker(spec))
     } else if spec.inject_mcp {
         let mut env = vec![EnvVar { name: "H2_AGENT_SOCKET".into(), value: spec.socket.clone() }];
         if let Some(id_file) = spec.env.get("H2_AGENT_ID_FILE").filter(|s| !s.is_empty()) {
@@ -1177,7 +1180,7 @@ fn build_session_meta(spec: &SpawnSpec, include_system_prompt: bool) -> Option<V
         obj.insert("systemPrompt".into(), json!({ "append": s }));
     }
     if presets::is_codex_agent(None, &spec.argv)
-        && (spec.mcp_profile.as_deref() == Some("drove-worker")
+        && (spec.mcp_profile.is_some()
             || spec.inject_mcp
             || workspace_quirks::codex_workspace_has_mcp_servers(&spec.cwd, &spec.env))
     {

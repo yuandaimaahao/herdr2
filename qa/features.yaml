@@ -861,6 +861,8 @@ features:
       Inspect highlights deletions, finding locations and changed paths. Stats separates checkout time, decision latency, independent exploration and owner acceptance.
       Asynchronous results can reach a matching safe hook or the next Main turn once per current dispatch.
       Explicit --wake-main queues at most one ACP turn without answering pending permissions or questions.
+      Local Pair MCP and CLI exchange versioned progress, questions and decisions with bounded waits and durable receipts.
+      Pair timeline supports local decisions, proposals, revision acknowledgements, structured rework feedback, explicit resume and task metrics.
       Task records preserve bounded goals, steer revisions, delivery, acknowledgement and ordered progress through rework and takeover.
       A planned restart that interrupts a waiting worker preserves its acknowledged receipt and edits without creating a candidate.
       Normal Git dispatch requires a clean Main branch. Workers append commits to one task branch,
@@ -884,6 +886,11 @@ features:
       a zero-data-loss safety gate (`pair.worktrees` read-only inventory and `pair.gc` safe dry-run/apply cleanup).
     tiers: [L0-static, L1-core-isolated, L2-app-sandbox]
     source_globs:
+      - "herdr-core/crates/herdr2/src/pair_worker_mcp.rs"
+      - "herdr-core/crates/herdr2/src/pty_adapters/pair_mcp.rs"
+      - "herdr-core/crates/herdr2/src/acp/pair_server.rs"
+      - "herdr-core/crates/herdr2/src/api/run_pair.rs"
+      - "herdr-core/crates/herdr2/src/cli/pair_mail.rs"
       - "herdr-core/crates/herdr2/src/pair/**/*.rs"
       - "herdr-core/crates/herdr2/src/worktree/**/*.rs"
       - "herdr-core/crates/herdr2/src/api/pair.rs"
@@ -910,6 +917,9 @@ features:
         - pair.inspect
         - pair.dispatch
         - pair.receipt
+        - pair.worker
+        - pair.mailbox
+        - pair.resume
         - pair.steer
         - pair.steer.active
         - pair.diff

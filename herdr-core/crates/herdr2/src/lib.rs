@@ -31,6 +31,7 @@ pub mod machines;
 pub mod mcp;
 pub mod notes;
 pub mod pair;
+mod pair_worker_mcp;
 pub mod paths;
 pub mod permissions;
 pub mod picker;

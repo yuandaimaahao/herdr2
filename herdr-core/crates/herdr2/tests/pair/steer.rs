@@ -517,3 +517,29 @@ fn pair_task_record_revisions_progress_and_result_section() {
     let content = std::fs::read_to_string(&wt).unwrap_or_default();
     assert!(content.contains("s1") && content.contains("s2"), "worker implemented both steers: {content:?}");
 }
+
+#[test]
+fn worker_reads_only_structured_review_on_same_task_rework() {
+    let s = Session::new();
+    let plan = write_review_plan(
+        &s,
+        &[
+            serde_json::json!({"verdict":"changes_requested","summary":"fix","findings":[{"severity":"major","file":"hello.txt","message":"missing"}]}),
+            serde_json::json!({"verdict":"approved","summary":"accepted"}),
+        ],
+    );
+    configure_reviewer_preset(&s, &plan);
+    let repo = s.root.join("feedback");
+    init_git_repo(&repo);
+    let main = run_fake(&s, &["--keep", "--cwd", repo.to_str().unwrap(), "--prompt", "ready"]);
+    wait_until("main ready", || get(&s, &main)["turn"] == 1);
+    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+    let dispatch = |task: &str| {
+        s.json(&["pair", "dispatch", "--main", &main, "--sync-context", "false", "--review", "force", task])
+    };
+    let first = dispatch("review me");
+    assert_eq!(first["review"]["verdict"], "changes_requested", "{first}");
+    let next = dispatch("PAIR_REWORK");
+    assert_eq!(next["workerCheck"]["status"], "passed", "{next}");
+    assert_eq!(next["review"]["verdict"], "approved", "{next}");
+}

@@ -284,7 +284,7 @@ enum Cmd {
     Templates,
     /// Run the built-in stdio MCP server (`h2 mcp`).
     Mcp {
-        /// Tool surface profile (`default` or `drove-worker`).
+        /// Tool surface profile (`default`, `drove-worker`, `pair-main` or `pair-worker`).
         #[arg(long, value_name = "PROFILE")]
         profile: Option<String>,
     },

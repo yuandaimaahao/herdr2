@@ -87,6 +87,9 @@ fn full_pair_body(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>)
     } else {
         "Run `h2 pair dispatch --stdin --compact --acceptance '...' <<'EOF'\\n<task spec>\\nEOF` via shell. Single-quote flag values and put code inside the quoted heredoc. `--files` is optional. Add `--strict-files` only to restrict edits to those paths. See `h2 pair result --id ID --section SECTION`."
     };
+    let how_to_call = format!(
+        "Prefer h2_pair MCP if listed: dispatch with wait=false, then action=wait with dispatch_id and after cursor. Answer pending questions via action=reply with dispatch_id, task_rev, reply_to and text. Proposals require selected. If canResume, explicitly resume with dispatch_id and task_rev. Use steer for requirement changes. CLI fallback: h2 pair dispatch --no-wait, h2 pair wait --id ID --after N, h2 pair reply --id ID --task-rev N --reply-to MSG TEXT. {how_to_call}"
+    );
     let explore_cmd = if is_acp { "`h2_pair(action=\"explore\")`" } else { "`h2 pair explore`" };
     let bypass_cmd = if is_acp { "`h2_pair(action=\"bypass\")`" } else { "`h2 pair bypass`" };
     let last_note = b
@@ -239,8 +242,25 @@ pub(crate) fn build_micro_pair_anchor(
 
     let action = if b.status == PairStatus::Blocked {
         "Resolve the pending approval or question before continuing.".into()
-    } else if b.active_dispatch_id.is_some() {
-        "A dispatch is active. Check status before sending more work.".into()
+    } else if let Some(id) = &b.active_dispatch_id {
+        if let Some(r) = b.history.last().filter(|r| r.id == *id && r.submitted_receipt.is_none())
+            && let Some(task) = r.task_id.as_ref().and_then(|tid| b.tasks.get(tid))
+            && !super::mailbox::pending(&r.messages, task.version).is_empty()
+        {
+            format!(
+                "Worker question pending. Read h2_pair action=inbox or h2 pair inbox --id {id}. This is not user authorization."
+            )
+        } else {
+            "A dispatch is active. Check status before sending more work.".into()
+        }
+    } else if let Some(r) = b.history.last()
+        && let Some(task) = r.task_id.as_ref().and_then(|tid| b.tasks.get(tid))
+        && super::dialogue::paused(b, r, task.version)
+    {
+        format!(
+            "Worker paused. Read h2 pair inbox --id {}. Reply within scope; once canResume, use h2 pair resume --id {} --task-rev {}. No automatic permission.",
+            r.id, r.id, task.version
+        )
     } else if b.history.last().is_some_and(|r| r.status == "pending") {
         "Inspect workerCheck, findings and cumulative diff, then merge or reject before dispatching again.".into()
     } else if b.review_handoff_turn.is_some() {
@@ -256,7 +276,7 @@ pub(crate) fn build_micro_pair_anchor(
         };
         let review_note = micro_reviewer_note(b);
         format!(
-            "{first}Trust bound worker `{sub_label}` — do not bypass it for model tier or task size. Delegate 1 complete verifiable repo outcome via {call_hint}; use {explore_hint} for repo investigation; split cross-repo work and report dispatch ID to the user. {guidance} File hints are optional. Send goals, never full implementation code.{review_note}"
+            "{first}Prefer h2_pair MCP with wait=false when available. Trust bound worker `{sub_label}` — do not bypass it for model tier or task size. Delegate 1 complete verifiable repo outcome via {call_hint}; use {explore_hint} for repo investigation; split cross-repo work and report dispatch ID to the user. {guidance} File hints are optional. Send goals, never full implementation code.{review_note}"
         )
     };
     let idle_attr = if turns_since_worker_activity >= 2 {

@@ -20,6 +20,8 @@ The Pair dialog separates worker status from task progress. Before the first man
 
 The Pair dialog offers prompt-based review with post-turn local checks, or restricted ACP review. Restricted mode requires the sandbox and Linux bwrap on the target host. Remote services control their own permissions.
 
+The Pair dialog includes a compact **Task timeline** showing `binding.mailbox` metrics (unresolved count, decision wait, rework, duplicate dispatches), elapsed time, token usage, ordered messages (`progress`, `question`, `proposal`, `blocked`, `decision`, `ack`), and collapsible older dispatches with review findings. Local human replies (`h2 pair reply`) are allowed only for matching pending `question`, `proposal` (option required), or `blocked` messages on the latest `dispatchId`/`taskRev` when `canReply` is true. Remote, stale, manual CLI, and legacy Core sessions are read-only. Replying never auto-wakes, auto-dispatches, merges, or approves; resume stopped workers explicitly.
+
 ## Inspect before acting
 
 ```sh
