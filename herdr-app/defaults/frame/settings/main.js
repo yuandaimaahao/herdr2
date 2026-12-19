@@ -73,8 +73,10 @@ export default class Settings extends View {
     this.aiLoading = false;
     this.aiSaving = false;
     this.aiTesting = false;
+    this.aiModelsLoading = false;
     this.aiError = null;
     this.aiTestResult = null;
+    this.aiModelsResult = null;
     this.aiProbingPromptMode = false;
     this.aiPromptProbeResult = null;
     this.droveData = null;

@@ -95,7 +95,8 @@ const openKey = (machine, path) => `${machine ?? ""}|${normPath(path)}`;
 // discovered worktree rows of those repos (both formal and sub-agent temp).
 export function mergeWorktreeRows(list, mainByRepo, extraByRepo, ps) {
   const mains = new Set(mainByRepo.keys());
-  const nested = (r) => Boolean(r.g?.linked) && mains.has(r.g.repo);
+  const nested = (r) => Boolean(r.g?.linked) && mains.has(r.g.repo)
+    && (mainByRepo.get(r.g.repo)?.machine ?? null) === (r.w.machine ?? null);
 
   const seenOpen = new Set();
   for (const r of list) {
@@ -124,24 +125,27 @@ export function mergeWorktreeRows(list, mainByRepo, extraByRepo, ps) {
   for (const r of list) {
     if (consumed.has(r) || nested(r)) continue;
     const repo = r.g?.repo ?? null;
-    if (r.g && !r.g.linked && repo && !placed.has(repo)) {
-      placed.add(repo);
+    const rowMachine = r.w.machine ?? null;
+    const placeKey = `${rowMachine ?? ""}|${repo}`;
+    if (r.g && !r.g.linked && repo && !placed.has(placeKey)) {
+      placed.add(placeKey);
       out.push({ ...r, tree: null });
-      const kids = list.filter((k) => nested(k) && k.g?.repo === repo);
+      const kids = list.filter((k) => nested(k) && k.g?.repo === repo && (k.w.machine ?? null) === rowMachine);
       kids.forEach((k) => consumed.add(k));
-      out.push(...groupDiscoveredWorktreesByCategory(repo, [...kids, ...(virtualByRepo.get(repo) ?? [])]));
+      const virtuals = (virtualByRepo.get(repo) ?? []).filter((v) => (v.w.machine ?? null) === rowMachine);
+      out.push(...groupDiscoveredWorktreesByCategory(repo, [...kids, ...virtuals], { machine: rowMachine }));
       continue;
     }
     if (r.g?.linked && repo && !mains.has(repo)) {
-      const extra = virtualByRepo.get(repo) ?? [];
+      const extra = (virtualByRepo.get(repo) ?? []).filter((v) => (v.w.machine ?? null) === rowMachine);
       if (!extra.length) {
         out.push({ ...r, tree: null });
         continue;
       }
-      const later = list.filter((k) => k !== r && !consumed.has(k) && k.g?.linked && k.g.repo === repo);
+      const later = list.filter((k) => k !== r && !consumed.has(k) && k.g?.linked && k.g.repo === repo && (k.w.machine ?? null) === rowMachine);
       later.forEach((k) => consumed.add(k));
       out.push({ ...r, tree: null });
-      out.push(...groupDiscoveredWorktreesByCategory(repo, [...later, ...extra]));
+      out.push(...groupDiscoveredWorktreesByCategory(repo, [...later, ...extra], { machine: rowMachine }));
       continue;
     }
     out.push({ ...r, tree: null });

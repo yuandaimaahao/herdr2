@@ -63,6 +63,7 @@ export const droveActionsMethods = {
     try {
       const data = await this.aiHcJson(["ai", "status"]);
       this.aiStatus = data;
+      this.aiModelsResult = null;
       this.syncAiInputs(data);
     } catch (e) {
       this.aiError = String(e?.message ?? e);
@@ -87,6 +88,7 @@ export const droveActionsMethods = {
           }
           if (patch && ("baseUrl" in patch || "apiKey" in patch || "clearKey" in patch)) {
             this.aiTestResult = null;
+            this.aiModelsResult = null;
           }
           if (this.section === "drove") {
             await this.loadDrove();
@@ -170,6 +172,59 @@ export const droveActionsMethods = {
       this.aiProbingPromptMode = false;
       cx.notify();
     }
+  },
+
+  fetchAiModels(cx) {
+    if (this.aiModelsLoading) return;
+    const baseUrl = (this.droveUrlInput?.value?.() ?? "").trim();
+    const savedUrl = String(this.aiStatus?.baseUrl ?? "").trim();
+    if (!baseUrl && !savedUrl) {
+      this.aiModelsResult = {
+        ok: false,
+        models: [],
+        error: this.tr("Enter a Service URL first", "请先填写远端服务地址"),
+      };
+      cx.notify();
+      return;
+    }
+    this.aiModelsLoading = true;
+    this.aiModelsResult = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const apiKey = (this.droveKeyInput?.value?.() ?? "").trim();
+        const payload = {};
+        if (baseUrl) payload.baseUrl = baseUrl;
+        if (apiKey) payload.apiKey = apiKey;
+        const res = await this.aiCallWithJsonFile(["ai", "models"], payload);
+        if (!res) return;
+        const models = [];
+        const seen = new Set();
+        for (const m of Array.isArray(res.models) ? res.models : []) {
+          const id = String(m ?? "").trim();
+          if (id && !seen.has(id)) {
+            seen.add(id);
+            models.push(id);
+          }
+        }
+        this.aiModelsResult = { ...res, models };
+        if (res.ok && this.aiStatus) {
+          const patchStatus = { ...this.aiStatus };
+          if (models.length > 0) {
+            patchStatus.availableModels = models;
+          }
+          if (res.protocol) {
+            patchStatus.protocol = res.protocol;
+          }
+          this.aiStatus = patchStatus;
+        }
+      } catch (e) {
+        this.aiModelsResult = { ok: false, models: [], error: String(e?.message ?? e) };
+      } finally {
+        this.aiModelsLoading = false;
+        cx.notify();
+      }
+    });
   },
 
   testCoreAi(cx) {

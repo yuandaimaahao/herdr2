@@ -145,6 +145,7 @@ fn settings_drove_renders_policies_codex_fast_and_english_drove_label(cx: &mut T
     .unwrap();
     for expected in [
         "核心 AI 助手",
+        "获取模型列表",
         "思考强度",
         "上下文大小",
         "最大输出长度",

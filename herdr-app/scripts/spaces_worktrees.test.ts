@@ -8,6 +8,7 @@ import {
   buildAndPublishDiscoveredWorktrees,
   enrichDiscoveredWorktrees,
   focusTempWorktree,
+  groupDiscoveredWorktreesByCategory,
   parsePairWorktreesJson,
   refreshPairWorktreesCache,
   renderWorktreeCategoryRow,
@@ -288,4 +289,178 @@ test("Spaces discovers both formal and temp worktrees in two categories, keeps s
   h.env.layout = { id: "sidebar", size: { px: 60 } };
   h.view.render();
   expect(h.view.activeAt).toBe(1);
+});
+
+test("remote repo category headers stay under their remote machine group and never leak into local", () => {
+  const remoteRepo = JSON.stringify(["ubuntu-p2p", "/home/dev/herdr2/.git"]);
+  const localHome: Space = { id: "sp-home", name: "~", folder: "/home/tester", machine: null, active: true, tabs: [] };
+  const remoteMain: Space = { id: "sp-remote-main", name: "herdr2", folder: "/home/dev/herdr2", machine: "ubuntu-p2p", active: false, tabs: [] };
+  const h = harness([localHome, remoteMain], async () => ({ code: 1, stdout: "", stderr: "" }));
+  Object.assign(h.view, {
+    git: {
+      [JSON.stringify(["ubuntu-p2p", "/home/dev/herdr2"])]: {
+        name: "herdr2",
+        branch: "main",
+        ahead: 0,
+        behind: 0,
+        top: "/home/dev/herdr2",
+        mainFolder: "/home/dev/herdr2",
+        repo: remoteRepo,
+        linked: false,
+      },
+    },
+    checked: {},
+    unsure: new Set(),
+    pending: new Set(),
+    busy: {},
+    ready: {},
+    at: {},
+    watching: new Map(),
+    shown: new Set(["sp-home", "sp-remote-main"]),
+    born: {},
+    folded: new Set(),
+    machines: [{ name: "ubuntu-p2p", state: "connected", layout: "ready" }],
+    repoWorktrees: {
+      [remoteRepo]: [
+        { path: "/home/dev/.local/state/herdr2/default/worktrees/sessions/herdr2-feat", branch: "feat", detached: false, name: "herdr2-feat", mainFolder: "/home/dev/herdr2", repo: remoteRepo, machine: "ubuntu-p2p", category: "formal", isTempWorktree: false },
+        { path: "/home/dev/.local/state/herdr2/default/pair/worktrees/herdr2-wt-1", branch: "herdr2/task/dp_1", detached: false, name: "herdr2-wt-1", mainFolder: "/home/dev/herdr2", repo: remoteRepo, machine: "ubuntu-p2p", category: "temp", isTempWorktree: true },
+      ],
+    },
+    scroll: { calls: [] as number[], scroll_to_item(i: number) { this.calls.push(i); }, on_scroll() { return true; } },
+  });
+
+  const ordered = h.view.ordered();
+  const formalHeader = ordered.find((r: any) => r.categoryHeader && r.category === "formal");
+  const tempHeader = ordered.find((r: any) => r.categoryHeader && r.category === "temp");
+  expect(formalHeader?.w.machine).toBe("ubuntu-p2p");
+  expect(tempHeader?.w.machine).toBe("ubuntu-p2p");
+
+  const rendered = h.view.render();
+  const listNode = findNodeById(rendered.node, "spaces-list");
+  const ids = (listNode?.children ?? []).map((c: any) => c?.id);
+  expect(ids).toEqual([
+    "machine-local",
+    "space-sp-home",
+    "machine-ubuntu-p2p",
+    "space-sp-remote-main",
+    `wt-cat:${remoteRepo}:formal`,
+    "space-wt:ubuntu-p2p:/home/dev/.local/state/herdr2/default/worktrees/sessions/herdr2-feat",
+    `wt-cat:${remoteRepo}:temp`,
+    "space-wt:temp:ubuntu-p2p:/home/dev/.local/state/herdr2/default/pair/worktrees/herdr2-wt-1",
+  ]);
+
+  // Folding the remote machine hides the repo, category headers, and worktrees cleanly.
+  h.view.folded = new Set(["ubuntu-p2p"]);
+  const foldedList = findNodeById(h.view.render().node, "spaces-list");
+  expect((foldedList?.children ?? []).map((c: any) => c?.id)).toEqual([
+    "machine-local",
+    "space-sp-home",
+    "machine-ubuntu-p2p",
+  ]);
+});
+
+test("multi-machine identical repo paths and bare keys never collide on wt-cat IDs or mix machines", () => {
+  const machines = [null, "ubuntu-p2p", "wsl"] as const;
+  const spacesList: Space[] = [];
+  const gitMap: Record<string, any> = {};
+  const repoWorktrees: Record<string, any[]> = {};
+
+  for (const m of machines) {
+    const tag = m ?? "local";
+    const repo = JSON.stringify([m, "/work/herdr2/.git"]);
+    spacesList.push({ id: `sp-${tag}`, name: "herdr2", folder: "/work/herdr2", machine: m, active: m === null, tabs: [] });
+    gitMap[JSON.stringify([m, "/work/herdr2"])] = {
+      name: "herdr2",
+      branch: "main",
+      ahead: 0,
+      behind: 0,
+      top: "/work/herdr2",
+      mainFolder: "/work/herdr2",
+      repo,
+      linked: false,
+    };
+    repoWorktrees[repo] = [
+      { path: "/wt/formal-a", branch: "formal-a", detached: false, name: "formal-a", mainFolder: "/work/herdr2", repo, machine: m, category: "formal", isTempWorktree: false },
+      { path: "/state/herdr2/default/pair/worktrees/herdr2-wt-sub", branch: "task/1", detached: false, name: "herdr2-wt-sub", mainFolder: "/work/herdr2", repo, machine: m, category: "temp", isTempWorktree: true },
+    ];
+  }
+
+  const h = harness(spacesList, async () => ({ code: 1, stdout: "", stderr: "" }));
+  Object.assign(h.view, {
+    git: gitMap,
+    checked: {},
+    unsure: new Set(),
+    pending: new Set(),
+    busy: {},
+    ready: {},
+    at: {},
+    watching: new Map(),
+    shown: new Set(spacesList.map((s) => s.id)),
+    born: {},
+    folded: new Set(),
+    machines: [
+      { name: "ubuntu-p2p", state: "connected", layout: "ready" },
+      { name: "wsl", state: "connected", layout: "ready" },
+    ],
+    repoWorktrees,
+    scroll: { calls: [] as number[], scroll_to_item(i: number) { this.calls.push(i); }, on_scroll() { return true; } },
+  });
+
+  const listNode = findNodeById(h.view.render().node, "spaces-list");
+  const ids = (listNode?.children ?? []).map((c: any) => c?.id);
+  const expected = [null, "ubuntu-p2p", "wsl"].flatMap((m) => {
+    const tag = m ?? "local";
+    const repo = JSON.stringify([m, "/work/herdr2/.git"]);
+    return [
+      `machine-${tag}`,
+      `space-sp-${tag}`,
+      `wt-cat:${repo}:formal`,
+      `space-wt:${tag}:/wt/formal-a`,
+      `wt-cat:${repo}:temp`,
+      `space-wt:temp:${tag}:/state/herdr2/default/pair/worktrees/herdr2-wt-sub`,
+    ];
+  });
+  expect(ids).toEqual(expected);
+  expect(new Set(ids).size).toBe(ids.length);
+
+  // Bare repoKey fallback also derives machine and avoids wt-cat collisions across machines.
+  const localBare = groupDiscoveredWorktreesByCategory("herdr2", [
+    { w: { id: "a", machine: null }, wt: { isTempWorktree: false } },
+    { w: { id: "b", machine: null }, wt: { isTempWorktree: true } },
+  ]);
+  const remoteBare = groupDiscoveredWorktreesByCategory("herdr2", [
+    { w: { id: "c", machine: "ubuntu-p2p" }, wt: { isTempWorktree: false } },
+    { w: { id: "d", machine: "ubuntu-p2p" }, wt: { isTempWorktree: true } },
+  ]);
+  const wslBare = groupDiscoveredWorktreesByCategory("herdr2", [
+    { w: { id: "e", machine: "wsl" }, wt: { isTempWorktree: false } },
+    { w: { id: "f", machine: "wsl" }, wt: { isTempWorktree: true } },
+  ]);
+  expect(localBare[0].w.machine).toBeNull();
+  expect(remoteBare[0].w.machine).toBe("ubuntu-p2p");
+  expect(wslBare[0].w.machine).toBe("wsl");
+  const bareCatIds = [...localBare, ...remoteBare, ...wslBare].filter((r) => r.categoryHeader).map((r) => r.w.id);
+  expect(new Set(bareCatIds).size).toBe(bareCatIds.length);
+  expect(bareCatIds).toEqual([
+    "wt-cat:herdr2:formal",
+    "wt-cat:herdr2:temp",
+    "wt-cat:ubuntu-p2p:herdr2:formal",
+    "wt-cat:ubuntu-p2p:herdr2:temp",
+    "wt-cat:wsl:herdr2:formal",
+    "wt-cat:wsl:herdr2:temp",
+  ]);
+});
+
+test("enrichDiscoveredWorktrees does not bind local pair entries to a remote worktree at the same path", () => {
+  const [remoteWt] = enrichDiscoveredWorktrees(
+    [{ path: "/state/herdr2/default/pair/worktrees/herdr2-wt-1", branch: "task/1", detached: false, name: "herdr2-wt-1", mainFolder: "/work/herdr2", machine: "ubuntu-p2p", category: "temp", isTempWorktree: true }],
+    {
+      pairEntries: [{ path: "/state/herdr2/default/pair/worktrees/herdr2-wt-1", kind: "active", state: "worker_live", mainAddr: "t9c", subAddr: "a_local", owner: "/local/owner", machine: null }],
+      agentsList: [{ address: "a_local", acp: true, status: "working", title: "Local Sub" }],
+      terminalsList: [],
+      spacesList: [],
+    },
+  );
+  expect(remoteWt.subAgentAddr).toBeNull();
+  expect(remoteWt.mainAgentAddr).toBeNull();
 });

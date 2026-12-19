@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parsePairSlashCommand } from "../defaults/mods/peek/acp_model.js";
+import { createPtyEchoStore } from "../defaults/mods/peek/pty_echo.js";
 import { manualPairHint } from "../defaults/shared/pair.js";
 
 async function loadPeekClass(overrides: Record<string, any> = {}) {
@@ -170,6 +171,7 @@ async function loadPeekClass(overrides: Record<string, any> = {}) {
     escapeXml: (s: string) => s,
     renderAcpPredictBanner: () => makeEl(),
     renderAcpQuestionCard: () => makeEl(),
+    createPtyEchoStore,
     ...overrides.env,
   };
 

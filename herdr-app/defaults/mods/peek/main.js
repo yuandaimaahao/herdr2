@@ -12,6 +12,7 @@ import { renderMathSvg, rewriteInlineMathInMarkdown } from "@herdr/shared/math_s
 import { escapeXml } from "@herdr/shared/svg_utils.js";
 import { renderAcpPredictBanner } from "./predict_banner.js";
 import { renderAcpQuestionCard } from "./question_card.js";
+import { createPtyEchoStore } from "./pty_echo.js";
 
 const MAX_MERMAID_SVG_CACHE = 64;
 const MAX_MATH_SVG_CACHE = 128;
@@ -218,6 +219,7 @@ export default class Peek extends View {
     if (!this.boundProps?.acp && !this.boundProps?.sidePanel) return;
     this.loadedTerminal = this.activeTerminal();
     this.entries = [];
+    this.ptyEcho = createPtyEchoStore();
     this.fallbackText = "";
     this.readHow = null;
     this.sessionMeta = null;
@@ -776,10 +778,11 @@ export default class Peek extends View {
     const normQ = !isPty ? normalizePendingQuestion(rawQ, this.entries, st) : null;
     const hasPendingQuestion = Boolean(normQ && !this.isQuestionDismissed(this.activeTerminal(), normQ.request_id));
     const questionTitle = normQ?.title ?? "";
+    const rawEntries = isPty ? this.ptyEcho?.merge(this.activeTerminal(), this.entries) ?? this.entries : this.entries;
     const c = this._itemsCache;
     if (
       c
-      && c.entries === this.entries
+      && c.entries === rawEntries
       && c.fallbackText === this.fallbackText
       && c.working === working
       && c.isPty === isPty
@@ -793,7 +796,7 @@ export default class Peek extends View {
     ) {
       return c;
     }
-    const items = buildConversationItems(this.entries, this.fallbackText, working, {
+    const items = buildConversationItems(rawEntries, this.fallbackText, working, {
       isPty,
       how,
       turn,
@@ -806,7 +809,7 @@ export default class Peek extends View {
     const visibleItems = items.filter((item) => item.kind !== "stderr_group");
     const maxTurn = items.reduce((m, it) => Math.max(m, Number(it?.turn) || 0), 0);
     const built = {
-      entries: this.entries,
+      entries: rawEntries,
       fallbackText: this.fallbackText,
       working,
       isPty,
@@ -940,6 +943,7 @@ export default class Peek extends View {
           this.lastReadStdout = digest;
           const parsed = JSON.parse(rawStdout);
           this.entries = Array.isArray(parsed.entries) ? parsed.entries : [];
+          if (this.isPtyMode()) this.ptyEcho?.reconcile(terminal, this.entries);
           this.fallbackText = parsed.text || "";
           this.readHow = parsed.how || null;
           this.sessionMeta = parsed.session_meta ?? null;
@@ -1073,6 +1077,7 @@ export default class Peek extends View {
         this.revealedSig = "";
         this.followBottom();
         this.optimisticInbox = null;
+        this.ptyEcho?.clear(terminal);
         this.lastDetailTerminal = "";
         this.lastReadStdout = "";
         this._itemsCache = null;
@@ -1803,49 +1808,68 @@ export default class Peek extends View {
       : text;
     args.push("--", terminal);
     if (finalText) args.push(finalText);
-    const isPtyResetCmd = this.isPtyMode() && attachments.length === 0 && /^\/(clear|new|reset)(?:\s|$)/i.test(text);
+    const isPty = this.isPtyMode();
+    const isPtyResetCmd = isPty && attachments.length === 0 && /^\/(clear|new|reset)(?:\s|$)/i.test(text);
     if (!isPtyResetCmd && this._ptyClearedTerminal === terminal) {
       this._ptyClearedTerminal = null;
     }
+    const echoId = isPty && !isPtyResetCmd
+      ? this.ptyEcho?.add(terminal, {
+          text,
+          matchText: finalText,
+          attachments,
+          serverEntries: this.entries,
+          turn: Math.max(1, (Number(this.term()?.turn) || 0) + (st === "working" ? 0 : 1)),
+        })
+      : null;
     const ok = await this.runH2(args, { skipReload: isPtyResetCmd });
-    if (ok && isPtyResetCmd && this.activeTerminal() === terminal) {
-      this._ptyClearedTerminal = terminal;
-      this.entries = [];
-      this.fallbackText = "";
-      this.lastReadStdout = "";
-      this.checkpoints = [];
-      this.checkpointDiffs = {};
-      this.checkpointDiffOpen = {};
-      this.expandedGroups = {};
-      this.expandedSteps = {};
-      this.expandedStepLimits = {};
-      this.rollbackPromptItem = null;
-      this.questionDraft = null;
-      this.dismissedQuestionId = null;
-      this.dismissedQuestions?.delete?.(terminal);
-      this.revealedSig = "";
-      this._itemsCache = null;
-      if (this.sessionMeta && typeof this.sessionMeta === "object") {
-        this.sessionMeta = {
-          ...this.sessionMeta,
-          session_id: undefined,
-          context_usage: null,
-        };
+    if (ok && isPtyResetCmd) {
+      this.ptyEcho?.clear(terminal);
+      if (this.activeTerminal() === terminal) {
+        this._ptyClearedTerminal = terminal;
+        this.entries = [];
+        this.fallbackText = "";
+        this.lastReadStdout = "";
+        this.checkpoints = [];
+        this.checkpointDiffs = {};
+        this.checkpointDiffOpen = {};
+        this.expandedGroups = {};
+        this.expandedSteps = {};
+        this.expandedStepLimits = {};
+        this.rollbackPromptItem = null;
+        this.questionDraft = null;
+        this.dismissedQuestionId = null;
+        this.dismissedQuestions?.delete?.(terminal);
+        this.revealedSig = "";
+        this._itemsCache = null;
+        if (this.sessionMeta && typeof this.sessionMeta === "object") {
+          this.sessionMeta = {
+            ...this.sessionMeta,
+            session_id: undefined,
+            context_usage: null,
+          };
+        }
+        this.terminalViewCache?.delete?.(terminal);
+        this.reloadEpoch = (this.reloadEpoch || 0) + 1;
+        this.followBottom();
+        this.cx?.notify?.();
+        this.scheduleReload(this.cx);
       }
-      this.terminalViewCache?.delete?.(terminal);
-      this.reloadEpoch = (this.reloadEpoch || 0) + 1;
-      this.followBottom();
-      this.cx?.notify?.();
-      this.scheduleReload(this.cx);
-    } else if (!ok && this.activeTerminal() === terminal) {
-      if (!(this.input?.value?.() ?? "").trim() && text) {
-        this.applyComposerText(text, text.length);
-        this.writeSavedDraft(terminal, text);
+    } else if (ok && echoId) {
+      this.ptyEcho?.markSent(terminal, echoId);
+      if (this.activeTerminal() === terminal) this.cx?.notify?.();
+    } else if (!ok) {
+      if (echoId) this.ptyEcho?.drop(terminal, echoId);
+      if (this.activeTerminal() === terminal) {
+        if (!(this.input?.value?.() ?? "").trim() && text) {
+          this.applyComposerText(text, text.length);
+          this.writeSavedDraft(terminal, text);
+        }
+        if (this.draftAttachments.length === 0 && attachments.length > 0) {
+          this.draftAttachments = attachments;
+        }
+        this.cx?.notify?.();
       }
-      if (this.draftAttachments.length === 0 && attachments.length > 0) {
-        this.draftAttachments = attachments;
-      }
-      this.cx?.notify?.();
     }
   }
 
@@ -7662,6 +7686,7 @@ export default class Peek extends View {
       this.lastReadStdout = "";
       this.lastKey = "";
       this.terminalViewCache?.delete?.(terminal);
+      this.ptyEcho?.clear(terminal);
       if (this.sessionMeta && typeof this.sessionMeta === "object") {
         this.sessionMeta = { ...this.sessionMeta, session_id: null, context_usage: null };
       }
@@ -7691,6 +7716,7 @@ export default class Peek extends View {
       if (ckptChanged) {
         this.rollbackPromptItem = null;
         this.optimisticInbox = null;
+        if (rollbackChanged) this.ptyEcho?.clear(terminal);
         this.lastDetailTerminal = "";
         this.lastReadStdout = "";
         this._itemsCache = null;
