@@ -4884,9 +4884,11 @@ Discover independent Git repositories below a project directory
 Usage: h2 workspace repos [OPTIONS]
 
 Options:
-      --cwd <CWD>  Project directory. Defaults to the current directory of h2
-      --json       JSON output even in a terminal
-  -h, --help       Print help
+      --cwd <CWD>       Project directory. It may be a non-Git directory containing independent Git repositories. Defaults to the current directory
+      --json            JSON output even in a terminal
+      --max-depth <N>   Maximum subdirectory depth below the workspace root to scan (1 = direct children; default: unlimited)
+      --exclude <NAME>  Directory names to skip while scanning (repeatable). The workspace root itself is never excluded
+  -h, --help            Print help
 ```
 
 ## h2 worktree

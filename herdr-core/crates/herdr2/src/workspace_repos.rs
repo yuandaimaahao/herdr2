@@ -145,12 +145,34 @@ pub struct LocalGitRepoStatus {
     pub error: Option<String>,
 }
 
+/// Options controlling local multi-repository workspace scans.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocalRepoScanOptions {
+    /// Maximum subdirectory depth below the workspace root to inspect.
+    /// `None` scans every depth, `Some(0)` inspects only the root itself, and
+    /// `Some(1)` inspects direct children only.
+    pub max_depth: Option<usize>,
+    /// Exact directory names to skip at any depth. The workspace root itself
+    /// is never excluded.
+    pub exclude: Vec<String>,
+}
+
+/// Discovers local Git repositories below `workspace_root` with the default
+/// unlimited depth and no exclusions. See [`discover_local_git_repos_with_options`].
+pub fn discover_local_git_repos(workspace_root: &Path) -> Vec<LocalGitRepo> {
+    discover_local_git_repos_with_options(workspace_root, &LocalRepoScanOptions::default())
+}
+
 /// Discovers local Git repositories below `workspace_root`, sorted by
 /// [`LocalGitRepo::logical_name`]. A missing, non-directory, unreadable, or
 /// repository-free root yields an empty list. A root that is itself a Git
-/// repository yields only that repository. The result is deterministic for a
-/// given tree and is deduplicated by canonical repository root.
-pub fn discover_local_git_repos(workspace_root: &Path) -> Vec<LocalGitRepo> {
+/// repository yields only that repository, regardless of scan options. The
+/// result is deterministic for a given tree and is deduplicated by canonical
+/// repository root.
+pub fn discover_local_git_repos_with_options(
+    workspace_root: &Path,
+    options: &LocalRepoScanOptions,
+) -> Vec<LocalGitRepo> {
     let Ok(root) = fs::canonicalize(workspace_root) else {
         return Vec::new();
     };
@@ -161,11 +183,15 @@ pub fn discover_local_git_repos(workspace_root: &Path) -> Vec<LocalGitRepo> {
         return vec![LocalGitRepo { logical_name: ".".to_string(), root }];
     }
 
+    let excluded: BTreeSet<&str> = options.exclude.iter().map(String::as_str).filter(|name| !name.is_empty()).collect();
     let mut repos: BTreeMap<String, LocalGitRepo> = BTreeMap::new();
     let mut seen_roots: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut pending: Vec<(PathBuf, Vec<String>)> = vec![(root, Vec::new())];
+    let mut pending: Vec<(PathBuf, Vec<String>, usize)> = vec![(root, Vec::new(), 0)];
 
-    while let Some((dir, parent_name)) = pending.pop() {
+    while let Some((dir, parent_name, depth)) = pending.pop() {
+        if options.max_depth.is_some_and(|max_depth| depth >= max_depth) {
+            continue;
+        }
         let Ok(read_dir) = fs::read_dir(&dir) else {
             continue;
         };
@@ -175,6 +201,9 @@ pub fn discover_local_git_repos(workspace_root: &Path) -> Vec<LocalGitRepo> {
         for entry in entries {
             let file_name = entry.file_name();
             if file_name == OsStr::new(".git") {
+                continue;
+            }
+            if file_name.to_str().is_some_and(|name| excluded.contains(name)) {
                 continue;
             }
             let Ok(file_type) = entry.file_type() else {
@@ -196,16 +225,24 @@ pub fn discover_local_git_repos(workspace_root: &Path) -> Vec<LocalGitRepo> {
                 }
                 continue;
             }
-            pending.push((child, logical_parts));
+            pending.push((child, logical_parts, depth + 1));
         }
     }
 
     repos.into_values().collect()
 }
 
-/// Discovers repositories and reads their status without changing any Git state.
+/// Discovers repositories and reads their status with the default scan options.
 pub fn inspect_local_git_workspace(workspace_root: &Path) -> Vec<LocalGitRepoStatus> {
-    discover_local_git_repos(workspace_root).into_iter().map(|repo| inspect_repo(repo)).collect()
+    inspect_local_git_workspace_with_options(workspace_root, &LocalRepoScanOptions::default())
+}
+
+/// Discovers repositories and reads their status without changing any Git state.
+pub fn inspect_local_git_workspace_with_options(
+    workspace_root: &Path,
+    options: &LocalRepoScanOptions,
+) -> Vec<LocalGitRepoStatus> {
+    discover_local_git_repos_with_options(workspace_root, options).into_iter().map(inspect_repo).collect()
 }
 
 fn inspect_repo(repo: LocalGitRepo) -> LocalGitRepoStatus {
@@ -550,5 +587,68 @@ mod tests {
         let minimal: MultiRepoCheckpointMeta = serde_json::from_str(r#"{"turn": 1, "ts_ms": 2}"#).unwrap();
         assert!(minimal.repos.is_empty());
         assert!(minimal.session_turn.is_none() && minimal.prompt.is_none());
+    }
+
+    #[test]
+    fn max_depth_counts_subdirectory_levels_below_the_workspace_root() {
+        let scratch = Scratch::new("depth");
+        let root = &scratch.path;
+        repo_with_git_dir(&root.join("A1"));
+        repo_with_git_dir(&root.join("group/A2"));
+        repo_with_git_dir(&root.join("group/deep/A3"));
+
+        let scan = |max_depth| {
+            discover_local_git_repos_with_options(root, &LocalRepoScanOptions { max_depth, exclude: Vec::new() })
+        };
+        let all = discover_local_git_repos(root);
+        assert_eq!(names(&all), vec!["A1", "group/A2", "group/deep/A3"]);
+        assert_eq!(scan(None), all, "default options preserve unlimited discovery");
+        assert_eq!(
+            discover_local_git_repos_with_options(root, &LocalRepoScanOptions::default()),
+            all,
+            "default scan options preserve the existing behavior"
+        );
+        assert!(scan(Some(0)).is_empty(), "depth 0 inspects only the root itself");
+        assert_eq!(names(&scan(Some(1))), vec!["A1"]);
+        assert_eq!(names(&scan(Some(2))), vec!["A1", "group/A2"]);
+        assert_eq!(names(&scan(Some(3))), vec!["A1", "group/A2", "group/deep/A3"]);
+    }
+
+    #[test]
+    fn exclude_skips_matching_directory_names_at_any_depth() {
+        let scratch = Scratch::new("exclude");
+        let root = &scratch.path;
+        repo_with_git_dir(&root.join("A1"));
+        repo_with_git_dir(&root.join("vendor/V1"));
+        repo_with_git_dir(&root.join("group/A2"));
+        repo_with_git_dir(&root.join("group/vendor/V2"));
+        repo_with_git_dir(&root.join("group/deep/A3"));
+        repo_with_git_dir(&root.join("keep/K1"));
+
+        let scan = |exclude: &[&str]| {
+            let options = LocalRepoScanOptions {
+                max_depth: None,
+                exclude: exclude.iter().map(|name| (*name).to_string()).collect(),
+            };
+            discover_local_git_repos_with_options(root, &options)
+        };
+        assert_eq!(names(&scan(&["vendor"])), vec!["A1", "group/A2", "group/deep/A3", "keep/K1"]);
+        assert_eq!(names(&scan(&["group", "vendor"])), vec!["A1", "keep/K1"]);
+        assert_eq!(
+            names(&scan(&["ven"])),
+            names(&discover_local_git_repos(root)),
+            "matching is by exact directory name"
+        );
+    }
+
+    #[test]
+    fn scan_options_never_exclude_the_workspace_root_itself() {
+        let scratch = Scratch::new("root-option");
+        let root = scratch.path.join("vendor");
+        repo_with_git_dir(&root);
+        let options = LocalRepoScanOptions { max_depth: Some(0), exclude: vec!["vendor".to_string()] };
+        let repos = discover_local_git_repos_with_options(&root, &options);
+        assert_eq!(names(&repos), vec!["."]);
+        assert_eq!(repos[0].root, fs::canonicalize(&root).unwrap());
     }
 }

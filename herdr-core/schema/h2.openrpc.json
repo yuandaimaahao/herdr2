@@ -13582,13 +13582,39 @@
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "Project directory. It may be a non-Git directory containing independent Git repositories.",
+          "description": "Project directory. It may be a non-Git directory containing independent Git repositories. Defaults to the current directory.",
           "name": "cwd",
           "required": false,
           "schema": {
-            "description": "Project directory. It may be a non-Git directory containing independent Git repositories.",
+            "description": "Project directory. It may be a non-Git directory containing independent Git repositories. Defaults to the current directory.",
             "type": [
               "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Directory names to skip while scanning (repeatable). The workspace root itself is never excluded.",
+          "name": "exclude",
+          "required": false,
+          "schema": {
+            "description": "Directory names to skip while scanning (repeatable). The workspace root itself is never excluded.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "description": "Maximum subdirectory depth below the workspace root to scan (1 = direct children; default: unlimited).",
+          "name": "max_depth",
+          "required": false,
+          "schema": {
+            "description": "Maximum subdirectory depth below the workspace root to scan (1 = direct children; default: unlimited).",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           }

@@ -710,7 +710,8 @@ async fn workspace_repos(_: Ctx<'_>, p: WorkspaceReposParams) -> Result<Workspac
     if !root.is_dir() {
         return Err(RpcError::invalid_params(format!("workspace directory is not a directory: {}", root.display())));
     }
-    let repositories = crate::workspace_repos::inspect_local_git_workspace(&root);
+    let options = crate::workspace_repos::LocalRepoScanOptions { max_depth: p.max_depth, exclude: p.exclude };
+    let repositories = crate::workspace_repos::inspect_local_git_workspace_with_options(&root, &options);
     let repository_count = repositories.len();
     Ok(WorkspaceReposResult { workspace_root: root.to_string_lossy().into_owned(), repositories, repository_count })
 }

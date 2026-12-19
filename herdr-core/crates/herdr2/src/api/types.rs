@@ -23,10 +23,18 @@ pub struct Empty {}
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
 pub struct WorkspaceReposParams {
-    /// Project directory. It may be a non-Git directory containing independent Git repositories.
+    /// Project directory. It may be a non-Git directory containing independent Git repositories. Defaults to the current directory.
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// Maximum subdirectory depth below the workspace root to scan (1 = direct children; default: unlimited).
+    #[arg(long, value_name = "N")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<usize>,
+    /// Directory names to skip while scanning (repeatable). The workspace root itself is never excluded.
+    #[arg(long = "exclude", value_name = "NAME")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
