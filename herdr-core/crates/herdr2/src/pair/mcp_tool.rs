@@ -91,6 +91,8 @@ pub(crate) fn route_with_role(
     }
     // Accept snake_case aliases for ergonomics in LLM tool calls.
     for (snake, camel) in [
+        ("reply_to", "replyTo"),
+        ("task_rev", "taskRev"),
         ("notice_id", "noticeId"),
         ("files_hint", "filesHint"),
         ("check_cmd", "checkCmd"),
@@ -143,6 +145,19 @@ pub(crate) fn route_with_role(
         return Err("dispatch is writable. For a read-only investigation use action=explore".into());
     }
     let method = match action.as_str() {
+        "inbox" | "reply" | "wait" | "resume" => {
+            let caller = me.ok_or("mailbox requires the calling main session")?;
+            if obj.contains_key("main") || obj.contains_key("on") {
+                return Err("mailbox only applies to the calling local main".into());
+            }
+            obj.insert("caller".into(), json!(caller));
+            if action == "resume" {
+                "pair.resume"
+            } else {
+                obj.insert("action".into(), json!(action));
+                "pair.mailbox"
+            }
+        }
         "acknowledge" => {
             let caller = me.ok_or("acknowledge requires a bound main session")?;
             if obj.contains_key("main") || obj.contains_key("on") {
@@ -201,7 +216,7 @@ pub(crate) fn route_with_role(
         "config" => "pair.config.get",
         other => {
             return Err(format!(
-                "unknown h2_pair action {other:?} (use status, acknowledge, bypass, result, plan, stats, explore, inspect, list, bind, unbind, dispatch, steer, diff, takeover, finish, merge, merged, reject, rebase, rollback, reset, clear, compact, config)"
+                "unknown h2_pair action {other:?} (use status, inbox, wait, reply, resume, acknowledge, bypass, result, plan, stats, explore, inspect, list, bind, unbind, dispatch, steer, diff, takeover, finish, merge, merged, reject, rebase, rollback, reset, clear, compact, config)"
             ));
         }
     };
@@ -213,7 +228,7 @@ pub(crate) fn pair_tool_definition() -> Value {
     let mut props = json!({
         "action": {
             "type": "string",
-            "enum": ["status", "acknowledge", "bypass", "result", "plan", "stats", "explore", "inspect", "list", "bind", "unbind", "dispatch", "steer", "diff", "takeover", "finish", "merge", "merged", "reject", "rebase", "rollback", "reset", "clear", "compact", "config"]
+            "enum": ["status", "inbox", "wait", "reply", "resume", "acknowledge", "bypass", "result", "plan", "stats", "explore", "inspect", "list", "bind", "unbind", "dispatch", "steer", "diff", "takeover", "finish", "merge", "merged", "reject", "rebase", "rollback", "reset", "clear", "compact", "config"]
         },
         "main": { "type": "string" },
         "agent": { "type": "string", "description": "ACP preset (codex, claude, agy, qwen, ...); omit for default" },
@@ -247,7 +262,7 @@ pub(crate) fn pair_tool_definition() -> Value {
         "timeout": { "type": "number" },
         "new_task": { "type": "boolean", "description": "Save unfinished work and refresh the checkout for an unrelated task. Resolve pending work first." },
         "review_mode": { "type": "string", "enum": ["auto", "force", "skip"], "description": "Review policy for this dispatch: auto (default; skip when no local files changed), force (review even without local file changes, e.g. remote/external edits), skip (low-risk mechanical slices)" },
-        "text": { "type": "string", "description": "Steering guidance text" },
+        "text": { "type": "string", "description": "Steering guidance or reply to a question" },
         "interrupt": { "type": "boolean" },
         "dispatch_id": { "type": "string" },
         "path": { "type": "string" },
@@ -255,9 +270,14 @@ pub(crate) fn pair_tool_definition() -> Value {
         "dry_run": { "type": "boolean", "description": "Preview rollback mode/affectedFiles/conflicts/warnings without side effects" },
         "kill_sub": { "type": "boolean" }
     });
+    props["after"] =
+        json!({"type":"integer","minimum":0,"description":"inbox/wait: cursor returned by this dispatch, initially 0"});
+    props["selected"] = json!({"type":"string","description":"reply to proposal: exact option text"});
+    props["reply_to"] = json!({"type":"string","description":"reply: question messageId from inbox"});
+    props["task_rev"] = json!({"type":"integer","minimum":0,"description":"reply/resume: observed taskRev"});
     props["focus"] = json!({"type":"string","description":"What pair compact should keep. One line."});
     props["instructions"] = json!({"type":"string","description":"Alias of focus for pair compact."});
-    props["timeout"] = json!({"type":"number","description":"Seconds to wait for pair clear or compact (1-600, default 120). Also used by other pair actions that already accept timeout."});
+    props["timeout"] = json!({"type":"number","description":"Mailbox wait: integer seconds 0-30 (default 15). Seconds to wait for pair clear or compact (1-600, default 120). Also used by other pair actions that already accept timeout."});
     props["from_dirty"] = json!({
         "type": "boolean",
         "description": "Dispatch from a temporary working-tree snapshot when the main worktree has uncommitted edits, without touching HEAD, branch or index. Merging applies the worker delta to the working tree and stays reversible via rollback."
@@ -286,7 +306,7 @@ pub(crate) fn pair_tool_definition() -> Value {
     props["commit"] = json!({"type":"string","description":"Landed commit SHA for manual integration"});
     json!({
         "name": "h2_pair",
-        "description": "Use compact status for activeTask.nextActions, blockers and reviewerEnabled. Main decides scope, delegation and review. Legacy plan returns compact status. Use explore for read-only investigation (default: bound worker and isolated checkout; restricted: fresh sandboxed ACP), dispatch for coding, inspect for read receipts and stats for usage. Check worker reports, review and cumulative diff before explicit worker merge. After takeover, finish integrates Main edits directly. Read retained details with result by dispatch_id.",
+        "description": "Prefer dispatch with wait=false. Use wait or inbox with dispatch_id and after cursor. Answer open questions via reply with dispatch_id, task_rev, reply_to and text. For proposals include selected. Decisions clarify only. If canResume, explicitly resume with dispatch_id and task_rev after all decisions. Use steer for changed requirements. Use compact status for activeTask.nextActions, blockers and reviewerEnabled. Main decides scope, delegation and review. Legacy plan returns compact status. Use explore for read-only investigation (default: bound worker and isolated checkout; restricted: fresh sandboxed ACP), dispatch for coding, inspect for read receipts and stats for usage. Check worker reports, review and cumulative diff before explicit worker merge. After takeover, finish integrates Main edits directly. Read retained details with result by dispatch_id.",
         "inputSchema": {
             "type": "object",
             "required": ["action"],

@@ -234,11 +234,19 @@ cases:
       rpc:
         - pair.dispatch
         - pair.receipt
+        - pair.worker
+        - pair.mailbox
+        - pair.resume
         - pair.rollback
         - pair.get
       cli:
         - "h2 pair dispatch"
         - "h2 pair receipt"
+        - "h2 pair worker"
+        - "h2 pair wait"
+        - "h2 pair reply"
+        - "h2 pair resume"
+        - "h2 pair inbox"
         - "h2 pair rollback"
       app_commands: []
       mods: []
@@ -246,6 +254,8 @@ cases:
     preconditions:
       - "Isolated herdr2 daemon with Git workspace and bound ACP sub-agent."
     steps:
+      - "Offer choices and report a blocker, stop, restart Core, answer from main and desktop CLI, then explicitly resume. Verify independent findings on rework."
+      - "Run the mailbox integration tests for async MCP dialogue, restart, synchronous refusal and CLI timeout. Check profile isolation, receipts and retry handling."
       - "Run receipt_channel with an isolated ACP and CLI worker. Retry identical and divergent submissions, send stale identities and a malformed trailer, steer after an ack and interrupt before settlement."
       - "Run a background dispatch, then induce a pin failure in both wait modes with a nested repository without commits. Remove the nested test repo and retry after reset."
       - "In an isolated test session, block patch output with a file in place of the temporary patch directory. Confirm the Git candidate can still be inspected. Separately restart the test daemon twice during an active worker turn under a kept main."
@@ -262,6 +272,8 @@ cases:
       - "For a legacy record, modify the same lines touched by a dispatch's sub-authored `.patch`, verify `h2 pair rollback --dry-run` reports the conflict and `h2 pair rollback` returns `conflict`, then succeed with `h2 pair rollback --force`."
       - "For a legacy record, delete or tamper with a dispatch `.patch` file and verify rollback refuses (`unavailable`, no fallback), and that `--dry-run --force` previews the full-snapshot restore against the current worktree."
     oracles:
+      - "Invalid options, premature finish and stale, repeated or unanswered resume fail. Explicit resume preserves scope and task, starts a fresh dispatch, and is counted separately."
+      - "An async worker sees only its own tools. A question accepts one current decision and survives restart with its reply. Conflicts, stale revisions and sync questions are refused. A wait timeout leaves the dispatch running."
       - "Only the bound worker can record the current version. Identical retries return one saved ack. Contradictions block integration. A steer invalidates the old ack. Restart after acknowledgement while the worker is still running preserves the receipt and files. Check for one interrupted dispatch and no candidate after both the first and second restarts."
       - "A failed worker check reports `status == \"verify_failed\"`, increments `consecutiveFailures`, trips `circuitBreakerTripped` at 2 failures, and lists out-of-scope edits in `unhintedFiles`."
       - "`receiptState` matches between `dispatch --compact` and `result`/history for every case (async early returns report `missing` until finalize): valid current-id and id-less legacy turn-final receipts are `received`; stale, template echo, explicit invalid id, conflicting duplicates and a truncated newest tag are `stale`/`echo`/`invalid` with no fallback to an older passed receipt; absent is `missing` with collection guidance only (no automatic model turn)."
@@ -297,6 +309,7 @@ cases:
       - "Render `pair-pending:<main>` in Agents sidebar with error/ready states and test click launch failure notification."
       - "Open `PairDialog` to verify workspace default saving, `autoBindNewSessions` toggle, token telemetry, no-main onboarding guard (`#pair-no-main-guide` without invalid `pair-act-bind`), and expandable dispatch history Diff/Verify inspection."
       - "Verify top-bar `top-pair-btn` (`Pair` / `Pair · <agent>`), pane header `ph-pair-*` first pill (`+ Pair` / `+ 副手`), empty Agents sidebar `ag-pair-empty-card`, and `new-menu` `pairGuide` filtering out unsupported CLIs (e.g. Cursor CLI) while keeping ACP presets."
+      - "Run scripts/pair_timeline.test.ts. Inspect bilingual history, metrics, options, draft isolation and explicit submit. Check legacy, remote and stale bindings stay read-only."
       - "Run scripts/pair_task.test.ts. Check idle/pending, blocked, returned, worker checks, Main finish, applied and merged in both languages. Switch tasks during a request, simulate an old Core and a rejected merge."
       - "Open /pair rollback in Peek and compare its preview with the Pair dialog. Check conflicts before confirmation."
     oracles:

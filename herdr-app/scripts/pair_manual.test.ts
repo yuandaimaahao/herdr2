@@ -24,7 +24,7 @@ for (const language of ["zh-CN", "en"]) {
       props: () => ({ main: "dev/t3" }),
       terminals: () => [{ address: "dev/t3", name: "Main" }],
       theme: () => ({}),
-      renderHistorySection: () => null, renderWorktreeAlerts: () => null, renderUsageRow: () => null,
+      renderHistorySection: () => null, renderWorktreeAlerts: () => null, renderUsageRow: () => null, renderTimelineSection: () => null, resetReplyDraftForRefresh() {},
       resolvePairModelCapabilities: () => ({}),
       h2: async (args: string[]) => {
         calls.push(args);
@@ -97,7 +97,7 @@ test("Pair dialog with no focused main shows guide, hides invalid Bind button, a
     closeOverlay() {},
     theme: () => ({}),
     renderSubConfigFields: () => element(), renderReviewerConfigCard: () => element(),
-    renderHistorySection: () => null, renderWorktreeAlerts: () => null, renderUsageRow: () => null,
+    renderHistorySection: () => null, renderWorktreeAlerts: () => null, renderUsageRow: () => null, renderTimelineSection: () => null, resetReplyDraftForRefresh() {},
     resolvePairModelCapabilities: () => ({ disableFast: false, disableReasoning: false }),
     h2: async (args: string[]) => { calls.push(args); return { code: 0, stdout: "{}" }; },
   };

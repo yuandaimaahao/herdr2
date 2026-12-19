@@ -529,6 +529,13 @@ pub struct PairPriorEvidence {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairDispatchRecord {
+    /// Explicit continuation after a decision pause, excluded from duplicate/rework counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<super::dialogue::Pause>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<super::mailbox::PairMessage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prior_evidence: Vec<PairPriorEvidence>,
     /// Delivery mode this task runs under: `commits` (task-branch) or `snapshots` (legacy).
@@ -812,6 +819,8 @@ pub struct PairModelView {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairBindingView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mailbox: Option<super::dialogue::MailboxView>,
     /// Last 32 observed notice lifecycles. Omitted from compact status.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub awareness_samples: Vec<PairNoticeSample>,

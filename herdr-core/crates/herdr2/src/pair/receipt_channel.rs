@@ -47,14 +47,19 @@ impl PairReceiptBody {
     }
 }
 
+impl PairBinding {
+    pub(super) fn matches_worker(&self, caller: &str, key: &str) -> bool {
+        key.len() == 64
+            && self.receipt_verifier.as_deref() == Some(sha256_hex(key.as_bytes()).as_str())
+            && self.sub_addr.as_deref() == Some(caller)
+    }
+}
+
 impl PairRuntime {
     pub(crate) fn record_receipt(&self, core: &Core, p: PairReceiptParams) -> Result<PairReceiptAck, RpcError> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let b = inner.state.bindings.get(&p.main).ok_or_else(|| refused("no current binding"))?;
-        if p.key.len() != 64
-            || b.receipt_verifier.as_deref() != Some(sha256_hex(p.key.as_bytes()).as_str())
-            || b.sub_addr.as_deref() != Some(&p.caller)
-        {
+        if !b.matches_worker(&p.caller, &p.key) {
             return Err(refused("worker identity mismatch"));
         }
         let mut report = p.report;
@@ -81,6 +86,9 @@ impl PairRuntime {
                 return Ok(existing.ack.clone());
             }
             return Err(refused("different receipt already recorded for this revision"));
+        }
+        if !mailbox::pending(&r.messages, task.version).is_empty() {
+            return Err(refused("read pending decisions before submitting a result"));
         }
         if !self.worker_stage_matches(b, Some(&report.dispatch_id), true)
             || task.revisions.iter().any(|rev| {

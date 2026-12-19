@@ -8,6 +8,7 @@ import { manualPairHint, isPairMainCapable, resolvePairUiState } from "@herdr/sh
 import { renderRollbackPreview } from "./rollback_ui.js";
 import { buildSubBindArgs, renderSubConfigFields } from "./form_ui.js";
 import { renderWorktreeAlerts } from "./worktrees_ui.js";
+import { renderTimelineSection, resetReplyDraftForRefresh } from "./timeline_ui.js";
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState } from "gpui-base";
 import { spaces, terminals, focused, run, h2, props, openOverlay, closeOverlay, theme, settings, notify, checking, window as appWindow } from "herdr";
@@ -122,6 +123,12 @@ export default class PairDialog extends View {
     this.reviewerModelPickerOpen = false;
 
     this.taskRead = 0;
+    this.replyInput = InputState.new({ value: "", placeholder: tr("Reply to worker…", "答复副手…") });
+    this.replyTargetId = null;
+    this.replySelectedByMsg = Object.create(null);
+    this.replySubmittedIds = Object.create(null);
+    this.timelineExpandedMsgs = {};
+    this.refreshTask = (rcx) => taskUi.refresh(this, rcx).then(() => resetReplyDraftForRefresh(this));
     this.steerInput = InputState.new({value: "",placeholder: tr("Additional instructions", "补充指令")});
     this.commitInput = InputState.new({
       value: "",
@@ -194,12 +201,13 @@ export default class PairDialog extends View {
         ))
         || this.binding.pendingPermission
         || this.binding.pendingQuestion
+        || (Array.isArray(this.binding.mailbox?.pending) && this.binding.mailbox.pending.length > 0)
         || this.binding.takeover
         || (last && ["pending", "dispatching", "reviewing", "blocked", "changes_requested"].includes(last.status)),
       );
       if (!hasLiveWork) return;
       this.readingTask = true;
-      taskUi.refresh(this, tcx).finally(() => { this.readingTask = false; });
+      this.refreshTask(tcx).finally(() => { this.readingTask = false; });
     });
   }
 
@@ -774,6 +782,7 @@ export default class PairDialog extends View {
     const worktreeAlerts = renderWorktreeAlerts(this, t);
     const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
     const hasRollback = !this.binding?.activeTask && (latest?.preRef || latest?.candidate) && latest.status !== "rolled_back";
+    const timelineSection = renderTimelineSection(this, t);
     const usageRow = renderUsageRow(this, t);
     const historySection = renderHistorySection(this, t);
     const rawWinH = typeof appWindow === "function" ? Number(appWindow()?.height) : 0;
@@ -988,6 +997,7 @@ export default class PairDialog extends View {
               .when(Boolean(this.rollbackPreview), (el) => el.child(renderRollbackPreview(this, t)))
               .when(Boolean(worktreeAlerts), (el) => el.child(worktreeAlerts))
               .when(Boolean(taskCard), (el) => el.child(taskCard))
+              .when(timelineSection !== null, (el) => el.child(timelineSection))
               .when(!blocked, (el) => el.child(renderSubConfigFields(this, t, caps)))
               .when(!blocked && this.reviewerEnabled, (el) => el.child(renderReviewerConfigCard(this, t)))
               .when(usageRow !== null, (el) => el.child(usageRow))

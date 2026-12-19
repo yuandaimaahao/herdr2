@@ -195,6 +195,25 @@ h2 answer a2 --cancel
 
 保留的托管会话在电脑重启后可能立即恢复，也可能在打开标签页时唤醒。恢复新进程或压缩上下文后需要重新确认，旧回执失效。如果面板显示原对话恢复失败，请先核对已有任务和待合入内容，再解绑并在新对话添加副手。普通终端里手动运行的 CLI 即使被自动恢复，也不能据此启动副手。
 
+#### 副手如何向主会话提问
+
+在本机新启动的受管 Codex 和 Claude Code 交互会话中，Herdr2 尝试以启动参数接入 Pair MCP。主端使用 `h2_pair`，副手使用 `pair_task`、`pair_progress`、`pair_ack`、`pair_ask`、`pair_propose`、`pair_blocked`、`pair_inbox` 和 `pair_finish`。ACP 副手使用同一组工具。已有进程不会热加载。配置 `inject_mcp = false` 可关闭自动注入。自定义 MCP 启动参数、暂不支持会话级注入的 CLI（如 agy）或工具不可用时，继续使用 CLI。
+
+主会话异步派单后，可以边工作边收取问题。例如以下命令中的 ID、版本和问题编号来自实际派单和收件箱。
+
+```sh
+h2 pair dispatch --no-wait '检查接口兼容性并补充测试'
+h2 pair wait --id dp_1 --after 0
+h2 pair reply --id dp_1 --task-rev 0 --reply-to q1 '保留旧接口'
+h2 pair inbox --id dp_1
+```
+
+副手可以给出多个方案并推荐其中一个。打开 Pair 弹窗的「任务时间线」，查看未决问题、等待时间、Token 用量和历史审查意见。在本机选择方案或输入答复，点击「提交答复」。主会话也可通过 `h2 pair reply` 添加 `--selected '选项原文'` 作出选择。双方共用同一条记录，不要重复提交。
+
+副手仍在执行时会从收件箱读取答复。如果副手已暂停，答复不会自动唤醒它。由主会话确认 `h2 pair status --compact` 中 `binding.mailbox.canResume` 为 true，再用 `h2 pair resume --id dp_1 --task-rev 0` 在原工作区续做。之后用返回的新派单 ID 查询进展。运行 `h2 pair stats --task-id dp_1` 可查看整个任务的统计。
+
+同步派单期间主会话正在等待结果，副手无法发起需要答复的问题。超时不会取消任务。答复用于澄清，改变要求请用 `steer`。副手提交回执后，主会话仍需检查结果和差异。详见[通信协议](../pair-mcp-plan.md)。
+
 ### 6.2 副手的工作区与任务生命周期
 
 - **工作区与副手启动**。在 Git 仓库中手动绑定时，Core 默认先准备隔离工作区，再启动 ACP 副手（`a*`）或 CLI 副手（`t*`）。使用 `--lazy` 或自动绑定时，首次派单或首次执行普通 `explore` 会启动副手。如果要求立即启动审查员，Core 会提前准备工作区。受限调查使用独立的临时工作区。
@@ -417,7 +436,7 @@ h2 pair unbind --keep-sub                # 保留运行中的副手，停止审�
 
 ## 7. 内置 `h2 mcp` 与父子智能体树
 
-Herdr2 内置了标准 MCP 服务器 **`h2 mcp`**。当 `inject_mcp = true`（默认开启）时，任何由 `h2` 启动的智能体都会自动获得一套包含 **11 个工具**的标准协同工具集（注：Drove 派生的专项 Worker 会按需切换为极简 3 工具 `drove-worker` Profile：`drove_finish`、`drove_ask`、`drove_context`）：
+Herdr2 内置了标准 MCP 服务器 **`h2 mcp`**。当 `inject_mcp = true`（默认开启）时，普通 ACP 主会话默认使用标准协同工具集。受管 CLI 和 Pair 副手的专属工具见上文（注：Drove 派生的专项 Worker 会按需切换为极简 3 工具 `drove-worker` Profile：`drove_finish`、`drove_ask`、`drove_context`）：
 
 | MCP 工具 | 用途 |
 | --- | --- |

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Write};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Framing {
+enum Framing {
     ContentLength,
     Ndjson,
 }
@@ -17,7 +17,7 @@ pub fn serve_stdio() -> Result<(), RpcError> {
     serve_stdio_profile(None)
 }
 
-/// Serves MCP JSON-RPC 2.0 for the requested tool surface profile (`None`/`"default"`, `"drove-worker"`, or `"pair-worker"`).
+/// Serves MCP JSON-RPC 2.0 for the requested tool surface profile (`None`/`"default"`, `"drove-worker"`, `"pair-main"` or `"pair-worker"`).
 pub fn serve_stdio_profile(profile: Option<&str>) -> Result<(), RpcError> {
     let effective = profile
         .map(|s| s.trim().to_ascii_lowercase())
@@ -29,27 +29,41 @@ pub fn serve_stdio_profile(profile: Option<&str>) -> Result<(), RpcError> {
         return serve_drove_worker_streams(BufReader::new(stdin.lock()), stdout.lock(), &drove_worker_http_post)
             .map_err(|e| RpcError::internal(format!("drove-worker mcp stdio failed: {e}")));
     }
-    let pair_worker_identity = if effective.as_deref() == Some("pair-worker") {
-        Some(crate::pair_worker_mcp::PairWorkerIdentity::from_env()?)
-    } else {
-        None
+    let profile = match effective.as_deref() {
+        Some("pair-worker") => Profile::Worker(crate::pair_worker_mcp::PairWorkerIdentity::from_env()?),
+        Some("pair-main")
+            if !crate::pair::mcp_tool::is_pair_child_env()
+                && client::agent_id().or_else(client::terminal_id).is_some() =>
+        {
+            Profile::Main
+        }
+        Some("pair-main") => return Err(RpcError::invalid_params("pair-main requires a main session")),
+        None | Some("default") | Some("") => Profile::Default,
+        _ => return Err(RpcError::invalid_params("unknown MCP profile")),
     };
     let paths = Paths::from_env()?;
     let call = |method: &str, params: Value| {
-        let stream = client::connect_or_start(&paths)?;
+        let stream = if matches!(profile, Profile::Default) {
+            client::connect_or_start(&paths)?
+        } else {
+            client::connect_existing(&paths).ok_or_else(|| RpcError::new("unavailable", "Pair Core unavailable", ""))?
+        };
         client::call(&stream, method, params).map_err(|e| client::explain_closed(&paths, e))
     };
-    if let Some(identity) = pair_worker_identity {
-        return crate::pair_worker_mcp::serve_streams(BufReader::new(stdin.lock()), stdout.lock(), &identity, &call)
-            .map_err(|e| RpcError::internal(format!("pair-worker mcp stdio failed: {e}")));
-    }
-    serve_streams(BufReader::new(stdin.lock()), stdout.lock(), &call)
+    serve_streams(BufReader::new(stdin.lock()), stdout.lock(), &profile, &call)
         .map_err(|e| RpcError::internal(format!("mcp stdio failed: {e}")))
 }
 
-fn serve_streams<R: BufRead, W: Write>(
+pub(crate) enum Profile {
+    Default,
+    Main,
+    Worker(crate::pair_worker_mcp::PairWorkerIdentity),
+}
+
+pub(crate) fn serve_streams<R: BufRead, W: Write>(
     mut reader: R,
     mut writer: W,
+    profile: &Profile,
     call: &impl Fn(&str, Value) -> Result<Value, RpcError>,
 ) -> io::Result<()> {
     let mut framing: Option<Framing> = None;
@@ -58,14 +72,14 @@ fn serve_streams<R: BufRead, W: Write>(
             framing = Some(detected);
         }
         let active_framing = framing.unwrap_or(detected);
-        if let Some(reply) = handle_json_rpc(msg, call) {
+        if let Some(reply) = handle_json_rpc(msg, profile, call) {
             write_message(&mut writer, &reply, active_framing)?;
         }
     }
     Ok(())
 }
 
-pub(crate) fn read_message<R: BufRead>(reader: &mut R, hint: Option<Framing>) -> io::Result<Option<(Value, Framing)>> {
+fn read_message<R: BufRead>(reader: &mut R, hint: Option<Framing>) -> io::Result<Option<(Value, Framing)>> {
     let mut first = String::new();
     loop {
         first.clear();
@@ -108,7 +122,7 @@ fn parse_content_length(line: &str) -> Option<usize> {
     k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok()).flatten()
 }
 
-pub(crate) fn write_message<W: Write>(writer: &mut W, msg: &Value, framing: Framing) -> io::Result<()> {
+fn write_message<W: Write>(writer: &mut W, msg: &Value, framing: Framing) -> io::Result<()> {
     let json = serde_json::to_string(msg).map_err(io::Error::other)?;
     match framing {
         Framing::ContentLength => {
@@ -122,7 +136,11 @@ pub(crate) fn write_message<W: Write>(writer: &mut W, msg: &Value, framing: Fram
     writer.flush()
 }
 
-fn handle_json_rpc(msg: Value, call: &impl Fn(&str, Value) -> Result<Value, RpcError>) -> Option<Value> {
+pub(crate) fn handle_json_rpc(
+    msg: Value,
+    profile: &Profile,
+    call: &impl Fn(&str, Value) -> Result<Value, RpcError>,
+) -> Option<Value> {
     let id = msg.get("id").cloned();
     let method = msg.get("method").and_then(Value::as_str);
     let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -132,18 +150,31 @@ fn handle_json_rpc(msg: Value, call: &impl Fn(&str, Value) -> Result<Value, RpcE
         return None;
     };
 
+    let name = match profile {
+        Profile::Default => "herdr2",
+        Profile::Main => "herdr2-pair-main",
+        Profile::Worker(_) => "herdr2-pair-worker",
+    };
     let result = match method {
         Some("initialize") => {
             let protocol = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2024-11-05");
             json!({
                 "protocolVersion": protocol,
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "herdr2", "version": env!("CARGO_PKG_VERSION") }
+                "serverInfo": { "name": name, "version": env!("CARGO_PKG_VERSION") }
             })
         }
         Some("ping") => json!({}),
-        Some("tools/list") => json!({ "tools": tool_definitions() }),
-        Some("tools/call") => dispatch_tool(&params, call),
+        Some("tools/list") => json!({"tools": match profile {
+            Profile::Default=>tool_definitions(),
+            Profile::Main=>json!([crate::pair::mcp_tool::pair_tool_definition()]),
+            Profile::Worker(_)=>crate::pair_worker_mcp::tool_definitions(),
+        }}),
+        Some("tools/call") => match profile {
+            Profile::Worker(identity) => crate::pair_worker_mcp::dispatch_tool(&params, identity, call),
+            Profile::Main if params["name"] != "h2_pair" => tool_error("pair-main exposes only h2_pair".into()),
+            _ => dispatch_tool(&params, call),
+        },
         Some(other) => {
             return Some(json!({
                 "jsonrpc": "2.0",
@@ -918,7 +949,7 @@ mod tests {
             json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
         );
         let mut out = Vec::new();
-        serve_streams(BufReader::new(reqs.as_bytes()), &mut out, &|_, _| Ok(json!({}))).unwrap();
+        serve_streams(BufReader::new(reqs.as_bytes()), &mut out, &Profile::Default, &|_, _| Ok(json!({}))).unwrap();
         let reply: Value = serde_json::from_str(std::str::from_utf8(&out).unwrap().trim()).unwrap();
         assert_eq!(reply["id"], 1);
         assert_eq!(reply["result"]["serverInfo"]["name"], "herdr2");
@@ -926,7 +957,8 @@ mod tests {
         let body = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).to_string();
         let framed = format!("Content-Length: {}\r\n\r\n{}", body.len(), body);
         let mut framed_out = Vec::new();
-        serve_streams(BufReader::new(framed.as_bytes()), &mut framed_out, &|_, _| Ok(json!({}))).unwrap();
+        serve_streams(BufReader::new(framed.as_bytes()), &mut framed_out, &Profile::Default, &|_, _| Ok(json!({})))
+            .unwrap();
         let text = std::str::from_utf8(&framed_out).unwrap();
         assert!(text.starts_with("Content-Length: "));
         let (_, json_part) = text.split_once("\r\n\r\n").unwrap();
@@ -953,7 +985,7 @@ mod tests {
             "method": "tools/call",
             "params": { "name": "h2_send", "arguments": { "agent": "a1", "text": "go", "steer": true } }
         });
-        let resp = handle_json_rpc(req, &call).unwrap();
+        let resp = handle_json_rpc(req, &Profile::Default, &call).unwrap();
         assert_eq!(resp["result"]["isError"], false);
         {
             let seen_ref = seen.borrow();
@@ -972,7 +1004,7 @@ mod tests {
                 "arguments": { "account_id": "feishu", "peer_id": "oc_123", "text": "hello" }
             }
         });
-        let im_resp = handle_json_rpc(im_req, &call).unwrap();
+        let im_resp = handle_json_rpc(im_req, &Profile::Default, &call).unwrap();
         assert_eq!(im_resp["result"]["isError"], false);
         let seen_ref = seen.borrow();
         assert_eq!(seen_ref[1].0, "im.send");

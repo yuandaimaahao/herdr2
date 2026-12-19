@@ -20,6 +20,12 @@ else:
     identity=json.loads(saved.read_text())
     assert 'taskRev 1' in prompt
     identity['taskRev']=1
+    msg={k:identity[k] for k in ('taskRev','taskId','dispatchId','bindingEpoch')}
+    msg.update(action="ack",messageId="confirm-1",text="understood the revised task")
+    for rev in (0,1,1):
+        proc=subprocess.run([os.environ["H2_BIN"],"--json","pair","worker"],input=json.dumps(dict(msg,taskRev=rev)),text=True,capture_output=True)
+        assert (proc.returncode == 0) == (rev==1)
+        if rev==1: assert json.loads(proc.stdout)["cursor"]==1
 report=dict(identity,changed=True,targets=['hello.txt'],workerCheck=dict(status="passed",summary="fixture"))
 def send(body,success,**env):
     ret=subprocess.run([os.environ['H2_BIN'],'--json','pair','receipt'],input=json.dumps(body),text=True,env=dict(os.environ,**env),capture_output=True)
@@ -175,6 +181,9 @@ fn revised_worker_can_replace_a_superseded_receipt() {
     let status = s.json(&["pair", "status", "--main", &main]);
     let r = &status["binding"]["history"][0];
     assert_eq!(r["submittedReceipt"]["ack"]["taskRev"], 1, "{r}");
+    assert_eq!(r["messages"][0]["kind"], "ack");
+    assert_eq!(r["messages"][0]["taskRev"], 1);
+    assert_eq!(status["binding"]["tasks"][r["taskId"].as_str().unwrap()]["revisions"][0]["acknowledged"], true);
     assert_eq!(r["receiptState"], "received", "{r}");
     assert_eq!(r["status"], "pending", "{r}");
 }

@@ -19,6 +19,8 @@ mod pair_args;
 pub use pair_args::*;
 #[path = "pair_context.rs"]
 mod pair_context;
+#[path = "pair_mail.rs"]
+mod pair_mail;
 #[path = "pair_worktrees.rs"]
 mod pair_worktrees;
 
@@ -201,39 +203,12 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             let why = r["reason"].as_str().map(|s| format!(" ({s})")).unwrap_or_default();
             Ok(Out { human: format!("bypassed Pair local-edit guard for {target} until next turn{why}"), json: r })
         }
-        PairSub::Receipt => {
-            use std::io::{IsTerminal, Read};
-            if std::io::stdin().is_terminal() {
-                return Err(RpcError::invalid_params("pipe receipt JSON on stdin"));
-            }
-            let env = |name| {
-                std::env::var(name)
-                    .ok()
-                    .filter(|v| !v.is_empty())
-                    .ok_or_else(|| RpcError::invalid_params("receipt requires the assigned Pair worker environment"))
-            };
-            let caller = caller.ok_or_else(|| RpcError::invalid_params("missing Pair worker address"))?;
-            let main = env("H2_PAIR_MAIN")?;
-            let key = env("H2_PAIR_RECEIPT_KEY")?;
-            let mut bytes = Vec::new();
-            std::io::stdin()
-                .take(16385)
-                .read_to_end(&mut bytes)
-                .map_err(|_| RpcError::invalid_params("cannot read receipt JSON"))?;
-            if bytes.len() > 16384 {
-                return Err(RpcError::invalid_params("receipt exceeds 16 KiB"));
-            }
-            let report: crate::pair::types::PairReceiptBody =
-                serde_json::from_slice(&bytes).map_err(|_| RpcError::invalid_params("invalid Pair receipt JSON"))?;
-            let stream = client::connect_existing(paths)
-                .ok_or_else(|| RpcError::new("unavailable", "Pair Core unavailable", ""))?;
-            let r = client::call(
-                &stream,
-                "pair.receipt",
-                json!({"main":main, "caller":caller, "key":key, "report":report}),
-            )?;
-            Ok(Out { human: r.to_string(), json: r })
-        }
+        sub @ (PairSub::Receipt
+        | PairSub::Worker
+        | PairSub::Resume(_)
+        | PairSub::Inbox(_)
+        | PairSub::Wait(_)
+        | PairSub::Reply(_)) => pair_mail::execute_mail(paths, caller, sub),
         PairSub::Config { on } => {
             let mut params = json!({});
             if let Some(m) = on {

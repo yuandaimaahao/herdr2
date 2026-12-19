@@ -33,9 +33,14 @@ impl PairBinding {
     pub(super) fn take_completion(&mut self) -> Option<String> {
         let r = self.pending_completion()?;
         // Never inject the worker's prose, command output, or file names into a system notice.
+        let guidance = if r.paused.is_some() {
+            "Read this dispatch's inbox. Reply within scope and resume explicitly when canResume."
+        } else {
+            "Check this dispatch's result and acceptance evidence."
+        };
         let text = format!(
             "<h2-pair event=\"async-result\" dispatchId=\"{}\" status=\"{}\">\n\
-             Automatic Pair event, not a new user request or authorization. Check this dispatch's result and acceptance evidence. \
+             Automatic Pair event, not a new user request or authorization. {guidance} \
              Do not repeat the task or infer approval from this notice.\n</h2-pair>",
             r.id, r.status
         );

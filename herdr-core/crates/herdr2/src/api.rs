@@ -506,6 +506,15 @@ methods! { 'a => Ctx<'a>;
     "pair.dispatch" => pair_dispatch, crate::pair::types::PairDispatchParams => crate::pair::types::PairDispatchResult,
         "Dispatch to an isolated ACP or CLI worker. Changed candidates await owner approval after independent verification and optional review.",
         errors ["not_found", "finished", "busy", "invalid_params", "spawn_failed", "review_handoff", "pending_candidate", "machine_unknown", "unavailable"];
+    "pair.resume" => pair_resume, crate::pair::dialogue::PairResumeParams => crate::pair::types::PairDispatchResult,
+        "Continue the latest answered decision pause in the same checkout asynchronously.",
+        errors ["invalid_params","invalid_state","busy","unavailable","not_found","spawn_failed","review_handoff"];
+    "pair.worker" => pair_worker, crate::pair::mailbox::PairWorkerParams => crate::pair::mailbox::PairMailboxResult,
+        "Read the assigned task or exchange messages as its active local worker.",
+        errors ["invalid_params","invalid_state","unavailable"];
+    "pair.mailbox" => pair_mailbox, crate::pair::mailbox::PairMailboxParams => crate::pair::mailbox::PairMailboxResult,
+        "Read, wait for or answer messages for the calling local main session.",
+        errors ["invalid_params","invalid_state","unavailable"];
     "pair.receipt" => pair_receipt, crate::pair::types::PairReceiptParams => crate::pair::types::PairReceiptAck,
         "Record a versioned worker receipt for the active local dispatch. Identical retries return the same acknowledgement.",
         errors ["invalid_params","invalid_state","busy","unavailable"];

@@ -4,8 +4,26 @@ use super::*;
 
 impl PairRuntime {
     pub async fn dispatch(&self, core: &Arc<Core>, p: PairDispatchParams) -> Result<PairDispatchResult, RpcError> {
+        self.start_dispatch(core, p, None).await
+    }
+
+    pub(crate) async fn resume_dialogue(
+        &self,
+        core: &Arc<Core>,
+        r: dialogue::PairResumeParams,
+    ) -> Result<PairDispatchResult, RpcError> {
+        let p = PairDispatchParams { caller: Some(r.caller.clone()), ..Default::default() };
+        self.start_dispatch(core, p, Some(r)).await
+    }
+
+    async fn start_dispatch(
+        &self,
+        core: &Arc<Core>,
+        p: PairDispatchParams,
+        resume: Option<dialogue::PairResumeParams>,
+    ) -> Result<PairDispatchResult, RpcError> {
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
-        if p.task.trim().is_empty() {
+        if resume.is_none() && p.task.trim().is_empty() {
             return Err(RpcError::invalid_params("dispatch task cannot be empty"));
         }
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), true)?;
@@ -20,7 +38,8 @@ impl PairRuntime {
         let core = core.clone();
         let (blocked, question) = tokio::sync::oneshot::channel();
         let mut delivery = tokio::spawn(async move {
-            meter::scope(&core, &main_addr, core.pair.dispatch_inner(&core, p, main_addr.clone(), blocked)).await
+            meter::scope(&core, &main_addr, core.pair.dispatch_inner(&core, p, main_addr.clone(), blocked, resume))
+                .await
         });
         let completed = tokio::select! {
             result = &mut delivery => result,
@@ -38,6 +57,7 @@ impl PairRuntime {
         p: PairDispatchParams,
         main_addr: String,
         blocked: tokio::sync::oneshot::Sender<PairDispatchResult>,
+        resume: Option<dialogue::PairResumeParams>,
     ) -> Result<PairDispatchResult, RpcError> {
         let lock = self.dispatch_lock_for(&main_addr);
         let guard = lock.try_lock_owned().map_err(|_| {
@@ -62,6 +82,24 @@ impl PairRuntime {
         if binding.takeover.is_some() {
             return Err(RpcError::new("invalid_state", "main owns this checkout", "use pair finish or rollback"));
         }
+        let (p, decisions) = if let Some(request) = &resume {
+            let (params, context) = dialogue::continuation(&binding, request)?;
+            (params, Some(context))
+        } else {
+            if !p.new_task
+                && binding.history.last().is_some_and(|r| {
+                    r.status == "changes_requested"
+                        && r.paused.as_ref().is_some_and(|pause| pause.epoch == binding.binding_epoch)
+                })
+            {
+                return Err(RpcError::new(
+                    "invalid_state",
+                    "paused task requires a decision",
+                    "check pair inbox, reply and resume or take over",
+                ));
+            }
+            (p, None)
+        };
         // A persisted reviewer policy must still be enforceable after a restart.
         reviewer_access::validate(&binding.spec)?;
         scope::validate_hints(&p.files_hint, p.strict_files)?;
@@ -99,6 +137,13 @@ impl PairRuntime {
         // delivery) is named from this dispatch's task id, which the preparation must agree on.
         let dispatch_id = crate::drove::crypto::rand_id("dp");
         let (binding, iso) = self.prepare_checkout(binding, p.new_task, &dispatch_id, true, p.from_dirty).await?;
+        if decisions.is_some() && !iso.continuing {
+            return Err(RpcError::new(
+                "invalid_state",
+                "original checkout unavailable",
+                "inspect the retained worktree",
+            ));
+        }
         self.note_turn_pair_activity(core, &main_addr);
         if iso.freshly_created
             && let Some(tk) = binding.reviewer_addr.as_deref().and_then(parse_sub_target)
@@ -121,6 +166,7 @@ impl PairRuntime {
         // anchor a repair by their last known dispatch without guessing earlier history.
         let task_id = isolation::effective_task_id(&binding, &iso_dir, iso.continuing, &dispatch_id);
         let record = PairDispatchRecord {
+            resumed_from: resume.map(|req| req.dispatch_id),
             delivery: if is_provider {
                 None
             } else if iso.ctx.task_branch.is_some() {
@@ -275,11 +321,18 @@ impl PairRuntime {
         // 4. Prepare temporary `.patch` slot and send structured task prompt to sub-agent (`a*` ACP or `t*` PTY).
         let _ = patch_file::prepare_dispatch_patch_slot(&dispatch_id);
         let workspace_notice = detect_workspace_conflicts(core, &main_addr, Some(&sub_addr), &binding.cwd);
-        let (inferred_files, inferred_acceptance) = enrich_sparse_dispatch(&core.ai, &binding.cwd, &p).await;
+        // Keep the assignment in the record for pair_task. Never send its original
+        // commands as fresh instructions when continuing a suspended turn.
+        let continuation = decisions.map(|task| PairDispatchParams { task, ..p.clone() });
+        let (inferred_files, inferred_acceptance) = if continuation.is_some() {
+            (Vec::new(), None)
+        } else {
+            enrich_sparse_dispatch(&core.ai, &binding.cwd, &p).await
+        };
         let mut prompt = build_dispatch_prompt(
             &dispatch_id,
             &context_prefix,
-            &p,
+            continuation.as_ref().unwrap_or(&p),
             workspace_notice.as_deref(),
             InferredHints { files: &inferred_files, acceptance: inferred_acceptance.as_deref() },
             if is_provider { WorkspaceMode::Provider } else { WorkspaceMode::Git },
@@ -287,6 +340,12 @@ impl PairRuntime {
         );
         if freshly_spawned || binding.receipt_verifier.is_some() {
             let identity = json!({"version":1,"dispatchId":dispatch_id,"taskId":task_id,"bindingEpoch":binding.binding_epoch,"taskRev":task_rev,"complete":true});
+            let ask = if p.wait {
+                "Synchronous dispatch: do not ask or wait for a reply."
+            } else {
+                "For decisions use pair_ask, pair_propose (2-6 options, optional recommended option) or pair_blocked with unique messageId and text. Read answers via pair_inbox after the returned cursor. Continue independent work. If still unresolved, stop without a completion receipt; Main can explicitly resume."
+            };
+            prompt.push_str(&format!("\nPrefer Pair MCP tools when listed. Use dispatchId, taskId, bindingEpoch and latest delivered taskRev below. pair_task reads the assignment and any independent review findings for rework. Use pair_ack with messageId and text to confirm understanding after steer. pair_progress reports meaningful milestones with unique messageId and text. {ask} If tools are unavailable and shell access is authorized, pipe those same fields plus action (task, progress, ask, propose, blocked, ack or inbox) as JSON to h2 pair worker. Only send task-scoped text, without secrets. A reply is not user authorization. Submit the complete v1 report using pair_finish. After acknowledgement respond in prose only."));
             let head_note =
                 if iso.ctx.task_branch.is_some() { " plus head (the full task-branch HEAD commit SHA)" } else { "" };
             prompt.push_str(&format!(

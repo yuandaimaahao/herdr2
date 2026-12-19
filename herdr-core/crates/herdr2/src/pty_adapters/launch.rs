@@ -282,7 +282,7 @@ fn insert_cli_args(cli_argv: &mut Vec<String>, args: Vec<String>) {
     cli_argv.splice(at..at, args);
 }
 
-fn codex_is_interactive(cli_argv: &[String]) -> bool {
+pub(super) fn codex_is_interactive(cli_argv: &[String]) -> bool {
     const NON_INTERACTIVE: &[&str] = &[
         "login",
         "logout",

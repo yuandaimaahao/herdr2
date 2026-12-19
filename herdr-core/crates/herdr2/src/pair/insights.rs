@@ -269,6 +269,21 @@ pub(crate) fn stats(resp: &Value, selected: Option<&str>) -> Result<Value, Strin
         .map(|(id, records)| {
             let mut item = summarize(id, records, &shared);
             item["collaboration"] = collaboration(records, &b["tasks"][*id]);
+            let mut metrics = super::dialogue::Metrics::default();
+            let workers = records.iter().filter(|a| a["byMain"] != true);
+            for r in workers.clone() {
+                if let Ok(messages) = serde_json::from_value::<Vec<super::mailbox::PairMessage>>(r["messages"].clone())
+                {
+                    metrics.observe(&messages);
+                }
+            }
+            metrics.attempts(workers.filter_map(|r| r["task"].as_str().map(|t| (t, r["resumedFrom"].is_string()))));
+            item["mailbox"] = json!(metrics);
+            item["mailbox"]["unresolved"] = if b["mailbox"]["dispatchId"] == records.last().unwrap()["id"] {
+                b["mailbox"]["unresolved"].clone()
+            } else {
+                json!(0)
+            };
             item
         })
         .collect::<Vec<_>>();

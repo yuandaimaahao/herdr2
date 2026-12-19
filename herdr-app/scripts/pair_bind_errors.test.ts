@@ -170,6 +170,8 @@ function loadPairDialog({
     buildSubBindArgs: () => ["--agent", "fake"],
     renderSubConfigFields: () => null,
     renderWorktreeAlerts: () => null,
+    renderTimelineSection: () => null,
+    resetReplyDraftForRefresh() {},
     View: class {},
     div: element,
     v_flex: element,

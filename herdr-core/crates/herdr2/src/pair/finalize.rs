@@ -262,12 +262,20 @@ pub(super) async fn finalize_dispatch(
         return Err(RpcError::internal("dispatch interrupted by core restart"));
     }
     let posted = ctx.core.pair.worker_receipt(&ctx);
+    let pause = dialogue::pause(&ctx, posted.is_some() || sub_receipt.is_some());
     // Completion-receipt convergence (§3.3): a settled turn WITHOUT a valid receipt is diagnosed,
     // never guessed and never auto-requested — an automatic re-prompt would start a new model
     // turn (extra commands, cost, side effects) without the owner's consent. Idle is not success:
     // the record keeps `workerCheck` absent (never passed) and the summary tells Main exactly how
     // to collect the receipt if it matters.
-    if posted.is_none() && sub_receipt.is_none() && !is_blocked && !is_timeout && !is_cancelled && !is_error {
+    if pause.is_none()
+        && posted.is_none()
+        && sub_receipt.is_none()
+        && !is_blocked
+        && !is_timeout
+        && !is_cancelled
+        && !is_error
+    {
         receipt_diagnostics.push(format!(
             "completion receipt missing for dispatch {id} — idle is not success and Core did not auto-request it (no extra model turn); inspect `h2 pair diff --id {id}` or ask the worker to resend only the <pair-result> line with dispatchId {id} in its next reply",
             id = ctx.dispatch_id
@@ -300,7 +308,7 @@ pub(super) async fn finalize_dispatch(
     if let Some(ref iso) = ctx.isolation {
         // Interrupted turns (blocked/timeout/cancelled/error) keep partial work reviewable:
         // task-branch pinning then tolerates uncommitted state instead of rejecting it.
-        let lenient = is_blocked || is_timeout || is_cancelled || is_error;
+        let lenient = pause.is_some() || is_blocked || is_timeout || is_cancelled || is_error;
         scoped = scope::pin(iso, &start, &ctx.files_hint, ctx.strict_files, lenient).await?;
         files = scoped.candidate.as_ref().map(isolation::candidate_file_stats).unwrap_or_default();
         unhinted_files = std::mem::take(&mut scoped.unhinted);
@@ -360,7 +368,12 @@ pub(super) async fn finalize_dispatch(
     // A missing, degenerate or mismatching report blocks approval — Core never merges on trust.
     let head_receipt_failed: Option<String> = match (&ctx.isolation, pinned) {
         (Some(iso), Some(cand))
-            if iso.task_branch.is_some() && !is_blocked && !is_timeout && !is_cancelled && !is_error =>
+            if pause.is_none()
+                && iso.task_branch.is_some()
+                && !is_blocked
+                && !is_timeout
+                && !is_cancelled
+                && !is_error =>
         {
             match sub_receipt.as_ref().and_then(|r| r.head.as_deref()) {
                 Some(reported) if reported == cand.commit => None,
@@ -410,7 +423,7 @@ pub(super) async fn finalize_dispatch(
         report.summary = "Worker checked a different tree before scope cleanup. Check the retained changes.".into();
     }
     let check_failed = worker_check.as_ref().is_some_and(|r| r.status == PairCheckStatus::Failed);
-    let mut drift = isolation::check_drift(ctx.isolation.as_ref(), pinned.as_ref()).await;
+    let mut drift = dialogue::settlement_drift(ctx.isolation.as_ref(), pinned.as_ref(), pause.is_some()).await;
     if ctx.strict_files
         && !scoped.has_attempt_changes
         && !reverted_unhinted_files.is_empty()
@@ -423,7 +436,8 @@ pub(super) async fn finalize_dispatch(
     {
         drift = Some("all changes from this attempt were reverted by --strict-files. Check --files".into());
     }
-    let review_applicable = drift.is_none()
+    let review_applicable = pause.is_none()
+        && drift.is_none()
         && ctx.reviewer.is_some()
         && !is_blocked
         && !is_timeout
@@ -691,6 +705,8 @@ pub(super) async fn finalize_dispatch(
         "error"
     } else if drift.is_some() {
         "workspace_changed"
+    } else if pause.is_some() {
+        "changes_requested"
     } else if check_failed || head_receipt_failed.is_some() {
         "verify_failed"
     } else if !evidence.issues.is_empty() || review.as_ref().is_some_and(|r| r.verdict != "approved") {
@@ -889,6 +905,9 @@ pub(super) async fn finalize_dispatch(
             tr.acknowledge_receipt(receipt_task_rev, finished_ms);
             tr.push_progress(&format!("settled:{status_str}"), None, finished_ms);
         }
+        if pause.is_some() && status_str == "changes_requested" {
+            final_summary = format!("Paused for decisions. Read h2 pair inbox --id {}, reply, then explicitly resume. Work retained.", ctx.dispatch_id);
+        }
         if status_str == "pending" && let Some(c) = pinned {
             final_summary.push_str(&format!("\nPending candidate {} for {}. Inspect with h2 pair diff, then choose merge, merged --commit <sha>, or reject.",c.commit,c.target_branch));
         }
@@ -912,6 +931,9 @@ pub(super) async fn finalize_dispatch(
             final_summary.push_str(&format!("\n{note}"));
         }
         let rec = PairDispatchRecord {
+            resumed_from: b.history.last().and_then(|r| r.resumed_from.clone()),
+            paused: pause.clone().filter(|_| status_str == "changes_requested"),
+            messages: std::mem::take(&mut b.history.last_mut().expect("active dispatch").messages),
             prior_evidence: Vec::new(),
             delivery: b.history.last().and_then(|r| r.delivery.clone()),
             submitted_receipt: posted.clone(),

@@ -138,6 +138,17 @@ Use **Copy implementation request** to prepare a message for the main session.
 Review it and send it when ready to implement. Copy buttons only write to the
 clipboard; they never send terminal input, change hook trust or modify settings.
 
+The Pair dialog also includes a compact **Task timeline** powered by `h2 pair status`
+showing `binding.mailbox` counts (unresolved, decision wait, rework, duplicate
+dispatches), elapsed time, token usage, ordered task messages (`progress`,
+`question`, `proposal`, `blocked`, `decision`, `ack`), and collapsible older
+dispatches with review verdicts and findings. For local bindings only, when
+`binding.mailbox.canReply` is true and a pending `question`, `proposal` (option
+selection required), or `blocked` message matches the latest `dispatchId` and
+`taskRev`, you can submit an explicit reply via `h2 pair reply`. Replying never
+auto-wakes, auto-dispatches, merges, or approves; resume a stopped worker
+explicitly. Remote, stale, manual CLI, and legacy Core sessions stay read-only.
+
 - A **space** is a place to work, on one machine: this one, or another
   from `h2 machine ls` (`spaces()[i].machine`). Herdr2 leaves out machines
   added with `--temp` (an agent's short-lived sandbox): no spaces, not in

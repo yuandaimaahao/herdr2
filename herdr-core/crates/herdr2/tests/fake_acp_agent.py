@@ -361,6 +361,9 @@ def handle_prompt(rpc_id, params: dict) -> None:
     outputs: list[str] = []
     turn_usage: dict | None = None
     lines = [l.strip() for l in inner.splitlines() if l.strip()]
+    if "in the retained checkout. Inspect existing work first." in raw and '"answer":"fixture-A"' in raw:
+        assert "PAIR_PAUSE" not in raw
+        lines.append("PAIR_PAUSE")
     if not lines and blocks:
         summary = [
             {
@@ -546,6 +549,59 @@ def handle_prompt(rpc_id, params: dict) -> None:
                 "- [1] (Recommended) 远程穿透内网与控制\n"
                 "- [2] 个人主页与免费域名邮箱转发"
             )
+        elif line in ("PAIR_DIALOGUE", "PAIR_SYNC_ASK", "PAIR_PAUSE", "PAIR_REWORK"):
+            assert mcp_servers[0]["args"] == ["mcp", "--profile", "pair-worker"]
+            report = json.JSONDecoder().raw_decode(raw.rsplit("Use identity ", 1)[1])[0]
+            identity = {k: report[k] for k in ("taskId", "dispatchId", "taskRev", "bindingEpoch")}
+
+            def pair_call(name, **args):
+                result = call_mcp(name, dict(identity, **args))
+                assert result.startswith("MCP_RESULT:"), result
+                return json.loads(result.split(":", 1)[1])
+
+            assert call_mcp("h2_pair", {"action": "status"}).startswith("MCP_ERROR:")
+            assert line in pair_call("pair_task")["task"]
+            assert call_mcp("pair_inbox", dict(identity, taskRev=99)).startswith("MCP_ERROR:")
+            assert call_mcp("pair_inbox", dict(identity, bindingEpoch=0)).startswith("MCP_ERROR:")
+            question = dict(messageId="q1", text="Keep compatibility?")
+            if line == "PAIR_PAUSE":
+                if report["taskId"] == report["dispatchId"]:
+                    proposal = dict(messageId="-choice", text="Format?", options=["one", "--two"], recommended="one")
+                    for bad in (dict(options=["one", "one"]), dict(recommended="other"), dict(options=[])):
+                        assert call_mcp("pair_propose", dict(identity, **dict(proposal, **bad))).startswith("MCP_ERROR:")
+                    assert pair_call("pair_propose", **proposal)["cursor"] == 1
+                    assert pair_call("pair_propose", **proposal)["cursor"] == 1
+                    assert pair_call("pair_blocked", messageId="b1", text="Need fixture")["cursor"] == 2
+                    early = dict(report, changed=False, workerCheck=dict(status="passed", summary="premature"))
+                    assert call_mcp("pair_finish", early).startswith("MCP_ERROR:")
+                    outputs.append("Paused for input")
+                    continue
+                assert '"selected":"--two"' in raw and "fixture-A" in raw
+                assert pair_call("pair_ack", messageId="ack1", text="understood")["cursor"] == 1
+                if "before-pause" in pair_call("pair_task")["task"]:
+                    assert "SH:echo before-pause" not in raw
+                    subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=test@example.com",
+                                    "commit", "-qm", "test: complete resumed edits", "--", "hello.txt"],
+                                   cwd=last_cwd, check=True, capture_output=True)
+                    report["head"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=last_cwd, text=True).strip()
+            elif line == "PAIR_REWORK":
+                review = pair_call("pair_task")["review"]
+                assert review["verdict"] == "changes_requested" and review["round"] == 1
+                assert review["findings"][0]["file"] == "hello.txt"
+                assert "rawReply" not in review and "reviewerAddr" not in review
+            elif line == "PAIR_SYNC_ASK":
+                assert call_mcp("pair_ask", dict(identity, **question)).startswith("MCP_ERROR:")
+            else:
+                mark = dict(messageId="p1", text="Checked interface")
+                assert pair_call("pair_progress", **mark)["cursor"] == 1
+                assert pair_call("pair_progress", **mark)["cursor"] == 1
+                assert call_mcp("pair_progress", dict(identity, messageId="p1", text="conflict")).startswith("MCP_ERROR:")
+                assert pair_call("pair_ask", **question)["cursor"] == 2
+                reply = pair_call("pair_inbox", after=2)["messages"][0]
+                assert reply["replyTo"] == "q1" and reply["text"] == "Keep v1"
+            ack = call_mcp("pair_finish", dict(report, changed="head" in report, workerCheck={"status": "passed", "summary": "dialogue verified"}))
+            assert ack.startswith("MCP_RESULT:"), ack
+            outputs.append("confirmed")
         elif line.startswith("MCP_CALL:"):
             _, rest = line.split(":", 1)
             tool_name, args_json = rest.split(":", 1)

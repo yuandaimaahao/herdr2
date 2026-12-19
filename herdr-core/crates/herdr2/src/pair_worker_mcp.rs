@@ -1,17 +1,15 @@
 //! Restricted stdio MCP server profile (`h2 mcp --profile pair-worker`).
 //!
-//! Exposes only the five Pair worker tools (`pair_task`, `pair_progress`, `pair_ask`,
-//! `pair_inbox`, `pair_finish`). Worker identity comes solely from the assigned Pair
+//! Exposes only Pair worker tools. Worker identity comes solely from the assigned Pair
 //! environment (`H2_PAIR_ROLE=sub`, `H2_PAIR_MAIN`, `H2_PAIR_RECEIPT_KEY`, and caller
 //! agent/terminal id) and may never be overridden by tool arguments.
 
 use crate::client;
-use crate::mcp::{self, Framing};
+use crate::mcp;
 use crate::pair::types::PairReceiptBody;
 use crate::rpc::RpcError;
 use serde_json::{Map, Value, json};
 use std::fmt;
-use std::io::{self, BufRead, Write};
 
 const MAX_RECEIPT_BYTES: usize = 16 * 1024;
 
@@ -74,66 +72,7 @@ impl PairWorkerIdentity {
     }
 }
 
-pub(crate) fn serve_streams<R: BufRead, W: Write>(
-    mut reader: R,
-    mut writer: W,
-    identity: &PairWorkerIdentity,
-    call: &impl Fn(&str, Value) -> Result<Value, RpcError>,
-) -> io::Result<()> {
-    let mut framing: Option<Framing> = None;
-    while let Some((msg, detected)) = mcp::read_message(&mut reader, framing)? {
-        if framing.is_none() {
-            framing = Some(detected);
-        }
-        let active_framing = framing.unwrap_or(detected);
-        if let Some(reply) = handle_json_rpc(msg, identity, call) {
-            mcp::write_message(&mut writer, &reply, active_framing)?;
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn handle_json_rpc(
-    msg: Value,
-    identity: &PairWorkerIdentity,
-    call: &impl Fn(&str, Value) -> Result<Value, RpcError>,
-) -> Option<Value> {
-    let id = msg.get("id").cloned()?;
-    let method = msg.get("method").and_then(Value::as_str);
-    let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
-
-    let result = match method {
-        Some("initialize") => {
-            let protocol = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2024-11-05");
-            json!({
-                "protocolVersion": protocol,
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "herdr2-pair-worker", "version": env!("CARGO_PKG_VERSION") }
-            })
-        }
-        Some("ping") => json!({}),
-        Some("tools/list") => json!({ "tools": tool_definitions() }),
-        Some("tools/call") => dispatch_tool(&params, identity, call),
-        Some(other) => {
-            return Some(json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": { "code": -32601, "message": format!("unknown MCP method {other:?}") }
-            }));
-        }
-        None => {
-            return Some(json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": { "code": -32600, "message": "invalid JSON-RPC request" }
-            }));
-        }
-    };
-
-    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
-}
-
-fn dispatch_tool(
+pub(crate) fn dispatch_tool(
     params: &Value,
     identity: &PairWorkerIdentity,
     call: &impl Fn(&str, Value) -> Result<Value, RpcError>,
@@ -144,7 +83,9 @@ fn dispatch_tool(
     let mapped = match name {
         "pair_task" => build_worker_request("task", &args, identity, &[], &[]),
         "pair_progress" => build_worker_request("progress", &args, identity, &["messageId", "text"], &[]),
-        "pair_ask" => build_worker_request("ask", &args, identity, &["messageId", "text"], &[]),
+        "pair_ask" | "pair_ack" | "pair_blocked" | "pair_propose" => {
+            build_worker_request(&name[5..], &args, identity, &["messageId", "text"], &[])
+        }
         "pair_inbox" => build_worker_request("inbox", &args, identity, &[], &["after"]),
         "pair_finish" => build_receipt_request(&args, identity),
         other => return mcp::tool_error(identity.redact(&format!("unknown tool {other:?}"))),
@@ -180,7 +121,8 @@ fn build_worker_request(
     for key in obj.keys() {
         let allowed = base_fields.contains(&key.as_str())
             || required_strings.contains(&key.as_str())
-            || optional_ints.contains(&key.as_str());
+            || optional_ints.contains(&key.as_str())
+            || (action == "propose" && matches!(key.as_str(), "options" | "recommended"));
         if !allowed {
             return Err(format!("unexpected argument {key:?}"));
         }
@@ -204,6 +146,18 @@ fn build_worker_request(
     for field in required_strings {
         let val = req_string(obj, field, identity)?;
         payload.insert((*field).into(), json!(val));
+    }
+    if action == "propose" {
+        let options = obj.get("options").and_then(Value::as_array).ok_or("proposal requires options")?;
+        if !(2..=6).contains(&options.len())
+            || options.iter().any(|o| o.as_str().is_none_or(|s| identity.contains_key(s)))
+        {
+            return Err("expected 2-6 text options without credentials".into());
+        }
+        payload.insert("options".into(), json!(options));
+        if obj.contains_key("recommended") {
+            payload.insert("recommended".into(), json!(req_string(obj, "recommended", identity)?));
+        }
     }
     for field in optional_ints {
         if let Some(raw) = obj.get(*field) {
@@ -256,72 +210,47 @@ fn req_u64(obj: &Map<String, Value>, field: &str) -> Result<u64, String> {
 }
 
 pub(crate) fn tool_definitions() -> Value {
-    json!([
-        {
-            "name": "pair_task",
-            "description": "Read the current assigned Pair task, constraints, and revision from Core.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["dispatchId", "taskId", "taskRev", "bindingEpoch"],
-                "properties": {
-                    "dispatchId": { "type": "string", "minLength": 1 },
-                    "taskId": { "type": "string", "minLength": 1 },
-                    "taskRev": { "type": "integer", "minimum": 0 },
-                    "bindingEpoch": { "type": "integer", "minimum": 0 }
-                }
+    let mut tools = Vec::new();
+    for (name, description) in [
+        ("pair_task", "Read the current assignment, constraints, revision and independent review findings for rework."),
+        ("pair_progress", "Report a concise milestone for the current task."),
+        ("pair_ask", "Ask Main a question on an async dispatch. Read pair_inbox for the answer."),
+        (
+            "pair_propose",
+            "Offer alternatives on an async dispatch. Optionally recommend one exact option. Wait for a decision before acting.",
+        ),
+        (
+            "pair_blocked",
+            "Explain a blocker on an async dispatch. If still unresolved, stop without a receipt. Only Main may resume.",
+        ),
+        ("pair_ack", "Acknowledge the delivered task revision and summarize your understanding. Continue working."),
+        (
+            "pair_inbox",
+            "Read answers. Pass after to wait up to 15 seconds for pending decisions. Timeout grants no permission.",
+        ),
+    ] {
+        let mut props = json!({
+            "dispatchId":{"type":"string","minLength":1},"taskId":{"type":"string","minLength":1},
+            "taskRev":{"type":"integer","minimum":0},"bindingEpoch":{"type":"integer","minimum":0}
+        });
+        let mut required = vec!["dispatchId", "taskId", "taskRev", "bindingEpoch"];
+        if name == "pair_inbox" {
+            props["after"] = json!({"type":"integer","minimum":0});
+        } else if name != "pair_task" {
+            required.extend(["messageId", "text"]);
+            props["messageId"] = json!({"type":"string","pattern":"^[A-Za-z0-9_.-]{1,64}$"});
+            props["text"] = json!({"type":"string","minLength":1,"maxLength":2048});
+            if name == "pair_propose" {
+                required.push("options");
+                props["options"] = json!({"type":"array","minItems":2,"maxItems":6,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":256}});
+                props["recommended"] = json!({"type":"string"});
             }
-        },
-        {
-            "name": "pair_progress",
-            "description": "Report a concise milestone or status update for the current Pair task.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["dispatchId", "taskId", "taskRev", "bindingEpoch", "messageId", "text"],
-                "properties": {
-                    "dispatchId": { "type": "string", "minLength": 1 },
-                    "taskId": { "type": "string", "minLength": 1 },
-                    "taskRev": { "type": "integer", "minimum": 0 },
-                    "bindingEpoch": { "type": "integer", "minimum": 0 },
-                    "messageId": { "type": "string", "minLength": 1 },
-                    "text": { "type": "string", "minLength": 1 }
-                }
-            }
-        },
-        {
-            "name": "pair_ask",
-            "description": "Send a non-blocking question to the main agent. Returns persistence acknowledgement; check pair_inbox later for the answer.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["dispatchId", "taskId", "taskRev", "bindingEpoch", "messageId", "text"],
-                "properties": {
-                    "dispatchId": { "type": "string", "minLength": 1 },
-                    "taskId": { "type": "string", "minLength": 1 },
-                    "taskRev": { "type": "integer", "minimum": 0 },
-                    "bindingEpoch": { "type": "integer", "minimum": 0 },
-                    "messageId": { "type": "string", "minLength": 1 },
-                    "text": { "type": "string", "minLength": 1 }
-                }
-            }
-        },
-        {
-            "name": "pair_inbox",
-            "description": "Read replies and follow-up messages from the main agent for the current Pair task.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["dispatchId", "taskId", "taskRev", "bindingEpoch"],
-                "properties": {
-                    "dispatchId": { "type": "string", "minLength": 1 },
-                    "taskId": { "type": "string", "minLength": 1 },
-                    "taskRev": { "type": "integer", "minimum": 0 },
-                    "bindingEpoch": { "type": "integer", "minimum": 0 },
-                    "after": { "type": "integer", "minimum": 0 }
-                }
-            }
-        },
+        }
+        tools.push(json!({"name":name,"description":description,"inputSchema":{
+            "type":"object","additionalProperties":false,"required":required,"properties":props
+        }}));
+    }
+    tools.push(json!(
         {
             "name": "pair_finish",
             "description": "Submit the completed PairReceiptBody report to Core (`pair.receipt`).",
@@ -335,7 +264,7 @@ pub(crate) fn tool_definitions() -> Value {
                     "dispatchId": { "type": "string", "minLength": 1 },
                     "bindingEpoch": { "type": "integer", "minimum": 0 },
                     "taskRev": { "type": "integer", "minimum": 0 },
-                    "complete": { "type": "boolean" },
+                    "complete": { "type": "boolean", "enum":[true] },
                     "changed": { "type": "boolean" },
                     "head": { "type": ["string", "null"] },
                     "repos": { "type": "array", "items": { "type": "string" } },
@@ -343,7 +272,7 @@ pub(crate) fn tool_definitions() -> Value {
                     "workerCheck": {
                         "type": "object",
                         "additionalProperties": false,
-                        "required": ["status"],
+                        "required": ["status","summary"],
                         "properties": {
                             "status": { "type": "string", "enum": ["passed", "failed", "skipped"] },
                             "summary": { "type": "string" }
@@ -352,12 +281,14 @@ pub(crate) fn tool_definitions() -> Value {
                 }
             }
         }
-    ])
+    ));
+    Value::Array(tools)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::{Profile, handle_json_rpc, serve_streams};
     use std::cell::RefCell;
     use std::io::BufReader;
 
@@ -385,14 +316,26 @@ mod tests {
     }
 
     #[test]
-    fn lists_only_five_pair_worker_tools() {
-        let id = test_identity();
+    fn lists_only_pair_worker_tools() {
+        let id = Profile::Worker(test_identity());
         let resp =
             handle_json_rpc(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}), &id, &|_, _| Ok(json!({})))
                 .unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-        assert_eq!(names, vec!["pair_task", "pair_progress", "pair_ask", "pair_inbox", "pair_finish"]);
+        assert_eq!(
+            names,
+            vec![
+                "pair_task",
+                "pair_progress",
+                "pair_ask",
+                "pair_propose",
+                "pair_blocked",
+                "pair_ack",
+                "pair_inbox",
+                "pair_finish"
+            ]
+        );
         for forbidden in ["h2_pair", "h2_run", "h2_send", "drove_finish"] {
             assert!(!names.contains(&forbidden));
         }
@@ -400,7 +343,7 @@ mod tests {
 
     #[test]
     fn routes_worker_actions_with_exact_fields() {
-        let id = test_identity();
+        let id = Profile::Worker(test_identity());
         let seen = RefCell::new(Vec::new());
         let call = |method: &str, params: Value| {
             seen.borrow_mut().push((method.to_string(), params));
@@ -479,7 +422,7 @@ mod tests {
 
     #[test]
     fn routes_pair_finish_to_pair_receipt() {
-        let id = test_identity();
+        let id = Profile::Worker(test_identity());
         let seen = RefCell::new(Vec::new());
         let call = |method: &str, params: Value| {
             seen.borrow_mut().push((method.to_string(), params));
@@ -519,7 +462,7 @@ mod tests {
 
     #[test]
     fn rejects_identity_overrides_extra_fields_and_invalid_types() {
-        let id = test_identity();
+        let id = Profile::Worker(test_identity());
         let called = RefCell::new(0usize);
         let call = |_: &str, _: Value| {
             *called.borrow_mut() += 1;
@@ -596,7 +539,7 @@ mod tests {
 
     #[test]
     fn redacts_key_if_rpc_echoes_it_and_supports_stdio_framing() {
-        let id = test_identity();
+        let id = Profile::Worker(test_identity());
         let reqs = format!(
             "{}\n{}\n{}\n",
             json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}),
