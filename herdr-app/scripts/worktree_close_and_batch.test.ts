@@ -7,6 +7,7 @@ import {
   summarizeChildWorktreeDiff,
   buildChildCloseOverlaySpec,
   buildMergeAndCloseOverlaySpec,
+  closeActionLabel,
 } from "../defaults/mods/worktree/close_model.js";
 import {
   availablePresets,
@@ -16,6 +17,8 @@ import {
   formatRemoveAgentCommand,
   buildWorktreeMergePrompt,
   buildNewAgentTabArgs,
+  normalizePath,
+  samePath,
 } from "../defaults/mods/worktree/merge_model.js";
 import {
   buildGroupedSpaceTree,
@@ -64,6 +67,108 @@ const themeStub = () => ({
   popover: "#111", raised: "#1a1a1a", background: "#0d0d0d", border: "#333",
   hover: "#222", selected: "#333", foreground: "#fff", muted: "#aaa",
   dim: "#777", accent: "#3b82f6", input: "#444", danger: "#dc2626", chrome: "#111",
+});
+
+// The dialog's git plumbing, bound to the exec answerer a test provides.
+async function loadGitHelpers(execImpl: any) {
+  return loadStrippedMod(
+    "../defaults/mods/worktree/git_helpers.js",
+    ["exec", "normalizePath", "samePath"],
+    [execImpl, normalizePath, samePath],
+    ["git", "isManagedWorkerWorktreePath", "isWorktreeAlreadyRemoved", "repoOf", "submodules"],
+  );
+}
+const { isManagedWorkerWorktreePath } = await loadGitHelpers(null);
+
+// Builds a WorktreeCloseController with the full host surface stubbed and the real
+// git plumbing answering from `execImpl`; resolves once its initial diff load ran.
+async function buildCloseController(
+  props: any,
+  execImpl: any,
+  hooks: { ran?: Array<[string, any]>; overlays?: any[]; closed?: () => void; spacesList?: any[]; agentsList?: any[]; terminalsList?: any[] } = {},
+) {
+  const ran = hooks.ran ?? [];
+  const overlays = hooks.overlays ?? [];
+  const gh = await loadGitHelpers(execImpl);
+  const WorktreeCloseController = new Function(
+    "div", "svg", "v_flex", "h_flex", "run", "exec", "h2", "spaces", "agents", "terminals", "panes",
+    "openOverlay", "closeOverlay", "theme", "settings", "checking", "appWindow",
+    "normalizePath", "folderBaseName", "parsePorcelainFiles", "parseAheadCommits", "parseDiffStat",
+    "summarizeChildWorktreeDiff", "buildMergeAndCloseOverlaySpec", "closeActionLabel", "resolveWorktreeAgents", "samePath",
+    "git", "isManagedWorkerWorktreePath", "isWorktreeAlreadyRemoved", "repoOf", "submodules",
+    `${closeDialogSource}; return WorktreeCloseController;`,
+  )(
+    element, element, element, element,
+    (cmd: string, args: any) => ran.push([cmd, args]),
+    execImpl,
+    async (args: string[]) => {
+      ran.push([`h2 ${args[0]}`, args]);
+      return { code: 0, stdout: "", stderr: "" };
+    },
+    () => hooks.spacesList ?? [],
+    () => hooks.agentsList ?? [],
+    () => hooks.terminalsList ?? [],
+    () => [],
+    (spec: any) => overlays.push(spec),
+    () => { hooks.closed?.(); },
+    themeStub,
+    () => ({ language: "zh-CN" }),
+    () => false,
+    () => ({ height: 800 }),
+    (p: string) => String(p ?? "").trim().replace(/\\/g, "/").replace(/\/+$/, ""),
+    (p: string) => String(p ?? "").split("/").filter(Boolean).pop() ?? "",
+    parsePorcelainFiles, parseAheadCommits, parseDiffStat,
+    summarizeChildWorktreeDiff, buildMergeAndCloseOverlaySpec, closeActionLabel, resolveWorktreeAgents,
+    (a: string, b: string) => String(a ?? "").trim() === String(b ?? "").trim(),
+    gh.git, gh.isManagedWorkerWorktreePath, gh.isWorktreeAlreadyRemoved, gh.repoOf, gh.submodules,
+  );
+  let pending: Promise<void> | null = null;
+  const cx = {
+    focus_handle: () => ({ focus() {} }),
+    notify() {},
+    spawn: (fn: any) => { pending = fn({ notify() {} }); },
+  };
+  const ctrl = new WorktreeCloseController(props, cx);
+  await pending;
+  await new Promise((r) => setTimeout(r, 0));
+  return { ctrl, cx };
+}
+
+// A plain child-worktree repo: /wt/feat-ui checked out from /repo/herdr2 on feat/ui.
+function closeGitMock(overrides: Record<string, any> = {}) {
+  return async (_cmd: string, args: string[], opts?: any) => {
+    const joined = args.join(" ");
+    const hit = Object.keys(overrides).find((k) => joined.includes(k));
+    if (hit) {
+      const v = overrides[hit];
+      return typeof v === "function" ? v(args, opts) : v;
+    }
+    if (joined.includes("--show-toplevel")) return { code: 0, stdout: "/wt/feat-ui\n", stderr: "" };
+    if (joined.includes("--git-common-dir")) return { code: 0, stdout: "/repo/herdr2/.git\n", stderr: "" };
+    if (joined.includes("--absolute-git-dir")) return { code: 0, stdout: "/wt/feat-ui/.git\n", stderr: "" };
+    if (joined.includes("symbolic-ref")) return { code: 0, stdout: opts?.cwd === "/repo/herdr2" ? "main\n" : "feat/ui\n", stderr: "" };
+    if (joined.includes("rev-parse --verify") && joined.includes("HEAD")) {
+      return { code: 0, stdout: opts?.cwd === "/repo/herdr2" ? "1111111\n" : "2222222\n", stderr: "" };
+    }
+    if (joined.includes("rev-list --count")) return { code: 0, stdout: "1\n", stderr: "" };
+    if (joined.includes("log --format=")) return { code: 0, stdout: "2222222\tfeat: wip\n", stderr: "" };
+    if (joined.includes("diff --stat")) return { code: 0, stdout: "", stderr: "" };
+    if (joined.includes("status --porcelain")) return { code: 0, stdout: "", stderr: "" };
+    if (joined.includes("worktree list")) return { code: 0, stdout: "/repo/herdr2\n", stderr: "" };
+    if (joined.includes("config") && joined.includes("get-regexp")) return { code: 1, stdout: "", stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+}
+const closeProps = (extra: any = {}) => ({
+  overlay: "ov-close",
+  worktreeSpaceId: "sp-wt1",
+  worktreeName: "feat/ui",
+  worktreeFolder: "/wt/feat-ui",
+  worktreeBranch: "feat/ui",
+  mainSpaceId: "sp-main",
+  mainSpaceName: "herdr2",
+  mainFolder: "/repo/herdr2",
+  ...extra,
 });
 
 test("close_model parses commits, diff stat, dirty files, and builds pre-checked merge-and-close overlay", () => {
@@ -150,16 +255,19 @@ test("WorktreeCloseController shows parent diff and routes Merge & Close vs Clos
     return execStub(cmd, args);
   };
 
+  const gh1 = await loadGitHelpers(execWithDiff);
   const WorktreeCloseController = new Function(
-    "div", "svg", "v_flex", "h_flex", "run", "exec", "spaces", "agents", "terminals", "panes",
+    "div", "svg", "v_flex", "h_flex", "run", "exec", "h2", "spaces", "agents", "terminals", "panes",
     "openOverlay", "closeOverlay", "theme", "settings", "checking", "appWindow",
     "normalizePath", "folderBaseName", "parsePorcelainFiles", "parseAheadCommits", "parseDiffStat",
-    "summarizeChildWorktreeDiff", "buildMergeAndCloseOverlaySpec", "resolveWorktreeAgents", "samePath",
+    "summarizeChildWorktreeDiff", "buildMergeAndCloseOverlaySpec", "closeActionLabel", "resolveWorktreeAgents", "samePath",
+    "git", "isManagedWorkerWorktreePath", "isWorktreeAlreadyRemoved", "repoOf", "submodules",
     `${closeDialogSource}; return WorktreeCloseController;`,
   )(
     element, element, element, element,
     (cmd: string, args: any) => ran.push([cmd, args]),
     execWithDiff,
+    async () => ({ code: 0, stdout: "", stderr: "" }),
     () => [
       { id: "sp-main", name: "herdr2", folder: "/repo/herdr2", machine: null },
       { id: "sp-wt1", name: "feat/ui", folder: "/wt/feat-ui", machine: null },
@@ -180,10 +288,11 @@ test("WorktreeCloseController shows parent diff and routes Merge & Close vs Clos
     parseDiffStat,
     summarizeChildWorktreeDiff,
     buildMergeAndCloseOverlaySpec,
+    closeActionLabel,
     resolveWorktreeAgents,
     (a: string, b: string) => String(a ?? "").trim() === String(b ?? "").trim(),
+    gh1.git, isManagedWorkerWorktreePath, gh1.isWorktreeAlreadyRemoved, gh1.repoOf, gh1.submodules,
   );
-
   let pending: Promise<void> | null = null;
   const cx = {
     focus_handle: () => ({ focus() {} }),
@@ -507,4 +616,307 @@ test("WorktreeMergeController supports batch mode and honors pre-checked cleanup
   expect(tabNew?.[1].name).toBe("合入全部 (2)");
   expect(tabNew?.[1].task).toContain('h2 kill "a2" 2>/dev/null; h2 rm "a2"');
   expect(tabNew?.[1].task).toContain('h2 kill "a3" 2>/dev/null; h2 rm "a3"');
+});
+
+test("closeSpaceEntry falls back to the published worktree map when git has not answered yet", () => {
+  const overlays: any[] = [];
+  const ran: Array<[string, any]> = [];
+  const shared = () => ({
+    "sp-wt": { linked: true, parentSpaceId: "sp-main", mainName: "herdr2", mainFolder: "/repo/herdr2", worktreeFolder: "/wt/feat-ui", branch: "feat/ui", machine: null },
+  });
+  closeSpaceEntry(
+    { id: "sp-wt", name: "feat-ui", folder: "/wt/feat-ui", machine: null },
+    null,
+    null,
+    { openOverlay: (s: any) => overlays.push(s), run: (c: string, a: any) => ran.push([c, a]), shared },
+  );
+  expect(overlays).toHaveLength(1);
+  expect(overlays[0].props.action).toBe("close");
+  expect(overlays[0].props.worktreeSpaceId).toBe("sp-wt");
+  expect(overlays[0].props.mainSpaceId).toBe("sp-main");
+  expect(overlays[0].props.worktreeBranch).toBe("feat/ui");
+  // An ordinary space (not in the map) still closes directly.
+  closeSpaceEntry(
+    { id: "sp-main", name: "herdr2", folder: "/repo/herdr2", machine: null },
+    null,
+    null,
+    { openOverlay: (s: any) => overlays.push(s), run: (c: string, a: any) => ran.push([c, a]), shared },
+  );
+  expect(ran).toEqual([["space.close", { id: "sp-main" }]]);
+});
+
+test("close dialog deletion options: defaults, coupling, and button labels", async () => {
+  const { ctrl } = await buildCloseController(closeProps(), closeGitMock());
+  expect(ctrl.deleteWorktree).toBe(false);
+  expect(ctrl.deleteBranch).toBe(false);
+  expect(ctrl.branchDeletable).toBe(true);
+  expect(ctrl.canDeleteWorktree()).toBe(true);
+
+  let tree = ctrl.render().node;
+  expect(findById(tree, "wt-close-delete-wt")).toBeTruthy();
+  expect(findById(tree, "wt-close-delete-branch")).toBeTruthy();
+  expect(textOf(tree)).toContain("仅关闭工作区");
+
+  // Checking the branch implies deleting the worktree: git refuses to delete a
+  // branch while the worktree still holds its checkout.
+  findById(tree, "wt-close-delete-branch").click({}, { stop_propagation() {} });
+  expect(ctrl.deleteBranch).toBe(true);
+  expect(ctrl.deleteWorktree).toBe(true);
+  tree = ctrl.render().node;
+  expect(textOf(tree)).toContain("关闭并删除 Worktree 和分支");
+  expect(textOf(tree)).toContain("强制删除分支");
+
+  // Unchecking the worktree clears the branch with it.
+  findById(tree, "wt-close-delete-wt").click({}, { stop_propagation() {} });
+  expect(ctrl.deleteWorktree).toBe(false);
+  expect(ctrl.deleteBranch).toBe(false);
+  tree = ctrl.render().node;
+  expect(textOf(tree)).toContain("仅关闭工作区");
+});
+
+test("close dialog: a parent-checked-out branch or detached HEAD has no branch toggle", async () => {
+  const parentHolds = await buildCloseController(closeProps(), closeGitMock({
+    "show-ref --verify --quiet refs/heads/feat/ui": { code: 0, stdout: "", stderr: "" },
+    "symbolic-ref": (args: string[], opts: any) => ({ code: 0, stdout: `${opts?.cwd === "/repo/herdr2" ? "feat/ui" : "feat/ui"}\n`, stderr: "" }),
+  }));
+  expect(parentHolds.ctrl.branchDeletable).toBe(false);
+  expect(findById(parentHolds.ctrl.render().node, "wt-close-delete-branch")).toBeNull();
+
+  const detached = await buildCloseController(closeProps(), closeGitMock({
+    "symbolic-ref": (args: string[], opts: any) => (opts?.cwd === "/repo/herdr2" ? { code: 0, stdout: "main\n", stderr: "" } : { code: 1, stdout: "", stderr: "" }),
+    "show-ref --verify --quiet refs/heads/": { code: 1, stdout: "", stderr: "" },
+  }));
+  expect(detached.ctrl.branchDeletable).toBe(false);
+  expect(findById(detached.ctrl.render().node, "wt-close-delete-branch")).toBeNull();
+});
+
+test("close dialog: closing without deletion only closes the space, touching no git state", async () => {
+  const ran: Array<[string, any]> = [];
+  const gitLog: string[][] = [];
+  let closed = 0;
+  const execImpl = async (cmd: string, args: string[]) => { gitLog.push(args); return closeGitMock()(cmd, args); };
+  const { ctrl, cx } = await buildCloseController(closeProps(), execImpl, { ran, closed: () => closed++ });
+  await ctrl.closeOnly(cx);
+  expect(ran).toEqual([["space.close", { id: "sp-wt1", confirmed: true }]]);
+  expect(closed).toBe(1);
+  expect(gitLog.some((a) => a.includes("worktree") && a.includes("remove"))).toBe(false);
+  expect(gitLog.some((a) => a.includes("branch") && (a.includes("-d") || a.includes("-D")))).toBe(false);
+});
+
+test("close dialog: deleteWorktree removes the worktree and keeps the branch", async () => {
+  const ran: Array<[string, any]> = [];
+  const gitLog: string[][] = [];
+  let closed = 0;
+  const execImpl = async (cmd: string, args: string[], opts?: any) => {
+    gitLog.push(args);
+    return closeGitMock({
+      "status --porcelain": { code: 0, stdout: " M src/main.js\n", stderr: "" },
+      "worktree remove": { code: 0, stdout: "", stderr: "" },
+    })(cmd, args, opts);
+  };
+  const { ctrl, cx } = await buildCloseController(closeProps({ deleteWorktree: true }), execImpl, { ran, closed: () => closed++, spacesList: [{ id: "sp-wt1", name: "feat/ui", folder: "/wt/feat-ui", machine: null }] });
+  expect(ctrl.deleteWorktree).toBe(true);
+  expect(ctrl.deleteBranch).toBe(false);
+  await ctrl.closeOnly(cx);
+  expect(closed).toBe(1);
+  expect(ctrl.error).toBe("");
+  const remove = gitLog.find((a) => a.includes("worktree") && a.includes("remove"));
+  expect(remove).toBeTruthy();
+  expect(remove).toContain("--force"); // dirty tree: proven removal forces past it
+  expect(gitLog.some((a) => a.includes("branch") && (a.includes("-d") || a.includes("-D")))).toBe(false);
+  expect(ran[0]).toEqual(["space.close", { id: "sp-wt1", confirmed: true }]);
+});
+
+test("close dialog: deleteWorktree + deleteBranch removes both, falling back to -D when unmerged", async () => {
+  const gitLog: string[][] = [];
+  let closed = 0;
+  const execImpl = async (cmd: string, args: string[], opts?: any) => {
+    gitLog.push(args);
+    return closeGitMock({
+      "worktree remove": { code: 0, stdout: "", stderr: "" },
+      "branch -d": { code: 1, stdout: "", stderr: "error: the branch 'feat/ui' is not fully merged" },
+      "branch -D": { code: 0, stdout: "", stderr: "" },
+    })(cmd, args, opts);
+  };
+  const { ctrl, cx } = await buildCloseController(closeProps({ deleteWorktree: true, deleteBranch: true }), execImpl, { closed: () => closed++ });
+  await ctrl.closeOnly(cx);
+  expect(closed).toBe(1);
+  expect(ctrl.error).toBe("");
+  expect(gitLog.some((a) => a.includes("branch") && a.includes("-d"))).toBe(true);
+  expect(gitLog.some((a) => a.includes("branch") && a.includes("-D"))).toBe(true);
+  expect(gitLog.findIndex((a) => a.includes("worktree remove"))).toBeLessThan(gitLog.findIndex((a) => a.includes("branch") && a.includes("-d")));
+});
+
+test("close dialog: managed worker worktrees and the main checkout refuse deletion", async () => {
+  const gitLog: string[][] = [];
+  let closed = 0;
+  const execImpl = async (cmd: string, args: string[]) => { gitLog.push(args); return { code: 0, stdout: "", stderr: "" }; };
+  const managed = await buildCloseController(
+    closeProps({ worktreeFolder: "/state/herdr2/default/pair/worktrees/herdr2-wt-abc123", deleteWorktree: true }),
+    execImpl,
+    { closed: () => closed++ },
+  );
+  expect(managed.ctrl.canDeleteWorktree()).toBe(false);
+  expect(findById(managed.ctrl.render().node, "wt-close-delete-wt")).toBeNull();
+  // The pre-checked deletion was clamped away: a plain close runs instead.
+  expect(managed.ctrl.deleteWorktree).toBe(false);
+  expect(managed.ctrl.deleteBranch).toBe(false);
+  await managed.ctrl.closeOnly(managed.cx);
+  expect(closed).toBe(1);
+  expect(gitLog.some((a) => a.includes("worktree remove"))).toBe(false);
+  // A stale delete flag (set after load) still hits the guard: refuse and stay open.
+  managed.ctrl.deleteWorktree = true;
+  await managed.ctrl.closeOnly(managed.cx);
+  expect(closed).toBe(1);
+  expect(managed.ctrl.error).toContain("无法在此删除");
+
+  const mainCheckout = await buildCloseController(closeProps({ worktreeFolder: "/repo/herdr2", deleteWorktree: true }), execImpl);
+  expect(mainCheckout.ctrl.canDeleteWorktree()).toBe(false);
+  // Clamped like managed paths: the pre-checked deletion is gone, plain close runs.
+  expect(mainCheckout.ctrl.deleteWorktree).toBe(false);
+  await mainCheckout.ctrl.closeOnly(mainCheckout.cx);
+  expect(mainCheckout.ctrl.error).toBe("");
+  expect(gitLog.some((a) => a.includes("worktree remove"))).toBe(false);
+});
+
+test("close dialog: a git failure keeps the dialog open and shows the error", async () => {
+  let closed = 0;
+  const execImpl = async (cmd: string, args: string[], opts?: any) => closeGitMock({
+    "worktree remove": { code: 128, stdout: "", stderr: "fatal: failed to remove some subdirectories" },
+  })(cmd, args, opts);
+  const { ctrl, cx } = await buildCloseController(closeProps({ deleteWorktree: true }), execImpl, { closed: () => closed++ });
+  await ctrl.closeOnly(cx);
+  expect(closed).toBe(0);
+  expect(ctrl.busy).toBe(false);
+  expect(ctrl.error).toContain("failed to remove");
+});
+
+test("agents header close on a standalone linked worktree space opens the close dialog", async () => {
+  const overlays: any[] = [];
+  const ran: Array<[string, any]> = [];
+  const headers = await loadSpaceHeaders(
+    { formatWorktreeMergeStatus, summarizeGroupWorktreeMerge },
+    (c: string, a: any) => ran.push([c, a]),
+    (s: any) => overlays.push(s),
+    () => ({ "sp-wt": { linked: true, parentSpaceId: "sp-main", mainName: "herdr2", mainFolder: "/repo/herdr2", worktreeFolder: "/wt/feat-ui", branch: "feat/ui", machine: null } }),
+  );
+  const el = headers.renderSpaceGroupHeader(
+    { id: "sp-wt", spaceId: "sp-wt", label: "feat-ui", status: "idle", worktrees: [] },
+    false,
+    {
+      t: themeStub(),
+      tr: (en: string) => en,
+      byPriority: false,
+      folded: new Set(),
+      rankOfStatus: { idle: 1, working: 2 },
+      spaceColors: {},
+      spaceMarks: {},
+      allMembers: [{ address: "a1", status: "idle" }],
+      renderStatus: () => element(),
+      hoveredKey: "sp-wt",
+    },
+  );
+  findById(el.node, "close-space-sp-wt").click({}, { stop_propagation() {} });
+  expect(overlays).toHaveLength(1);
+  expect(overlays[0].props.action).toBe("close");
+  expect(overlays[0].props.worktreeSpaceId).toBe("sp-wt");
+  expect(overlays[0].props.mainSpaceId).toBe("sp-main");
+  expect(ran).toEqual([]);
+
+  // An ordinary (non-linked) workspace still closes directly.
+  const plain = await loadSpaceHeaders(
+    { formatWorktreeMergeStatus, summarizeGroupWorktreeMerge },
+    (c: string, a: any) => ran.push([c, a]),
+    (s: any) => overlays.push(s),
+    () => null,
+  );
+  const el2 = plain.renderSpaceGroupHeader(
+    { id: "sp-main", spaceId: "sp-main", label: "herdr2", status: "idle", worktrees: [] },
+    false,
+    {
+      t: themeStub(),
+      tr: (en: string) => en,
+      byPriority: false,
+      folded: new Set(),
+      rankOfStatus: { idle: 1, working: 2 },
+      spaceColors: {},
+      spaceMarks: {},
+      allMembers: [{ address: "a1", status: "idle" }],
+      renderStatus: () => element(),
+      hoveredKey: "sp-main",
+    },
+  );
+  findById(el2.node, "close-space-sp-main").click({}, { stop_propagation() {} });
+  expect(ran).toEqual([["space.close", { id: "sp-main" }]]);
+});
+
+test("close dialog: managed worktrees clamp pre-checked deletion and never offer the branch toggle", async () => {
+  let closed = 0;
+  // Dead git answers: the dialog must clamp the flags from paths alone.
+  const execImpl = async () => ({ code: 1, stdout: "", stderr: "fatal: x" });
+  const { ctrl } = await buildCloseController(
+    closeProps({
+      worktreeFolder: "/state/herdr2/default/pair/worktrees/herdr2-wt-abc123",
+      deleteWorktree: true,
+      deleteBranch: true,
+    }),
+    execImpl,
+    { closed: () => closed },
+  );
+  // The caller pre-checked both, but a daemon-managed worktree loses them.
+  expect(ctrl.canDeleteWorktree()).toBe(false);
+  expect(ctrl.deleteWorktree).toBe(false);
+  expect(ctrl.deleteBranch).toBe(false);
+  expect(ctrl.branchDeletable).toBe(false);
+  const tree = ctrl.render().node;
+  expect(findById(tree, "wt-close-delete-wt")).toBeNull();
+  expect(findById(tree, "wt-close-delete-branch")).toBeNull();
+  // Toggling is a no-op even if something re-enables the flags.
+  ctrl.deleteWorktree = true;
+  ctrl.toggleDeleteBranch({ notify() {} });
+  expect(ctrl.deleteBranch).toBe(false);
+  // A stale pre-checked flag cannot slip past closeOnly either: it refuses and stays open.
+  await ctrl.closeOnly({ notify() {} });
+  expect(closed).toBe(0);
+  expect(ctrl.error).toContain("无法在此删除");
+});
+
+test("close dialog: an already-deleted worktree folder still cleans up and deletes the branch", async () => {
+  const ran: Array<[string, any]> = [];
+  const gitLog: string[][] = [];
+  let closed = 0;
+  const execImpl = async (cmd: string, args: string[], opts?: any) => {
+    gitLog.push(args);
+    return closeGitMock({
+      // rev-parse (repoOf) fails: the folder is gone from disk.
+      "rev-parse": { code: 128, stdout: "", stderr: "fatal: not a git repository" },
+      // The main repo's worktree list no longer has the checkout.
+      "worktree list": { code: 0, stdout: "worktree /repo/herdr2\n", stderr: "" },
+      "show-ref --verify --quiet refs/heads/feat/ui": { code: 0, stdout: "", stderr: "" },
+      "branch -d": { code: 0, stdout: "", stderr: "" },
+    })(cmd, args, opts);
+  };
+  const { ctrl, cx } = await buildCloseController(
+    closeProps({ deleteWorktree: true, deleteBranch: true }),
+    execImpl,
+    { ran, closed: () => closed++, spacesList: [{ id: "sp-wt1", name: "feat/ui", folder: "/wt/feat-ui", machine: null }] },
+  );
+  await ctrl.closeOnly(cx);
+  expect(closed).toBe(1);
+  expect(gitLog.some((a) => a.includes("worktree") && a.includes("remove"))).toBe(false);
+  expect(gitLog.some((a) => a.includes("branch") && a.includes("-d"))).toBe(true);
+});
+
+test("close dialog: the busy state blocks Esc, Cancel, the × and Merge & Close", async () => {
+  const overlays: any[] = [];
+  let closed = 0;
+  const { ctrl } = await buildCloseController(closeProps(), closeGitMock(), { overlays, closed: () => closed++ });
+  ctrl.busy = true;
+  ctrl.close();
+  ctrl.mergeAndClose();
+  expect(closed).toBe(0);
+  expect(overlays).toHaveLength(0);
+  ctrl.busy = false;
+  ctrl.close();
+  expect(closed).toBe(1);
 });

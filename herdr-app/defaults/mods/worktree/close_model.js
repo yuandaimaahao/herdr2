@@ -155,3 +155,11 @@ export function buildMergeAndCloseOverlaySpec(wt) {
     },
   };
 }
+
+/** The confirm button's label for a close dialog, reflecting the chosen deletion options. */
+export function closeActionLabel({ deleteWorktree = false, deleteBranch = false, hasOpenSpace = false, isSessionWorktree = false, hasDiff = false } = {}, tr = (en) => en) {
+  if (!deleteWorktree) return hasDiff ? tr("Close Without Merging", "仅关闭工作区") : tr("Close Workspace", "关闭工作区");
+  const justDelete = !hasOpenSpace && !isSessionWorktree;
+  if (deleteBranch) return justDelete ? tr("Delete Worktree & Branch", "删除 Worktree 和分支") : tr("Close & Delete Worktree + Branch", "关闭并删除 Worktree 和分支");
+  return justDelete ? tr("Delete Worktree", "删除 Worktree") : tr("Close & Delete Worktree", "关闭并删除 Worktree");
+}

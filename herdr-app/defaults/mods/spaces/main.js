@@ -6,8 +6,10 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, settings, keys } from "herdr";
-import { closeSpaceEntry } from "./close_helper.js";
+import { closeSpaceEntry, openDiscoveredWorktreeClose } from "./close_helper.js";
 import { isHarnessRepo, pairedStatus, mergeStatusFromPaired } from "@herdr/shared/harness_paired.js";
+import { base, isManagedWorkerWorktreePath, managedWorkerSpaces, place, ScrollKeep, where } from "./list_model.js";
+import { mergeWorktreeRows, parseWorktreeListPorcelain, probeMergeStatus } from "./worktree_discovery.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -49,75 +51,6 @@ function find(node, id) {
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
-// Daemon-owned Pair/Drove isolated worktrees must never appear in the workspace list
-// under any circumstances (regardless of labels, restarts, shells, or unbind --keep-sub).
-function isManagedWorkerWorktreePath(path) {
-  if (typeof path !== "string" || !path.trim()) return false;
-  const segs = path.trim().replace(/\\/g, "/").split("/").filter(Boolean);
-  for (let i = 0; i < segs.length; i++) {
-    const seg = segs[i];
-    if (seg.startsWith("herdr2-wt-")) {
-      if (seg.startsWith("herdr2-wt-provider-") || seg.startsWith("herdr2-wt-harness-")) return true;
-      if (i >= 1 && (segs[i - 1] === "worktrees" || segs[i - 1] === "explore" || segs[i - 1] === "verify")
-        && segs.slice(0, i - 1).some((p) => p === "pair" || p === "drove" || p.includes("herdr2"))) {
-        return true;
-      }
-      if (i >= 2 && segs[i - 2] === "worktrees" && segs.slice(0, i - 2).includes("drove")) return true;
-    }
-    if (seg.startsWith("drove-") && i >= 1 && segs[i - 1].endsWith(".worktrees")) return true;
-  }
-  return false;
-}
-
-// Where a space is now: its locked folder when an agent is open, else its active tab's focused
-// terminal folder, else its first terminal's, else where it was made.
-// `ps`: panes(), read once by the caller (each read copies every pane).
-function place(s, ps) {
-  if (s.locked && s.folder) return s.folder;
-  const nonManaged = (p) => p.cwd && !isManagedWorkerWorktreePath(p.cwd);
-  const activeTab = (s.tabs ?? []).find((c) => c.active)?.id;
-  if (activeTab) {
-    const active = ps.find((p) => p.tab === activeTab && (p.focused || p.tab_focused) && nonManaged(p))
-      ?? ps.find((p) => p.tab === activeTab && nonManaged(p));
-    if (active?.cwd) return active.cwd;
-  }
-  const tabs = new Set((s.tabs ?? []).map((c) => c.id));
-  const nonManagedCwd = ps.find((p) => tabs.has(p.tab) && nonManaged(p))?.cwd;
-  if (nonManagedCwd) return nonManagedCwd;
-  if (s.folder) return s.folder;
-  if (activeTab) {
-    const active = ps.find((p) => p.tab === activeTab && (p.focused || p.tab_focused) && p.cwd)
-      ?? ps.find((p) => p.tab === activeTab && p.cwd);
-    if (active?.cwd) return active.cwd;
-  }
-  return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
-}
-
-// A Pair worker, its reviewer or explorer, and a Drove worker can each hold a
-// dedicated space. Any space backed by a daemon-managed Pair/Drove worktree path
-// is ALWAYS hidden regardless of labels, snapshot completeness, or extra panes.
-// For other dedicated spaces without a managed worktree path, keep the space
-// visible if it also holds a regular pane or tab, or once labels are cleared.
-function managedWorkerSpaces(sp, ps) {
-  const workers = new Set();
-  for (const t of terminals()) {
-    const labels = t.labels ?? {};
-    const role = labels["pair.role"];
-    const drove = [labels["drove.worker"], labels["drove.run"]].some(v => typeof v === "string" && v.trim());
-    if (role === "sub" || role === "reviewer" || role === "explorer" || drove) workers.add(t.address);
-  }
-  const workerPanes = new Map();
-  for (const p of ps) {
-    if (workers.has(p.terminal)) workerPanes.set(p.tab, (workerPanes.get(p.tab) ?? 0) + 1);
-  }
-  return new Set(sp.filter(s => {
-    if (isManagedWorkerWorktreePath(s.folder)) return true;
-    if (!s.folder && isManagedWorkerWorktreePath(place(s, ps))) return true;
-    return (s.tabs?.length ?? 0) > 0
-      && s.tabs.every(tab => tab.panes > 0 && workerPanes.get(tab.id) === tab.panes);
-  }).map(s => s.id));
-}
-
 const rowHeight = ({ tree }) => (tree ? 28 : 30);
 const zoomScale = () => Math.max(0.25, Number(settings?.()?.zoom ?? 1) || 1);
 const RAIL_CELL = 32;
@@ -125,14 +58,10 @@ const RAIL_CELL = 32;
 // stays readable instead of turning into an ellipsis next to a long branch.
 const SIDE_MIN = 48;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
-const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
-const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
 const LINKED_FALLBACK = 15000;
-const SHA_RE = /^[0-9a-f]{7,64}$/i;
-const PORCELAIN_RE = /^[ MADRCU?!]{2} /;
 // Places looked at together (two git runs each). All at once, a few hundred spaces
 // run out of the app's open files (256 when started from the Dock on macOS) or
 // past a machine core's 16 running execs, and those spaces wait for FALLBACK.
@@ -169,6 +98,8 @@ export default class Spaces extends View {
     this.ready = {}; // machine -> its layout was readable at the last look
     this.at = {}; // space -> its where() at the last look
     this.watching = new Map(); // local repos' pending folder watches
+    this.repoWorktrees = {}; // repo key -> the repo's discovered linked worktrees (open or not)
+    this._spaceIds = new Set(spaces().map((s) => s.id));
     // Spaces made while this runs wait (at most a moment) for their git, so a
     // worktree appears under its repo instead of jumping there.
     this.shown = new Set(spaces().map((s) => s.id));
@@ -184,6 +115,10 @@ export default class Spaces extends View {
     this.snapFromOrder = null;
     this.snapUntil = 0;
     this.scroll = ScrollHandle.new(); // the list's position: the active space is brought into view through it
+    this.keep = new ScrollKeep();
+    // Any offset change the reveal itself didn't make (wheel, trackpad, scrollbar,
+    // a restore) is the person moving the list: the policy then stops auto-revealing.
+    this.scroll.on_scroll(() => this.keep.userMoved());
     this.activeAt = -1; // the active space's place among the list's children (headers and rows), -1 when not drawn
     this.machines = [];
     try {
@@ -202,9 +137,16 @@ export default class Spaces extends View {
   checkNew(cx) {
     const now = Date.now();
     const sp = spaces();
+    const ids = new Set(sp.map((s) => s.id));
+    let closed = false;
+    if (this._spaceIds) for (const id of this._spaceIds) if (!ids.has(id)) closed = true;
+    this._spaceIds = ids;
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
     const due = this.due(now, sp, panes());
     if (due.size) this.refreshGit(due, cx);
+    // A closed space may have left its worktree on disk: look again so it
+    // shows up as a discovered row right away.
+    if (closed) this.refreshAllWorktrees(cx);
     if (sp.some((s) => !this.shown.has(s.id)) || this.orderingDue(now)) cx.notify();
   }
 
@@ -231,6 +173,7 @@ export default class Spaces extends View {
       this.watching.delete(repo);
       pending.cancel();
     }
+    if (this.repoWorktrees) for (const repo of Object.keys(this.repoWorktrees)) if (!repos.has(repo)) delete this.repoWorktrees[repo];
     const due = new Set([...keys].filter((k) => !(k in this.git)));
     for (const [id, k] of Object.entries(at)) if (this.at[id] && this.at[id] !== k && keys.has(k)) due.add(k);
     this.at = at;
@@ -331,10 +274,57 @@ export default class Spaces extends View {
         await Promise.all(Array.from({ length: Math.min(AT_ONCE, keys.length) }, async () => {
           while (next < keys.length) await this.check(keys[next++], cx);
         }));
+        // One `git worktree list` per repository this batch touched, never per worktree space.
+        const repos = new Map();
+        for (const k of keys) {
+          const g = this.git[k];
+          if (!g?.repo || !g.mainFolder || repos.has(g.repo)) continue;
+          let on = null;
+          try { on = JSON.parse(g.repo)?.[0] ?? null; } catch {}
+          repos.set(g.repo, [g.mainFolder, on]);
+        }
+        await Promise.all([...repos].map(([repo, [mainFolder, on]]) => this.refreshRepoWorktrees(repo, mainFolder, on, cx)));
       }
       this.refreshing = false;
       cx.notify();
     });
+  }
+
+  // The repo's linked worktrees on disk (open or not), for the sidebar's discovered
+  // rows. Silent on failure: keep whatever was known before.
+  async refreshRepoWorktrees(repo, mainFolder, on, cx) {
+    if (!repo || !mainFolder) return;
+    try {
+      const r = await exec("git", ["worktree", "list", "--porcelain"], { cwd: mainFolder, on });
+      if (!r || r.code !== 0) return;
+      const entries = parseWorktreeListPorcelain(r.stdout, { mainFolder, repo, machine: on ?? null });
+      const prev = this.repoWorktrees?.[repo];
+      if (JSON.stringify(prev ?? null) !== JSON.stringify(entries)) {
+        (this.repoWorktrees ??= {})[repo] = entries;
+        cx?.notify?.();
+      }
+    } catch {}
+  }
+
+  // Look again at every repo the list currently knows about (e.g. a space closed).
+  refreshAllWorktrees(cx) {
+    const targets = [];
+    const seen = new Set();
+    for (const g of Object.values(this.git ?? {})) {
+      if (!g?.repo || !g.mainFolder || seen.has(g.repo)) continue;
+      seen.add(g.repo);
+      let on = null;
+      try { on = JSON.parse(g.repo)?.[0] ?? null; } catch {}
+      targets.push([g.repo, g.mainFolder, on]);
+    }
+    if (!targets.length) return;
+    if (typeof cx?.spawn === "function") {
+      cx.spawn(async (scx) => {
+        await Promise.all(targets.map(([repo, mainFolder, on]) => this.refreshRepoWorktrees(repo, mainFolder, on, scx)));
+      });
+    } else {
+      for (const [repo, mainFolder, on] of targets) this.refreshRepoWorktrees(repo, mainFolder, on, cx);
+    }
   }
 
   // One place's git: branch, ahead/behind, its repo.
@@ -379,7 +369,7 @@ export default class Spaces extends View {
   }
 
   // Checks whether a linked worktree's working tree and commits are already merged into
-  // its parent checkout's current branch (`HEAD`), keeping concurrency <= 2 per space.
+  // its parent checkout's current branch (`HEAD`).
   async checkMergeStatus(top, mainFolder, on) {
     try {
       if (typeof isHarnessRepo === "function" && await isHarnessRepo(mainFolder, on, exec)) {
@@ -389,45 +379,10 @@ export default class Spaces extends View {
           if (merged) return merged;
         }
       }
-      const [wtStatus, parentBranchRes] = await both(
-        exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], { cwd: top, on }),
-        exec("git", ["symbolic-ref", "--short", "-q", "HEAD"], { cwd: mainFolder, on }),
-      );
-      const [parentHeadRes, wtHeadRes] = await both(
-        exec("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd: mainFolder, on }),
-        exec("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd: top, on }),
-      );
-      const dirtyCount = wtStatus.code === 0
-        ? wtStatus.stdout.split("\n").filter((l) => PORCELAIN_RE.test(l)).length
-        : null;
-      const parentBranch = parentBranchRes.code === 0 ? parentBranchRes.stdout.trim() : "";
-      const parentHead = parentHeadRes.code === 0 ? parentHeadRes.stdout.trim() : "";
-      const wtHead = wtHeadRes.code === 0 ? wtHeadRes.stdout.trim() : "";
-      if (!SHA_RE.test(parentHead) || !SHA_RE.test(wtHead)) {
-        if (typeof dirtyCount === "number" && dirtyCount > 0) {
-          return { state: "unmerged", dirtyCount, unmergedCommits: 0, parentBranch };
-        }
-        return null;
-      }
-      let unmergedCommits = 0;
-      if (parentHead !== wtHead) {
-        const countRes = await exec("git", ["rev-list", "--count", `${parentHead}..${wtHead}`], { cwd: mainFolder, on });
-        if (countRes.code !== 0 || !/^\d+$/.test(countRes.stdout.trim())) return null;
-        const ahead = Number.parseInt(countRes.stdout.trim(), 10);
-        unmergedCommits = ahead;
-        if (ahead > 0 && ahead <= 50) {
-          const cherryRes = await exec("git", ["cherry", parentHead, wtHead], { cwd: mainFolder, on });
-          if (cherryRes.code === 0) {
-            unmergedCommits = cherryRes.stdout.split("\n").filter((l) => l.startsWith("+ ")).length;
-          }
-        }
-      }
-      const dirty = typeof dirtyCount === "number" ? dirtyCount : 0;
-      const state = dirty === 0 && unmergedCommits === 0 ? "merged" : "unmerged";
-      return { state, dirtyCount: dirty, unmergedCommits, parentBranch };
     } catch {
-      return null;
+      // Fall back to standard git merge probing below.
     }
+    return probeMergeStatus(exec, both, top, mainFolder, on);
   }
 
   watch(repo, cx) {
@@ -465,7 +420,7 @@ export default class Spaces extends View {
   // Spaces in order, each worktree space moved under its main checkout's.
   ordered() {
     const sp = spaces(), ps = panes();
-    const hidden = managedWorkerSpaces(sp, ps);
+    const hidden = managedWorkerSpaces(sp, ps, terminals());
     const ready = (w) => where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     const list = [];
     for (const [i, w] of sp.entries()) {
@@ -478,8 +433,6 @@ export default class Spaces extends View {
       if (r.g && !r.g.linked && !mainByRepo.has(r.g.repo)) mainByRepo.set(r.g.repo, r.w);
     }
     this.mainByRepo = mainByRepo;
-    const mains = new Set(mainByRepo.keys());
-    const nested = (r) => r.g?.linked && mains.has(r.g.repo);
     if (typeof setShared === "function") {
       const wtMap = {};
       for (const r of list) {
@@ -503,20 +456,12 @@ export default class Spaces extends View {
         setShared("space.worktrees", wtMap);
       }
     }
-    const out = [];
-    const placed = new Set(); // repos whose worktrees are listed (under the first of its spaces)
-    for (const r of list) {
-      if (nested(r)) continue;
-      out.push({ ...r, tree: null });
-      if (!r.g || r.g.linked || placed.has(r.g.repo)) continue;
-      placed.add(r.g.repo);
-      const kids = list.filter((k) => nested(k) && k.g.repo === r.g.repo);
-      kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
-    }
+    const out = mergeWorktreeRows(list, mainByRepo, this.repoWorktrees ?? {}, ps);
+    const real = out.filter((r) => !r.virtual);
     // Simulate the batch so later indexes include earlier moves. An attempted
     // write can lose a sync conflict: allow the echo to settle before retrying.
     const order = sp.map(w => w.id);
-    const target = out.map(r => r.w.id);
+    const target = real.map(r => r.w.id);
     const key = JSON.stringify([order, target, machines()]);
     if (list.every((r, i) => r.w.id === target[i])) {
       this.ordering = null;
@@ -527,7 +472,7 @@ export default class Spaces extends View {
       let next = 0;
       for (let i = 0; i < order.length; i++) {
         if (hidden.has(order[i])) continue;
-        const w = out[next++].w;
+        const w = real[next++].w;
         const from = order.indexOf(w.id);
         if (from === i) continue;
         run("space.move", { id: w.id, index: i + 1 });
@@ -536,7 +481,7 @@ export default class Spaces extends View {
       }
       this.ordering.machines = [...moved];
     }
-    return out.filter(r => this.shown.has(r.w.id));
+    return out.filter(r => r.virtual || this.shown.has(r.w.id));
   }
 
   spaceHeight(r) {
@@ -564,6 +509,7 @@ export default class Spaces extends View {
     const center = startTop + dy + dragHeight * 0.5;
     if (dy > 0) {
       for (let j = from + 1; j < list.length; j++) {
+        if (list[j].virtual) continue; // discovered worktrees are not drop targets
         const top = this.slotTop(list, j);
         const h = this.spaceHeight(list[j]);
         if (center > top + h * 0.5) to = j;
@@ -571,6 +517,7 @@ export default class Spaces extends View {
       }
     } else if (dy < 0) {
       for (let j = from - 1; j >= 0; j--) {
+        if (list[j].virtual) continue;
         const top = this.slotTop(list, j);
         const h = this.spaceHeight(list[j]);
         if (center < top + h * 0.5) to = j;
@@ -635,7 +582,7 @@ export default class Spaces extends View {
     const list = d.list;
     const destDy = this.slotOffset(list, d.from, d.to);
     let moveArgs = null;
-    if (d.to !== d.from && list[d.to]) {
+    if (d.to !== d.from && list[d.to] && !list[d.to].virtual) {
       const targetId = list[d.to].w.id;
       const index = spaces().findIndex((s) => s.id === targetId);
       if (index !== -1) moveArgs = { id: d.id, index: index + 1 };
@@ -718,7 +665,9 @@ export default class Spaces extends View {
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed) {
     this.activeFloatingRow = null;
-    const rows = this.ordered();
+    const all = this.ordered();
+    // The narrow rail numbers real workspaces only: discovered worktrees stay out of it.
+    const rows = collapsed ? all.filter((r) => !r.virtual) : all;
     const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers, login notes and loading rows count too.
@@ -839,7 +788,7 @@ export default class Spaces extends View {
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
 
-  row({ w, i, g, tree }, t, opts = {}) {
+  row({ w, i, g, tree, virtual = false, wt = null }, t, opts = {}) {
     const {
       groupKey = null,
       groupRows = null,
@@ -888,8 +837,11 @@ export default class Spaces extends View {
           .when(fromIndex > i, line => line.top(0)),
       ))
       .when(!isFloating && !isHiddenSource, (n) => n.cursor_pointer())
+      .when(virtual, (n) => n
+        .tooltip(tr("Open worktree \u00b7 " + wt.path, "打开工作树 \u00b7 " + wt.path))
+        .on_click(() => run("space.new", { folder: wt.path, machine: wt.machine ?? "" })))
       .on_mouse_down("left", (e) => {
-        if (isFloating || isHiddenSource) return;
+        if (virtual || isFloating || isHiddenSource) return;
         this.flushSettle?.();
         this.pressed = w.id;
         this.over = w.id;
@@ -917,6 +869,7 @@ export default class Spaces extends View {
           this.handleDragMove(e, cx);
           return;
         }
+        if (virtual) return;
         const source = spaces().find(s => s.id === this.pressed);
         const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
         if (this.pressed !== null && this.over !== over) {
@@ -930,6 +883,7 @@ export default class Spaces extends View {
           this.finishDrag(cx);
           return;
         }
+        if (virtual) return;
         const from = this.pressed;
         const over = this.over;
         this.pressed = null;
@@ -941,7 +895,7 @@ export default class Spaces extends View {
         cx.notify();
       })
       .on_mouse_down("right", () => {
-        if (isFloating || isHiddenSource) return;
+        if (virtual || isFloating || isHiddenSource) return;
         this.menu(w);
       })
       .when(!isFloating && !isHiddenSource, (n) => n.on_hover((over, cx) => {
@@ -957,18 +911,19 @@ export default class Spaces extends View {
           .gap(9)
           .items_center()
           .when(Boolean(tree), n => n.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
-          .when(!tree, n => n.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")))
-          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
+          .when(!tree, n => n.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...(w.name ?? "")][0]?.toUpperCase() ?? "?")))
+          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(virtual ? t.muted : t.foreground).child(w.name))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
           .when(!isFloating && !this.drag?.moving && this.hoveredSpace === w.id, (n) => n.child(
             div().id(`space-close-${w.id}`).flex_none().p(2).rounded(4).text_color(t.dim).cursor_pointer()
               .hover((s) => s.bg(t.hover).text_color(t.foreground))
-              .tooltip(g?.linked ? tr("Close child workspace", "关闭子工作区") : tr("Close workspace", "关闭工作区"))
+              .tooltip(virtual ? tr("Delete worktree or close workspace", "删除工作树或关闭工作区") : g?.linked ? tr("Close child workspace", "关闭子工作区") : tr("Close workspace", "关闭工作区"))
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click((_e, cx) => {
                 cx.stop_propagation();
                 this.hoveredSpace = null;
-                closeSpaceEntry(w, g, this.mainByRepo, { openOverlay, run });
+                if (virtual) openDiscoveredWorktreeClose(wt, { openOverlay, mainSpace: this.mainByRepo?.get(g.repo) ?? null });
+                else closeSpaceEntry(w, g, this.mainByRepo, { openOverlay, run, shared });
                 cx.notify();
               })
               .child(svg("mods/pane/close.svg").size(11)),
@@ -1009,13 +964,11 @@ export default class Spaces extends View {
     }
     if (changed) setShared("space.colors", kept);
     const list = this.grouped(t, collapsed);
-    // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.
-    const active = sp.find(p => p.active)?.id;
-    if (active !== this.revealed || this.activeAt !== this.revealedAt) {
-      this.revealed = active;
-      this.revealedAt = this.activeAt;
-      if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
-    }
+    // Reveal the active space when it genuinely changes, or when its row is first
+    // drawn. Background updates that merely shift row indexes never re-reveal, and
+    // once the person has scrolled the list it stays where they left it.
+    const at = this.keep.reveal(sp.find(p => p.active)?.id ?? null, this.activeAt);
+    if (at !== null) this.scroll.scroll_to_item(at);
     return v_flex().id("spaces-sidebar").relative().size_full().min_h(0).bg(t.chrome).text_size(13)
       .when(Boolean(this.listFocus), (el) => el.track_focus(this.listFocus))
       .on_mouse_move((e, cx) => this.handleDragMove(e, cx))
@@ -1038,9 +991,18 @@ export default class Spaces extends View {
         .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
           .tooltip(withShortcut(tr("New space", "新建工作区"), "space.new"))
           .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14))))
-      .child(v_flex().relative().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
-        // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.
-        .on_size_change((_size, cx) => { if (this.activeAt >= 0 && !this.drag && !this.settling) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
+      .child(v_flex().id("spaces-list").relative().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
+        // Wheel and trackpad over the list are the person's: the reveal policy then leaves the list alone.
+        .on_scroll_wheel(() => { this.keep.userMoved(); })
+        // A block above (another mod's) growing, or the window resizing, can shrink this list and
+        // push the active space out — but only a real shrink after a known height reveals it, and
+        // never once the person has scrolled.
+        .on_size_change((size, cx) => {
+          if (this.drag || this.settling) return;
+          const h = size && typeof size.height === "number" ? size.height : 0;
+          const at = this.keep.shrank(h, this.activeAt);
+          if (at !== null) { this.scroll.scroll_to_item(at); cx.notify(); }
+        })
         .on_mouse_up("left", (_e, cx) => {
           if (this.drag) this.finishDrag(cx);
           else { this.pressed = null; this.over = null; cx.notify(); }

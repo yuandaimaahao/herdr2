@@ -3,6 +3,7 @@
 // import from "herdr" (their imports are stripped and dependencies injected as stubs).
 
 import { readFile } from "node:fs/promises";
+import { buildWorktreeCloseOverlaySpec } from "../defaults/mods/agents/worktree_tree.js";
 
 /** Lightweight element description: execute conditional builders and retain text,
  * without running input callbacks or pretending to exercise native GPUI layout. */
@@ -55,11 +56,12 @@ export async function loadSpaceHeaders(
   { formatWorktreeMergeStatus, summarizeGroupWorktreeMerge }: { formatWorktreeMergeStatus: unknown; summarizeGroupWorktreeMerge: unknown },
   run: unknown = () => {},
   openOverlay: unknown = () => {},
+  shared: unknown = () => null,
 ) {
   return loadStrippedMod(
     "../defaults/mods/agents/space_headers.js",
-    ["div", "svg", "h_flex", "run", "openOverlay", "formatWorktreeMergeStatus", "summarizeGroupWorktreeMerge"],
-    [element, element, element, run, openOverlay, formatWorktreeMergeStatus, summarizeGroupWorktreeMerge],
+    ["div", "svg", "h_flex", "run", "openOverlay", "shared", "buildWorktreeCloseOverlaySpec", "formatWorktreeMergeStatus", "summarizeGroupWorktreeMerge"],
+    [element, element, element, run, openOverlay, shared, buildWorktreeCloseOverlaySpec, formatWorktreeMergeStatus, summarizeGroupWorktreeMerge],
     ["renderSpaceGroupHeader", "renderWorktreeSubHeader"],
   );
 }

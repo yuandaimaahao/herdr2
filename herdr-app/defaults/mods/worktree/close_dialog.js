@@ -6,16 +6,17 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import {
   run, exec, spaces, agents, terminals, panes,
-  openOverlay, closeOverlay, theme, settings, checking,
+  openOverlay, closeOverlay, theme, settings, checking, h2,
   window as appWindow,
 } from "herdr";
 import {
   normalizePath, folderBaseName,
   parsePorcelainFiles, parseAheadCommits, parseDiffStat,
-  summarizeChildWorktreeDiff, buildMergeAndCloseOverlaySpec,
+  summarizeChildWorktreeDiff, buildMergeAndCloseOverlaySpec, closeActionLabel,
 } from "./close_model.js";
 import { resolveWorktreeAgents, samePath } from "./merge_model.js";
 import { isHarnessRepo, pairedStatus, closeDiffInputsFromPaired } from "@herdr/shared/harness_paired.js";
+import { git, isManagedWorkerWorktreePath, isWorktreeAlreadyRemoved, repoOf, submodules } from "./git_helpers.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -70,7 +71,16 @@ export class WorktreeCloseController {
     this.handle = cx?.focus_handle?.();
     this.handle?.focus?.();
     this.loading = !checking();
+    this.busy = false;
     this.error = "";
+    // Deletion choices: off by default, so a quick close never destroys files;
+    // callers closing a worktree with no open space can pre-check either.
+    this.deleteWorktree = Boolean(this.props.deleteWorktree);
+    this.deleteBranch = Boolean(this.props.deleteBranch);
+    this.branchDeletable = false; // a real local branch, not detached, not the parent's checkout
+    this.hasSubmodules = false;
+    this.unpushedSubmodules = [];
+    this.subsChecked = false;
     this.diff = summarizeChildWorktreeDiff({
       parentBranch: "",
       wtBranch: this.worktreeBranch,
@@ -82,6 +92,8 @@ export class WorktreeCloseController {
   }
 
   close() {
+    // Deletion is running: Esc, the × and Cancel must not abandon it mid-git.
+    if (this.busy) return;
     if (this.overlay) closeOverlay(this.overlay);
   }
 
@@ -192,27 +204,182 @@ export class WorktreeCloseController {
               wtBranch: this.worktreeBranch,
             });
           }
+
+          // The branch toggle needs a real local branch that neither is detached
+          // (no branch at all) nor is the parent checkout's current one: git
+          // refuses to delete a branch while a checkout holds it. The main
+          // checkout and daemon-managed worktrees never offer it at all.
+          if (!this.canDeleteWorktree() || !this.worktreeBranch || !this.mainFolder) {
+            this.branchDeletable = false;
+          } else {
+            const ref = await git(this.mainFolder, ["show-ref", "--verify", "--quiet", `refs/heads/${this.worktreeBranch}`], this.machine);
+            const parentHead = await git(this.mainFolder, ["symbolic-ref", "--quiet", "--short", "HEAD"], this.machine);
+            this.branchDeletable = ref.ok && (!parentHead.ok || parentHead.out !== this.worktreeBranch);
+          }
         }
       } catch (e) {
         this.error = String(e?.message ?? e ?? "");
+      }
+      // Clamp whatever the caller pre-checked to what this dialog found out.
+      if (!this.canDeleteWorktree()) {
+        this.deleteWorktree = false;
+        this.deleteBranch = false;
+      } else if (!this.branchDeletable) {
+        this.deleteBranch = false;
       }
       this.loading = false;
       tcx?.notify?.();
     });
   }
 
-  closeOnly() {
-    this.close();
-    if (this.worktreeSpaceId) {
-      run("space.close", { id: this.worktreeSpaceId, confirmed: true });
+  // Deleting is only offered for a real linked child worktree: never for the main
+  // checkout, never for daemon-owned Pair/Drove worktrees, and only when both
+  // folders are known (so git can tell them apart).
+  canDeleteWorktree() {
+    return Boolean(this.worktreeFolder)
+      && Boolean(this.mainFolder)
+      && !samePath(this.worktreeFolder, this.mainFolder)
+      && !isManagedWorkerWorktreePath(this.worktreeFolder);
+  }
+
+  // The submodule walker is a handful of git calls per submodule: look only once,
+  // and only when the person is actually choosing deletion.
+  async checkSubmodules(cx) {
+    if (this.subsChecked || !this.worktreeFolder) return;
+    this.subsChecked = true;
+    try {
+      const sub = await submodules(this.worktreeFolder, this.machine);
+      this.hasSubmodules = sub.mods.length > 0;
+      this.unpushedSubmodules = sub.unpushed;
+    } catch {
+      this.hasSubmodules = false;
+      this.unpushedSubmodules = [];
+    }
+    cx?.notify?.();
+  }
+
+  toggleDeleteWorktree(cx) {
+    if (this.busy || !this.canDeleteWorktree()) return;
+    this.deleteWorktree = !this.deleteWorktree;
+    if (!this.deleteWorktree) this.deleteBranch = false; // git can't drop a branch still checked out in the worktree
+    else this.checkSubmodules(cx);
+    this.error = "";
+    cx?.notify?.();
+  }
+
+  toggleDeleteBranch(cx) {
+    if (this.busy || !this.branchDeletable || !this.canDeleteWorktree()) return;
+    this.deleteBranch = !this.deleteBranch;
+    // The branch is checked out in this worktree: deleting it requires removing the worktree first.
+    if (this.deleteBranch && !this.deleteWorktree) {
+      this.deleteWorktree = true;
+      this.checkSubmodules(cx);
+    }
+    this.error = "";
+    cx?.notify?.();
+  }
+
+  async closeOnly(cx) {
+    if (this.busy) return;
+    if (!this.deleteWorktree) {
+      // Plain close: exactly the old fast path, no git state touched.
+      this.close();
+      if (this.worktreeSpaceId) {
+        run("space.close", { id: this.worktreeSpaceId, confirmed: true });
+        return;
+      }
+      for (const ag of this.worktreeAgents()) {
+        run("agent.trash", { terminal: ag.address });
+      }
       return;
     }
-    for (const ag of this.worktreeAgents()) {
-      run("agent.trash", { terminal: ag.address });
+    this.busy = true;
+    this.error = "";
+    cx?.notify?.();
+    try {
+      await this.deleteWorktreeNow(cx);
+      this.busy = false;
+      this.close();
+    } catch (e) {
+      this.error = String(e?.message ?? e ?? tr("Couldn't delete the worktree.", "删除 Worktree 失败。"));
+      this.busy = false;
+      cx?.notify?.();
     }
   }
 
+  // The proven removal order from the remove-worktree dialog: close the space so
+  // shells release handles, stop its agents, remove (forcing past dirty state and
+  // submodules, since the person confirmed deletion here), then delete the branch.
+  async deleteWorktreeNow(cx) {
+    if (!this.canDeleteWorktree()) {
+      throw new Error(tr("This checkout is the main workspace or a daemon-managed worktree: it can't be deleted here.", "此检出是主工作区或受守护进程托管的 Worktree，无法在此删除。"));
+    }
+    let repo = await repoOf(this.worktreeFolder, this.machine);
+    let alreadyRemoved = false;
+    if (!repo || !repo.linked) {
+      // The folder may already be gone (deleted externally before the confirm
+      // click): the main repo's worktree list is the authority on whether there
+      // is anything left. Then only cleanup and the optional branch deletion
+      // remain; otherwise this is simply not a linked worktree.
+      if (this.mainFolder && await isWorktreeAlreadyRemoved(this.mainFolder, this.worktreeFolder, this.machine)) {
+        alreadyRemoved = true;
+        repo = { top: this.worktreeFolder, main: this.mainFolder, linked: true };
+      } else {
+        throw new Error(tr("This folder is not a linked git worktree.", "该文件夹不是链接的 git Worktree。"));
+      }
+    }
+    let dirty = false;
+    let hasMods = false;
+    if (!alreadyRemoved) {
+      const status = await git(repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.machine);
+      if (!status.ok) {
+        if (await isWorktreeAlreadyRemoved(repo.main, repo.top, this.machine)) alreadyRemoved = true;
+        else throw new Error(status.err || tr("git status failed.", "git status 执行失败。"));
+      } else {
+        dirty = status.out !== "";
+        const sub = await submodules(repo.top, this.machine);
+        hasMods = sub.mods.length > 0;
+        this.unpushedSubmodules = sub.unpushed;
+      }
+    }
+    // Close the worktree space first (while it still exists) so shells sitting in
+    // the folder release directory handles, then stop its agents for the same reason.
+    const wtAgents = this.worktreeAgents();
+    if (this.worktreeSpaceId && typeof spaces === "function" && spaces().some((sp) => sp.id === this.worktreeSpaceId)) {
+      run("space.close", { id: this.worktreeSpaceId, confirmed: true });
+    }
+    for (const ag of wtAgents) {
+      try { await h2(["kill", ag.address], { timeout: 10000 }); } catch {}
+    }
+    if (!alreadyRemoved) {
+      const force = dirty || hasMods;
+      const r = await git(repo.main, ["worktree", "remove", ...(force ? ["--force"] : []), repo.top], this.machine, 600_000);
+      if (!r.ok && !(await isWorktreeAlreadyRemoved(repo.main, repo.top, this.machine))) {
+        throw new Error(r.err || tr("git worktree remove failed.", "git worktree remove 执行失败。"));
+      }
+    }
+    // Permanently remove the agents so none linger in the sidebar or recycle bin.
+    for (const ag of wtAgents) {
+      const present = (typeof agents === "function" ? agents() : []).some((a) => a?.address === ag.address)
+        || (typeof terminals === "function" ? terminals() : []).some((t) => t?.address === ag.address);
+      if (present) run("agent.purge", { terminal: ag.address, confirmed: true });
+      try { await h2(["rm", ag.address], { timeout: 10000 }); } catch {}
+    }
+    if (this.deleteBranch && this.worktreeBranch) {
+      const exists = await git(repo.main, ["show-ref", "--verify", "--quiet", `refs/heads/${this.worktreeBranch}`], this.machine);
+      if (exists.ok) {
+        let del = await git(repo.main, ["branch", "-d", "--", this.worktreeBranch], this.machine);
+        if (!del.ok) del = await git(repo.main, ["branch", "-D", "--", this.worktreeBranch], this.machine); // the person explicitly confirmed branch deletion
+        if (!del.ok) {
+          throw new Error(del.err || tr(`Failed to delete branch "${this.worktreeBranch}".`, `删除分支「${this.worktreeBranch}」失败。`));
+        }
+      }
+    }
+    cx?.notify?.();
+  }
+
   mergeAndClose() {
+    if (this.busy) return; // deletion is running: don't jump into the merge dialog mid-git
     const mainSp = this.resolveMainSpace();
     const spec = buildMergeAndCloseOverlaySpec({
       worktreeSpaceId: this.worktreeSpaceId,
@@ -252,15 +419,69 @@ export class WorktreeCloseController {
         .rounded(8)
         .border_1()
         .border_color(borderColor)
-        .bg(bg)
+        .bg(this.busy && id === "wt-close-only" ? (withAlpha(fg, "14") ?? bg) : bg)
         .text_size(12)
         .font_medium()
         .text_color(fg)
         .cursor_pointer()
         .hover((s) => s.opacity(0.88))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => { cx.stop_propagation(); onClick(); })
-        .child(label);
+        .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
+        .child(this.busy && id === "wt-close-only" ? tr("Working…", "执行中…") : label);
+
+    // Deleting loses whatever was never merged or pushed: say so while the options are on.
+    const risky = (this.deleteWorktree || this.deleteBranch)
+      && (d.dirtyCount > 0 || d.commitCount > 0 || this.unpushedSubmodules.length > 0);
+    const riskText = [
+      d.dirtyCount > 0 ? tr(`${d.dirtyCount} uncommitted change(s)`, `${d.dirtyCount} 处未提交改动`) : "",
+      d.commitCount > 0 ? tr(`${d.commitCount} unmerged commit(s)`, `${d.commitCount} 个未合入提交`) : "",
+      this.unpushedSubmodules.length > 0 ? tr(`unpushed commits in ${this.unpushedSubmodules.join(", ")}`, `子模块 ${this.unpushedSubmodules.join(", ")} 中未推送的提交`) : "",
+    ].filter(Boolean).join(tr(", ", "、"));
+
+    const toggle = (id, on, enabled, label, note, onToggle) =>
+      h_flex()
+        .id(id)
+        .w_full()
+        .min_w(0)
+        .px(10)
+        .py(7)
+        .gap(10)
+        .items_start()
+        .rounded(8)
+        .border_1()
+        .border_color(on ? (t.accent ?? "#3b82f6") : t.border)
+        .bg(on ? (withAlpha(t.accent ?? "#3b82f6", "14") ?? t.raised) : t.raised)
+        .opacity(enabled ? 1 : 0.45)
+        .cursor_pointer()
+        .hover((s) => enabled && s.bg(t.hover))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); if (enabled) onToggle(cx); })
+        .child(
+          div()
+            .mt(1)
+            .w(15)
+            .h(15)
+            .flex_none()
+            .rounded(4)
+            .border_1()
+            .border_color(on ? (t.accent ?? "#3b82f6") : (t.input ?? t.border))
+            .bg(on ? (t.accent ?? "#3b82f6") : t.background)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(10)
+            .font_bold()
+            .text_color("#ffffff")
+            .child(on ? "✓" : ""),
+        )
+        .child(
+          v_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(2)
+            .child(div().min_w(0).whitespace_normal().text_size(12).font_semibold().text_color(t.foreground).child(label))
+            .when(Boolean(note), (n) => n.child(div().min_w(0).whitespace_normal().text_size(11).text_color(t.muted).child(note))),
+        );
 
     const badge = (text, color, bg) =>
       div()
@@ -515,6 +736,46 @@ export class WorktreeCloseController {
           .overflow_y_scrollbar()
           .child(diffBody),
       )
+      .when(this.canDeleteWorktree() || this.branchDeletable, (opts) => opts.child(
+        v_flex()
+          .id("wt-close-options")
+          .w_full()
+          .flex_none()
+          .gap(6)
+          .when(risky, (el) => el.child(
+            h_flex()
+              .id("wt-close-deletion-risk")
+              .w_full()
+              .px(10)
+              .py(7)
+              .gap(8)
+              .items_start()
+              .rounded(7)
+              .bg("#f59e0b10")
+              .border_1()
+              .border_color("#f59e0b44")
+              .child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color("#f59e0b"))
+              .child(div().flex_1().min_w(0).whitespace_normal().text_size(11.5).text_color("#f59e0b").child(
+                tr(`Deletion will lose: ${riskText}.`, `删除后将丢失：${riskText}。`),
+              )),
+          ))
+          .when(this.canDeleteWorktree(), (el) => el.child(toggle(
+            "wt-close-delete-wt",
+            this.deleteWorktree,
+            true,
+            tr("Delete git worktree", "删除 Worktree"),
+            this.deleteWorktree ? tr("The worktree folder and its checkout are removed from disk.", "将从磁盘移除该 Worktree 文件夹及其检出。") : "",
+            (cx) => this.toggleDeleteWorktree(cx),
+          )))
+          .when(this.branchDeletable, (el) => el.child(toggle(
+            "wt-close-delete-branch",
+            this.deleteBranch,
+            true,
+            tr(`Delete local branch "${this.worktreeBranch}"`, `删除本地分支「${this.worktreeBranch}」`),
+            this.deleteBranch ? tr("Deleting the checked-out branch removes the worktree first; the branch is force-deleted if unmerged.", "删除被检出的分支会先移除 Worktree；未合入时将强制删除分支。") : "",
+            (cx) => this.toggleDeleteBranch(cx),
+          ))),
+      ))
       .child(
         h_flex()
           .w_full()
@@ -533,11 +794,17 @@ export class WorktreeCloseController {
               .child(btn("wt-close-cancel", tr("Cancel", "取消"), t.raised, t.foreground, t.input ?? t.border, () => this.close()))
               .child(btn(
                 "wt-close-only",
-                d.hasDiff ? tr("Close Without Merging", "仅关闭工作区") : tr("Close Workspace", "关闭工作区"),
-                d.hasDiff ? t.raised : (withAlpha(dangerBg, "1a") ?? t.raised),
-                d.hasDiff ? t.muted : dangerBg,
-                d.hasDiff ? (t.input ?? t.border) : (withAlpha(dangerBg, "55") ?? t.border),
-                () => this.closeOnly(),
+                closeActionLabel({
+                  deleteWorktree: this.deleteWorktree,
+                  deleteBranch: this.deleteBranch,
+                  hasOpenSpace: Boolean(this.worktreeSpaceId),
+                  isSessionWorktree: this.isSessionWorktree,
+                  hasDiff: d.hasDiff,
+                }, tr),
+                this.deleteWorktree || d.hasDiff ? t.raised : (withAlpha(dangerBg, "1a") ?? t.raised),
+                this.deleteWorktree ? t.foreground : (d.hasDiff ? t.muted : dangerBg),
+                this.deleteWorktree || d.hasDiff ? (t.input ?? t.border) : (withAlpha(dangerBg, "55") ?? t.border),
+                (btnCx) => this.closeOnly(btnCx),
               ))
               .child(btn(
                 "wt-close-merge",

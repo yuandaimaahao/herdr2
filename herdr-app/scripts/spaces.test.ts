@@ -3,15 +3,20 @@ import { readFile } from "node:fs/promises";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { base, isManagedWorkerWorktreePath, managedWorkerSpaces, place, where, ScrollKeep } from "../defaults/mods/spaces/list_model.js";
+import { mergeWorktreeRows, parseWorktreeListPorcelain, probeMergeStatus } from "../defaults/mods/spaces/worktree_discovery.js";
+import { closeSpaceEntry, openDiscoveredWorktreeClose } from "../defaults/mods/spaces/close_helper.js";
 const source = (await readFile(new URL("../defaults/mods/spaces/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Spaces", "class Spaces").replace(/^export /gm, "");
 
-type Space = { id: string; folder: string; machine?: string | null; active?: boolean; tabs?: { id: string; panes: number }[] };
+type Space = { id: string; name?: string; folder: string; machine?: string | null; active?: boolean; tabs?: { id: string; panes: number }[] };
 function harness(replies: unknown[] = [], storage = new Map<string, string>(), snapshot: Space[] = [], execGit?: (...args: any[]) => Promise<unknown>, watch?: (repo: string) => Promise<string[]>) {
   const calls: string[][] = [];
   const tasks: Promise<unknown>[] = [];
   const availability = [{ name: null as string | null, layout: "ready" }];
   const moves: { id: string; index: number }[] = [];
+  const runs: Array<[string, any]> = [];
+  const overlays: any[] = [];
   const handlers: Record<string, (...args: any[]) => void> = {};
   const env = {
     layout: null as unknown,
@@ -19,15 +24,36 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     terminals: [] as { address: string; labels?: Record<string, string> }[],
   };
   // The list's scroll position: the requests the view makes are what the sidebar would scroll by.
-  const ScrollHandle = { new: () => ({ calls: [] as number[], scroll_to_item(index: number) { this.calls.push(index); } }) };
+  const ScrollHandle = { new: () => ({ calls: [] as number[], scroll_to_item(index: number) { this.calls.push(index); }, on_scroll() { return true; } }) };
   const theme = () => new Proxy({}, { get: () => "#000000" });
   const tracked: unknown[] = [];
-  const element: any = new Proxy({}, { get: (_, method) => (...args: any[]) => {
-    if (String(method).startsWith("on_")) handlers[String(method)] = args.at(-1);
-    if (method === "track_scroll") tracked.push(args[0]);
-    return element;
-  } });
-  const Spaces = new Function("View", "hc", "localStorage", "spaces", "panes", "terminals", "run", "v_flex", "h_flex", "div", "svg", "shared", "machines", "exec", "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared", `${source}; return Spaces;`)(
+  const makeEl = () => {
+    const node: any = { id: "", children: [], handlers: {} };
+    const el: any = new Proxy(node, { get: (_, method) => {
+      if (method === "node") return node;
+      return (...args: any[]) => {
+        if (method === "id") node.id = args[0];
+        if (String(method).startsWith("on_")) {
+          handlers[String(method)] = args.at(-1);
+          node.handlers[String(method)] = args.at(-1);
+        }
+        if (method === "child") node.children.push(args[0]?.node ?? args[0]);
+        if (method === "children") node.children.push(...args[0].map((c: any) => c?.node ?? c));
+        if (method === "when" && args[0]) args[1](el);
+        if (method === "track_scroll") tracked.push(args[0]);
+        return el;
+      };
+    } });
+    return el;
+  };
+  const Spaces = new Function(
+    "View", "hc", "localStorage", "spaces", "panes", "terminals", "run", "openOverlay",
+    "v_flex", "h_flex", "div", "svg", "shared", "machines", "exec", "window", "watchFolder",
+    "ScrollHandle", "theme", "layout", "setShared", "ScrollKeep",
+    "isManagedWorkerWorktreePath", "managedWorkerSpaces", "place", "where", "base",
+    "closeSpaceEntry", "openDiscoveredWorktreeClose", "parseWorktreeListPorcelain", "mergeWorktreeRows", "probeMergeStatus",
+    `${source}; return Spaces;`,
+  )(
     class {},
     async (args: string[]) => {
       calls.push(args);
@@ -37,19 +63,23 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     },
     { setItem(key: string, value: string) { storage.set(key, value); }, getItem(key: string) { return storage.get(key) ?? null; } },
     () => snapshot, () => env.panes, () => env.terminals,
-    (name: string, args: { id: string; index: number }) => {
-      expect(name).toBe("space.move");
-      moves.push(args);
+    (name: string, args: any) => {
+      runs.push([name, args]);
+      if (name === "space.move") moves.push(args);
     },
-    ...Array(4).fill(() => element), () => null, () => availability, execGit, () => ({ active: true }), watch,
-    ScrollHandle, theme, () => env.layout, () => {},
+    (spec: any) => overlays.push(spec),
+    ...Array(4).fill(() => makeEl()), () => null, () => availability, execGit, () => ({ active: true }), watch,
+    ScrollHandle, theme, () => env.layout, () => {}, ScrollKeep,
+    isManagedWorkerWorktreePath, managedWorkerSpaces, place, where, base,
+    closeSpaceEntry, openDiscoveredWorktreeClose, parseWorktreeListPorcelain, mergeWorktreeRows, probeMergeStatus,
   );
   const view = new Spaces();
   view.reconnecting = {};
   view.folded = new Set(["cloud"]);
   view.refreshMachines = () => {};
+  view.keep = new ScrollKeep();
   const cx = { timer: { every() {} }, notify() {}, spawn(fn: (cx: unknown) => Promise<unknown>) { tasks.push(fn(cx)); } };
-  return { view, calls, tasks, cx, storage, moves, handlers, snapshot, availability, env, tracked };
+  return { view, calls, tasks, cx, storage, moves, runs, overlays, handlers, snapshot, availability, env, tracked };
 }
 
 test("git grouping reads refs for normal, detached, unborn and bare worktrees", async () => {
@@ -691,13 +721,18 @@ test("the narrow rail reveals the same child", () => {
   expect(h.view.scroll.calls).toEqual([2]);
 });
 
-test("the list reveals the active space again when its own size changes, and only then", () => {
+test("the list reveals the active space again when its viewport shrinks, and only then", () => {
   const h = withHandle(scrollHarness(spaceList(["a", "b", "c", "d"], "d")));
   let notified = 0;
   h.cx.notify = () => { notified++; };
   h.view.render();
   expect(h.view.scroll.calls).toEqual([3]);
-  h.handlers.on_size_change({ width: 200, height: 60 }, h.cx);
+  h.handlers.on_size_change({ width: 200, height: 60 }, h.cx); // first observation just records the height
+  expect(h.view.scroll.calls).toEqual([3]);
+  expect(notified).toBe(0);
+  h.handlers.on_size_change({ width: 200, height: 80 }, h.cx); // growth never reveals
+  expect(h.view.scroll.calls).toEqual([3]);
+  h.handlers.on_size_change({ width: 200, height: 60 }, h.cx); // a genuine shrink reveals
   expect(h.view.scroll.calls).toEqual([3, 3]);
   expect(notified).toBe(1);
   h.view.render();
@@ -709,25 +744,26 @@ test("a size change with no active row drawn asks for nothing", () => {
   h.view.folded = new Set(["cloud"]);
   h.view.render();
   h.handlers.on_size_change({ width: 200, height: 60 }, h.cx);
+  h.handlers.on_size_change({ width: 200, height: 40 }, h.cx); // even a real shrink: no row to reveal
   expect(h.view.scroll.calls).toEqual([]);
 });
 
-test("the list reveals the active space again when a machine header shifts its place", () => {
+test("a machine header shifting the active row's place does not re-scroll", () => {
   const h = withHandle(scrollHarness(spaceList(["a", "b", "c", "d"], "b")));
   h.view.render();
   expect(h.view.scroll.calls).toEqual([1]);
-  // A machine joins: its header and rows come after this computer's, and now this computer gets a header too,
-  // so the same active space sits one child further down.
+  // A machine joins: its header and rows come after this computer's, and now this computer gets a
+  // header too, so the same active space sits one child further down. The active space itself did
+  // not change and the list is where the person left it, so nothing scrolls.
   h.snapshot.push({ id: "r1", folder: "/r1", machine: "cloud", active: false });
   h.view.shown.add("r1");
   h.view.render();
-  expect(h.view.scroll.calls).toEqual([1, 2]);
+  expect(h.view.scroll.calls).toEqual([1]);
   h.view.render();
-  expect(h.view.scroll.calls).toEqual([1, 2]);
+  expect(h.view.scroll.calls).toEqual([1]);
 });
 
 test("locked space with an open agent keeps its folder even when a terminal tab cds elsewhere", () => {
-  const place = new Function("View", `${source}; return place;`)(class {});
   const lockedSpace = {
     id: "sp-a",
     folder: "/work/ProjA",
@@ -758,4 +794,250 @@ test("locked space with an open agent keeps its folder even when a terminal tab 
     { tab: "tb-split", focused: false, tab_focused: true, cwd: "/work/RightRepo" },
   ];
   expect(place(inactiveSplitSpace, splitPanes)).toBe("/work/RightRepo");
+});
+
+test("spaces list scroll container keeps a stable id", () => {
+  // Without an explicit id the shell keys the element by its per-render spec index,
+  // so any sibling/child shape change remounts the scroll area and its observers.
+  expect(source).toMatch(/v_flex\(\)\.id\("spaces-list"\)\.[^\n]*track_scroll\(this\.scroll\)/);
+});
+
+test("scroll container wires wheel and offset tracking into the reveal policy", () => {
+  expect(source).toMatch(/on_scroll_wheel\(\(\) => \{ this\.keep\.userMoved\(\); \}\)/);
+  expect(source).toMatch(/this\.scroll\.on_scroll\(\(\) => this\.keep\.userMoved\(\)\)/);
+  expect(source).toMatch(/this\.keep\.reveal\(sp\.find\(p => p\.active\)\?\.id \?\? null, this\.activeAt\)/);
+  // The old unconditional guards must be gone.
+  expect(source).not.toMatch(/this\.activeAt !== this\.revealedAt/);
+  expect(source).not.toMatch(/scroll_to_item\(this\.activeAt\); cx\.notify\(\)/);
+});
+
+test("the person's wheel or scrollbar move suppresses auto-reveal until the active space changes", () => {
+  const h = withHandle(scrollHarness(spaceList(["a", "b", "c", "d"], "d")));
+  h.view.render();
+  expect(h.view.scroll.calls).toEqual([3]);
+  h.handlers.on_scroll_wheel({}, h.cx); // wheel over the list
+  h.view.render();
+  expect(h.view.scroll.calls).toEqual([3]); // background re-render: stays put
+  // Switching to another workspace still reveals it, and clears the suppression.
+  h.snapshot.forEach(s => { s.active = s.id === "a"; });
+  h.view.render();
+  expect(h.view.scroll.calls).toEqual([3, 0]);
+  // A later shrink reveals again now that the suppression was cleared.
+  h.handlers.on_size_change({ width: 200, height: 60 }, h.cx);
+  h.handlers.on_size_change({ width: 200, height: 40 }, h.cx);
+  expect(h.view.scroll.calls).toEqual([3, 0, 0]);
+});
+
+test("reveal policy: re-renders and index shifts never re-scroll; a real active change does", () => {
+  const k = new ScrollKeep();
+  expect(k.reveal("a", 3)).toBe(3); // first render reveals the active space
+  expect(k.reveal("a", 3)).toBeNull(); // identical re-render: nothing moves
+  expect(k.reveal("a", 5)).toBeNull(); // index shifted by background updates: stays put
+  expect(k.reveal("a", -1)).toBeNull(); // active row temporarily undrawn: stays put
+  k.userMoved();
+  expect(k.reveal("a", 7)).toBeNull(); // the person's scroll wins over any shift
+  expect(k.shrank(100, 7)).toBeNull(); // first height observation primes the known height
+  expect(k.reveal("b", 2)).toBe(2); // switching workspaces reveals the new one...
+  expect(k.reveal("b", 4)).toBeNull(); // ...and clears the suppression
+  expect(k.shrank(90, 4)).toBe(4);
+});
+
+test("reveal policy: the active row appearing later is revealed once, unless the person scrolled", () => {
+  const k = new ScrollKeep();
+  expect(k.reveal("a", -1)).toBeNull(); // active space not drawn yet
+  expect(k.reveal("a", 6)).toBe(6); // its row shows up: reveal once
+  expect(k.reveal("a", 6)).toBeNull();
+
+  const k2 = new ScrollKeep();
+  k2.reveal("a", -1);
+  k2.userMoved();
+  expect(k2.reveal("a", 6)).toBeNull(); // scrolled while the row was absent: leave it be
+});
+
+test("shrink reveal: only a genuine shrink after a known height, never after user scroll", () => {
+  const k = new ScrollKeep();
+  expect(k.shrank(400, 3)).toBeNull(); // first observation (mount) is not a shrink
+  expect(k.shrank(400, 3)).toBeNull(); // unchanged size
+  expect(k.shrank(500, 3)).toBeNull(); // growth
+  expect(k.shrank(380, 3)).toBe(3); // real shrink reveals the active row
+  expect(k.shrank(380, 3)).toBeNull();
+  expect(k.shrank(0, 3)).toBeNull(); // collapsed to zero: never reveals
+  k.userMoved();
+  expect(k.shrank(300, 3)).toBeNull(); // the person scrolled: shrink leaves the view alone
+});
+
+function findNodeById(node: any, id: string): any {
+  if (!node || typeof node !== "object") return null;
+  if (node.id === id) return node;
+  for (const child of node.children ?? []) {
+    const hit = findNodeById(child, id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+test("parseWorktreeListPorcelain keeps session and user worktrees while hiding Pair/Drove temp worktrees", () => {
+  const porcelain = [
+    "worktree /work/herdr2\nHEAD aaa\nbranch refs/heads/main",
+    "worktree /state/herdr2/default/pair/worktrees/herdr2-wt-123-abc\nHEAD bbb\nbranch refs/heads/herdr2/task/dp_1",
+    "worktree /state/herdr2/default/pair/explore/herdr2-wt-456-def\nHEAD bbb\ndetached",
+    "worktree /state/herdr2/default/drove/worktrees/run1/herdr2-wt-789\nHEAD bbb\nbranch refs/heads/drove/1",
+    "worktree /tmp/repo.worktrees/drove-worker-2\nHEAD bbb\nbranch refs/heads/drove/2",
+    "worktree /state/herdr2/default/worktrees/sessions/herdr2-bug-repair\nHEAD ccc\nbranch refs/heads/bug-repair",
+    "worktree /state/herdr2/default/worktrees/sessions/herdr2-pair\nHEAD ddd\nbranch refs/heads/pair",
+    "worktree /wt/detached-exp\nHEAD eee\ndetached",
+    "worktree /wt/gone-prunable\nHEAD fff\nbranch refs/heads/stale\nprunable gitdir file points to non-existent location",
+    "worktree /wt/bare-repo\nbare",
+  ].join("\n\n");
+
+  const entries = parseWorktreeListPorcelain(porcelain, {
+    mainFolder: "/work/herdr2",
+    repo: JSON.stringify([null, "/work/herdr2/.git"]),
+    machine: null,
+  });
+  expect(entries.map((e) => ({ name: e.name, branch: e.branch, detached: e.detached, path: e.path }))).toEqual([
+    { name: "herdr2-bug-repair", branch: "bug-repair", detached: false, path: "/state/herdr2/default/worktrees/sessions/herdr2-bug-repair" },
+    { name: "herdr2-pair", branch: "pair", detached: false, path: "/state/herdr2/default/worktrees/sessions/herdr2-pair" },
+    { name: "detached-exp", branch: "(detached)", detached: true, path: "/wt/detached-exp" },
+  ]);
+});
+
+test("mergeWorktreeRows deduplicates open spaces, nests discovered worktrees, and preserves sibling worktrees without main", () => {
+  const repo = JSON.stringify([null, "/work/herdr2/.git"]);
+  const mainSpace = { id: "sp-main", name: "herdr2", folder: "/work/herdr2", machine: null, active: false, tabs: [] };
+  const openWtSpace = { id: "sp-wt1", name: "herdr2-bug-repair", folder: "/state/sessions/herdr2-bug-repair", machine: null, active: false, tabs: [] };
+  const extraByRepo = {
+    [repo]: [
+      { path: "/state/sessions/herdr2-bug-repair", branch: "bug-repair", detached: false, name: "herdr2-bug-repair", mainFolder: "/work/herdr2", repo, machine: null },
+      { path: "/state/sessions/herdr2-pair", branch: "pair", detached: false, name: "herdr2-pair", mainFolder: "/work/herdr2", repo, machine: null },
+      { path: "/wt/feature-a", branch: "feature-a", detached: false, name: "feature-a", mainFolder: "/work/herdr2", repo, machine: null },
+    ],
+  };
+
+  // Case 1: main checkout is open alongside one open worktree space.
+  const listWithMain = [
+    { w: mainSpace, i: 0, g: { repo, linked: false, top: "/work/herdr2", mainFolder: "/work/herdr2", name: "herdr2", branch: "main" } },
+    { w: openWtSpace, i: 1, g: { repo, linked: true, top: "/state/sessions/herdr2-bug-repair", mainFolder: "/work/herdr2", name: "herdr2", branch: "bug-repair" } },
+  ];
+  const mergedWithMain = mergeWorktreeRows(listWithMain, new Map([[repo, mainSpace]]), extraByRepo, []);
+  expect(mergedWithMain.map((r) => ({ id: r.w.id, virtual: Boolean(r.virtual), tree: r.tree }))).toEqual([
+    { id: "sp-main", virtual: false, tree: null },
+    { id: "sp-wt1", virtual: false, tree: "├─" },
+    { id: "wt:local:/wt/feature-a", virtual: true, tree: "├─" },
+    { id: "wt:local:/state/sessions/herdr2-pair", virtual: true, tree: "└─" },
+  ]);
+
+  // Case 2: only the linked worktree space is open (no main checkout space).
+  const listWithoutMain = [listWithMain[1]];
+  const mergedWithoutMain = mergeWorktreeRows(listWithoutMain, new Map(), extraByRepo, []);
+  expect(mergedWithoutMain.map((r) => ({ id: r.w.id, virtual: Boolean(r.virtual), tree: r.tree }))).toEqual([
+    { id: "sp-wt1", virtual: false, tree: null },
+    { id: "wt:local:/wt/feature-a", virtual: true, tree: "├─" },
+    { id: "wt:local:/state/sessions/herdr2-pair", virtual: true, tree: "└─" },
+  ]);
+});
+
+test("Spaces discovers non-subagent worktrees once per repo, keeps space.move clean, preserves activeAt, and wires click + close dialog", async () => {
+  const repo = JSON.stringify([null, "/work/herdr2/.git"]);
+  let worktreeListCalls = 0;
+  const execGit = async (_cmd: string, args: string[], opts?: { cwd?: string }) => {
+    if (opts?.cwd === "/work/other") return { code: 128, stdout: "", stderr: "fatal: not a git repository" };
+    if (args.includes("--show-toplevel")) return { code: 0, stdout: "/work/herdr2\n", stderr: "" };
+    if (args.includes("--git-common-dir")) return { code: 0, stdout: "/work/herdr2/.git\n", stderr: "" };
+    if (args[0] === "symbolic-ref") return { code: 0, stdout: "refs/heads/main\n", stderr: "" };
+    if (args[0] === "rev-list") return { code: 0, stdout: "0\t0\n", stderr: "" };
+    if (args[0] === "worktree" && args[1] === "list") {
+      worktreeListCalls += 1;
+      return {
+        code: 0,
+        stdout: [
+          "worktree /work/herdr2\nHEAD aaa\nbranch refs/heads/main",
+          "worktree /state/herdr2/default/pair/worktrees/herdr2-wt-999-sub\nHEAD bbb\nbranch refs/heads/herdr2/task/dp_sub",
+          "worktree /state/herdr2/default/worktrees/sessions/herdr2-pair\nHEAD ccc\nbranch refs/heads/pair",
+        ].join("\n\n"),
+        stderr: "",
+      };
+    }
+    return { code: 1, stdout: "", stderr: "" };
+  };
+  const snap: Space[] = [
+    { id: "sp-main", name: "herdr2", folder: "/work/herdr2", machine: null, active: false, tabs: [] },
+    { id: "sp-bottom", name: "other", folder: "/work/other", machine: null, active: true, tabs: [] },
+  ];
+  const h = harness([], new Map(), snap, execGit, () => new Promise(() => {}));
+  Object.assign(h.view, {
+    git: {},
+    checked: {},
+    unsure: new Set(),
+    pending: new Set(),
+    busy: {},
+    ready: {},
+    at: {},
+    watching: new Map(),
+    shown: new Set(snap.map((s) => s.id)),
+    born: {},
+    repoWorktrees: {},
+    machines: [],
+    scroll: { calls: [] as number[], scroll_to_item(i: number) { this.calls.push(i); }, on_scroll() { return true; } },
+  });
+  h.view.watch = () => {};
+
+  const mainKey = JSON.stringify([null, "/work/herdr2"]);
+  h.view.refreshGit(new Set([mainKey]), h.cx);
+  await Promise.all(h.tasks);
+  expect(worktreeListCalls).toBe(1);
+  expect(h.view.repoWorktrees[repo].map((w: any) => w.name)).toEqual(["herdr2-pair"]);
+
+  // Virtual row sits between sp-main (0) and sp-bottom (2), so activeAt is 2 and no space.move is emitted.
+  const rendered = h.view.render();
+  expect(h.moves).toEqual([]);
+  expect(h.view.activeAt).toBe(2);
+  expect(h.view.scroll.calls).toEqual([2]);
+
+  const virtualId = "wt:local:/state/herdr2/default/worktrees/sessions/herdr2-pair";
+  const wtRow = findNodeById(rendered.node, `space-${virtualId}`);
+  expect(wtRow).not.toBeNull();
+  // Pair temp worktree must NOT appear.
+  expect(findNodeById(rendered.node, "space-wt:local:/state/herdr2/default/pair/worktrees/herdr2-wt-999-sub")).toBeNull();
+
+  // Left-click opens a space in the discovered worktree.
+  wtRow.handlers.on_click();
+  expect(h.runs).toContainEqual(["space.new", { folder: "/state/herdr2/default/worktrees/sessions/herdr2-pair", machine: "" }]);
+
+  // Hovering the virtual row shows its × button, which opens the worktree close/delete dialog with deleteWorktree pre-checked.
+  h.view.hoveredSpace = virtualId;
+  const hoveredTree = h.view.render();
+  const closeBtn = findNodeById(hoveredTree.node, `space-close-${virtualId}`);
+  expect(closeBtn).not.toBeNull();
+  closeBtn.handlers.on_click({}, { stop_propagation() {}, notify() {} });
+  expect(h.overlays).toHaveLength(1);
+  expect(h.overlays[0]).toMatchObject({
+    mod: "worktree",
+    kind: "dialog",
+    props: {
+      action: "close",
+      space: null,
+      worktreeSpaceId: null,
+      worktreeName: "herdr2-pair",
+      worktreeFolder: "/state/herdr2/default/worktrees/sessions/herdr2-pair",
+      worktreeBranch: "pair",
+      mainSpaceId: "sp-main",
+      mainSpaceName: "herdr2",
+      mainFolder: "/work/herdr2",
+      machine: null,
+      deleteWorktree: true,
+    },
+  });
+
+  // Closing an open space triggers refreshAllWorktrees through cx.spawn.
+  h.view._spaceIds = new Set(["sp-main", "sp-bottom", "sp-closed-wt"]);
+  h.tasks.length = 0;
+  h.view.checkNew(h.cx);
+  await Promise.all(h.tasks);
+  expect(worktreeListCalls).toBe(2);
+
+  // Narrow rail skips virtual rows so activeAt shifts cleanly to 1.
+  h.env.layout = { id: "sidebar", size: { px: 60 } };
+  h.view.render();
+  expect(h.view.activeAt).toBe(1);
 });
