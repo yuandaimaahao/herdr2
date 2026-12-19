@@ -82,6 +82,8 @@ pub struct PairTaskRecord {
     pub constraints: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scope_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<super::verification::PairVerificationSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub revisions: Vec<PairTaskRevision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

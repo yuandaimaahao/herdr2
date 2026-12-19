@@ -14,6 +14,8 @@ pub struct Pause {
     review_mode: PairReviewMode,
     acceptance: Option<String>,
     constraints: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verification: Option<super::verification::PairVerificationSpec>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -41,6 +43,7 @@ pub(super) fn pause(ctx: &DispatchFinalizeCtx, reported: bool) -> Option<Pause> 
         review_mode: ctx.review_mode,
         acceptance: ctx.acceptance.clone(),
         constraints: ctx.constraints.clone(),
+        verification: ctx.verification.clone(),
     })
 }
 
@@ -132,6 +135,7 @@ pub(super) fn continuation(
             acceptance: pause.acceptance.clone(),
             constraints: pause.constraints.clone(),
             verify_cmd: r.verify_cmd.clone(),
+            verification: pause.verification.clone().or_else(|| r.verification.clone()),
             review_mode: pause.review_mode,
             wait: false,
             sync_context: Some(false),

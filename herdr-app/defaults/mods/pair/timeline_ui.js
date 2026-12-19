@@ -22,6 +22,33 @@ const KIND_META = {
   ack: () => ({ label: tr("Ack", "确认"), color: "#06b6d4" }),
 };
 
+const STAGE_META = {
+  developing: () => ({ label: tr("Developing", "开发中"), color: "#3b82f6" }),
+  committing: () => ({ label: tr("Committing", "提交中"), color: "#06b6d4" }),
+  waiting_build: () => ({ label: tr("Waiting build", "等待编译"), color: "#f59e0b" }),
+  building: () => ({ label: tr("Building", "编译中"), color: "#3b82f6" }),
+  restoring: () => ({ label: tr("Restoring", "恢复源码"), color: "#8b5cf6" }),
+  waiting_device: () => ({ label: tr("Waiting device", "等待设备"), color: "#f59e0b" }),
+  deploying: () => ({ label: tr("Deploying", "部署中"), color: "#06b6d4" }),
+  testing: () => ({ label: tr("Testing", "测试中"), color: "#3b82f6" }),
+  fixing: () => ({ label: tr("Fixing", "修复中"), color: "#f97316" }),
+  ready_for_review: () => ({ label: tr("Ready for review", "待评审"), color: "#22c55e" }),
+};
+
+function stageMeta(stage) {
+  if (!stage) return null;
+  const fn = STAGE_META[stage];
+  return fn ? fn() : { label: String(stage), color: "#94a3b8" };
+}
+
+function latestStage(messages) {
+  const ordered = sortMessages(messages);
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    if (ordered[i]?.kind === "progress" && ordered[i]?.stage) return ordered[i].stage;
+  }
+  return null;
+}
+
 function kindMeta(kind) {
   const fn = KIND_META[kind];
   return fn ? fn() : { label: String(kind || tr("Note", "消息")), color: "#94a3b8" };
@@ -222,7 +249,11 @@ function renderMailboxMetrics(b, rec, t) {
   const mb = b?.mailbox;
   const elapsed = formatDuration(rec?.elapsedMs);
   const tokens = usageSummary(rec?.usage);
+  const stage = stageMeta(latestStage(rec?.messages));
   const items = [];
+  if (stage) {
+    items.push({ label: tr(`Stage: ${stage.label}`, `阶段：${stage.label}`), color: stage.color });
+  }
   if (mb) {
     if (Number.isFinite(mb.unresolved)) {
       items.push({
@@ -259,9 +290,65 @@ function renderMailboxMetrics(b, rec, t) {
     );
 }
 
+function renderVerificationCard(rec, t) {
+  const spec = rec?.verification;
+  const res = rec?.verificationResult;
+  if (!spec && !res) return null;
+  const ok = res?.ok === true;
+  const color = !res ? "#f59e0b" : ok ? "#22c55e" : "#ef4444";
+  const stateLabel = !res
+    ? tr("Provider verification pending", "Provider 验证待核验")
+    : ok
+      ? tr("Provider verified", "Provider 验证通过")
+      : tr("Provider verification failed", "Provider 验证未通过");
+  const target = res?.target || spec?.target || "";
+  const buildId = res?.evidence?.buildId || "";
+  const reqList = Array.isArray(spec?.required) ? spec.required : [];
+  const checks = res?.evidence?.checks && typeof res.evidence.checks === "object" ? res.evidence.checks : {};
+  const header = [
+    stateLabel,
+    target ? tr(`target ${target}`, `目标 ${target}`) : "",
+    buildId ? tr(`batch ${buildId}`, `批次 ${buildId}`) : "",
+  ].filter(Boolean).join(" · ");
+  const flags = res?.evidence
+    ? [
+        res.evidence.fresh ? tr("fresh", "最新") : tr("stale", "已过期"),
+        res.evidence.sourceRestored ? tr("source restored", "源码已恢复") : tr("source not restored", "源码未恢复"),
+      ].join(" · ")
+    : "";
+  const checkBadges = reqList.map((name) => {
+    const val = checks[name] || tr("missing", "缺失");
+    const c = val === "PASS" ? "#22c55e" : val === "missing" || val === "缺失" ? "#f59e0b" : "#ef4444";
+    return { name, text: `${name}: ${val}`, color: c };
+  });
+  return v_flex()
+    .id("pair-timeline-verification")
+    .gap(3)
+    .px(8)
+    .py(5)
+    .rounded(6)
+    .bg(t.popover)
+    .border_1()
+    .border_color(ok ? "#22c55e55" : res ? "#ef444466" : "#f59e0b55")
+    .child(div().text_size(11).font_medium().text_color(color).child(header))
+    .when(Boolean(flags), (el) => el.child(div().text_size(10.5).text_color(t.muted).child(flags)))
+    .when(checkBadges.length > 0, (el) =>
+      el.child(
+        h_flex()
+          .flex_wrap()
+          .gap(6)
+          .children(checkBadges.map((b) => div().text_size(10.5).text_color(b.color).child(b.text))),
+      ),
+    )
+    .when(Boolean(res?.reason), (el) =>
+      el.child(div().text_size(10.5).text_color("#ef4444").child(String(res.reason))),
+    );
+}
+
 function renderMessageCard(d, t, rec, msg, keyPrefix, interactive) {
   ensureReplyState(d);
   const km = kindMeta(msg.kind);
+  const sm = msg.kind === "progress" ? stageMeta(msg.stage) : null;
   const time = formatTime(msg.atMs);
   const headerParts = [
     Number.isFinite(msg.sequence) ? `#${msg.sequence}` : "",
@@ -304,6 +391,9 @@ function renderMessageCard(d, t, rec, msg, keyPrefix, interactive) {
             .gap(6)
             .min_w(0)
             .child(div().text_size(10.5).font_semibold().text_color(km.color).child(km.label))
+            .when(Boolean(sm), (sEl) =>
+              sEl.child(div().text_size(10.2).font_medium().text_color(sm.color).child(`[${sm.label}]`)),
+            )
             .child(div().text_size(10.5).text_color(t.dim).truncate().child(headerParts.join(" · "))),
         )
         .when(pending, (el) =>
@@ -505,6 +595,7 @@ export function renderTimelineSection(d, t) {
 
   const olderOpen = Boolean(d.timelineShowOlder);
   const metrics = renderMailboxMetrics(b, cur, t);
+  const verificationCard = renderVerificationCard(cur, t);
 
   return v_flex()
     .id("pair-timeline")
@@ -537,6 +628,7 @@ export function renderTimelineSection(d, t) {
         ),
     )
     .when(Boolean(metrics), (el) => el.child(metrics))
+    .when(Boolean(verificationCard), (el) => el.child(verificationCard))
     .when(b.mailbox?.canResume === true && !d.machine && d.bound && !d.taskStale && !d.manualCliMain && b.mailbox.dispatchId === cur.id, (el) =>
       el.child(div().text_size(11).text_color(t.accent).child(tr(
         "Decisions recorded. Main can resume with", "答复已齐，主会话可恢复任务"

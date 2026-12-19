@@ -15,6 +15,21 @@ pub enum MessageKind {
     Decision,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressStage {
+    Developing,
+    Committing,
+    WaitingBuild,
+    Building,
+    Restoring,
+    WaitingDevice,
+    Deploying,
+    Testing,
+    Fixing,
+    ReadyForReview,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairMessage {
@@ -26,6 +41,8 @@ pub struct PairMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<ProgressStage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -58,6 +75,7 @@ pub struct PairWorkerParams {
     pub binding_epoch: u64,
     pub task_rev: u64,
     pub message_id: Option<String>,
+    pub stage: Option<ProgressStage>,
     pub options: Option<Vec<String>>,
     pub recommended: Option<String>,
     pub text: Option<String>,
@@ -100,6 +118,8 @@ pub struct PairMailboxResult {
     pub timed_out: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<super::verification::PairVerificationSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<super::dialogue::Feedback>,
     pub can_resume: bool,
@@ -145,6 +165,7 @@ fn message(kind: MessageKind, rev: u64, id: Option<&str>, text: Option<&str>) ->
         message_id: if decision { format!("reply:{id}") } else { id.to_owned() },
         reply_to: decision.then(|| id.to_owned()),
         text: text.to_owned(),
+        stage: None,
         options: Vec::new(),
         recommended: None,
         selected: None,
@@ -243,6 +264,11 @@ impl PairRuntime {
             if m.message_id.contains(&p.key) || m.text.contains(&p.key) {
                 return Err(refused("invalid message"));
             }
+            if m.kind == MessageKind::Progress {
+                m.stage = p.stage;
+            } else if p.stage.is_some() {
+                return Err(RpcError::invalid_params("stage is only allowed on progress messages"));
+            }
             if m.kind == MessageKind::Proposal {
                 m.options = p.options.clone().unwrap_or_default();
                 m.recommended = p.recommended.clone();
@@ -264,7 +290,7 @@ impl PairRuntime {
                 }
             }
         }
-        if (write.is_none() && (p.text.is_some() || p.message_id.is_some()))
+        if (write.is_none() && (p.text.is_some() || p.message_id.is_some() || p.stage.is_some()))
             || (!matches!(p.action, WorkerAction::Propose) && (p.options.is_some() || p.recommended.is_some()))
             || (p.after.is_some() && !matches!(p.action, WorkerAction::Inbox))
         {
@@ -336,6 +362,7 @@ impl PairRuntime {
             pending: Vec::new(),
             timed_out: false,
             task: None,
+            verification: None,
             review: None,
             can_resume: false,
         };
@@ -370,6 +397,7 @@ impl PairRuntime {
             }
         } else if worker.is_some_and(|p| matches!(p.action, WorkerAction::Task)) {
             result.review = super::dialogue::feedback(b, r);
+            result.verification = r.verification.clone();
             let assignment =
                 if task.goal_version > 0 { task.effective_goal.as_deref().unwrap_or(&r.task) } else { &r.task };
             result.task = Some(format!("{}\n{}", crate::ai::compact::redact_secrets(assignment), task.worker_anchor()));
@@ -410,5 +438,16 @@ mod tests {
         assert!(append(&mut journal, make(MessageKind::Decision, 0, "ask", "second")).is_err());
         assert_eq!(journal.len(), 32);
         assert!(pending(&journal, 0).is_empty());
+    }
+
+    #[test]
+    fn progress_stage_serializes_when_present_and_omits_when_absent() {
+        let mut plain = message(MessageKind::Progress, 0, Some("p1"), Some("working")).unwrap();
+        assert!(!serde_json::to_value(&plain).unwrap().as_object().unwrap().contains_key("stage"));
+        plain.stage = Some(ProgressStage::WaitingDevice);
+        let encoded = serde_json::to_value(&plain).unwrap();
+        assert_eq!(encoded["stage"], "waiting_device");
+        let decoded: PairMessage = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.stage, Some(ProgressStage::WaitingDevice));
     }
 }

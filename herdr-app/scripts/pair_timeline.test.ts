@@ -295,3 +295,62 @@ test("reply text and selection stay scoped to one dispatch, revision and questio
   binding.mailbox.pending = [];
   expect(textOf(tree())).toContain("h2 pair resume --id dp3 --task-rev 2");
 });
+
+for (const lang of ["en", "zh-CN"]) {
+  const zh = lang === "zh-CN";
+  test(lang + " displays structured progress stage and provider verification evidence", async () => {
+    const { curRec, tree } = await fixture(lang);
+    curRec.messages.push({
+      sequence: 5,
+      taskRev: 2,
+      atMs: 1_700_000_050_000,
+      kind: "progress",
+      messageId: "m5",
+      stage: "deploying",
+      text: "Installing services build",
+    });
+    curRec.verification = {
+      target: "services",
+      required: ["build", "deploy", "device-check", "feature-check"],
+    };
+    curRec.verificationResult = {
+      ok: false,
+      kind: "provider_verified",
+      target: "services",
+      candidate: "cand_1",
+      reason: "required checks not PASS: feature-check=missing",
+      evidence: {
+        target: "services",
+        candidate: "cand_1",
+        buildId: "b_77",
+        checks: { build: "PASS", deploy: "PASS", "device-check": "FAIL" },
+        fresh: false,
+        sourceRestored: true,
+      },
+    };
+    const txt = textOf(tree());
+    for (const s of zh
+      ? ["阶段：部署中", "[部署中]", "Provider 验证未通过", "目标 services", "批次 b_77", "已过期", "源码已恢复", "build: PASS", "device-check: FAIL", "feature-check: 缺失"]
+      : ["Stage: Deploying", "[Deploying]", "Provider verification failed", "target services", "batch b_77", "stale", "source restored", "build: PASS", "device-check: FAIL", "feature-check: missing"]) {
+      expect(txt).toContain(s);
+    }
+    curRec.verificationResult = {
+      ok: true,
+      kind: "provider_verified",
+      target: "services",
+      candidate: "cand_1",
+      evidence: {
+        target: "services",
+        candidate: "cand_1",
+        buildId: "b_78",
+        checks: { build: "PASS", deploy: "PASS", "device-check": "PASS", "feature-check": "PASS" },
+        fresh: true,
+        sourceRestored: true,
+      },
+    };
+    const passed = textOf(tree());
+    expect(passed).toContain(zh ? "Provider 验证通过" : "Provider verified");
+    expect(passed).toContain(zh ? "最新" : "fresh");
+    expect(passed).toContain("b_78");
+  });
+}

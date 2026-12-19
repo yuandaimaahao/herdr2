@@ -231,8 +231,12 @@ impl PairRuntime {
         let iso = tokio::task::spawn_blocking(move || checkout(&snapshot))
             .await
             .map_err(|e| RpcError::internal(e.to_string()))??;
+        let verification =
+            prev.verification.clone().or_else(|| b.tasks.get(&takeover.task_id).and_then(|t| t.verification.clone()));
         let record = PairDispatchRecord {
             delivery: prev.delivery.clone(),
+            verify_cmd: prev.verify_cmd.clone(),
+            verification,
             id: crate::drove::crypto::rand_id("dp"),
             task_id: Some(takeover.task_id.clone()),
             by_main: true,
@@ -253,6 +257,7 @@ impl PairRuntime {
             let result = meter::scope(&core, &b.main_addr, core.pair.finish_main(&core, &b, iso, record)).await;
             match &result {
                 Ok(_) => attempt.complete(),
+                Err(e) if e.kind == "verification_required" => attempt.finish(PairStatus::Ready, &e.message),
                 Err(e) => attempt.finish(PairStatus::Error, &e.message),
             }
             result

@@ -531,3 +531,159 @@ fn mixed_buildlink_loopback() {
         !Path::new(delivered["worktree"].as_str().unwrap()).exists()
     });
 }
+
+#[test]
+#[ignore = "set HARNESS_TEMPLATE_DIR to the sibling aosp-harness/harness template"]
+fn aosp_harness_provider_verification_gate() {
+    use serde_json::json;
+    let (s, owner, tree) = fixture();
+    // targets.json must exist before preparing the isolated provider checkout.
+    let targets_path = owner.join("features/dev-sidebar/targets.json");
+    let targets_json = r#"{"targets":{"services":{"build":"true"}}}"#;
+    std::fs::write(&targets_path, targets_json).unwrap();
+    git(&s, &owner, &["add", "features/dev-sidebar/targets.json"]);
+    git(&s, &owner, &["commit", "-m", "add services target"]);
+
+    let main = bind(&s, &owner);
+    // 1. Dispatch with verification requirement but NO build evidence -> blocked (verify_failed).
+    let first = rpc_ok(
+        &s,
+        "pair.dispatch",
+        json!({
+            "main": main,
+            "syncContext": false,
+            "task": "SH:echo verified >> aosp/frameworks/base/hello.txt; git -C aosp/frameworks/base commit -am verified",
+            "verification": { "target": "services", "required": ["build"] }
+        }),
+    );
+    assert_eq!(first["status"], "verify_failed", "{first}");
+    let cand1 = first["candidate"]["commit"].as_str().unwrap();
+    let wt = PathBuf::from(first["worktree"].as_str().unwrap());
+
+    // Direct merge must be refused when evidence is missing.
+    let blocked_merge =
+        rpc_raw(&s, "pair.merge", json!({ "main": main, "dispatchId": first["dispatchId"], "candidate": cand1 }));
+    assert!(blocked_merge.get("error").is_some(), "{blocked_merge}");
+    assert_eq!(std::fs::read_to_string(tree.join("frameworks/base/hello.txt")).unwrap(), "initial\n");
+
+    // 2. Run real `./bin/harness worktree build --target services` inside the retained checkout.
+    let build = s
+        .program(wt.join("bin/harness"))
+        .current_dir(&wt)
+        .args(["worktree", "build", "--target", "services"])
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{build:?}");
+
+    // Re-dispatch without passing `verification` again to verify rework inheritance.
+    s.json(&["pair", "reject", "--main", &main]);
+    let second = rpc_ok(
+        &s,
+        "pair.dispatch",
+        json!({
+            "main": main,
+            "syncContext": false,
+            "task": "SH:true"
+        }),
+    );
+    assert_eq!(second["status"], "pending", "{second}");
+    let cand2 = second["candidate"]["commit"].as_str().unwrap();
+    let status = s.json(&["pair", "status", "--main", &main]);
+    let rec = status["binding"]["history"].as_array().unwrap().last().unwrap();
+    assert_eq!(rec["verification"]["target"], "services", "{rec}");
+    assert_eq!(rec["verificationResult"]["ok"], true, "{rec}");
+    assert_eq!(rec["verificationResult"]["kind"], "provider_verified", "{rec}");
+    assert_eq!(rec["verificationResult"]["evidence"]["fresh"], true, "{rec}");
+    assert_eq!(rec["verificationResult"]["evidence"]["sourceRestored"], true, "{rec}");
+    assert_eq!(rec["verificationResult"]["evidence"]["checks"]["build"], "PASS", "{rec}");
+
+    // 3. Stale evidence right before merge (targets.json configHash changed) must block merge.
+    std::fs::write(&targets_path, r#"{"targets":{"services":{"build":"true && true"}}}"#).unwrap();
+    let stale_merge =
+        rpc_raw(&s, "pair.merge", json!({ "main": main, "dispatchId": second["dispatchId"], "candidate": cand2 }));
+    assert_eq!(stale_merge["error"]["data"]["kind"], "verification_required", "{stale_merge}");
+    assert_eq!(std::fs::read_to_string(tree.join("frameworks/base/hello.txt")).unwrap(), "initial\n");
+
+    // 4. Restore targets.json, rework to clear verify_failed, re-verify at merge and land cleanly.
+    std::fs::write(&targets_path, targets_json).unwrap();
+    s.json(&["pair", "reject", "--main", &main]);
+    let third = rpc_ok(
+        &s,
+        "pair.dispatch",
+        json!({
+            "main": main,
+            "syncContext": false,
+            "task": "SH:true"
+        }),
+    );
+    assert_eq!(third["status"], "pending", "{third}");
+    let cand3 = third["candidate"]["commit"].as_str().unwrap();
+    let landed =
+        rpc_ok(&s, "pair.merge", json!({ "main": main, "dispatchId": third["dispatchId"], "candidate": cand3 }));
+    assert_eq!(landed["merged"], true, "{landed}");
+    assert_eq!(std::fs::read_to_string(tree.join("frameworks/base/hello.txt")).unwrap(), "initial\nverified\n");
+
+    s.json(&["pair", "unbind", "--main", &main]);
+    wait_until_for("release verified checkout", std::time::Duration::from_secs(60), || !wt.exists());
+}
+
+#[test]
+#[ignore = "set HARNESS_TEMPLATE_DIR to the sibling aosp-harness/harness template"]
+fn aosp_harness_takeover_verification_gate() {
+    use serde_json::json;
+    let (s, owner, tree) = fixture();
+    let targets_path = owner.join("features/dev-sidebar/targets.json");
+    std::fs::write(&targets_path, r#"{"targets":{"services":{"build":"true"}}}"#).unwrap();
+    git(&s, &owner, &["add", "features/dev-sidebar/targets.json"]);
+    git(&s, &owner, &["commit", "-m", "add services target"]);
+
+    let main = bind(&s, &owner);
+    // 1. Worker commits without running build -> verify_failed.
+    let first = rpc_ok(
+        &s,
+        "pair.dispatch",
+        json!({
+            "main": main,
+            "syncContext": false,
+            "task": "SH:echo worker >> aosp/frameworks/base/hello.txt; git -C aosp/frameworks/base commit -am worker",
+            "verification": { "target": "services", "required": ["build"] }
+        }),
+    );
+    assert_eq!(first["status"], "verify_failed", "{first}");
+    let wt = PathBuf::from(first["worktree"].as_str().unwrap());
+
+    // 2. Main takes over, adds a commit, and calls finish WITHOUT verification evidence -> blocked.
+    let taken = rpc_ok(&s, "pair.takeover", json!({ "main": main, "dispatchId": first["dispatchId"] }));
+    let task_id = taken["taskId"].as_str().expect("taskId in takeover result");
+    let repo = wt.join("aosp/frameworks/base");
+    std::fs::write(repo.join("hello.txt"), "initial\nworker\nmain\n").unwrap();
+    git(&s, &repo, &["commit", "-am", "main fix"]);
+
+    let blocked = rpc_raw(&s, "pair.finish", json!({ "main": main, "taskId": task_id }));
+    assert_eq!(blocked["error"]["data"]["kind"], "verification_required", "{blocked}");
+    assert_eq!(std::fs::read_to_string(tree.join("frameworks/base/hello.txt")).unwrap(), "initial\n");
+
+    let status = s.json(&["pair", "status", "--main", &main]);
+    assert_eq!(status["binding"]["status"], "ready", "{status}");
+    assert!(status["binding"]["takeover"].is_object(), "{status}");
+    let last = status["binding"]["history"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["status"], "verify_failed", "{last}");
+    assert_eq!(last["verification"]["target"], "services", "{last}");
+    assert_eq!(last["verificationResult"]["ok"], false, "{last}");
+
+    // 3. Main runs real `./bin/harness worktree build --target services` and retries finish -> lands.
+    let build = s
+        .program(wt.join("bin/harness"))
+        .current_dir(&wt)
+        .args(["worktree", "build", "--target", "services"])
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{build:?}");
+
+    let landed = rpc_ok(&s, "pair.finish", json!({ "main": main, "taskId": task_id }));
+    assert_eq!(landed["merged"], true, "{landed}");
+    assert_eq!(std::fs::read_to_string(tree.join("frameworks/base/hello.txt")).unwrap(), "initial\nworker\nmain\n");
+
+    s.json(&["pair", "unbind", "--main", &main]);
+    wait_until_for("release takeover checkout", std::time::Duration::from_secs(60), || !wt.exists());
+}

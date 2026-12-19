@@ -59,6 +59,7 @@ mod takeover;
 pub(crate) mod task_record;
 pub(crate) mod telemetry;
 pub mod types;
+pub mod verification;
 pub(crate) mod verify;
 
 pub(crate) use acknowledge::{custom_hook_settings, hook_failure_newer};
@@ -956,6 +957,7 @@ pub(crate) struct DispatchFinalizeCtx {
     task: String,
     files_hint: Vec<String>,
     verify_cmd: Option<String>,
+    verification: Option<verification::PairVerificationSpec>,
     strict_files: bool,
     acceptance: Option<String>,
     constraints: Option<String>,

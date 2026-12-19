@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### 中文
+
+- Pair 新增可选 Provider `verification` 验收门禁（`op=verification`，与自述 `workerCheck` 分离，支持 `build`/`deploy`/`device-check`/`feature-check` 子集，跨返工、变基、恢复、`takeover`/`finish` 与合入前再核验保留）及 `pair_progress` 可选结构化 `stage`，并在桌面时间线展示。
+
+### English
+
+- Pair adds an optional provider `verification` gate (`op=verification`, distinct from self-reported `workerCheck`, supporting subsets of `build`/`deploy`/`device-check`/`feature-check` and preserved across rework, rebase, resume, `takeover`/`finish`, and pre-merge re-checks) plus optional structured `stage` values on `pair_progress` shown in the desktop timeline.
+
 ## v2.0.58
 
 ### 中文

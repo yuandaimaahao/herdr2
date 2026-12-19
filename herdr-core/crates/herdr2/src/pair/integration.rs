@@ -230,6 +230,41 @@ impl PairRuntime {
             }
         }
 
+        // Enforce required provider verification right before merge so missing or expired evidence never lands.
+        if let Some(spec) = record.verification.clone() {
+            if !provider {
+                return Err(RpcError::new("invalid_state", "verification requires a workspace provider candidate", ""));
+            }
+            let owner_check = cwd.clone();
+            let dir_check = worktree_dir.clone();
+            let cand_id = candidate.commit.clone();
+            let outcome = tokio::task::spawn_blocking(move || {
+                super::verification::verify_provider(Path::new(&owner_check), Path::new(&dir_check), &cand_id, &spec)
+            })
+            .await
+            .map_err(|e| RpcError::internal(format!("verification check failed: {e}")))?;
+            if !outcome.ok {
+                let reason = outcome.reason.clone().unwrap_or_else(|| "missing or stale verification evidence".into());
+                self.update_binding_state(core, &main_addr, |b| {
+                    if let Some(r) = b.history.last_mut().filter(|r| r.id == dispatch_id) {
+                        r.verification_result = Some(outcome.clone());
+                        r.status = "verify_failed".into();
+                        r.summary = format!("provider verification failed: {reason}");
+                    }
+                });
+                return Err(RpcError::new(
+                    "verification_required",
+                    format!("provider verification failed: {reason}"),
+                    "collect fresh passing verification evidence for this candidate before merging",
+                ));
+            }
+            self.update_binding_state(core, &main_addr, |b| {
+                if let Some(r) = b.history.last_mut().filter(|r| r.id == dispatch_id) {
+                    r.verification_result = Some(outcome);
+                }
+            });
+        }
+
         let owner = cwd.clone();
         let cand = candidate.clone();
         let outcome = tokio::task::spawn_blocking(move || {

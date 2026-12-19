@@ -404,6 +404,7 @@ fn investigation_ctx(
         task: question.to_string(),
         files_hint: Vec::new(),
         verify_cmd: None,
+        verification: None,
         strict_files: false,
         acceptance: None,
         constraints: None,

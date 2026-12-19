@@ -140,6 +140,12 @@ pub(crate) fn summary(r: &Value) -> Value {
     } else {
         Value::Null
     };
+    if r["verification"].is_object() {
+        out["verification"] = r["verification"].clone();
+    }
+    if r["verificationResult"].is_object() {
+        out["verificationResult"] = r["verificationResult"].clone();
+    }
     if let Some(ctx) =
         sub_context(r["usage"]["contextUsed"].as_u64().unwrap_or(0), r["usage"]["contextSize"].as_u64().unwrap_or(0))
     {
@@ -224,6 +230,8 @@ pub(crate) fn acceptance(r: &Value) -> Value {
             "autoRetried": v.get("autoRetried").cloned().unwrap_or(json!(false)),
             "kind": "core_executed",
         })).unwrap_or(Value::Null),
+        // Provider-verified evidence (never self-reported).
+        "providerVerification": r["verificationResult"].as_object().map(|_| r["verificationResult"].clone()).unwrap_or(Value::Null),
         "invalidatedByScopeCleanup": count(&r["revertedUnhintedFiles"]) > 0,
     });
     let review = r["review"].as_object();
@@ -438,6 +446,8 @@ pub(crate) fn result(r: &Value, id: &str, section: Section) -> Result<Value, Str
         Section::Summary => return Ok(summary(record)),
         Section::Verify => {
             out["verify"] = if verification_mismatch(record) { Value::Null } else { record["verify"].clone() };
+            out["verification"] = record["verification"].clone();
+            out["verificationResult"] = record["verificationResult"].clone();
             out["workerCheck"] = record["workerCheck"].clone();
         }
         Section::Review => {
@@ -731,5 +741,32 @@ mod tests {
         assert!(result(&r, "expired", Section::Summary).is_err());
         r["binding"]["activeDispatchId"] = json!("dp_next");
         assert!(status(&r)["binding"].get("latest").is_none());
+    }
+
+    #[test]
+    fn verify_section_and_acceptance_separate_provider_evidence_from_self_report() {
+        let r = json!({"bound":true,"binding":{"history":[{
+            "id":"dp_v",
+            "status":"verify_failed",
+            "workerCheck":{"status":"passed","summary":"worker said ok"},
+            "verification":{"target":"services","required":["build","deploy"]},
+            "verificationResult":{
+                "ok":false,
+                "kind":"provider_verified",
+                "target":"services",
+                "candidate":"cand_v",
+                "reason":"required checks not PASS: deploy=FAIL"
+            }
+        }]}});
+        let verify_view = result(&r, "dp_v", Section::Verify).unwrap();
+        assert_eq!(verify_view["workerCheck"]["status"], "passed");
+        assert_eq!(verify_view["verification"]["target"], "services");
+        assert_eq!(verify_view["verificationResult"]["ok"], false);
+        assert_eq!(verify_view["verificationResult"]["kind"], "provider_verified");
+
+        let summary_view = result(&r, "dp_v", Section::Summary).unwrap();
+        assert_eq!(summary_view["acceptance"]["checks"]["selfReport"]["kind"], "self_report");
+        assert_eq!(summary_view["acceptance"]["checks"]["providerVerification"]["kind"], "provider_verified");
+        assert_eq!(summary_view["acceptance"]["checks"]["providerVerification"]["ok"], false);
     }
 }

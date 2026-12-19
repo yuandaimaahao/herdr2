@@ -390,3 +390,38 @@ cases:
       - "Both rows open their original conversations during takeover. Missing agents have no clickable launch placeholders."
       - "Reviewer UI is strictly additive: with the toggle off, `pair bind` sends `--no-reviewer` and no reviewer rows/badges/labels appear anywhere."
       - "Disabling the reviewer never unbinds the sub-agent or disturbs an in-flight dispatch; closing the main always cascades to both pair children without recycle-bin entries."
+
+  - id: TC-PAIR-008
+    feature: F20
+    title: Provider 验证门禁（op=verification、takeover/finish 保留与重试）及结构化进度阶段
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P1
+    platforms: [linux, macos, windows]
+    covers:
+      rpc:
+        - pair.dispatch
+        - pair.worker
+        - pair.takeover
+        - pair.finish
+        - pair.merge
+        - pair.rebase
+        - pair.resume
+        - pair.get
+      cli:
+        - "h2 pair result --section verify"
+      app_commands: []
+      mods:
+        - pair
+      frames: []
+    preconditions:
+      - "Authorized workspace provider v1 checkout with capability `verification` and `targets.json` pre-committed."
+    steps:
+      - "Dispatch with optional `verification: {target, required}` (subset of `build`, `deploy`, `device-check`, `feature-check`) and no build evidence; verify settlement is `verify_failed` and direct `pair.merge` fails with `verification_required`."
+      - "Run `./bin/harness worktree build --target services` inside the retained checkout, reject and re-dispatch without repeating `verification`; verify requirement inheritance, `verificationResult.kind=provider_verified` separated from `workerCheck`, and `pending` status."
+      - "Mutate `targets.json` to stale `configHash` and call `pair.merge`; verify pre-merge re-check rejects with `verification_required`."
+      - "Enter `pair.takeover`, add a commit, and call `pair.finish` without fresh evidence; verify `verification` is preserved, landing is blocked (`verify_failed`, binding remains `ready` with takeover active), and retrying `pair.finish` after running build lands cleanly."
+      - "Report `pair_progress` with optional `stage` (`developing`..`ready_for_review`) and verify timeline badge rendering; confirm tasks without `verification` keep legacy behavior."
+    oracles:
+      - "Missing, stale, mismatched, un-restored, or non-PASS evidence blocks both settlement and landing across rework, rebase, resume, and takeover/finish."
+      - "`verification` never grants device/build permissions, and `verificationResult` stays distinct from self-reported `workerCheck`."

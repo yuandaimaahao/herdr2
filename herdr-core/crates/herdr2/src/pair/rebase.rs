@@ -447,6 +447,7 @@ impl PairRuntime {
             task: record.task.clone(),
             files_hint: conflict_files.clone(),
             verify_cmd: record.verify_cmd.clone(),
+            verification: record.verification.clone(),
             strict_files: false,
             acceptance: None,
             constraints: None,
@@ -582,6 +583,7 @@ impl PairRuntime {
                     // Keep an outstanding mandatory handoff until the main settles it.
                 }
                 rec.candidate = Some(new_candidate.clone());
+                rec.verification_result = None;
                 rec.attempt_base = None;
                 rec.post_ref = new_candidate.provider_repos.is_empty().then(|| new_candidate.commit.clone());
                 rec.files = isolation::candidate_file_stats(new_candidate);

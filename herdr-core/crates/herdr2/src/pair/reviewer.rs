@@ -464,6 +464,7 @@ pub(crate) async fn run_reviewer_turn(
         task: prompt.to_string(),
         files_hint: Vec::new(),
         verify_cmd: None,
+        verification: None,
         strict_files: false,
         acceptance: None,
         constraints: None,

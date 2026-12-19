@@ -883,7 +883,9 @@ features:
       Revert previews run owner checks. Detached workers keep their checkout until exit. Legacy records support
       hash-bound patch reversal and explicit full-snapshot restoration. Managed Pair worktrees stay hidden from
       the workspace list and picker, never get reclaimed while their sub-agent binding exists, and pass through
-      a zero-data-loss safety gate (`pair.worktrees` read-only inventory and `pair.gc` safe dry-run/apply cleanup).
+      a zero-data-loss safety gate (`pair.worktrees` read-only inventory and `pair.gc` safe dry-run/apply cleanup),
+      optional provider verification gates (`op=verification`, preserved across rework, rebase, resume, takeover/finish,
+      and pre-merge re-checks, separate from self-reported `workerCheck`), and optional structured `pair_progress` stages.
     tiers: [L0-static, L1-core-isolated, L2-app-sandbox]
     source_globs:
       - "herdr-core/crates/herdr2/src/pair_worker_mcp.rs"

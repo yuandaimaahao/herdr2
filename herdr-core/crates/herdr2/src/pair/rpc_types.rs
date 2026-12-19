@@ -206,6 +206,9 @@ pub struct PairDispatchParams {
     /// Optional check requested of the worker. Pair never executes this command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_cmd: Option<String>,
+    /// Optional provider verification requirement (`{target, required}`). Does not grant device permissions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<crate::pair::verification::PairVerificationSpec>,
     /// Override whether to sync main-session context before this dispatch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_context: Option<bool>,

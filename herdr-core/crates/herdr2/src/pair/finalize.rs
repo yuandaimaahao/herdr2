@@ -436,6 +436,19 @@ pub(super) async fn finalize_dispatch(
     {
         drift = Some("all changes from this attempt were reverted by --strict-files. Check --files".into());
     }
+    let (verification_result, verification_failed) = verification::check_settlement(
+        &ctx,
+        pinned.as_ref(),
+        pause.is_some()
+            || drift.is_some()
+            || is_blocked
+            || is_timeout
+            || is_cancelled
+            || is_error
+            || check_failed
+            || head_receipt_failed.is_some(),
+    )
+    .await;
     let review_applicable = pause.is_none()
         && drift.is_none()
         && ctx.reviewer.is_some()
@@ -443,7 +456,8 @@ pub(super) async fn finalize_dispatch(
         && !is_timeout
         && !is_cancelled
         && !is_error
-        && !check_failed;
+        && !check_failed
+        && !verification_failed;
     let review_skipped_reason: Option<String> = if !review_applicable {
         None
     } else {
@@ -707,7 +721,7 @@ pub(super) async fn finalize_dispatch(
         "workspace_changed"
     } else if pause.is_some() {
         "changes_requested"
-    } else if check_failed || head_receipt_failed.is_some() {
+    } else if check_failed || head_receipt_failed.is_some() || verification_failed {
         "verify_failed"
     } else if !evidence.issues.is_empty() || review.as_ref().is_some_and(|r| r.verdict != "approved") {
         "changes_requested"
@@ -946,6 +960,8 @@ pub(super) async fn finalize_dispatch(
             inspection: None,
             by_main: false,
             verify_cmd: ctx.verify_cmd.clone(),
+            verification: ctx.verification.clone(),
+            verification_result: verification_result.clone(),
             id: ctx.dispatch_id.clone(),
             task_id: Some(ctx.task_id.clone()),
             task_title: ctx.task_title.clone(),
