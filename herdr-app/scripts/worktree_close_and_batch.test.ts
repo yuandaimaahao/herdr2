@@ -758,15 +758,25 @@ test("close dialog: managed worker worktrees and the main checkout refuse deleti
   );
   expect(managed.ctrl.canDeleteWorktree()).toBe(false);
   expect(findById(managed.ctrl.render().node, "wt-close-delete-wt")).toBeNull();
+  // The pre-checked deletion was clamped away: a plain close runs instead.
+  expect(managed.ctrl.deleteWorktree).toBe(false);
+  expect(managed.ctrl.deleteBranch).toBe(false);
   await managed.ctrl.closeOnly(managed.cx);
-  expect(closed).toBe(0);
-  expect(managed.ctrl.error).toContain("无法在此删除");
+  expect(closed).toBe(1);
   expect(gitLog.some((a) => a.includes("worktree remove"))).toBe(false);
+  // A stale delete flag (set after load) still hits the guard: refuse and stay open.
+  managed.ctrl.deleteWorktree = true;
+  await managed.ctrl.closeOnly(managed.cx);
+  expect(closed).toBe(1);
+  expect(managed.ctrl.error).toContain("无法在此删除");
 
   const mainCheckout = await buildCloseController(closeProps({ worktreeFolder: "/repo/herdr2", deleteWorktree: true }), execImpl);
   expect(mainCheckout.ctrl.canDeleteWorktree()).toBe(false);
+  // Clamped like managed paths: the pre-checked deletion is gone, plain close runs.
+  expect(mainCheckout.ctrl.deleteWorktree).toBe(false);
   await mainCheckout.ctrl.closeOnly(mainCheckout.cx);
-  expect(mainCheckout.ctrl.error).toContain("无法在此删除");
+  expect(mainCheckout.ctrl.error).toBe("");
+  expect(gitLog.some((a) => a.includes("worktree remove"))).toBe(false);
 });
 
 test("close dialog: a git failure keeps the dialog open and shows the error", async () => {
@@ -838,4 +848,75 @@ test("agents header close on a standalone linked worktree space opens the close 
   );
   findById(el2.node, "close-space-sp-main").click({}, { stop_propagation() {} });
   expect(ran).toEqual([["space.close", { id: "sp-main" }]]);
+});
+
+test("close dialog: managed worktrees clamp pre-checked deletion and never offer the branch toggle", async () => {
+  let closed = 0;
+  // Dead git answers: the dialog must clamp the flags from paths alone.
+  const execImpl = async () => ({ code: 1, stdout: "", stderr: "fatal: x" });
+  const { ctrl } = await buildCloseController(
+    closeProps({
+      worktreeFolder: "/state/herdr2/default/pair/worktrees/herdr2-wt-abc123",
+      deleteWorktree: true,
+      deleteBranch: true,
+    }),
+    execImpl,
+    { closed: () => closed },
+  );
+  // The caller pre-checked both, but a daemon-managed worktree loses them.
+  expect(ctrl.canDeleteWorktree()).toBe(false);
+  expect(ctrl.deleteWorktree).toBe(false);
+  expect(ctrl.deleteBranch).toBe(false);
+  expect(ctrl.branchDeletable).toBe(false);
+  const tree = ctrl.render().node;
+  expect(findById(tree, "wt-close-delete-wt")).toBeNull();
+  expect(findById(tree, "wt-close-delete-branch")).toBeNull();
+  // Toggling is a no-op even if something re-enables the flags.
+  ctrl.deleteWorktree = true;
+  ctrl.toggleDeleteBranch({ notify() {} });
+  expect(ctrl.deleteBranch).toBe(false);
+  // A stale pre-checked flag cannot slip past closeOnly either: it refuses and stays open.
+  await ctrl.closeOnly({ notify() {} });
+  expect(closed).toBe(0);
+  expect(ctrl.error).toContain("无法在此删除");
+});
+
+test("close dialog: an already-deleted worktree folder still cleans up and deletes the branch", async () => {
+  const ran: Array<[string, any]> = [];
+  const gitLog: string[][] = [];
+  let closed = 0;
+  const execImpl = async (cmd: string, args: string[], opts?: any) => {
+    gitLog.push(args);
+    return closeGitMock({
+      // rev-parse (repoOf) fails: the folder is gone from disk.
+      "rev-parse": { code: 128, stdout: "", stderr: "fatal: not a git repository" },
+      // The main repo's worktree list no longer has the checkout.
+      "worktree list": { code: 0, stdout: "worktree /repo/herdr2\n", stderr: "" },
+      "show-ref --verify --quiet refs/heads/feat/ui": { code: 0, stdout: "", stderr: "" },
+      "branch -d": { code: 0, stdout: "", stderr: "" },
+    })(cmd, args, opts);
+  };
+  const { ctrl, cx } = await buildCloseController(
+    closeProps({ deleteWorktree: true, deleteBranch: true }),
+    execImpl,
+    { ran, closed: () => closed++, spacesList: [{ id: "sp-wt1", name: "feat/ui", folder: "/wt/feat-ui", machine: null }] },
+  );
+  await ctrl.closeOnly(cx);
+  expect(closed).toBe(1);
+  expect(gitLog.some((a) => a.includes("worktree") && a.includes("remove"))).toBe(false);
+  expect(gitLog.some((a) => a.includes("branch") && a.includes("-d"))).toBe(true);
+});
+
+test("close dialog: the busy state blocks Esc, Cancel, the × and Merge & Close", async () => {
+  const overlays: any[] = [];
+  let closed = 0;
+  const { ctrl } = await buildCloseController(closeProps(), closeGitMock(), { overlays, closed: () => closed++ });
+  ctrl.busy = true;
+  ctrl.close();
+  ctrl.mergeAndClose();
+  expect(closed).toBe(0);
+  expect(overlays).toHaveLength(0);
+  ctrl.busy = false;
+  ctrl.close();
+  expect(closed).toBe(1);
 });

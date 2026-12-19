@@ -91,6 +91,8 @@ export class WorktreeCloseController {
   }
 
   close() {
+    // Deletion is running: Esc, the × and Cancel must not abandon it mid-git.
+    if (this.busy) return;
     if (this.overlay) closeOverlay(this.overlay);
   }
 
@@ -193,8 +195,9 @@ export class WorktreeCloseController {
 
           // The branch toggle needs a real local branch that neither is detached
           // (no branch at all) nor is the parent checkout's current one: git
-          // refuses to delete a branch while a checkout holds it.
-          if (!this.worktreeBranch || !this.mainFolder) {
+          // refuses to delete a branch while a checkout holds it. The main
+          // checkout and daemon-managed worktrees never offer it at all.
+          if (!this.canDeleteWorktree() || !this.worktreeBranch || !this.mainFolder) {
             this.branchDeletable = false;
           } else {
             const ref = await git(this.mainFolder, ["show-ref", "--verify", "--quiet", `refs/heads/${this.worktreeBranch}`], this.machine);
@@ -204,6 +207,13 @@ export class WorktreeCloseController {
         }
       } catch (e) {
         this.error = String(e?.message ?? e ?? "");
+      }
+      // Clamp whatever the caller pre-checked to what this dialog found out.
+      if (!this.canDeleteWorktree()) {
+        this.deleteWorktree = false;
+        this.deleteBranch = false;
+      } else if (!this.branchDeletable) {
+        this.deleteBranch = false;
       }
       this.loading = false;
       tcx?.notify?.();
@@ -246,10 +256,13 @@ export class WorktreeCloseController {
   }
 
   toggleDeleteBranch(cx) {
-    if (this.busy || !this.branchDeletable) return;
+    if (this.busy || !this.branchDeletable || !this.canDeleteWorktree()) return;
     this.deleteBranch = !this.deleteBranch;
     // The branch is checked out in this worktree: deleting it requires removing the worktree first.
-    if (this.deleteBranch && !this.deleteWorktree) this.deleteWorktree = true;
+    if (this.deleteBranch && !this.deleteWorktree) {
+      this.deleteWorktree = true;
+      this.checkSubmodules(cx);
+    }
     this.error = "";
     cx?.notify?.();
   }
@@ -289,22 +302,33 @@ export class WorktreeCloseController {
     if (!this.canDeleteWorktree()) {
       throw new Error(tr("This checkout is the main workspace or a daemon-managed worktree: it can't be deleted here.", "此检出是主工作区或受守护进程托管的 Worktree，无法在此删除。"));
     }
-    const repo = await repoOf(this.worktreeFolder, this.machine);
-    if (!repo || !repo.linked) {
-      throw new Error(tr("This folder is not a linked git worktree.", "该文件夹不是链接的 git Worktree。"));
-    }
+    let repo = await repoOf(this.worktreeFolder, this.machine);
     let alreadyRemoved = false;
+    if (!repo || !repo.linked) {
+      // The folder may already be gone (deleted externally before the confirm
+      // click): the main repo's worktree list is the authority on whether there
+      // is anything left. Then only cleanup and the optional branch deletion
+      // remain; otherwise this is simply not a linked worktree.
+      if (this.mainFolder && await isWorktreeAlreadyRemoved(this.mainFolder, this.worktreeFolder, this.machine)) {
+        alreadyRemoved = true;
+        repo = { top: this.worktreeFolder, main: this.mainFolder, linked: true };
+      } else {
+        throw new Error(tr("This folder is not a linked git worktree.", "该文件夹不是链接的 git Worktree。"));
+      }
+    }
     let dirty = false;
     let hasMods = false;
-    const status = await git(repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.machine);
-    if (!status.ok) {
-      if (await isWorktreeAlreadyRemoved(repo.main, repo.top, this.machine)) alreadyRemoved = true;
-      else throw new Error(status.err || tr("git status failed.", "git status 执行失败。"));
-    } else {
-      dirty = status.out !== "";
-      const sub = await submodules(repo.top, this.machine);
-      hasMods = sub.mods.length > 0;
-      this.unpushedSubmodules = sub.unpushed;
+    if (!alreadyRemoved) {
+      const status = await git(repo.top, ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"], this.machine);
+      if (!status.ok) {
+        if (await isWorktreeAlreadyRemoved(repo.main, repo.top, this.machine)) alreadyRemoved = true;
+        else throw new Error(status.err || tr("git status failed.", "git status 执行失败。"));
+      } else {
+        dirty = status.out !== "";
+        const sub = await submodules(repo.top, this.machine);
+        hasMods = sub.mods.length > 0;
+        this.unpushedSubmodules = sub.unpushed;
+      }
     }
     // Close the worktree space first (while it still exists) so shells sitting in
     // the folder release directory handles, then stop its agents for the same reason.
@@ -343,6 +367,7 @@ export class WorktreeCloseController {
   }
 
   mergeAndClose() {
+    if (this.busy) return; // deletion is running: don't jump into the merge dialog mid-git
     const mainSp = this.resolveMainSpace();
     const spec = buildMergeAndCloseOverlaySpec({
       worktreeSpaceId: this.worktreeSpaceId,
