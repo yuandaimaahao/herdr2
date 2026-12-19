@@ -1,16 +1,30 @@
 # Changelog
 
-## Unreleased
+## v2.0.58
 
 ### 中文
 
-- Pair 新增主副会话专属 MCP 工具和 CLI 收件箱。副手可在异步任务中提问、报告进展并提交回执，主会话可以限时等待并答复。消息随派单保存。
-- Pair 时间线支持人工答复和方案选择。副手可确认需求版本、报告阻塞并在返工时读取独立审查意见。主会话可显式恢复已答复的暂停任务，查看等待、恢复、返工和重复派单统计。
+#### 新增功能
+
+- **Pair 主副专属 MCP 工具、收件箱与暂停/恢复流程**：新增 `pair-worker` stdio MCP 配置与主副会话专属工具/CLI 收件箱（`worker` / `inbox` / `wait` / `reply` / `resume`）；副手可在异步任务中提问、报告进展、确认需求版本、报告阻塞并在返工时读取独立审查意见；Pair 时间线支持人工答复与方案选择，主会话可显式恢复暂停任务并查看等待、恢复、返工和重复派单统计。
+- **工作区列表展示非子智能体 Git Worktree 与关闭删除选项**：自动发现并分类展示正式 Worktree 与临时 Pair/Drove Worktree；关闭子 Worktree 对话框支持按需选择同时删除 Worktree 与本地分支，并加强删除守卫。
+
+#### 问题修复
+
+- **Worktree 关闭流程与工作区滚动修复**：修复关闭对话框的 cherry 未合入提交计数、子模块检查与 Harness 配对差异兼容，修复临时 Worktree 分类与删除守卫，并尊重用户在工作区列表中的手动滚动位置。
+- **Codex Helper Hooks 与会话自愈修复**：忽略缺少 prompt 的 Codex `UserPromptSubmit` hook，屏蔽 Codex 内部辅助 hook 对会话绑定的干扰，并在固定会话缺失时自动自愈。
 
 ### English
 
-- Pair adds role-specific MCP tools and a CLI inbox. Workers can ask questions during asynchronous dispatches, report progress and submit receipts. Main sessions can wait for messages and reply. Each dispatch retains its messages.
-- The Pair timeline supports manual replies and option selection. Workers can acknowledge revisions, report blockers and read independent review findings during rework. Main can explicitly resume an answered pause and track decision wait, resumptions, rework and repeated assignments.
+#### New Features
+
+- **Pair Role-Specific MCP Tools, Mailbox & Pause/Resume Flow**: Add the `pair-worker` stdio MCP profile and role-specific CLI/MCP inbox commands (`worker` / `inbox` / `wait` / `reply` / `resume`). Workers can ask questions, report progress, acknowledge revisions, report blockers, and read independent review findings during rework. The Pair timeline supports manual replies and option selection, and main sessions can explicitly resume paused tasks and inspect wait, resumption, rework, and repeated-assignment metrics.
+- **Git Worktree Discovery & Close Deletion Choices**: Discover and categorize formal and temporary Pair/Drove git worktrees in the Spaces sidebar, and allow choosing whether to delete the worktree and local branch when closing a child worktree (with deletion safety guards).
+
+#### Bug Fixes
+
+- **Worktree Close Flow & Spaces Scroll Fixes**: Fix cherry-counted unmerged commits, submodule checks, and Harness paired diff compatibility in the close dialog; categorize temporary worktrees cleanly; and preserve manual scroll position in the Spaces list.
+- **Codex Helper Hooks & Pinned Session Self-Healing**: Return early when a Codex `UserPromptSubmit` hook lacks a prompt, guard against internal helper hooks poisoning session affinity, and self-heal missing pinned sessions.
 
 ## v2.0.57
 
