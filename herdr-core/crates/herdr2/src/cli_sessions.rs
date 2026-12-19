@@ -322,12 +322,14 @@ fn discover_single_agent_sessions(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn list_cli_sessions(
     state_dir: &Path,
     cwd: &str,
     agent: &str,
     active_agent: Option<&str>,
     active_session_id: Option<&str>,
+    active_transcript_path: Option<&str>,
     limit: Option<usize>,
 ) -> CliSessionListResult {
     let Some(home) = user_home_dir() else {
@@ -345,9 +347,10 @@ pub fn list_cli_sessions(
             sessions: Vec::new(),
         };
     };
-    list_cli_sessions_in(&home, state_dir, cwd, agent, active_agent, active_session_id, limit)
+    list_cli_sessions_in(&home, state_dir, cwd, agent, active_agent, active_session_id, active_transcript_path, limit)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn list_cli_sessions_in(
     home: &Path,
     state_dir: &Path,
@@ -355,6 +358,7 @@ pub fn list_cli_sessions_in(
     agent: &str,
     active_agent: Option<&str>,
     active_session_id: Option<&str>,
+    active_transcript_path: Option<&str>,
     limit: Option<usize>,
 ) -> CliSessionListResult {
     let trimmed = agent.trim();
@@ -364,7 +368,7 @@ pub fn list_cli_sessions_in(
     let agent_name = cli_agent_display_name(&canon_agent).to_string();
     let norm_cwd = normalize_cwd(cwd);
     let max_items = limit.unwrap_or(DEFAULT_SESSION_LIMIT).clamp(1, MAX_SESSION_LIMIT);
-    let active_sid = active_session_id.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let mut active_sid = active_session_id.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let norm_active_agent = active_agent.and_then(canonical_cli_agent);
 
     if norm_cwd.is_empty() || canon_agent.is_empty() {
@@ -446,6 +450,13 @@ pub fn list_cli_sessions_in(
         }
     }
     let mut sessions: Vec<CliSessionSummary> = best.into_values().collect();
+    crate::cli_sessions_worktree::reconcile_active_session_id(
+        &sessions,
+        &mut active_sid,
+        norm_active_agent,
+        &canon_agent,
+        active_transcript_path,
+    );
 
     for s in &mut sessions {
         let agent_matches = match norm_active_agent {

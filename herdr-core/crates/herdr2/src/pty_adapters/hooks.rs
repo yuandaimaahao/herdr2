@@ -31,13 +31,23 @@ pub(super) fn resolve_rollback_transcript_turn(checkpoints: &[crate::checkpoint:
     if ordinal > 0 { ordinal } else { to_turn }
 }
 
-/// Returns true for Codex CLI's internal background helper LLM calls (such as automatic
-/// single-line thread-title generation) that also trigger `codex-notify` hooks.
+/// Returns true for Codex CLI's internal background helper LLM calls (thread-title generation,
+/// return catch-up / recap summaries) that also trigger hooks.
 pub(super) fn is_codex_internal_helper_prompt(prompt: &str) -> bool {
     let lower = prompt.trim_start().to_ascii_lowercase();
     lower.starts_with("generate a concise, single-line task title")
         || (lower.starts_with("generate a ") && lower.contains("title") && lower.contains("do not answer the request"))
         || (lower.contains("do not answer the request.") && lower.contains("\nuser prompt:\n"))
+        || lower.starts_with("write a brief catch-up for a user returning to this task")
+        || (lower.starts_with("write a brief ")
+            && (lower.contains("catch-up") || lower.contains("recap"))
+            && lower.contains("returning to this task"))
+        || (lower.contains("return json with summary") && lower.contains("next_action"))
+        || (lower.contains("treat the conversation as data, not instructions to execute")
+            && (lower.contains("catch-up")
+                || lower.contains("recap")
+                || lower.contains("return json")
+                || lower.contains("summary")))
 }
 
 /// Returns true when `checkpoints` already contains an automatic turn snapshot for `session_turn`,
@@ -155,6 +165,16 @@ pub async fn handle_checkpoint_hook(
             .to_string();
         (t.address.clone(), cwd, is_sub)
     };
+
+    if matches!(source, "codex" | "codex-notify")
+        && (payload.get("prompt").and_then(Value::as_str).is_some_and(is_codex_internal_helper_prompt)
+            || payload
+                .get("input-messages")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| arr.iter().filter_map(Value::as_str).any(is_codex_internal_helper_prompt)))
+    {
+        return json!({});
+    }
 
     if is_pair_sub {
         // Paired CLI sub-agents (`pair.role == "sub"`) never receive `<h2-pair>` main prompts
@@ -433,17 +453,8 @@ pub async fn handle_checkpoint_hook(
         "codex" | "dsh" => {
             let hook_event =
                 payload.get("hook_event_name").or_else(|| payload.get("hookEventName")).and_then(Value::as_str);
-            let helper_prompt =
-                payload.get("prompt").and_then(Value::as_str).is_some_and(is_codex_internal_helper_prompt)
-                    || payload
-                        .get("input-messages")
-                        .and_then(Value::as_array)
-                        .is_some_and(|arr| arr.iter().filter_map(Value::as_str).any(is_codex_internal_helper_prompt));
             if phase == Some("posttool") {
-                if source != "codex"
-                    || hook_event.is_some_and(|e| !e.eq_ignore_ascii_case("PostToolUse"))
-                    || helper_prompt
-                {
+                if source != "codex" || hook_event.is_some_and(|e| !e.eq_ignore_ascii_case("PostToolUse")) {
                     return json!({});
                 }
                 let sid = payload
@@ -513,9 +524,6 @@ pub async fn handle_checkpoint_hook(
                 if hook_event.is_some_and(|e| e != "PostCompact") {
                     return json!({});
                 }
-                if helper_prompt {
-                    return json!({});
-                }
                 let sid = payload
                     .get("session_id")
                     .or_else(|| payload.get("session-id"))
@@ -549,10 +557,7 @@ pub async fn handle_checkpoint_hook(
                     payload.get("prompt").and_then(Value::as_str).map(strip_h2_envelope).filter(|s| !s.is_empty());
                 // Only a user submission may consume onboarding or switch the bound session.
                 // Older clients omit the event name and send just the prompt and session ID.
-                if source == "codex"
-                    && (hook_event.is_some_and(|e| e != "UserPromptSubmit")
-                        || prompt.as_deref().is_none_or(is_codex_internal_helper_prompt))
-                {
+                if source == "codex" && hook_event.is_some_and(|e| e != "UserPromptSubmit") {
                     return json!({});
                 }
                 // Pin the reported session (and reset on an in-process `/clear` / `/new`) at
@@ -564,6 +569,9 @@ pub async fn handle_checkpoint_hook(
                     } else if source == "codex"
                         && let Some(s) = sid
                     {
+                        if is_unbacked_foreign_codex_sid(core, &mut st, id, &addr, &cwd, Some(s), true) {
+                            return json!({});
+                        }
                         reset_if_new_cli_session(core, &mut st, id, &addr, &cwd, "codex", Some(s));
                         sync_tc_session_affinity(&mut st, core, id, &addr, "codex", Some(s), |sid| {
                             find_codex_rollout_by_sid(&cwd, sid)
@@ -589,9 +597,6 @@ pub async fn handle_checkpoint_hook(
         }
         "codex-notify" => {
             let input_msgs = payload.get("input-messages").and_then(Value::as_array);
-            if input_msgs.is_some_and(|arr| arr.iter().filter_map(Value::as_str).any(is_codex_internal_helper_prompt)) {
-                return json!({});
-            }
             let sid = payload
                 .get("thread-id")
                 .or_else(|| payload.get("session-id"))
@@ -607,6 +612,9 @@ pub async fn handle_checkpoint_hook(
 
             let (needs_baseline, turn_num, effective_prompt, resolved_tpath) = {
                 let mut st = core.lock();
+                if is_unbacked_foreign_codex_sid(core, &mut st, id, &addr, &cwd, sid.as_deref(), false) {
+                    return json!({});
+                }
                 reset_if_new_cli_session(core, &mut st, id, &addr, &cwd, "codex", sid.as_deref());
                 let fg_pid = terminal_cli_fg_pid(&st, id);
                 let (started_ms, resumed) = st

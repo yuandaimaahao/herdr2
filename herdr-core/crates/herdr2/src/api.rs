@@ -2565,11 +2565,11 @@ async fn adapter_config_set(
     Ok(core.adapters.status(core).await)
 }
 
-type TerminalSessionContext = (Option<String>, Option<String>, Option<String>);
+type TerminalSessionContext = (Option<String>, Option<String>, Option<String>, Option<String>);
 
 fn resolve_terminal_session_context(core: &Core, target: Option<&str>) -> Result<TerminalSessionContext, RpcError> {
     let Some(raw) = target.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok((None, None, None));
+        return Ok((None, None, None, None));
     };
     let tk = resolve_any(core, raw)?;
     let mut st = core.lock();
@@ -2591,7 +2591,7 @@ fn resolve_terminal_session_context(core: &Core, target: Option<&str>) -> Result
                 .to_string();
             let tc = core.target_checkpoints(&mut st, &t.address);
             let (agent, active_sid) = crate::cli_sessions::detect_terminal_cli_agent(&t, Some(&tc));
-            Ok((Some(cwd), agent, active_sid))
+            Ok((Some(cwd), agent, active_sid, tc.cli_transcript_path))
         }
         TargetKey::Agent(id) => {
             let a = st.reg.agents.get(&id).ok_or_else(|| RpcError::new("not_found", "agent not found", ""))?;
@@ -2599,6 +2599,7 @@ fn resolve_terminal_session_context(core: &Core, target: Option<&str>) -> Result
                 Some(a.cwd.clone()),
                 a.agent.as_deref().and_then(crate::cli_sessions::canonical_cli_agent).map(str::to_string),
                 a.acp_session_id.clone(),
+                None,
             ))
         }
     }
@@ -2608,7 +2609,8 @@ async fn session_list(
     core: Ctx<'_>,
     p: SessionListParams,
 ) -> Result<crate::cli_sessions::CliSessionListResult, RpcError> {
-    let (target_cwd, target_agent, active_sid) = resolve_terminal_session_context(core, p.target.as_deref())?;
+    let (target_cwd, target_agent, active_sid, active_tpath) =
+        resolve_terminal_session_context(core, p.target.as_deref())?;
     let cwd = p
         .cwd
         .as_deref()
@@ -2637,6 +2639,7 @@ async fn session_list(
             &agent,
             target_agent.as_deref(),
             active_sid.as_deref(),
+            active_tpath.as_deref(),
             limit,
         )
     })
@@ -2648,7 +2651,7 @@ async fn session_read(
     core: Ctx<'_>,
     p: SessionReadParams,
 ) -> Result<crate::cli_sessions::CliSessionReadResult, RpcError> {
-    let (target_cwd, target_agent, _) = resolve_terminal_session_context(core, p.target.as_deref())?;
+    let (target_cwd, target_agent, _, _) = resolve_terminal_session_context(core, p.target.as_deref())?;
     let cwd = p.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).or(target_cwd);
     let agent = p
         .agent
