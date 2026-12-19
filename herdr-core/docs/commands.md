@@ -4860,6 +4860,35 @@ Options:
   -h, --help                 Print help
 ```
 
+## h2 workspace
+
+```text
+Discover independent Git repositories below a project directory and show their status
+
+Usage: h2 workspace [OPTIONS] <COMMAND>
+
+Commands:
+  repos  Discover independent Git repositories below a project directory
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 workspace repos
+
+```text
+Discover independent Git repositories below a project directory
+
+Usage: h2 workspace repos [OPTIONS]
+
+Options:
+      --cwd <CWD>  Project directory. Defaults to the current directory of h2
+      --json       JSON output even in a terminal
+  -h, --help       Print help
+```
+
 ## h2 worktree
 
 ```text

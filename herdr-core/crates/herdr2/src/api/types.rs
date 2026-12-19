@@ -21,6 +21,21 @@ pub struct CoreInfo {
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct Empty {}
 
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+pub struct WorkspaceReposParams {
+    /// Project directory. It may be a non-Git directory containing independent Git repositories.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct WorkspaceReposResult {
+    pub workspace_root: String,
+    pub repositories: Vec<crate::workspace_repos::LocalGitRepoStatus>,
+    pub repository_count: usize,
+}
+
 // Request types below are both the API's params (serde, schema) and the CLI's
 // arguments (clap): one definition, one doc comment for `--help` and schema.
 // `#[arg(skip)]` fields are filled in by h2 itself.

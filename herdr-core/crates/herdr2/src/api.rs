@@ -101,6 +101,9 @@ methods! { 'a => Ctx<'a>;
     "server.status" => server_status, Empty => StatusResult,
         "This core's identity, version, pid, uptime and agent counts.",
         errors [];
+    "workspace.repos" => workspace_repos, WorkspaceReposParams => WorkspaceReposResult,
+        "Discover local Git repositories below a workspace directory and return read-only per-repository status.",
+        errors ["invalid_params"];
     "server.stop" => server_stop, Empty => StopResult,
         "Stop the core and its ACP agents. Kept agents recover when the core next starts.",
         errors [];
@@ -692,6 +695,24 @@ async fn server_status(core: Ctx<'_>, _: Empty) -> Result<StatusResult, RpcError
         keeps_running_after_logout,
         logout_linger_user,
     })
+}
+
+async fn workspace_repos(_: Ctx<'_>, p: WorkspaceReposParams) -> Result<WorkspaceReposResult, RpcError> {
+    let cwd = p
+        .cwd
+        .filter(|value| !value.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .ok_or_else(|| RpcError::invalid_params("workspace directory is unavailable"))?;
+    let root = cwd
+        .canonicalize()
+        .map_err(|e| RpcError::invalid_params(format!("invalid workspace directory {}: {e}", cwd.display())))?;
+    if !root.is_dir() {
+        return Err(RpcError::invalid_params(format!("workspace directory is not a directory: {}", root.display())));
+    }
+    let repositories = crate::workspace_repos::inspect_local_git_workspace(&root);
+    let repository_count = repositories.len();
+    Ok(WorkspaceReposResult { workspace_root: root.to_string_lossy().into_owned(), repositories, repository_count })
 }
 
 async fn server_stop(core: Ctx<'_>, _: Empty) -> Result<StopResult, RpcError> {

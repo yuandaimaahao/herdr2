@@ -27,6 +27,7 @@ mod server;
 mod session;
 pub(crate) mod skill;
 mod update;
+mod workspace;
 mod worktree;
 use file::*;
 use machine::*;
@@ -301,6 +302,8 @@ enum Cmd {
     },
     /// Hidden Git ref checkpoints, pure turn diffs, and session/workspace rollback (`ls`, `snap`, `diff`, `rollback`).
     Checkpoint(checkpoint::CheckpointCli),
+    /// Discover independent Git repositories below a project directory and show their status.
+    Workspace(workspace::WorkspaceCli),
     /// Inspect historical CLI agent sessions for a workspace and generate full-access resume commands (`ls`, `read`).
     Session(session::SessionCli),
     /// Schedule recurring or one-shot tasks for ACP or CLI agents (`ls`, `create`, `edit`, `pause`, `resume`, `run`, `cancel`, `rm`, `runs`, `output`, `status`).
@@ -904,6 +907,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             }
         },
         Cmd::Checkpoint(p) => checkpoint::execute(&paths, p)?,
+        Cmd::Workspace(p) => workspace::execute(&paths, p)?,
         Cmd::Session(p) => session::execute(&paths, p)?,
         Cmd::Cron(p) => cron::execute(&paths, p)?,
         Cmd::Im(p) => im::run(&paths, p, json)?,

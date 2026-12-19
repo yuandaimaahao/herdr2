@@ -1,11 +1,35 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, agents, theme, run, window, keys, settings } from "herdr";
+import { spaces, agents, theme, run, window, keys, settings, h2 } from "herdr";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
 
 export default class WorkspaceStatus extends View {
+  init(_props, cx) {
+    this.repoKey = null;
+    this.repoInfo = null;
+    this.refresh(cx);
+    cx.timer.every(10000, (cx) => this.refresh(cx));
+  }
+
+  refresh(cx) {
+    const space = spaces().find(s => s.active);
+    const folder = space?.folder;
+    if (!folder || this.repoKey === folder || typeof h2 !== "function") return;
+    this.repoKey = folder;
+    cx.spawn(async (acx) => {
+      try {
+        const res = await h2(["workspace", "repos", "--json", "--cwd", folder], { timeout: 15000 });
+        if (res?.code === 0 && this.repoKey === folder) {
+          const parsed = JSON.parse(res.stdout || "{}");
+          this.repoInfo = Array.isArray(parsed.repositories) ? parsed.repositories : [];
+          acx.notify();
+        }
+      } catch {}
+    });
+  }
+
   // The palette key as actually bound, not a hardcoded one; without a
   // binding the hint stays useful ("commands") instead of lying.
   hint(t) {
@@ -18,17 +42,21 @@ export default class WorkspaceStatus extends View {
     return key ? `${key}  ${word}` : word;
   }
 
-  render() {
+  render(cx) {
     const t = theme();
+    this.refresh(cx);
     const space = spaces().find(s => s.active);
     const list = agents();
     const needs = list.filter(a => a.status === "blocked").length;
     const label = (icon, text) => h_flex().gap(6).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
     const agentText = tr(`${list.length} ${list.length === 1 ? "agent" : "agents"}`, `${list.length} 个智能体`);
     const needsText = tr(`· ${needs} ${needs === 1 ? "needs" : "need"} you`, `· ${needs} 待确认`);
+    const repoCount = Array.isArray(this.repoInfo) ? this.repoInfo.length : 0;
+    const changedCount = Array.isArray(this.repoInfo) ? this.repoInfo.reduce((n, repo) => n + Number(repo?.changed_files || 0), 0) : 0;
     return h_flex().size_full().px(14).gap(16).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
       .child(label(space?.machine ? "server" : "monitor", space?.machine ?? tr("This computer", "本机")))
       .when(Boolean(space?.branch), el => el.child(label("branch", space.branch)))
+      .when(repoCount > 0, el => el.child(label("git-compare", tr(`${repoCount} repos · ${changedCount} changed`, `${repoCount} 个仓库 · ${changedCount} 个变更`))))
       .child(h_flex().gap(6).items_center().child(div().size(6).rounded(3).bg(t.dim)).child(agentText)
         .when(needs > 0, el => el.child(div().text_color(t.blocked).child(needsText))))
       .child(div().flex_1())

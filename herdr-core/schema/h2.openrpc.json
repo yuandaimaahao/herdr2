@@ -6119,6 +6119,57 @@
         ],
         "type": "object"
       },
+      "LocalGitRepoStatus": {
+        "description": "The observable state of one repository in a local workspace.",
+        "properties": {
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "changed_files": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "changed_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "clean": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "head": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "logical_name": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "logical_name",
+          "root",
+          "changed_files",
+          "changed_paths",
+          "clean"
+        ],
+        "type": "object"
+      },
       "LoginSession": {
         "description": "The OS login a process inherited, rather than text restored from its environment.",
         "properties": {
@@ -13125,6 +13176,30 @@
           }
         ]
       },
+      "WorkspaceReposResult": {
+        "properties": {
+          "repositories": {
+            "items": {
+              "$ref": "#/components/schemas/LocalGitRepoStatus"
+            },
+            "type": "array"
+          },
+          "repository_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workspace_root": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_root",
+          "repositories",
+          "repository_count"
+        ],
+        "type": "object"
+      },
       "WorktreeMergeResult": {
         "description": "`worktree.merge` result.",
         "properties": {
@@ -13384,6 +13459,40 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/StatusResult"
+        }
+      }
+    },
+    {
+      "description": "Discover local Git repositories below a workspace directory and return read-only per-repository status.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        }
+      ],
+      "name": "workspace.repos",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Project directory. It may be a non-Git directory containing independent Git repositories.",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Project directory. It may be a non-Git directory containing independent Git repositories.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/WorkspaceReposResult"
         }
       }
     },

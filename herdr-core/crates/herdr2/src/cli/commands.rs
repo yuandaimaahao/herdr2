@@ -66,6 +66,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("checkpoint diff", "checkpoint.diff"),
     ("checkpoint rollback", "checkpoint.rollback"),
     ("checkpoint bisect", "checkpoint.bisect"),
+    ("workspace repos", "workspace.repos"),
     ("session ls", "session.list"),
     ("session read", "session.read"),
     ("adapter status", "adapter.status"),

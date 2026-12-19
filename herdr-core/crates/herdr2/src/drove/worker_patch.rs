@@ -100,7 +100,16 @@ pub fn execute_worker_guard_hook() -> Result<(Value, String), RpcError> {
 pub fn execute_patch_init(attempt_id: &str, raw_paths: &[String]) -> Result<(Value, String), RpcError> {
     let att = require_attempt_id(attempt_id)?;
     let work_cwd = canon_dir_str(&default_worker_cwd());
-    let targets: Vec<String> = if raw_paths.is_empty() { vec![work_cwd.clone()] } else { raw_paths.to_vec() };
+    let targets: Vec<String> = if raw_paths.is_empty() {
+        let discovered = crate::workspace_repos::discover_local_git_repos(Path::new(&work_cwd));
+        if discovered.is_empty() {
+            vec![work_cwd.clone()]
+        } else {
+            discovered.into_iter().map(|repo| repo.root.to_string_lossy().into_owned()).collect()
+        }
+    } else {
+        raw_paths.to_vec()
+    };
 
     let ledger_path = attempt_ledger_path(&att);
     let patch_path = attempt_patch_path(&att);

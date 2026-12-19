@@ -13,6 +13,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use schemars::JsonSchema;
+use serde::Serialize;
 
 /// One local Git repository discovered below a workspace root.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +27,20 @@ pub struct LocalGitRepo {
     pub logical_name: String,
     /// Absolute repository root (never the `.git` directory).
     pub root: PathBuf,
+}
+
+/// The observable state of one repository in a local workspace.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct LocalGitRepoStatus {
+    pub logical_name: String,
+    pub root: PathBuf,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub changed_files: usize,
+    pub changed_paths: Vec<String>,
+    pub clean: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Discovers local Git repositories below `workspace_root`, sorted by
@@ -81,6 +99,55 @@ pub fn discover_local_git_repos(workspace_root: &Path) -> Vec<LocalGitRepo> {
     }
 
     repos.into_values().collect()
+}
+
+/// Discovers repositories and reads their status without changing any Git state.
+pub fn inspect_local_git_workspace(workspace_root: &Path) -> Vec<LocalGitRepoStatus> {
+    discover_local_git_repos(workspace_root).into_iter().map(|repo| inspect_repo(repo)).collect()
+}
+
+fn inspect_repo(repo: LocalGitRepo) -> LocalGitRepoStatus {
+    let run = |args: &[&str]| {
+        Command::new("git")
+            .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
+            .args(args)
+            .current_dir(&repo.root)
+            .stdin(Stdio::null())
+            .output()
+    };
+    let branch = run(&["branch", "--show-current"])
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|value| !value.is_empty());
+    let head = run(&["rev-parse", "--verify", "HEAD"])
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|value| !value.is_empty());
+    let status = run(&["status", "--porcelain=v1", "--untracked-files=normal"]);
+    let (changed_paths, error) = match status {
+        Ok(out) if out.status.success() => (
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|line| line.get(3..).map(str::trim).filter(|path| !path.is_empty()).map(str::to_owned))
+                .collect::<Vec<_>>(),
+            None,
+        ),
+        Ok(out) => (Vec::new(), Some(String::from_utf8_lossy(&out.stderr).trim().to_string())),
+        Err(err) => (Vec::new(), Some(err.to_string())),
+    };
+    let changed_files = changed_paths.len();
+    LocalGitRepoStatus {
+        logical_name: repo.logical_name,
+        root: repo.root,
+        branch,
+        head,
+        changed_files,
+        changed_paths,
+        clean: error.is_none() && changed_files == 0,
+        error,
+    }
 }
 
 /// Marker-based check: a regular `.git` directory or file marks a working-tree
@@ -194,6 +261,34 @@ mod tests {
         assert_eq!(repos.len(), 1);
         assert_eq!(repos[0].logical_name, ".");
         assert_eq!(repos[0].root, fs::canonicalize(root).unwrap());
+    }
+
+    #[test]
+    fn inspects_branch_head_and_changed_paths_without_mutating_the_repo() {
+        let scratch = Scratch::new("status");
+        let repo = scratch.path.join("A1");
+        fs::create_dir_all(&repo).unwrap();
+        let run = |args: &[&str]| {
+            let out = Command::new("git").args(args).current_dir(&repo).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "herdr2-test@example.invalid"]);
+        run(&["config", "user.name", "Herdr2 Test"]);
+        fs::write(repo.join("tracked.txt"), "before\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "initial"]);
+        fs::write(repo.join("tracked.txt"), "after\n").unwrap();
+        fs::write(repo.join("new.txt"), "new\n").unwrap();
+
+        let status = inspect_local_git_workspace(&scratch.path);
+        assert_eq!(status.len(), 1);
+        assert_eq!(status[0].logical_name, "A1");
+        assert!(status[0].branch.is_some());
+        assert!(status[0].head.is_some());
+        assert_eq!(status[0].changed_files, 2);
+        assert_eq!(status[0].changed_paths, vec!["tracked.txt", "new.txt"]);
+        assert!(!status[0].clean);
     }
 
     #[cfg(unix)]

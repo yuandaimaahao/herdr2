@@ -178,6 +178,8 @@ export default class Changes extends View {
     this.selectedCommitFile = null;
     this.commitDiffSeq = 0;
     this.root = null;
+    this.multiRepo = false;
+    this.multiRepoLoading = false;
     this.logicalRoot = null;
     this.cwd = null;
     this.externalFiles = [];
@@ -209,6 +211,53 @@ export default class Changes extends View {
           if (this.watched === root) this.refresh(cx);
         }
       } catch { this.watched = null; }
+    });
+  }
+
+  loadMultiRepoStatus(cwd, on, context, cx) {
+    if (this.multiRepoLoading || on || typeof h2 !== "function") return;
+    this.multiRepoLoading = true;
+    cx.spawn(async (acx) => {
+      try {
+        const args = ["workspace", "repos", "--json", "--cwd", cwd];
+        const res = await h2(args, { timeout: 15000 });
+        if (this.viewKey() !== context || res?.code !== 0) return;
+        const parsed = JSON.parse(res.stdout || "{}");
+        const rows = [];
+        for (const repo of Array.isArray(parsed.repositories) ? parsed.repositories : []) {
+          const repoRoot = String(repo.root || "");
+          const name = String(repo.logical_name || repoRoot);
+          for (const relPath of Array.isArray(repo.changed_paths) ? repo.changed_paths : []) {
+            rows.push({
+              path: `${name}/${relPath}`,
+              relPath,
+              repoRoot,
+              status: "M",
+              add: 0,
+              del: 0,
+              staged: false,
+            });
+          }
+        }
+        this.multiRepo = true;
+        this.root = null;
+        this.cwd = cwd;
+        this.on = on;
+        this.files = rows;
+        this.error = rows.length ? null : tr("No uncommitted changes in discovered repositories", "发现的仓库暂无未提交变更");
+        this.gitBranch = null;
+        this.gitStatus = null;
+        this.gitLog = [];
+        this.gitCommitTotal = 0;
+        this.selectedExternal = null;
+        this.open = rows.length ? rows[0].path : null;
+        acx.notify();
+      } catch (e) {
+        if (this.viewKey() === context) this.error = String(e);
+      } finally {
+        this.multiRepoLoading = false;
+        acx.notify();
+      }
     });
   }
 
@@ -523,6 +572,8 @@ export default class Changes extends View {
             this.open = null;
           }
           this.error = "Not a git repository";
+          this.multiRepo = false;
+          this.loadMultiRepoStatus(cwd, on, context, cx);
           return;
         }
         const [topRootLine = "", topPrefixLine = ""] = String(top.stdout ?? "").replace(/\r\n/g, "\n").split("\n");
@@ -591,6 +642,7 @@ export default class Changes extends View {
         const files = parsed.files.map((f) => ({ ...f, ...(stats[f.path] ?? { add: 0, del: 0 }) }));
         if (this.viewKey() !== context) return;
         this.root = root;
+        this.multiRepo = false;
         this.logicalRoot = logicalRoot;
         this.cwd = cwd;
         this.on = on;
@@ -718,11 +770,13 @@ export default class Changes extends View {
   }
 
   async load(path, context) {
-    const file = this.files.find((f) => f.path === path), root = this.root, on = this.on;
+    const file = this.files.find((f) => f.path === path), root = file?.repoRoot || this.root, on = this.on;
     if (!file) return;
+    const gitPath = file.relPath || path;
+    if (!root) return;
     let lines;
     if (file.fresh || (!this.hasHead && file.status === "A")) {
-      const text = await readTextFile(`${root}/${path}`, { on }).catch(() => null);
+      const text = await readTextFile(`${root}/${gitPath}`, { on }).catch(() => null);
       if (text === null) lines = ["Cannot preview this file (binary, too large, or unreadable)"];
       else if (text.includes("\0")) lines = ["Binary file · no text diff"];
       else {
@@ -730,7 +784,7 @@ export default class Changes extends View {
         lines = [`@@ -0,0 +1,${file.add} @@`, ...text.slice(0, 400000).replace(/\n$/, "").split("\n").slice(0, 1500).map((l) => `+${l}`)];
       }
     } else {
-      const r = await exec("git", [...READ, "diff", ...(this.hasHead ? ["HEAD"] : []), "--no-ext-diff", "--no-textconv", "--no-color", "--", path], { cwd: root, on });
+      const r = await exec("git", [...READ, "diff", ...(this.hasHead ? ["HEAD"] : []), "--no-ext-diff", "--no-textconv", "--no-color", "--", gitPath], { cwd: root, on });
       if (r.code !== 0) throw new Error(r.stderr);
       const all = r.stdout.replace(/\n$/, "").split("\n"), first = all.findIndex((l) => l.startsWith("@@"));
       lines = first < 0 ? [file.binary ? "Binary file changed" : "No text diff available"] : all.slice(first);
@@ -1248,7 +1302,7 @@ export default class Changes extends View {
   }
 
   commit(cx) {
-    if (!this.message.trim() || !this.root || this.busy || this.loading || this.context !== this.viewKey()) return;
+    if (!this.message.trim() || !this.root || this.multiRepo || this.busy || this.loading || this.context !== this.viewKey()) return;
     const root = this.root, on = this.on, context = this.context, message = this.message.trim();
     this.busy = true; this.note = null;
     cx.spawn(async (cx) => {
@@ -1265,7 +1319,7 @@ export default class Changes extends View {
   }
 
   suggestCommitMessage(cx) {
-    if (this.aiCommitLoading || !this.root || !this.files.length || this.busy || typeof h2 !== "function") return;
+    if (this.aiCommitLoading || !this.root || this.multiRepo || !this.files.length || this.busy || typeof h2 !== "function") return;
     const root = this.root, on = this.on, context = this.context;
     this.aiCommitLoading = true;
     this.note = null;
