@@ -196,6 +196,16 @@ test("Worktree dialog delegates create and remove to paired Harness helpers", as
     pairedCreate,
     pairedStatus,
     pairedRemove,
+    git: async (cwd: string, args: string[], on: any) => {
+      const r = await execMock("git", args, { cwd, on });
+      return { ok: r.code === 0, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim(), code: r.code };
+    },
+    currentBranch: async () => "feat-demo",
+    isBranchUnmerged: async () => false,
+    isManagedWorkerWorktreePath: () => false,
+    isWorktreeAlreadyRemoved: () => false,
+    repoOf: async () => ({ main: "/work/h", top: "/work/h", name: "h", linked: false }),
+    submodules: async () => ({ mods: [], unpushed: [] }),
     h2: async () => ({ code: 0, stdout: "{}", stderr: "" }),
     props: () => ({ overlay: "ov", action: "new" }),
     closeOverlay: () => {},
