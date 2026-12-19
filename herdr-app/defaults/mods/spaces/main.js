@@ -7,6 +7,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, settings, keys } from "herdr";
 import { closeSpaceEntry } from "./close_helper.js";
+import { base, isManagedWorkerWorktreePath, place, ScrollKeep, where } from "./list_model.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -48,50 +49,6 @@ function find(node, id) {
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
-// Daemon-owned Pair/Drove isolated worktrees must never appear in the workspace list
-// under any circumstances (regardless of labels, restarts, shells, or unbind --keep-sub).
-function isManagedWorkerWorktreePath(path) {
-  if (typeof path !== "string" || !path.trim()) return false;
-  const segs = path.trim().replace(/\\/g, "/").split("/").filter(Boolean);
-  for (let i = 0; i < segs.length; i++) {
-    const seg = segs[i];
-    if (seg.startsWith("herdr2-wt-")) {
-      if (seg.startsWith("herdr2-wt-provider-") || seg.startsWith("herdr2-wt-harness-")) return true;
-      if (i >= 1 && (segs[i - 1] === "worktrees" || segs[i - 1] === "explore" || segs[i - 1] === "verify")
-        && segs.slice(0, i - 1).some((p) => p === "pair" || p === "drove" || p.includes("herdr2"))) {
-        return true;
-      }
-      if (i >= 2 && segs[i - 2] === "worktrees" && segs.slice(0, i - 2).includes("drove")) return true;
-    }
-    if (seg.startsWith("drove-") && i >= 1 && segs[i - 1].endsWith(".worktrees")) return true;
-  }
-  return false;
-}
-
-// Where a space is now: its locked folder when an agent is open, else its active tab's focused
-// terminal folder, else its first terminal's, else where it was made.
-// `ps`: panes(), read once by the caller (each read copies every pane).
-function place(s, ps) {
-  if (s.locked && s.folder) return s.folder;
-  const nonManaged = (p) => p.cwd && !isManagedWorkerWorktreePath(p.cwd);
-  const activeTab = (s.tabs ?? []).find((c) => c.active)?.id;
-  if (activeTab) {
-    const active = ps.find((p) => p.tab === activeTab && (p.focused || p.tab_focused) && nonManaged(p))
-      ?? ps.find((p) => p.tab === activeTab && nonManaged(p));
-    if (active?.cwd) return active.cwd;
-  }
-  const tabs = new Set((s.tabs ?? []).map((c) => c.id));
-  const nonManagedCwd = ps.find((p) => tabs.has(p.tab) && nonManaged(p))?.cwd;
-  if (nonManagedCwd) return nonManagedCwd;
-  if (s.folder) return s.folder;
-  if (activeTab) {
-    const active = ps.find((p) => p.tab === activeTab && (p.focused || p.tab_focused) && p.cwd)
-      ?? ps.find((p) => p.tab === activeTab && p.cwd);
-    if (active?.cwd) return active.cwd;
-  }
-  return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
-}
-
 // A Pair worker, its reviewer or explorer, and a Drove worker can each hold a
 // dedicated space. Any space backed by a daemon-managed Pair/Drove worktree path
 // is ALWAYS hidden regardless of labels, snapshot completeness, or extra panes.
@@ -124,8 +81,6 @@ const RAIL_CELL = 32;
 // stays readable instead of turning into an ellipsis next to a long branch.
 const SIDE_MIN = 48;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
-const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
-const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
@@ -183,6 +138,10 @@ export default class Spaces extends View {
     this.snapFromOrder = null;
     this.snapUntil = 0;
     this.scroll = ScrollHandle.new(); // the list's position: the active space is brought into view through it
+    this.keep = new ScrollKeep();
+    // Any offset change the reveal itself didn't make (wheel, trackpad, scrollbar,
+    // a restore) is the person moving the list: the policy then stops auto-revealing.
+    this.scroll.on_scroll(() => this.keep.userMoved());
     this.activeAt = -1; // the active space's place among the list's children (headers and rows), -1 when not drawn
     this.machines = [];
     try {
@@ -1001,13 +960,11 @@ export default class Spaces extends View {
     }
     if (changed) setShared("space.colors", kept);
     const list = this.grouped(t, collapsed);
-    // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.
-    const active = sp.find(p => p.active)?.id;
-    if (active !== this.revealed || this.activeAt !== this.revealedAt) {
-      this.revealed = active;
-      this.revealedAt = this.activeAt;
-      if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
-    }
+    // Reveal the active space when it genuinely changes, or when its row is first
+    // drawn. Background updates that merely shift row indexes never re-reveal, and
+    // once the person has scrolled the list it stays where they left it.
+    const at = this.keep.reveal(sp.find(p => p.active)?.id ?? null, this.activeAt);
+    if (at !== null) this.scroll.scroll_to_item(at);
     return v_flex().id("spaces-sidebar").relative().size_full().min_h(0).bg(t.chrome).text_size(13)
       .when(Boolean(this.listFocus), (el) => el.track_focus(this.listFocus))
       .on_mouse_move((e, cx) => this.handleDragMove(e, cx))
@@ -1030,9 +987,18 @@ export default class Spaces extends View {
         .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
           .tooltip(withShortcut(tr("New space", "新建工作区"), "space.new"))
           .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14))))
-      .child(v_flex().relative().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
-        // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.
-        .on_size_change((_size, cx) => { if (this.activeAt >= 0 && !this.drag && !this.settling) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
+      .child(v_flex().id("spaces-list").relative().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
+        // Wheel and trackpad over the list are the person's: the reveal policy then leaves the list alone.
+        .on_scroll_wheel(() => { this.keep.userMoved(); })
+        // A block above (another mod's) growing, or the window resizing, can shrink this list and
+        // push the active space out — but only a real shrink after a known height reveals it, and
+        // never once the person has scrolled.
+        .on_size_change((size, cx) => {
+          if (this.drag || this.settling) return;
+          const h = size && typeof size.height === "number" ? size.height : 0;
+          const at = this.keep.shrank(h, this.activeAt);
+          if (at !== null) { this.scroll.scroll_to_item(at); cx.notify(); }
+        })
         .on_mouse_up("left", (_e, cx) => {
           if (this.drag) this.finishDrag(cx);
           else { this.pressed = null; this.over = null; cx.notify(); }

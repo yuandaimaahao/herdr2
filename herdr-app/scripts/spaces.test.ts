@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { base, isManagedWorkerWorktreePath, place, where, ScrollKeep } from "../defaults/mods/spaces/list_model.js";
 const source = (await readFile(new URL("../defaults/mods/spaces/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Spaces", "class Spaces").replace(/^export /gm, "");
 
@@ -19,7 +20,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     terminals: [] as { address: string; labels?: Record<string, string> }[],
   };
   // The list's scroll position: the requests the view makes are what the sidebar would scroll by.
-  const ScrollHandle = { new: () => ({ calls: [] as number[], scroll_to_item(index: number) { this.calls.push(index); } }) };
+  const ScrollHandle = { new: () => ({ calls: [] as number[], scroll_to_item(index: number) { this.calls.push(index); }, on_scroll() { return true; } }) };
   const theme = () => new Proxy({}, { get: () => "#000000" });
   const tracked: unknown[] = [];
   const element: any = new Proxy({}, { get: (_, method) => (...args: any[]) => {
@@ -27,7 +28,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     if (method === "track_scroll") tracked.push(args[0]);
     return element;
   } });
-  const Spaces = new Function("View", "hc", "localStorage", "spaces", "panes", "terminals", "run", "v_flex", "h_flex", "div", "svg", "shared", "machines", "exec", "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared", `${source}; return Spaces;`)(
+  const Spaces = new Function("View", "hc", "localStorage", "spaces", "panes", "terminals", "run", "v_flex", "h_flex", "div", "svg", "shared", "machines", "exec", "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared", "ScrollKeep", "isManagedWorkerWorktreePath", "place", "where", "base", `${source}; return Spaces;`)(
     class {},
     async (args: string[]) => {
       calls.push(args);
@@ -42,12 +43,14 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
       moves.push(args);
     },
     ...Array(4).fill(() => element), () => null, () => availability, execGit, () => ({ active: true }), watch,
-    ScrollHandle, theme, () => env.layout, () => {},
+    ScrollHandle, theme, () => env.layout, () => {}, ScrollKeep,
+    isManagedWorkerWorktreePath, place, where, base,
   );
   const view = new Spaces();
   view.reconnecting = {};
   view.folded = new Set(["cloud"]);
   view.refreshMachines = () => {};
+  view.keep = new ScrollKeep();
   const cx = { timer: { every() {} }, notify() {}, spawn(fn: (cx: unknown) => Promise<unknown>) { tasks.push(fn(cx)); } };
   return { view, calls, tasks, cx, storage, moves, handlers, snapshot, availability, env, tracked };
 }
@@ -691,13 +694,18 @@ test("the narrow rail reveals the same child", () => {
   expect(h.view.scroll.calls).toEqual([2]);
 });
 
-test("the list reveals the active space again when its own size changes, and only then", () => {
+test("the list reveals the active space again when its viewport shrinks, and only then", () => {
   const h = withHandle(scrollHarness(spaceList(["a", "b", "c", "d"], "d")));
   let notified = 0;
   h.cx.notify = () => { notified++; };
   h.view.render();
   expect(h.view.scroll.calls).toEqual([3]);
-  h.handlers.on_size_change({ width: 200, height: 60 }, h.cx);
+  h.handlers.on_size_change({ width: 200, height: 60 }, h.cx); // first observation just records the height
+  expect(h.view.scroll.calls).toEqual([3]);
+  expect(notified).toBe(0);
+  h.handlers.on_size_change({ width: 200, height: 80 }, h.cx); // growth never reveals
+  expect(h.view.scroll.calls).toEqual([3]);
+  h.handlers.on_size_change({ width: 200, height: 60 }, h.cx); // a genuine shrink reveals
   expect(h.view.scroll.calls).toEqual([3, 3]);
   expect(notified).toBe(1);
   h.view.render();
@@ -709,25 +717,26 @@ test("a size change with no active row drawn asks for nothing", () => {
   h.view.folded = new Set(["cloud"]);
   h.view.render();
   h.handlers.on_size_change({ width: 200, height: 60 }, h.cx);
+  h.handlers.on_size_change({ width: 200, height: 40 }, h.cx); // even a real shrink: no row to reveal
   expect(h.view.scroll.calls).toEqual([]);
 });
 
-test("the list reveals the active space again when a machine header shifts its place", () => {
+test("a machine header shifting the active row's place does not re-scroll", () => {
   const h = withHandle(scrollHarness(spaceList(["a", "b", "c", "d"], "b")));
   h.view.render();
   expect(h.view.scroll.calls).toEqual([1]);
-  // A machine joins: its header and rows come after this computer's, and now this computer gets a header too,
-  // so the same active space sits one child further down.
+  // A machine joins: its header and rows come after this computer's, and now this computer gets a
+  // header too, so the same active space sits one child further down. The active space itself did
+  // not change and the list is where the person left it, so nothing scrolls.
   h.snapshot.push({ id: "r1", folder: "/r1", machine: "cloud", active: false });
   h.view.shown.add("r1");
   h.view.render();
-  expect(h.view.scroll.calls).toEqual([1, 2]);
+  expect(h.view.scroll.calls).toEqual([1]);
   h.view.render();
-  expect(h.view.scroll.calls).toEqual([1, 2]);
+  expect(h.view.scroll.calls).toEqual([1]);
 });
 
 test("locked space with an open agent keeps its folder even when a terminal tab cds elsewhere", () => {
-  const place = new Function("View", `${source}; return place;`)(class {});
   const lockedSpace = {
     id: "sp-a",
     folder: "/work/ProjA",
@@ -758,4 +767,74 @@ test("locked space with an open agent keeps its folder even when a terminal tab 
     { tab: "tb-split", focused: false, tab_focused: true, cwd: "/work/RightRepo" },
   ];
   expect(place(inactiveSplitSpace, splitPanes)).toBe("/work/RightRepo");
+});
+
+test("spaces list scroll container keeps a stable id", () => {
+  // Without an explicit id the shell keys the element by its per-render spec index,
+  // so any sibling/child shape change remounts the scroll area and its observers.
+  expect(source).toMatch(/v_flex\(\)\.id\("spaces-list"\)\.[^\n]*track_scroll\(this\.scroll\)/);
+});
+
+test("scroll container wires wheel and offset tracking into the reveal policy", () => {
+  expect(source).toMatch(/on_scroll_wheel\(\(\) => \{ this\.keep\.userMoved\(\); \}\)/);
+  expect(source).toMatch(/this\.scroll\.on_scroll\(\(\) => this\.keep\.userMoved\(\)\)/);
+  expect(source).toMatch(/this\.keep\.reveal\(sp\.find\(p => p\.active\)\?\.id \?\? null, this\.activeAt\)/);
+  // The old unconditional guards must be gone.
+  expect(source).not.toMatch(/this\.activeAt !== this\.revealedAt/);
+  expect(source).not.toMatch(/scroll_to_item\(this\.activeAt\); cx\.notify\(\)/);
+});
+
+test("the person's wheel or scrollbar move suppresses auto-reveal until the active space changes", () => {
+  const h = withHandle(scrollHarness(spaceList(["a", "b", "c", "d"], "d")));
+  h.view.render();
+  expect(h.view.scroll.calls).toEqual([3]);
+  h.handlers.on_scroll_wheel({}, h.cx); // wheel over the list
+  h.view.render();
+  expect(h.view.scroll.calls).toEqual([3]); // background re-render: stays put
+  // Switching to another workspace still reveals it, and clears the suppression.
+  h.snapshot.forEach(s => { s.active = s.id === "a"; });
+  h.view.render();
+  expect(h.view.scroll.calls).toEqual([3, 0]);
+  // A later shrink reveals again now that the suppression was cleared.
+  h.handlers.on_size_change({ width: 200, height: 60 }, h.cx);
+  h.handlers.on_size_change({ width: 200, height: 40 }, h.cx);
+  expect(h.view.scroll.calls).toEqual([3, 0, 0]);
+});
+
+test("reveal policy: re-renders and index shifts never re-scroll; a real active change does", () => {
+  const k = new ScrollKeep();
+  expect(k.reveal("a", 3)).toBe(3); // first render reveals the active space
+  expect(k.reveal("a", 3)).toBeNull(); // identical re-render: nothing moves
+  expect(k.reveal("a", 5)).toBeNull(); // index shifted by background updates: stays put
+  expect(k.reveal("a", -1)).toBeNull(); // active row temporarily undrawn: stays put
+  k.userMoved();
+  expect(k.reveal("a", 7)).toBeNull(); // the person's scroll wins over any shift
+  expect(k.shrank(100, 7)).toBeNull(); // first height observation primes the known height
+  expect(k.reveal("b", 2)).toBe(2); // switching workspaces reveals the new one...
+  expect(k.reveal("b", 4)).toBeNull(); // ...and clears the suppression
+  expect(k.shrank(90, 4)).toBe(4);
+});
+
+test("reveal policy: the active row appearing later is revealed once, unless the person scrolled", () => {
+  const k = new ScrollKeep();
+  expect(k.reveal("a", -1)).toBeNull(); // active space not drawn yet
+  expect(k.reveal("a", 6)).toBe(6); // its row shows up: reveal once
+  expect(k.reveal("a", 6)).toBeNull();
+
+  const k2 = new ScrollKeep();
+  k2.reveal("a", -1);
+  k2.userMoved();
+  expect(k2.reveal("a", 6)).toBeNull(); // scrolled while the row was absent: leave it be
+});
+
+test("shrink reveal: only a genuine shrink after a known height, never after user scroll", () => {
+  const k = new ScrollKeep();
+  expect(k.shrank(400, 3)).toBeNull(); // first observation (mount) is not a shrink
+  expect(k.shrank(400, 3)).toBeNull(); // unchanged size
+  expect(k.shrank(500, 3)).toBeNull(); // growth
+  expect(k.shrank(380, 3)).toBe(3); // real shrink reveals the active row
+  expect(k.shrank(380, 3)).toBeNull();
+  expect(k.shrank(0, 3)).toBeNull(); // collapsed to zero: never reveals
+  k.userMoved();
+  expect(k.shrank(300, 3)).toBeNull(); // the person scrolled: shrink leaves the view alone
 });
