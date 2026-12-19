@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::checkpoint::CheckpointFileStat;
 use schemars::JsonSchema;
@@ -210,7 +210,7 @@ pub fn inspect_local_git_workspace(workspace_root: &Path) -> Vec<LocalGitRepoSta
 
 fn inspect_repo(repo: LocalGitRepo) -> LocalGitRepoStatus {
     let run = |args: &[&str]| {
-        Command::new("git")
+        crate::platform::bg_command("git")
             .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
             .args(args)
             .current_dir(&repo.root)
@@ -371,7 +371,7 @@ mod tests {
         let repo = scratch.path.join("A1");
         fs::create_dir_all(&repo).unwrap();
         let run = |args: &[&str]| {
-            let out = Command::new("git").args(args).current_dir(&repo).output().unwrap();
+            let out = crate::platform::bg_command("git").args(args).current_dir(&repo).output().unwrap();
             assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         };
         run(&["init", "-q"]);

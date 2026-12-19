@@ -83,6 +83,7 @@ fn exiting_or_switching_cli_agent_clears_stale_checkpoints_but_preserves_plain_s
                     label: None,
                     label_source: None,
                     files: vec![],
+                    multi_repo: None,
                     ts_ms: 10,
                 }],
                 ..Default::default()
@@ -118,6 +119,7 @@ fn exiting_or_switching_cli_agent_clears_stale_checkpoints_but_preserves_plain_s
                     label: None,
                     label_source: None,
                     files: vec![],
+                    multi_repo: None,
                     ts_ms: 10,
                 }],
                 ..Default::default()
@@ -146,6 +148,7 @@ fn exiting_or_switching_cli_agent_clears_stale_checkpoints_but_preserves_plain_s
                     label: Some("manual".into()),
                     label_source: Some("manual".into()),
                     files: vec![],
+                    multi_repo: None,
                     ts_ms: 20,
                 }],
                 ..Default::default()
@@ -181,6 +184,7 @@ fn exiting_or_switching_cli_agent_clears_stale_checkpoints_but_preserves_plain_s
                         label: None,
                         label_source: None,
                         files: vec![],
+                        multi_repo: None,
                         ts_ms: 100,
                     },
                     CheckpointMeta {
@@ -193,6 +197,7 @@ fn exiting_or_switching_cli_agent_clears_stale_checkpoints_but_preserves_plain_s
                         label: None,
                         label_source: None,
                         files: vec![],
+                        multi_repo: None,
                         ts_ms: 200,
                     },
                 ],
@@ -233,6 +238,7 @@ fn exiting_or_switching_cli_agent_clears_stale_checkpoints_but_preserves_plain_s
                     label: None,
                     label_source: None,
                     files: vec![],
+                    multi_repo: None,
                     ts_ms: 300,
                 }],
                 ..Default::default()

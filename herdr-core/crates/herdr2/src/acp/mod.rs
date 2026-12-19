@@ -3079,6 +3079,7 @@ mod tests {
             label: None,
             label_source: None,
             files: vec![],
+            multi_repo: None,
             ts_ms: 98_000,
         });
         assert!(!should_refresh_turn0(&tc, 1, 100_000));
