@@ -63,9 +63,9 @@
 
 本轮已完成 Phase 1，并接入了 Phase 2 的只读状态查询、Phase 3 的 Changes/Workspace Status 聚合，以及 Phase 4 的逐仓 Checkpoint 捕获、跨仓 diff 和带确认回滚基础。Phase 5 已完成按仓库选择提交、只读 Worktree 规划、聚合 checkout 的安全创建/校验/清理工具，以及 Pair 对非 Git 多仓根目录的 fail-closed 预检。Phase 6 已补充扫描深度与排除规则、空轮次和 pre-turn 快照、QA 契约覆盖与模块拆分。
 
-已落地的能力包括 `workspace.repos` 和 `workspace.worktree_plan` RPC、对应 CLI、扫描深度与排除目录选项、桌面端仓库状态聚合、按仓库选择性提交、Drove 默认逐仓基线、逐仓隐藏 Checkpoint ref、空轮次与 pre-turn 多仓快照、跨仓文件路径隔离和回滚前逐仓安全检查。Worktree 模块提供确定性 manifest、逐仓 detached checkout 的全量失败回收、所有权校验和安全清理。Pair 发现非 Git 多仓根目录时会在创建任何目录前给出明确能力错误，避免伪造单仓候选或留下半成品隔离目录。
+已落地的能力包括 `workspace.repos`、`workspace.worktree_plan` 和 `workspace.commit` RPC、对应 CLI、扫描深度与排除目录选项、桌面端仓库状态聚合、按仓库选择性提交、显式路径范围的逐仓提交编排与 dry-run、Drove 默认逐仓基线、逐仓隐藏 Checkpoint ref、空轮次与 pre-turn 多仓快照、跨仓文件路径隔离和回滚前逐仓安全检查。Worktree 模块提供确定性 manifest、逐仓 detached checkout 的全量失败回收、所有权校验和安全清理。Pair 发现非 Git 多仓根目录时会在创建任何目录前给出明确能力错误，避免伪造单仓候选或留下半成品隔离目录。
 
-仍需独立批次推进的能力包括将聚合 checkout 接入完整的 Agent/Pair 运行时生命周期、普通本地多仓的逐仓任务分配与跨仓合入、跨仓原子提交编排、远端仓库适配、Android Repo Manifest/AOSP 专用适配，以及 A 根目录非 Git 文件的独立保护快照。当前实现对此保持显式边界，优先保证单仓行为与多仓安全失败。
+仍需独立批次推进的能力包括将聚合 checkout 接入完整的 Agent/Pair 运行时生命周期、普通本地多仓的逐仓任务分配与跨仓合入、远端仓库适配、Android Repo Manifest/AOSP 专用适配，以及 A 根目录非 Git 文件的独立保护快照。当前实现对此保持显式边界，优先保证单仓行为与多仓安全失败。
 
 ## 验收标准
 
