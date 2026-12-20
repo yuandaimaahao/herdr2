@@ -1843,6 +1843,17 @@
             "description": "Candidate commit SHA (exactly one parent: the base) — unless `branch` is set, in which\ncase the tip of the worker's task branch (a linear chain of worker commits on the base).",
             "type": "string"
           },
+          "multiRepo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MultiRepoCandidate"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Multi-repo candidate."
+          },
           "providerRepos": {
             "additionalProperties": {
               "$ref": "#/components/schemas/RepositoryCommit"
@@ -6608,6 +6619,93 @@
         ],
         "type": "string"
       },
+      "MultiRepoCandidate": {
+        "description": "Per-repository evidence attached to an aggregate multi-repository `Candidate`.",
+        "properties": {
+          "repos": {
+            "description": "Per-repository candidates, sorted by logical name.",
+            "items": {
+              "$ref": "#/components/schemas/MultiRepoCandidateRepo"
+            },
+            "type": "array"
+          },
+          "session_tag": {
+            "description": "Session tag of the task checkout the candidate came from.",
+            "type": "string"
+          },
+          "task_id": {
+            "description": "Task id embedded in every repository's Core-owned task branch.",
+            "type": "string"
+          },
+          "workspace_root": {
+            "description": "Canonical absolute non-Git workspace root.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_root",
+          "session_tag",
+          "task_id",
+          "repos"
+        ],
+        "type": "object"
+      },
+      "MultiRepoCandidateRepo": {
+        "description": "One repository's evidence inside a multi-repository candidate.",
+        "properties": {
+          "base_commit": {
+            "description": "Origin commit the task branch and worktree started from.",
+            "type": "string"
+          },
+          "branch": {
+            "description": "Core-owned task branch checked out in the worktree.",
+            "type": "string"
+          },
+          "changed_files": {
+            "description": "Repo-relative changed files relative to `base_commit`, sorted by path.",
+            "items": {
+              "$ref": "#/components/schemas/ChangedFile"
+            },
+            "type": "array"
+          },
+          "commit": {
+            "description": "Original task branch HEAD commit preserved for this repository.",
+            "type": "string"
+          },
+          "logical_name": {
+            "description": "Stable workspace-relative logical name reported by local repository discovery.",
+            "type": "string"
+          },
+          "origin_root": {
+            "description": "Canonical absolute origin repository root.",
+            "type": "string"
+          },
+          "relative_path": {
+            "description": "Workspace-relative repository path using `/` separators.",
+            "type": "string"
+          },
+          "target_branch": {
+            "description": "Checked-out target branch of the origin repository.",
+            "type": "string"
+          },
+          "tree": {
+            "description": "Tree SHA of the task branch HEAD commit.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "logical_name",
+          "origin_root",
+          "relative_path",
+          "base_commit",
+          "commit",
+          "tree",
+          "target_branch",
+          "branch",
+          "changed_files"
+        ],
+        "type": "object"
+      },
       "MultiRepoCheckpointMeta": {
         "description": "Multi-repository snapshot metadata for one turn.",
         "properties": {
@@ -6657,6 +6755,160 @@
         "required": [
           "turn",
           "ts_ms"
+        ],
+        "type": "object"
+      },
+      "MultiRepoMergeOutcome": {
+        "description": "Per-repository outcome of a sequential multi-repository merge.",
+        "properties": {
+          "baseCommit": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "landedCommit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "logicalName": {
+            "type": "string"
+          },
+          "merged": {
+            "description": "True when this repository required no remaining integration action.",
+            "type": "boolean"
+          },
+          "originRoot": {
+            "type": "string"
+          },
+          "preflight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MergePreflight"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "`\"merged\" | \"already_merged\" | \"unchanged\" | \"manual_required\" | \"error\"`.",
+            "type": "string"
+          },
+          "targetBranch": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "logicalName",
+          "originRoot",
+          "baseCommit",
+          "commit",
+          "branch",
+          "targetBranch",
+          "status",
+          "merged"
+        ],
+        "type": "object"
+      },
+      "MultiRepoTaskCheckoutEntry": {
+        "description": "One repository's task-level aggregate worktree.",
+        "properties": {
+          "base_head": {
+            "description": "Origin `HEAD` commit the task branch and worktree start from.",
+            "type": "string"
+          },
+          "branch": {
+            "description": "Core-owned create-only task branch checked out in the worktree.",
+            "type": "string"
+          },
+          "delivery_mode": {
+            "description": "Delivery mode recorded for this repository (currently always `commits`).",
+            "type": "string"
+          },
+          "exec_cwd": {
+            "description": "Working directory for commands executed in this repository's worktree.",
+            "type": "string"
+          },
+          "logical_name": {
+            "description": "Stable workspace-relative logical name reported by local repository discovery.",
+            "type": "string"
+          },
+          "origin_root": {
+            "description": "Canonical absolute origin repository root.",
+            "type": "string"
+          },
+          "relative_path": {
+            "description": "Workspace-relative repository path using `/` separators.",
+            "type": "string"
+          },
+          "worktree_path": {
+            "description": "Daemon-owned worktree path under the task checkout root.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "logical_name",
+          "origin_root",
+          "relative_path",
+          "base_head",
+          "branch",
+          "worktree_path",
+          "exec_cwd",
+          "delivery_mode"
+        ],
+        "type": "object"
+      },
+      "MultiRepoTaskCheckoutManifest": {
+        "description": "Persisted manifest for one task-level aggregate checkout.",
+        "properties": {
+          "repos": {
+            "description": "Per-repository entries, sorted by logical name.",
+            "items": {
+              "$ref": "#/components/schemas/MultiRepoTaskCheckoutEntry"
+            },
+            "type": "array"
+          },
+          "session_root": {
+            "description": "Root directory under daemon state containing the repository worktrees.",
+            "type": "string"
+          },
+          "session_tag": {
+            "description": "Session tag used to namespace daemon-state paths.",
+            "type": "string"
+          },
+          "task_id": {
+            "description": "Task id embedded in every repository's Core-owned task branch.",
+            "type": "string"
+          },
+          "workspace_root": {
+            "description": "Canonical absolute non-Git workspace root.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_root",
+          "session_tag",
+          "task_id",
+          "session_root",
+          "repos"
         ],
         "type": "object"
       },
@@ -6976,6 +7228,17 @@
           },
           "mainLive": {
             "type": "boolean"
+          },
+          "multiRepoManifest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MultiRepoTaskCheckoutManifest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Active multi-repository aggregate task checkout manifest for non-Git multi-repo\nworkspaces. Omitted for single-repository, provider and legacy snapshot bindings."
           },
           "pendingPermission": {
             "anyOf": [
@@ -8570,6 +8833,10 @@
             "description": "True after successful integration, including a working-tree application.",
             "type": "boolean"
           },
+          "partial": {
+            "description": "True when a multi-repository merge landed some repositories but left others for manual\nintegration. Earlier repositories remain landed; integration is not atomic.",
+            "type": "boolean"
+          },
           "preflight": {
             "anyOf": [
               {
@@ -8588,8 +8855,15 @@
               "null"
             ]
           },
+          "repos": {
+            "description": "Per-repository outcomes for a multi-repository candidate, in logical-name order.\nEmpty for single-repository and provider merges.",
+            "items": {
+              "$ref": "#/components/schemas/MultiRepoMergeOutcome"
+            },
+            "type": "array"
+          },
           "status": {
-            "description": "`\"merged\" | \"applied\" | \"manual_required\" | \"rejected_stale\" | \"done\" (finish without changes)`.",
+            "description": "`\"merged\" | \"applied\" | \"partial_merged\" | \"manual_required\" | \"rejected_stale\" | \"done\" (finish without changes)`.",
             "type": "string"
           },
           "targetBranch": {
