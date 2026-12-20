@@ -57,6 +57,11 @@ pub const MULTI_REPO_AGGREGATE_MANIFEST: &str = "herdr2-multi-checkout.json";
 #[allow(dead_code)]
 pub(crate) mod task;
 
+/// Multi-repository candidate model and builder/validator helpers; wired into Pair scope next.
+#[allow(dead_code)]
+pub(crate) mod candidate;
+pub(crate) use candidate::{MultiRepoCandidate, validate_multi_repo_candidate};
+
 /// Per-repository record persisted by an aggregate multi-repository checkout.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MultiRepoCheckoutEntry {

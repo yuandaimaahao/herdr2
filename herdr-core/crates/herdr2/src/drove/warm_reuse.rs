@@ -78,6 +78,7 @@ mod tests {
     fn candidate(commit: &str) -> Candidate {
         Candidate {
             provider_repos: Default::default(),
+            multi_repo: None,
             base_commit: sha('b'),
             snapshot_parent: None,
             commit: commit.into(),

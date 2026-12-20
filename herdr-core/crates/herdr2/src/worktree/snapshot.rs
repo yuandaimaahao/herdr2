@@ -323,6 +323,7 @@ pub(crate) fn replay(owner: &Path, candidate: &Candidate) -> Result<Option<Candi
     )?;
     Ok(Some(Candidate {
         provider_repos: Default::default(),
+        multi_repo: None,
         snapshot_parent: snapshot_parent(repo, &base_commit),
         base_commit,
         commit,

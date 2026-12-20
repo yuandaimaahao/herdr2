@@ -118,7 +118,7 @@ fn plan_task_from_repos(
     })
 }
 
-fn validate_task_id(raw: &str) -> Result<&str, String> {
+pub(super) fn validate_task_id(raw: &str) -> Result<&str, String> {
     if raw.trim() != raw {
         return Err(format!("invalid task id for a task branch: {raw:?}"));
     }
@@ -126,7 +126,7 @@ fn validate_task_id(raw: &str) -> Result<&str, String> {
     Ok(raw)
 }
 
-fn repo_task_branch(task_id: &str, logical_name: &str) -> Result<String, String> {
+pub(super) fn repo_task_branch(task_id: &str, logical_name: &str) -> Result<String, String> {
     let task_id = validate_task_id(task_id)?;
     validate_relative_path(logical_name, "logical repository name")?;
     let base = wt::task_branch_name(task_id)?;
@@ -308,6 +308,7 @@ fn validate_task_manifest_shape(manifest: &MultiRepoTaskCheckoutManifest) -> Res
         return Err("unsafe or inconsistent task checkout session root".into());
     }
     let mut seen_logical = BTreeSet::new();
+    let mut previous_logical: Option<&str> = None;
     let mut seen_relative = BTreeSet::new();
     let mut seen_branches = BTreeSet::new();
     let mut seen_worktrees = BTreeSet::new();
@@ -328,6 +329,12 @@ fn validate_task_manifest_shape(manifest: &MultiRepoTaskCheckoutManifest) -> Res
         if !seen_logical.insert(entry.logical_name.clone()) {
             return Err(format!("duplicate logical repository name in task manifest: {}", entry.logical_name));
         }
+        if let Some(previous) = previous_logical
+            && previous >= entry.logical_name.as_str()
+        {
+            return Err(format!("task manifest repositories are not sorted by logical name: {}", entry.logical_name));
+        }
+        previous_logical = Some(entry.logical_name.as_str());
         if !seen_relative.insert(entry.relative_path.clone()) {
             return Err(format!("duplicate repository relative path in task manifest: {}", entry.relative_path));
         }
@@ -356,10 +363,9 @@ fn validate_task_manifest_shape(manifest: &MultiRepoTaskCheckoutManifest) -> Res
     Ok(())
 }
 
-/// Validates a task-level aggregate checkout manifest together with every owned worktree's
-/// ownership marker, Git worktree registration, checked-out task branch, branch ref and HEAD.
-/// Read-only; returns the persisted manifest.
-pub(crate) fn validate_multi_repo_task_checkout(session_root: &Path) -> Result<MultiRepoTaskCheckoutManifest, String> {
+/// Loads and structurally validates the persisted task checkout manifest. Shared by the base
+/// checkout validator and the candidate-generation checkout validator.
+fn load_validated_task_manifest(session_root: &Path) -> Result<(PathBuf, MultiRepoTaskCheckoutManifest), String> {
     let metadata = session_root
         .symlink_metadata()
         .map_err(|e| format!("task checkout directory {} is unavailable: {e}", session_root.display()))?;
@@ -387,6 +393,33 @@ pub(crate) fn validate_multi_repo_task_checkout(session_root: &Path) -> Result<M
     if manifest.repos.is_empty() {
         return Err("task checkout manifest contains no repositories".into());
     }
+    Ok((root, manifest))
+}
+
+/// Validates a task-level aggregate checkout manifest together with every owned worktree's
+/// ownership marker, Git worktree registration, checked-out task branch, branch ref and HEAD.
+/// Read-only; returns the persisted manifest. Requires each task branch to still sit at its
+/// recorded base commit (the fresh checkout state used before candidate work starts).
+pub(crate) fn validate_multi_repo_task_checkout(session_root: &Path) -> Result<MultiRepoTaskCheckoutManifest, String> {
+    let (root, manifest) = load_validated_task_manifest(session_root)?;
+    for entry in &manifest.repos {
+        let head = validate_task_entry_ownership(&manifest, entry, &root)?;
+        if head != entry.base_head {
+            return Err(format!(
+                "task worktree for {} moved from recorded HEAD {} to {}",
+                entry.logical_name, entry.base_head, head
+            ));
+        }
+    }
+    Ok(manifest)
+}
+
+/// Validates ownership and branch attachment of a task checkout while allowing each task branch
+/// HEAD to advance from its recorded base (for candidate generation). Read-only.
+pub(super) fn validate_multi_repo_task_checkout_for_candidate(
+    session_root: &Path,
+) -> Result<MultiRepoTaskCheckoutManifest, String> {
+    let (root, manifest) = load_validated_task_manifest(session_root)?;
     for entry in &manifest.repos {
         validate_task_entry_ownership(&manifest, entry, &root)?;
     }
@@ -397,7 +430,7 @@ fn validate_task_entry_ownership(
     manifest: &MultiRepoTaskCheckoutManifest,
     entry: &MultiRepoTaskCheckoutEntry,
     root: &Path,
-) -> Result<(), String> {
+) -> Result<String, String> {
     wt::validate_owned_worktree(&entry.origin_root, &entry.worktree_path)?;
     let marker_path = wt::ownership_marker_path(&entry.worktree_path)?;
     let marker_meta = marker_path
@@ -446,20 +479,14 @@ fn validate_task_entry_ownership(
     }
     let branch_sha = wt::git(&entry.origin_root, &["rev-parse", "--verify", &refname], &[])
         .map_err(|e| format!("task branch {} for {} is missing: {e}", entry.branch, entry.logical_name))?;
-    if branch_sha != entry.base_head {
-        return Err(format!(
-            "task branch {} for {} moved from recorded base {} to {}",
-            entry.branch, entry.logical_name, entry.base_head, branch_sha
-        ));
-    }
     let head = wt::git_head_of(&entry.worktree_path)?;
-    if head != entry.base_head {
+    if branch_sha != head {
         return Err(format!(
-            "task worktree for {} moved from recorded HEAD {} to {}",
-            entry.logical_name, entry.base_head, head
+            "task branch {} for {} moved from worktree HEAD {} to {}",
+            entry.branch, entry.logical_name, head, branch_sha
         ));
     }
-    Ok(())
+    Ok(head)
 }
 
 fn worktree_using_branch(origin_root: &Path, branch: &str, ignore: Option<&Path>) -> Result<Option<PathBuf>, String> {

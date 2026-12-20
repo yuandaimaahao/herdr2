@@ -27,6 +27,7 @@ pub(super) fn candidate(p: backend::Pin, base: &str, target: &str) -> Result<Can
         branch: None,
         changed_files: p.files,
         provider_repos: p.repos,
+        multi_repo: None,
     };
     candidate.validate()?;
     Ok(candidate)

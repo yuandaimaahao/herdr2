@@ -74,6 +74,9 @@ pub struct Candidate {
     pub branch: Option<String>,
     /// Repo-relative changed files relative to the base.
     pub changed_files: Vec<ChangedFile>,
+    /// Multi-repo candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_repo: Option<multi_repo::MultiRepoCandidate>,
 }
 
 impl Candidate {
@@ -96,6 +99,9 @@ impl Candidate {
         require_branch_name(&self.target_branch)?;
         if let Some(branch) = &self.branch {
             require_branch_name(branch)?;
+        }
+        if self.multi_repo.is_some() {
+            multi_repo::validate_multi_repo_candidate(self)?;
         }
         Ok(())
     }
@@ -452,6 +458,7 @@ pub fn pin_candidate(worktree_dir: &Path, base_commit: &str, target_branch: &str
     let changed_files = changed_files_between(worktree_dir, base_commit, &tree)?;
     Ok(Some(Candidate {
         provider_repos: Default::default(),
+        multi_repo: None,
         base_commit: base_commit.to_string(),
         snapshot_parent: snapshot::snapshot_parent(worktree_dir, base_commit),
         commit,
@@ -1095,7 +1102,7 @@ pub fn discard_owned_worktree(repo_root: &Path, dir: &Path) -> Result<(), String
 /// their branch ref instead (`drop_task_branch`); provider candidates live outside this repo.
 pub fn drop_candidate_ref(repo_root: &Path, candidate: &Candidate) -> Result<(), String> {
     candidate.validate()?;
-    if !candidate.provider_repos.is_empty() || candidate.branch.is_some() {
+    if !candidate.provider_repos.is_empty() || candidate.branch.is_some() || candidate.multi_repo.is_some() {
         return Ok(());
     }
     let ref_name = candidate.ref_name();
