@@ -148,6 +148,7 @@ fn reboot_reconcile_clears_dead_kept_cli_sub_and_reviewer_while_preserving_main_
         injected_session_id: None,
         active_dispatch_id: None,
         last_error: None,
+        startup_message: None,
         consecutive_failures: 0,
         total_dispatches: 1,
         reviewer_addr: Some("t3".into()),
