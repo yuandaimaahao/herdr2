@@ -82,3 +82,27 @@ export function openDiscoveredWorktreeClose(wt, { openOverlay, mainSpace = null 
     },
   });
 }
+
+// Renders the hover close button for a space or discovered worktree row.
+export function renderSpaceCloseButton(div, svg, { w, g, virtual = false, wt = null, t, tr, onClose }) {
+  const tip = virtual
+    ? tr("Delete worktree or close workspace", "删除工作树或关闭工作区")
+    : g?.linked
+      ? tr("Close child workspace", "关闭子工作区")
+      : tr("Close workspace", "关闭工作区");
+  return div()
+    .id(`space-close-${w.id}`)
+    .flex_none()
+    .p(2)
+    .rounded(4)
+    .text_color(t.dim)
+    .cursor_pointer()
+    .hover((s) => s.bg(t.hover).text_color(t.foreground))
+    .tooltip(tip)
+    .on_mouse_down("left", (_e, cx) => cx?.stop_propagation?.())
+    .on_click((_e, cx) => {
+      cx?.stop_propagation?.();
+      onClose?.(cx);
+    })
+    .child(svg("mods/pane/close.svg").size(11));
+}

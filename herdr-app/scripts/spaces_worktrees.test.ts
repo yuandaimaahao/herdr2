@@ -3,7 +3,16 @@ import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { base, isManagedWorkerWorktreePath, managedWorkerSpaces, place, where, ScrollKeep } from "../defaults/mods/spaces/list_model.js";
 import { mergeWorktreeRows, parseWorktreeListPorcelain, probeMergeStatus } from "../defaults/mods/spaces/worktree_discovery.js";
-import { closeSpaceEntry, openDiscoveredWorktreeClose } from "../defaults/mods/spaces/close_helper.js";
+import { closeSpaceEntry, openDiscoveredWorktreeClose, renderSpaceCloseButton } from "../defaults/mods/spaces/close_helper.js";
+import {
+  FOLDED_SPACES_KEY,
+  filterFoldedWorkspaceRows,
+  isFoldedActiveParent,
+  loadFoldedSpaces,
+  renderSpaceFoldToggle,
+  saveFoldedSpaces,
+  toggleFoldedSpace,
+} from "../defaults/mods/spaces/fold_helper.js";
 import {
   buildAndPublishDiscoveredWorktrees,
   enrichDiscoveredWorktrees,
@@ -29,7 +38,12 @@ function findNodeById(node: any, id: string): any {
   return null;
 }
 
-function harness(snapshot: Space[], execGit: (...args: any[]) => Promise<unknown>, h2Impl?: (...args: any[]) => Promise<unknown>) {
+function harness(
+  snapshot: Space[],
+  execGit: (...args: any[]) => Promise<unknown>,
+  h2Impl?: (...args: any[]) => Promise<unknown>,
+  storage = new Map<string, string>(),
+) {
   const tasks: Promise<unknown>[] = [];
   const availability = [{ name: null as string | null, layout: "ready" }];
   const moves: { id: string; index: number }[] = [];
@@ -59,13 +73,14 @@ function harness(snapshot: Space[], execGit: (...args: any[]) => Promise<unknown
     "v_flex", "h_flex", "div", "svg", "shared", "machines", "exec", "window", "watchFolder",
     "ScrollHandle", "theme", "layout", "setShared", "ScrollKeep",
     "isManagedWorkerWorktreePath", "managedWorkerSpaces", "place", "where", "base",
-    "closeSpaceEntry", "openDiscoveredWorktreeClose", "parseWorktreeListPorcelain", "mergeWorktreeRows", "probeMergeStatus",
+    "closeSpaceEntry", "openDiscoveredWorktreeClose", "renderSpaceCloseButton", "parseWorktreeListPorcelain", "mergeWorktreeRows", "probeMergeStatus",
     "buildAndPublishDiscoveredWorktrees", "focusTempWorktree", "refreshPairWorktreesCache", "renderWorktreeCategoryRow",
+    "filterFoldedWorkspaceRows", "isFoldedActiveParent", "loadFoldedSpaces", "renderSpaceFoldToggle", "toggleFoldedSpace",
     `${source}; return Spaces;`,
   )(
     class {}, async () => ({ code: 0, stdout: "{}", stderr: "" }),
     h2Impl ?? (async () => ({ code: 0, stdout: JSON.stringify({ entries: [] }), stderr: "" })),
-    { setItem() {}, getItem: () => null },
+    { setItem(k: string, v: string) { storage.set(k, v); }, getItem: (k: string) => storage.get(k) ?? null },
     () => snapshot, () => env.panes, () => env.terminals, () => env.agents,
     (name: string, args: any) => { runs.push([name, args]); if (name === "space.move") moves.push(args); },
     (spec: any) => overlays.push(spec),
@@ -73,8 +88,9 @@ function harness(snapshot: Space[], execGit: (...args: any[]) => Promise<unknown
     () => ({ active: true }), () => new Promise(() => {}), ScrollHandle, theme, () => env.layout,
     (k: string, v: unknown) => { sharedMap[k] = v; }, ScrollKeep,
     isManagedWorkerWorktreePath, managedWorkerSpaces, place, where, base,
-    closeSpaceEntry, openDiscoveredWorktreeClose, parseWorktreeListPorcelain, mergeWorktreeRows, probeMergeStatus,
+    closeSpaceEntry, openDiscoveredWorktreeClose, renderSpaceCloseButton, parseWorktreeListPorcelain, mergeWorktreeRows, probeMergeStatus,
     buildAndPublishDiscoveredWorktrees, focusTempWorktree, refreshPairWorktreesCache, renderWorktreeCategoryRow,
+    filterFoldedWorkspaceRows, isFoldedActiveParent, loadFoldedSpaces, renderSpaceFoldToggle, toggleFoldedSpace,
   );
   const view = new Spaces();
   view.reconnecting = {};
@@ -82,7 +98,7 @@ function harness(snapshot: Space[], execGit: (...args: any[]) => Promise<unknown
   view.refreshMachines = () => {};
   view.keep = new ScrollKeep();
   const cx = { timer: { every() {} }, notify() {}, spawn(fn: (cx: unknown) => Promise<unknown>) { tasks.push(fn(cx)); } };
-  return { view, tasks, cx, moves, runs, overlays, env, sharedMap };
+  return { view, tasks, cx, moves, runs, overlays, env, sharedMap, storage };
 }
 
 test("parsePairWorktreesJson discards bulky uncovered arrays and enriches temp worktree bindings", () => {
@@ -463,4 +479,186 @@ test("enrichDiscoveredWorktrees does not bind local pair entries to a remote wor
   );
   expect(remoteWt.subAgentAddr).toBeNull();
   expect(remoteWt.mainAgentAddr).toBeNull();
+});
+
+test("fold_helper loads, saves, toggles, and filters per-workspace fold state safely", () => {
+  const backing = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => backing.get(k) ?? null,
+    setItem: (k: string, v: string) => { backing.set(k, v); },
+  };
+  storage.setItem(FOLDED_SPACES_KEY, "not-json");
+  expect([...loadFoldedSpaces(storage)]).toEqual([]);
+  storage.setItem(FOLDED_SPACES_KEY, JSON.stringify({ bad: true }));
+  expect([...loadFoldedSpaces(storage)]).toEqual([]);
+  storage.setItem(FOLDED_SPACES_KEY, JSON.stringify(["s1", "", 42, null, "remote-s1"]));
+  const loaded = loadFoldedSpaces(storage);
+  expect([...loaded]).toEqual(["s1", "remote-s1"]);
+
+  // Defensive initialization when foldedSpaces is undefined (tests that skip init()).
+  const fresh = toggleFoldedSpace(undefined, "sp-a", storage);
+  expect([...fresh]).toEqual(["sp-a"]);
+  expect(JSON.parse(storage.getItem(FOLDED_SPACES_KEY)!)).toEqual(["sp-a"]);
+  toggleFoldedSpace(fresh, "sp-a", storage);
+  expect([...fresh]).toEqual([]);
+  expect(JSON.parse(storage.getItem(FOLDED_SPACES_KEY)!)).toEqual([]);
+
+  saveFoldedSpaces(storage, new Set(["parent"]));
+  const rows = [
+    { w: { id: "parent", active: false }, childCount: 2, hasActiveChild: true },
+    { w: { id: "wt-cat:r:formal" }, categoryHeader: true, parentSpaceId: "parent" },
+    { w: { id: "child-1", active: true }, parentSpaceId: "parent" },
+    { w: { id: "sibling", active: false }, childCount: 0, hasActiveChild: false },
+  ];
+  const filtered = filterFoldedWorkspaceRows(rows, loadFoldedSpaces(storage));
+  expect(filtered.map((r) => r.w.id)).toEqual(["parent", "sibling"]);
+  expect(isFoldedActiveParent(rows[0], loadFoldedSpaces(storage), false)).toBe(true);
+  expect(isFoldedActiveParent(rows[0], loadFoldedSpaces(storage), true)).toBe(false);
+  expect(isFoldedActiveParent(rows[3], loadFoldedSpaces(storage), false)).toBe(false);
+});
+
+test("per-workspace collapse hides worktree children/categories, keeps ordering clean, persists spaces.folded, and isolates clicks", () => {
+  const repoKey = JSON.stringify([null, "/work/repo/.git"]);
+  const remoteRepoKey = JSON.stringify(["ubuntu", "/remote/repo/.git"]);
+  const snapshot: Space[] = [
+    { id: "main", name: "repo", folder: "/work/repo", machine: null, active: false, tabs: [] },
+    { id: "wt-open", name: "feat-a", folder: "/work/wt-open", machine: null, active: true, tabs: [] },
+    { id: "leaf", name: "notes", folder: "/work/notes", machine: null, active: false, tabs: [] },
+    { id: "r-main", name: "remote-repo", folder: "/remote/repo", machine: "ubuntu", active: false, tabs: [] },
+    { id: "r-wt", name: "remote-feat", folder: "/remote/wt-1", machine: "ubuntu", active: false, tabs: [] },
+  ];
+  const h = harness(snapshot, async () => ({ code: 0, stdout: "", stderr: "" }));
+  h.view.folded = new Set();
+  h.view.init({}, h.cx);
+  h.view.git = {
+    [JSON.stringify([null, "/work/repo"])]: { name: "repo", top: "/work/repo", mainFolder: "/work/repo", branch: "main", ahead: 0, behind: 0, repo: repoKey, linked: false },
+    [JSON.stringify([null, "/work/wt-open"])]: { name: "repo", top: "/work/wt-open", mainFolder: "/work/repo", branch: "feat-a", ahead: 0, behind: 0, repo: repoKey, linked: true },
+    [JSON.stringify(["ubuntu", "/remote/repo"])]: { name: "remote-repo", top: "/remote/repo", mainFolder: "/remote/repo", branch: "main", ahead: 0, behind: 0, repo: remoteRepoKey, linked: false },
+    [JSON.stringify(["ubuntu", "/remote/wt-1"])]: { name: "remote-repo", top: "/remote/wt-1", mainFolder: "/remote/repo", branch: "remote-feat", ahead: 0, behind: 0, repo: remoteRepoKey, linked: true },
+  };
+  h.view.repoWorktrees = {
+    [repoKey]: [
+      { path: "/work/wt-formal", branch: "wt-formal", detached: false, name: "wt-formal", mainFolder: "/work/repo", repo: repoKey, machine: null, category: "formal", isTempWorktree: false },
+      { path: "/state/herdr2/default/pair/worktrees/herdr2-wt-sub", branch: "pair/sub", detached: false, name: "herdr2-wt-sub", mainFolder: "/work/repo", repo: repoKey, machine: null, category: "temp", isTempWorktree: true },
+    ],
+  };
+
+  // Expanded: fold toggles exist only on parents with children (main, r-main), not on leaf or children or category headers.
+  let tree = h.view.render().node;
+  const list = findNodeById(tree, "spaces-list");
+  expect(findNodeById(list, "space-fold-main")).not.toBeNull();
+  expect(findNodeById(list, "space-fold-r-main")).not.toBeNull();
+  expect(findNodeById(list, "space-fold-leaf")).toBeNull();
+  expect(findNodeById(list, "space-fold-wt-open")).toBeNull();
+  expect(findNodeById(list, `wt-cat:${repoKey}:formal`)).not.toBeNull();
+  expect(findNodeById(list, `wt-cat:${repoKey}:temp`)).not.toBeNull();
+  // Active child row (wt-open) is visible -> activeAt points at its row inside local group (header=0, main=1, cat-formal=2, wt-open=3).
+  expect(h.view.activeAt).toBe(3);
+
+  // Clicking space-fold-main stops propagation for mousedown/mouseup/click and never triggers select/drag.
+  const foldBtn = findNodeById(list, "space-fold-main");
+  const stopped: string[] = [];
+  const makeEvt = (label: string) => ({ stop_propagation: () => stopped.push(label) });
+  foldBtn.handlers.on_mouse_down({}, makeEvt("down"));
+  foldBtn.handlers.on_mouse_up({}, makeEvt("up"));
+  foldBtn.handlers.on_click({}, makeEvt("click"));
+  expect(stopped).toEqual(["down", "up", "click"]);
+  expect(h.view.drag).toBeNull();
+  expect(h.view.pressed).toBeNull();
+  expect(h.runs.filter(([cmd]) => cmd === "space.select")).toEqual([]);
+  expect(JSON.parse(h.storage.get(FOLDED_SPACES_KEY)!)).toEqual(["main"]);
+
+  // Collapsed: local children & categories are hidden; sibling and remote worktree stay visible; no bogus space.move.
+  tree = h.view.render().node;
+  const foldedList = findNodeById(tree, "spaces-list");
+  expect(findNodeById(foldedList, "space-wt-open")).toBeNull();
+  expect(findNodeById(foldedList, `space-wt:local:/work/wt-formal`)).toBeNull();
+  expect(findNodeById(foldedList, `space-wt:temp:local:/state/herdr2/default/pair/worktrees/herdr2-wt-sub`)).toBeNull();
+  expect(findNodeById(foldedList, `wt-cat:${repoKey}:formal`)).toBeNull();
+  expect(findNodeById(foldedList, `wt-cat:${repoKey}:temp`)).toBeNull();
+  expect(findNodeById(foldedList, "space-leaf")).not.toBeNull();
+  expect(findNodeById(foldedList, "space-r-wt")).not.toBeNull();
+  // Active child is inside folded parent `main` -> activeAt points to `main` (header=0, main=1).
+  expect(h.view.activeAt).toBe(1);
+  expect(h.moves).toEqual([]);
+
+  // Single-machine activeAt also resolves to the folded parent.
+  const singleH = harness(snapshot.slice(0, 3), async () => ({ code: 0, stdout: "", stderr: "" }), undefined, new Map([[FOLDED_SPACES_KEY, JSON.stringify(["main"])]]));
+  singleH.view.init({}, singleH.cx);
+  singleH.view.git = {
+    [JSON.stringify([null, "/work/repo"])]: h.view.git[JSON.stringify([null, "/work/repo"])],
+    [JSON.stringify([null, "/work/wt-open"])]: h.view.git[JSON.stringify([null, "/work/wt-open"])],
+  };
+  singleH.view.render();
+  expect(singleH.view.activeAt).toBe(0);
+  // Persisted fold id is retained even if a remote machine is temporarily absent.
+  h.view.foldedSpaces.add("offline-remote-sp");
+  h.view.render();
+  expect(h.view.foldedSpaces.has("offline-remote-sp")).toBe(true);
+
+  // Narrow rail mode still exposes all real workspaces even when parent is folded.
+  h.env.layout = { id: "sidebar", size: { px: 100 } };
+  const railList = findNodeById(h.view.render().node, "spaces-list");
+  expect(findNodeById(railList, "space-main")).not.toBeNull();
+  expect(findNodeById(railList, "space-wt-open")).not.toBeNull();
+  expect(findNodeById(railList, "space-fold-main")).toBeNull();
+
+  // Clicking again in expanded mode expands and clears persistence.
+  h.env.layout = { id: "sidebar", size: { px: 240 } };
+  const reopenBtn = findNodeById(h.view.render().node, "space-fold-main");
+  reopenBtn.handlers.on_click({}, makeEvt("click-open"));
+  expect(h.view.foldedSpaces.has("main")).toBe(false);
+  expect(findNodeById(h.view.render().node, "space-wt-open")).not.toBeNull();
+});
+
+test("renderSpaceFoldToggle displays count + accent highlight when folded with active child, and stays inert when floating", () => {
+  const captured: any[] = [];
+  const makeEl = () => {
+    const node: any = { id: "", children: [], handlers: {}, calls: [] as any[] };
+    const el: any = new Proxy(node, { get: (_, method) => {
+      if (method === "node") return node;
+      return (...args: any[]) => {
+        node.calls.push([String(method), args]);
+        if (method === "id") node.id = args[0];
+        if (String(method).startsWith("on_")) node.handlers[String(method)] = args.at(-1);
+        if (method === "child") node.children.push(args[0]?.node ?? args[0]);
+        if (method === "when" && args[0]) args[1](el);
+        return el;
+      };
+    } });
+    captured.push(node);
+    return el;
+  };
+  const t = { accent: "#3b82f6", foreground: "#ffffff", dim: "#888888", hover: "#222222" };
+  const foldedEl = renderSpaceFoldToggle(makeEl, makeEl, (path: string) => { const n = makeEl(); n.node.calls.push(["svg", [path]]); return n; }, {
+    w: { id: "p1", active: false },
+    childCount: 3,
+    hasActiveChild: true,
+    isFolded: true,
+    interactive: true,
+    t,
+    tr: (en: string) => en,
+    onToggle: () => {},
+  }).node;
+  expect(foldedEl.id).toBe("space-fold-p1");
+  expect(foldedEl.calls.some(([m, a]: any[]) => m === "text_color" && a[0] === t.accent)).toBe(true);
+  expect(foldedEl.calls.some(([m, a]: any[]) => m === "tooltip" && a[0] === "Expand workspace (3)")).toBe(true);
+  expect(foldedEl.children.some((c: any) => c.calls?.some(([m, a]: any[]) => m === "child" && a[0] === "3"))).toBe(true);
+  expect(foldedEl.children.some((c: any) => c.calls?.some(([m, a]: any[]) => m === "svg" && a[0] === "mods/workspace-chrome/chevron-right.svg"))).toBe(true);
+  expect(typeof foldedEl.handlers.on_click).toBe("function");
+
+  const floatingEl = renderSpaceFoldToggle(makeEl, makeEl, (path: string) => { const n = makeEl(); n.node.calls.push(["svg", [path]]); return n; }, {
+    w: { id: "p1", active: false },
+    childCount: 2,
+    hasActiveChild: false,
+    isFolded: false,
+    interactive: false,
+    t,
+    tr: (en: string) => en,
+    onToggle: () => { throw new Error("floating must not toggle"); },
+  }).node;
+  expect(floatingEl.handlers.on_click).toBeUndefined();
+  expect(floatingEl.handlers.on_mouse_down).toBeUndefined();
+  expect(floatingEl.handlers.on_mouse_up).toBeUndefined();
+  expect(renderSpaceFoldToggle(makeEl, makeEl, makeEl, { w: { id: "leaf" }, childCount: 0, t, tr: (en: string) => en })).toBeNull();
 });

@@ -6,10 +6,11 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, terminals, agents, run, openOverlay, exec, hc, h2, theme, shared, setShared, watchFolder, window, layout, settings, keys } from "herdr";
-import { closeSpaceEntry, openDiscoveredWorktreeClose } from "./close_helper.js";
+import { closeSpaceEntry, openDiscoveredWorktreeClose, renderSpaceCloseButton } from "./close_helper.js";
 import { base, isManagedWorkerWorktreePath, managedWorkerSpaces, place, ScrollKeep, where } from "./list_model.js";
 import { mergeWorktreeRows, parseWorktreeListPorcelain, probeMergeStatus } from "./worktree_discovery.js";
 import { buildAndPublishDiscoveredWorktrees, focusTempWorktree, refreshPairWorktreesCache, renderWorktreeCategoryRow } from "./temp_worktrees.js";
+import { filterFoldedWorkspaceRows, isFoldedActiveParent, loadFoldedSpaces, renderSpaceFoldToggle, toggleFoldedSpace } from "./fold_helper.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -127,6 +128,7 @@ export default class Spaces extends View {
       for (const state of Object.values(this.reconnecting)) state.busy = false;
     } catch { this.reconnecting = {}; }
     try { this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]")); } catch { this.folded = new Set(); }
+    this.foldedSpaces = loadFoldedSpaces(localStorage);
     this.listFocus = cx?.focus_handle?.();
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => this.refreshMachines(cx));
@@ -399,6 +401,11 @@ export default class Spaces extends View {
     });
   }
 
+  toggleSpaceFold(spaceId, cx) {
+    this.foldedSpaces = toggleFoldedSpace(this.foldedSpaces, spaceId, localStorage);
+    cx?.notify?.();
+  }
+
   menu(w) {
     // A popup is as tall as its items; height is only the most.
     openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: w.id } } });
@@ -668,7 +675,8 @@ export default class Spaces extends View {
     this.activeFloatingRow = null;
     const all = this.ordered();
     // The narrow rail numbers real workspaces only: discovered worktrees stay out of it.
-    const rows = collapsed ? all.filter((r) => !r.virtual) : all;
+    const rows = collapsed ? all.filter((r) => !r.virtual) : filterFoldedWorkspaceRows(all, this.foldedSpaces);
+    const isActiveRow = (r) => Boolean(r.w.active || isFoldedActiveParent(r, this.foldedSpaces, collapsed));
     const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers, login notes and loading rows count too.
@@ -684,7 +692,7 @@ export default class Spaces extends View {
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : tr("Loading…", "加载中…"));
     if (!remote.length) {
       if (loading(null) && !rows.length) return [loadingRow(null)];
-      this.activeAt = rows.findIndex(r => r.w.active);
+      this.activeAt = rows.findIndex(isActiveRow);
       return collapsed ? rows.map(draw) : this.renderGroupRows("local", rows, t, 0);
     }
     const machineNames = [null, ...remote];
@@ -759,7 +767,7 @@ export default class Spaces extends View {
         }
       }
       const items = [cell(head), ...guidance, ...bodyRows];
-      const first = folded ? -1 : mine.findIndex(r => r.w.active);
+      const first = folded ? -1 : mine.findIndex(isActiveRow);
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
       before += items.length;
       return items;
@@ -789,7 +797,7 @@ export default class Spaces extends View {
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
 
-  row({ w, i, g, tree, virtual = false, wt = null, categoryHeader = false, category = null, count = 0 }, t, opts = {}) {
+  row({ w, i, g, tree, virtual = false, wt = null, categoryHeader = false, category = null, count = 0, childCount = 0, hasActiveChild = false }, t, opts = {}) {
     if (categoryHeader) return renderWorktreeCategoryRow(h_flex, div, { id: w.id, category, count, t, tr });
     const {
       groupKey = null,
@@ -920,19 +928,21 @@ export default class Spaces extends View {
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(virtual ? t.muted : t.foreground).child(w.name))
           .when(Boolean(wt?.isTempWorktree), n => n.child(div().flex_none().px(4).py(0.5).rounded(3).bg("#f59e0b22").text_size(9.5).font_semibold().text_color("#f59e0b").child(tr("Temp", "临时"))))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
+          .when(!tree && childCount > 0, (n) => n.child(renderSpaceFoldToggle(h_flex, div, svg, {
+            w, childCount, hasActiveChild, isFolded: Boolean(this.foldedSpaces?.has?.(w.id)),
+            interactive: !isFloating && !isHiddenSource, t, tr,
+            onToggle: (cx) => this.toggleSpaceFold(w.id, cx),
+          })))
           .when(!isFloating && !this.drag?.moving && this.hoveredSpace === w.id, (n) => n.child(
-            div().id(`space-close-${w.id}`).flex_none().p(2).rounded(4).text_color(t.dim).cursor_pointer()
-              .hover((s) => s.bg(t.hover).text_color(t.foreground))
-              .tooltip(virtual ? tr("Delete worktree or close workspace", "删除工作树或关闭工作区") : g?.linked ? tr("Close child workspace", "关闭子工作区") : tr("Close workspace", "关闭工作区"))
-              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .on_click((_e, cx) => {
-                cx.stop_propagation();
+            renderSpaceCloseButton(div, svg, {
+              w, g, virtual, wt, t, tr,
+              onClose: (cx) => {
                 this.hoveredSpace = null;
                 if (virtual) openDiscoveredWorktreeClose(wt, { openOverlay, mainSpace: this.mainByRepo?.get(g.repo) ?? null });
                 else closeSpaceEntry(w, g, this.mainByRepo, { openOverlay, run, shared });
                 cx.notify();
-              })
-              .child(svg("mods/pane/close.svg").size(11)),
+              },
+            }),
           )),
       );
     return el;

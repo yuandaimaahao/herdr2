@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { base, isManagedWorkerWorktreePath, managedWorkerSpaces, place, where, ScrollKeep } from "../defaults/mods/spaces/list_model.js";
 import { mergeWorktreeRows, parseWorktreeListPorcelain, probeMergeStatus } from "../defaults/mods/spaces/worktree_discovery.js";
-import { closeSpaceEntry, openDiscoveredWorktreeClose } from "../defaults/mods/spaces/close_helper.js";
+import { closeSpaceEntry, openDiscoveredWorktreeClose, renderSpaceCloseButton } from "../defaults/mods/spaces/close_helper.js";
 import { buildAndPublishDiscoveredWorktrees, focusTempWorktree, refreshPairWorktreesCache, renderWorktreeCategoryRow } from "../defaults/mods/spaces/temp_worktrees.js";
+import { filterFoldedWorkspaceRows, isFoldedActiveParent, loadFoldedSpaces, renderSpaceFoldToggle, toggleFoldedSpace } from "../defaults/mods/spaces/fold_helper.js";
 const source = (await readFile(new URL("../defaults/mods/spaces/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Spaces", "class Spaces").replace(/^export /gm, "");
 
@@ -52,8 +53,9 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     "v_flex", "h_flex", "div", "svg", "shared", "machines", "exec", "window", "watchFolder",
     "ScrollHandle", "theme", "layout", "setShared", "ScrollKeep",
     "isManagedWorkerWorktreePath", "managedWorkerSpaces", "place", "where", "base",
-    "closeSpaceEntry", "openDiscoveredWorktreeClose", "parseWorktreeListPorcelain", "mergeWorktreeRows", "probeMergeStatus",
+    "closeSpaceEntry", "openDiscoveredWorktreeClose", "renderSpaceCloseButton", "parseWorktreeListPorcelain", "mergeWorktreeRows", "probeMergeStatus",
     "buildAndPublishDiscoveredWorktrees", "focusTempWorktree", "refreshPairWorktreesCache", "renderWorktreeCategoryRow",
+    "filterFoldedWorkspaceRows", "isFoldedActiveParent", "loadFoldedSpaces", "renderSpaceFoldToggle", "toggleFoldedSpace",
     `${source}; return Spaces;`,
   )(
     class {},
@@ -74,8 +76,9 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     ...Array(4).fill(() => makeEl()), () => null, () => availability, execGit, () => ({ active: true }), watch,
     ScrollHandle, theme, () => env.layout, () => {}, ScrollKeep,
     isManagedWorkerWorktreePath, managedWorkerSpaces, place, where, base,
-    closeSpaceEntry, openDiscoveredWorktreeClose, parseWorktreeListPorcelain, mergeWorktreeRows, probeMergeStatus,
+    closeSpaceEntry, openDiscoveredWorktreeClose, renderSpaceCloseButton, parseWorktreeListPorcelain, mergeWorktreeRows, probeMergeStatus,
     buildAndPublishDiscoveredWorktrees, focusTempWorktree, refreshPairWorktreesCache, renderWorktreeCategoryRow,
+    filterFoldedWorkspaceRows, isFoldedActiveParent, loadFoldedSpaces, renderSpaceFoldToggle, toggleFoldedSpace,
   );
   const view = new Spaces();
   view.reconnecting = {};

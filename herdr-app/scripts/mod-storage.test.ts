@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { loadFoldedSpaces } from "../defaults/mods/spaces/fold_helper.js";
 
 async function harness(mod: string, values: Record<string, string>) {
   const source = (await readFile(new URL(`../defaults/mods/${mod}/main.js`, import.meta.url), "utf8"))
@@ -8,7 +9,7 @@ async function harness(mod: string, values: Record<string, string>) {
   const data = new Map(Object.entries(values));
   const globals = {
     View: class {}, props: () => ({}), spaces: () => [], ScrollHandle: { new: () => ({ on_scroll: () => true }) },
-    ScrollKeep: class {},
+    ScrollKeep: class {}, loadFoldedSpaces,
     localStorage: { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => data.set(key, value), removeItem: (key: string) => data.delete(key) },
   };
   const Mod = new Function(...Object.keys(globals), `${source}; return ${name};`)(...Object.values(globals));
@@ -42,6 +43,10 @@ for (const raw of ["{{{not json", "null", "42", '"old shape"', "{}"]) {
     const { view } = await harness("spaces", { "machines.folded": raw });
     expect([...view.folded]).toEqual(raw === '"old shape"' ? [...new Set("old shape")] : []);
   });
+  test(`spaces recover invalid folded workspaces: ${raw}`, async () => {
+    const { view } = await harness("spaces", { "spaces.folded": raw });
+    expect([...view.foldedSpaces]).toEqual([]);
+  });
 }
 
 for (const raw of ["{{{not json", "null", "42", '"old shape"', "[]", '{"cloud":null}', '{"cloud":42}']) {
@@ -55,9 +60,10 @@ test("valid saved state is retained and reconnects are ready to retry", async ()
   const { view: agents } = await harness("agents", { changed: '{"t1":{"s":"idle","at":123}}', pins: '["cloud/t1"]' });
   expect(agents.changed).toEqual({ t1: { s: "idle", at: 123 } });
   expect(agents.pendingPins).toEqual(["cloud/t1"]);
-  const { view: spaces } = await harness("spaces", { "machines.reconnecting": '{"cloud":{"busy":true,"removed":true}}', "machines.folded": '["cloud"]' });
+  const { view: spaces } = await harness("spaces", { "machines.reconnecting": '{"cloud":{"busy":true,"removed":true}}', "machines.folded": '["cloud"]', "spaces.folded": '["s1"]' });
   expect(spaces.reconnecting).toEqual({ cloud: { busy: false, removed: true } });
   expect([...spaces.folded]).toEqual(["cloud"]);
+  expect([...spaces.foldedSpaces]).toEqual(["s1"]);
   const { view: tabs } = await harness("tabs", { panels: '{"s1":"files"}' });
   expect(tabs.panels).toEqual({ s1: "files" });
 });

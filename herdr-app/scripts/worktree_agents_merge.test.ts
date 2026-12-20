@@ -808,7 +808,7 @@ test("spaces check() tracks real git worktree mergeStatus across dirty, committe
       "isManagedWorkerWorktreePath", "managedWorkerSpaces", "place", "where", "base",
       "openDiscoveredWorktreeClose", "parseWorktreeListPorcelain", "mergeWorktreeRows", "probeMergeStatus",
       "buildAndPublishDiscoveredWorktrees", "focusTempWorktree", "refreshPairWorktreesCache", "renderWorktreeCategoryRow",
-      "agents", "h2",
+      "agents", "h2", "loadFoldedSpaces",
       `${spacesSource}; return Spaces;`,
     )(
       class {}, async () => ({ code: 0, stdout: "{}" }), { getItem: () => null, setItem() {} },
@@ -821,7 +821,7 @@ test("spaces check() tracks real git worktree mergeStatus across dirty, committe
       realIsManagedWorkerWorktreePath, realManagedWorkerSpaces, realPlace, realWhere, realBase,
       realOpenDiscoveredWorktreeClose, realParseWorktreeListPorcelain, realMergeWorktreeRows, realProbeMergeStatus,
       realBuildAndPublishDiscoveredWorktrees, realFocusTempWorktree, realRefreshPairWorktreesCache, realRenderWorktreeCategoryRow,
-      () => [], async () => ({ code: 0, stdout: "{}" }),
+      () => [], async () => ({ code: 0, stdout: "{}" }), () => new Set(),
     );
 
     const view = new Spaces();
