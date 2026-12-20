@@ -31,6 +31,9 @@ pub(crate) struct IsolationCtx {
     pub task_branch: Option<String>,
     /// Tip of the previous round's delivered candidate on the same task branch (tamper check).
     pub prev_candidate: Option<String>,
+    /// Multi-repository aggregate task checkout metadata for non-Git workspaces. `None` for
+    /// single-repository Git, provider and legacy snapshot checkouts.
+    pub multi_repo_manifest: Option<crate::worktree::multi_repo::task::MultiRepoTaskCheckoutManifest>,
 }
 
 /// The task id a dispatch operates on: the newest record's task id when continuing in the same
@@ -63,6 +66,17 @@ impl IsolationCtx {
     /// Exec cwd as a display string.
     pub fn exec_cwd_string(&self) -> String {
         self.exec_cwd().to_string_lossy().into_owned()
+    }
+
+    /// Removes a freshly created, never-delivered checkout after an aborted preparation.
+    /// Multi-repository aggregate checkouts use their own ownership-verified cleanup.
+    pub(super) fn cleanup_fresh_checkout(&self) -> Result<(), String> {
+        if let Some(manifest) = &self.multi_repo_manifest {
+            crate::worktree::multi_repo::task::cleanup_multi_repo_task_checkout(&manifest.session_root)?;
+            Ok(())
+        } else {
+            crate::worktree::discard_owned_worktree(&self.repo_root, &self.worktree_dir)
+        }
     }
 }
 
@@ -156,7 +170,7 @@ impl super::PairRuntime {
         let Some(b) = inner.state.bindings.get_mut(&main).filter(|b| b.bound_ms == bound) else {
             drop(inner);
             if decision.freshly_created {
-                let _ = crate::worktree::discard_owned_worktree(&ctx.repo_root, &ctx.worktree_dir);
+                let _ = ctx.cleanup_fresh_checkout();
             }
             return Err(RpcError::invalid_params("binding closed while preparing its checkout"));
         };
@@ -171,6 +185,7 @@ impl super::PairRuntime {
         b.active_worktree_base = Some(ctx.base_commit.clone());
         b.active_worktree_branch = Some(ctx.target_branch.clone());
         b.active_worktree_subdir = Some(ctx.exec_subdir.clone());
+        b.multi_repo_manifest = ctx.multi_repo_manifest.clone();
         let updated = b.clone();
         self.persist_state_locked(&inner.state);
         Ok((updated, decision))
@@ -297,6 +312,7 @@ fn explore_retained_worktree(binding: &PairBinding) -> Result<Option<ExploreDeci
             exec_subdir: norm.subdir,
             task_branch: None,
             prev_candidate: None,
+            multi_repo_manifest: None,
         },
         preserved: true,
     }))
@@ -314,28 +330,12 @@ fn ensure_explore_isolation(state_dir: &Path, binding: &PairBinding) -> Result<E
     Ok(ExploreDecision { ctx: decision.ctx, preserved: false })
 }
 
+mod multi_repo;
+
 /// Precise fail-closed error when a Pair binding starts at a non-Git workspace containing
-/// independent Git repositories. The existing candidate/snapshot/commit machinery is
-/// single-repository and cannot safely represent aggregate refs, so no worktrees are created.
+/// independent Git repositories on a read-only / non-formal path.
 pub(super) fn multi_repo_isolation_error(cwd: &str) -> Option<RpcError> {
-    let repos = crate::workspace_repos::discover_local_git_repos(Path::new(cwd));
-    if repos.is_empty() {
-        return None;
-    }
-    let names: Vec<&str> = repos.iter().take(4).map(|repo| repo.logical_name.as_str()).collect();
-    let more = if repos.len() > 4 { format!(" +{} more", repos.len() - 4) } else { String::new() };
-    let example = repos.first().map(|repo| repo.root.display().to_string()).unwrap_or_default();
-    Some(RpcError::new(
-        "cannot_isolate",
-        format!(
-            "multi-repository workspace {cwd} contains {} independent Git repositories ({}{more}); Pair isolation cannot safely represent aggregate commit-mode task branches, snapshot candidates, or merge refs yet, so no worktrees were created",
-            repos.len(),
-            names.join(", ")
-        ),
-        format!(
-            "bind Pair from one repository inside the workspace (for example {example}), or use Changes and checkpoints for the aggregate workspace; do not run `git init` at the workspace root as a workaround"
-        ),
-    ))
+    multi_repo::isolation_error(cwd)
 }
 
 /// Resolves or creates the isolated worktree for a new dispatch. Fails closed when the owner
@@ -359,8 +359,17 @@ pub(crate) fn ensure_dispatch_isolation(
     let norm = match crate::worktree::normalize_owner(std::path::Path::new(&binding.cwd)) {
         Ok(norm) => norm,
         Err(e) => {
-            if let Some(error) = multi_repo_isolation_error(&binding.cwd) {
-                return Err(error);
+            if let Some((workspace_root, repos)) = multi_repo::workspace(&binding.cwd) {
+                return multi_repo::ensure_multi_repo_dispatch_isolation(
+                    state_dir,
+                    binding,
+                    new_task,
+                    dispatch_id,
+                    allow_branch_mode,
+                    from_dirty,
+                    &workspace_root,
+                    &repos,
+                );
             }
             return Err(RpcError::new(
                 "cannot_isolate",
@@ -569,6 +578,7 @@ fn ensure_branch_isolation(
                             exec_subdir,
                             task_branch: Some(branch),
                             prev_candidate: None,
+                            multi_repo_manifest: None,
                         },
                     });
                 }
@@ -600,6 +610,7 @@ fn ensure_branch_isolation(
                         exec_subdir,
                         task_branch: Some(branch),
                         prev_candidate,
+                        multi_repo_manifest: None,
                     },
                 });
             }
@@ -654,6 +665,7 @@ fn ensure_branch_isolation(
                 exec_subdir,
                 task_branch: Some(branch),
                 prev_candidate: None,
+                multi_repo_manifest: None,
             },
         });
     }
@@ -684,6 +696,7 @@ fn ensure_branch_isolation(
             exec_subdir,
             task_branch: Some(branch),
             prev_candidate: None,
+            multi_repo_manifest: None,
         },
         freshly_created: true,
         continuing: false,
@@ -763,6 +776,7 @@ fn ensure_snapshot_isolation(
                             exec_subdir: norm.subdir.clone(),
                             task_branch: None,
                             prev_candidate: None,
+                            multi_repo_manifest: None,
                         },
                         freshly_created: false,
                     });
@@ -843,6 +857,7 @@ fn ensure_snapshot_isolation(
                     exec_subdir: norm.subdir.clone(),
                     task_branch: None,
                     prev_candidate: None,
+                    multi_repo_manifest: None,
                 },
                 freshly_created: false,
                 continuing: false,
@@ -867,6 +882,7 @@ fn ensure_snapshot_isolation(
             exec_subdir: norm.subdir.clone(),
             task_branch: None,
             prev_candidate: None,
+            multi_repo_manifest: None,
         },
         freshly_created: true,
         continuing: false,

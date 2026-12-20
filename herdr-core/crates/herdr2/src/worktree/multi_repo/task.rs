@@ -31,7 +31,7 @@ const TASK_BRANCH_PREFIX: &str = "herdr2/task/";
 
 /// One repository's task-level aggregate worktree.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub(crate) struct MultiRepoTaskCheckoutEntry {
+pub struct MultiRepoTaskCheckoutEntry {
     /// Stable workspace-relative logical name reported by local repository discovery.
     pub logical_name: String,
     /// Canonical absolute origin repository root.
@@ -52,7 +52,7 @@ pub(crate) struct MultiRepoTaskCheckoutEntry {
 
 /// Persisted manifest for one task-level aggregate checkout.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub(crate) struct MultiRepoTaskCheckoutManifest {
+pub struct MultiRepoTaskCheckoutManifest {
     /// Canonical absolute non-Git workspace root.
     pub workspace_root: PathBuf,
     /// Session tag used to namespace daemon-state paths.
@@ -416,7 +416,7 @@ pub(crate) fn validate_multi_repo_task_checkout(session_root: &Path) -> Result<M
 
 /// Validates ownership and branch attachment of a task checkout while allowing each task branch
 /// HEAD to advance from its recorded base (for candidate generation). Read-only.
-pub(super) fn validate_multi_repo_task_checkout_for_candidate(
+pub(crate) fn validate_multi_repo_task_checkout_for_candidate(
     session_root: &Path,
 ) -> Result<MultiRepoTaskCheckoutManifest, String> {
     let (root, manifest) = load_validated_task_manifest(session_root)?;

@@ -163,6 +163,7 @@ fn reboot_reconcile_clears_dead_kept_cli_sub_and_reviewer_while_preserving_main_
         active_worktree_base: None,
         active_worktree_branch: None,
         active_worktree_subdir: None,
+        multi_repo_manifest: None,
         sub_cwd: None,
         bound_ms: 1000,
         updated_ms: 1002,
@@ -645,21 +646,32 @@ fn multi_repo_pair_isolation_error_is_actionable_and_creates_nothing() {
     .unwrap();
     let state_dir = root.join("state");
     std::fs::create_dir_all(&state_dir).unwrap();
-    for formal in [false, true] {
-        let error = super::isolation::ensure_dispatch_isolation(
-            &state_dir,
-            &binding,
-            false,
-            "dp_multi_preflight",
-            formal,
-            false,
-        )
-        .unwrap_err();
-        assert_eq!(error.kind, "cannot_isolate", "{error:?}");
-        assert!(error.message.contains("multi-repository workspace"), "{}", error.message);
-        assert!(error.message.contains("commit-mode"), "{}", error.message);
-        assert!(error.message.contains("no worktrees were created"), "{}", error.message);
-        assert!(!state_dir.join("worktrees").exists(), "preflight must not create any worktree directory");
-    }
+    let error =
+        super::isolation::ensure_dispatch_isolation(&state_dir, &binding, false, "dp_multi_preflight", false, false)
+            .unwrap_err();
+    assert_eq!(error.kind, "cannot_isolate", "{error:?}");
+    assert!(error.message.contains("multi-repository workspace"), "{}", error.message);
+    assert!(error.message.contains("commit-mode"), "{}", error.message);
+    assert!(error.message.contains("no worktrees were created"), "{}", error.message);
+    assert!(!state_dir.join("worktrees").exists(), "preflight must not create any worktree directory");
+
+    let error =
+        super::isolation::ensure_dispatch_isolation(&state_dir, &binding, false, "dp_multi_from_dirty", true, true)
+            .unwrap_err();
+    assert_eq!(error.kind, "cannot_isolate", "{error:?}");
+    assert!(error.message.contains("--from-dirty"), "{}", error.message);
+    assert!(!state_dir.join("worktrees").exists(), "from-dirty rejection must not create worktree directories");
+
+    let decision =
+        super::isolation::ensure_dispatch_isolation(&state_dir, &binding, false, "dp_multi_formal", true, false)
+            .unwrap();
+    assert!(decision.freshly_created);
+    assert!(decision.ctx.multi_repo_manifest.is_some());
+    let manifest = decision.ctx.multi_repo_manifest.as_ref().unwrap();
+    assert_eq!(
+        crate::worktree::multi_repo::task::validate_multi_repo_task_checkout(&manifest.session_root).unwrap(),
+        *manifest
+    );
+    crate::worktree::multi_repo::task::cleanup_multi_repo_task_checkout(&manifest.session_root).unwrap();
     let _ = std::fs::remove_dir_all(root);
 }

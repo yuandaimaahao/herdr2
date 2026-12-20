@@ -385,6 +385,7 @@ impl PairRuntime {
                         prev.active_worktree_base = None;
                         prev.active_worktree_branch = None;
                         prev.active_worktree_subdir = None;
+                        prev.multi_repo_manifest = None;
                     }
                     let mut refs = Vec::new();
                     for rec in &prev.history {
@@ -438,6 +439,7 @@ impl PairRuntime {
                     active_worktree_base: None,
                     active_worktree_branch: None,
                     active_worktree_subdir: None,
+                    multi_repo_manifest: None,
                     sub_cwd: None,
                     spec,
                     status: PairStatus::Ready,

@@ -241,18 +241,37 @@ struct TreeDigestRepo<'a> {
     tree: &'a str,
 }
 
-fn digest_document<T: Serialize>(kind: &str, multi: &MultiRepoCandidate, repos: T) -> Result<String, String> {
-    let envelope = DigestEnvelope {
-        schema: DIGEST_SCHEMA,
-        kind,
-        workspace_root: &multi.workspace_root,
-        session_tag: &multi.session_tag,
-        task_id: &multi.task_id,
-        repos,
-    };
+fn digest_document_parts<T: Serialize>(
+    kind: &str,
+    workspace_root: &Path,
+    session_tag: &str,
+    task_id: &str,
+    repos: T,
+) -> Result<String, String> {
+    let envelope = DigestEnvelope { schema: DIGEST_SCHEMA, kind, workspace_root, session_tag, task_id, repos };
     let bytes = serde_json::to_vec(&envelope)
         .map_err(|e| format!("failed serializing multi-repository candidate digest: {e}"))?;
     Ok(crate::drove::crypto::sha256_hex(&bytes))
+}
+
+fn digest_document<T: Serialize>(kind: &str, multi: &MultiRepoCandidate, repos: T) -> Result<String, String> {
+    digest_document_parts(kind, &multi.workspace_root, &multi.session_tag, &multi.task_id, repos)
+}
+
+/// Deterministic aggregate base commit digest for a task checkout manifest. Matches the
+/// aggregate `Candidate.base_commit` produced before any repository changes.
+pub(crate) fn multi_repo_base_digest(manifest: &MultiRepoTaskCheckoutManifest) -> Result<String, String> {
+    let mut entries: Vec<&MultiRepoTaskCheckoutEntry> = manifest.repos.iter().collect();
+    entries.sort_by(|a, b| a.logical_name.cmp(&b.logical_name));
+    let repos: Vec<BaseDigestRepo<'_>> = entries
+        .into_iter()
+        .map(|entry| BaseDigestRepo {
+            logical_name: &entry.logical_name,
+            relative_path: &entry.relative_path,
+            base_commit: &entry.base_head,
+        })
+        .collect();
+    digest_document_parts("base", &manifest.workspace_root, &manifest.session_tag, &manifest.task_id, &repos)
 }
 
 /// Returns `(base_digest, commit_digest, tree_digest)` over canonical per-repository evidence.

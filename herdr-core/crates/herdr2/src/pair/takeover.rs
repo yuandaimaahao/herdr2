@@ -52,6 +52,7 @@ pub(super) fn checkout(b: &PairBinding) -> Result<IsolationCtx, RpcError> {
         notice: String::new(),
         task_branch,
         prev_candidate,
+        multi_repo_manifest: None,
     })
 }
 

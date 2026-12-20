@@ -97,6 +97,7 @@ pub(super) fn retained(binding: &PairBinding, worktree_dir: PathBuf) -> Result<I
         notice,
         task_branch: None,
         prev_candidate: None,
+        multi_repo_manifest: None,
     })
 }
 
@@ -144,6 +145,7 @@ pub(super) fn prepare(state: &Path, b: &PairBinding, new_task: bool) -> Result<I
             notice,
             task_branch: None,
             prev_candidate: None,
+            multi_repo_manifest: None,
         })
     };
     let ctx = setup().map_err(|e| {
