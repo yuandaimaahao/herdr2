@@ -17,14 +17,11 @@ pub const FEATURES: &[&str] = &[
     "framed",
     "events",
     "status",
-    "acp",
-    "mcp",
     "attach",
     "shell",
     "resize_notifications",
     "automatic_input",
     "restart_environment",
-    "drove",
     "ai",
     "multimodal",
     "cron",
@@ -43,6 +40,7 @@ pub const IDENTITY_VARS: &[&str] = &[
     "AGY_LLM_GATEWAY_PROXY_URL",
 ];
 
+mod communication;
 mod config;
 pub(crate) use config::agent_config;
 mod cron;
@@ -56,6 +54,7 @@ mod pty;
 mod review;
 pub(crate) mod run;
 mod types;
+use communication::*;
 use cron::*;
 use doc::*;
 pub use fs::*;
@@ -101,6 +100,54 @@ methods! { 'a => Ctx<'a>;
     "hello" => hello, HelloParams => HelloResult,
         "Handshake: protocol generation, core identity, methods and features. `framed: true` switches the connection to framed mode.",
         errors ["unsupported_generation"];
+    "message.send" => message_send, MessageSendParams => MessageResult,
+        "Persist a CLI message and enqueue it for the recipient. Repeated idempotency keys return the original result.",
+        errors ["invalid_params", "duplicate_request", "permission_denied"];
+    "message.read" => message_read, MessageReadParams => MessageReadResult,
+        "Read durable communication events for one session, optionally after a sequence or for one message.",
+        errors ["invalid_params", "not_found"];
+    "message.wait" => message_wait, MessageWaitParams => MessageReadResult,
+        "Wait for durable communication events without depending on a view or terminal screen.",
+        errors ["invalid_params", "not_found"];
+    "communication.snapshot" => communication_snapshot, Empty => CommunicationSnapshot,
+        "Read the bounded durable communication snapshot used by views and Core AI context builders.",
+        errors [];
+    "message.ack" => message_delivered, MessageAcknowledgeParams => MessageResult,
+        "Record a delivery, execution, completion, cancellation or unknown receipt for a message.",
+        errors ["invalid_params", "not_found", "permission_denied"];
+    "message.cancel" => message_cancel, MessageAcknowledgeParams => MessageResult,
+        "Cancel a message and record a durable cancellation receipt.",
+        errors ["invalid_params", "not_found", "permission_denied"];
+    "message.interrupt" => message_interrupt, MessageAcknowledgeParams => MessageResult,
+        "Request an interrupt and preserve an unknown receipt when the CLI cannot confirm it.",
+        errors ["invalid_params", "not_found", "permission_denied"];
+    "task.dispatch" => task_dispatch, TaskDispatchParams => TaskDispatchResult,
+        "Create a versioned task and persist its dispatch message.",
+        errors ["invalid_params", "duplicate_request"];
+    "task.update" => task_update, TaskUpdateParams => TaskRecord,
+        "Record a version-checked task acknowledgement, progress, block, completion or recovery state.",
+        errors ["invalid_params", "not_found", "stale_version"];
+    "task.steer" => task_steer, TaskSteerParams => TaskRecord,
+        "Create the next task version with corrected objective, acceptance, scope or verification requirements.",
+        errors ["invalid_params", "not_found", "stale_version"];
+    "task.ack" => task_ack, TaskUpdateParams => TaskRecord,
+        "Acknowledge a dispatched task using its current version.",
+        errors ["invalid_params", "not_found", "stale_version"];
+    "task.progress" => task_progress, TaskUpdateParams => TaskRecord,
+        "Record structured worker progress for a task.",
+        errors ["invalid_params", "not_found", "stale_version"];
+    "task.finish" => task_finish, TaskUpdateParams => TaskRecord,
+        "Record a worker completion receipt for a task.",
+        errors ["invalid_params", "not_found", "stale_version"];
+    "task.cancel" => task_cancel, TaskUpdateParams => TaskRecord,
+        "Cancel a task with a durable receipt.",
+        errors ["invalid_params", "not_found", "stale_version"];
+    "artifact.read" => artifact_read, ArtifactReadParams => crate::communication::ArtifactRecord,
+        "Read a bounded artifact referenced by a communication message.",
+        errors ["not_found", "invalid_params"];
+    "artifact.create" => artifact_create, ArtifactCreateParams => crate::communication::ArtifactRecord,
+        "Create a bounded artifact that can be referenced by a communication message.",
+        errors ["invalid_params"];
     "server.status" => server_status, Empty => StatusResult,
         "This core's identity, version, pid, uptime and agent counts.",
         errors [];

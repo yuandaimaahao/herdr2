@@ -1085,3 +1085,38 @@ features:
       app_commands: []
       mods: []
       frames: []
+
+  - id: F25
+    subsystem: herdr-core
+    name: CLI 持久通信协议、Pair 任务版本与 Artifact 引用
+    description: >
+      Durable CLI-to-Core communication with persisted message envelopes and ordered events,
+      idempotent receipts, sequence-gap replay, wait, cancellation and interruption results,
+      version-checked Pair task dispatch/update/steer, bounded Artifact create/read, and a
+      communication snapshot for conversation views and Core AI context.
+    tiers: [L1-core-isolated]
+    source_globs:
+      - "herdr-core/crates/herdr2/src/communication.rs"
+      - "herdr-core/crates/herdr2/src/api/communication.rs"
+      - "herdr-core/crates/herdr2/src/cli/communication.rs"
+    covers:
+      rpc:
+        - communication.snapshot
+        - message.send
+        - message.read
+        - message.wait
+        - message.ack
+        - message.cancel
+        - message.interrupt
+        - task.dispatch
+        - task.update
+        - task.steer
+        - task.ack
+        - task.progress
+        - task.finish
+        - task.cancel
+        - artifact.create
+        - artifact.read
+      app_commands: []
+      mods: []
+      frames: []

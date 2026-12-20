@@ -4,11 +4,11 @@
 
 ## Summary
 
-- **Features**: 24
-- **Test Cases**: 130
-- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 91, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
-- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 103
-- **By Priority**: `P0`: 73, `P1`: 49, `P2`: 8
+- **Features**: 25
+- **Test Cases**: 131
+- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 92, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
+- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 104
+- **By Priority**: `P0`: 74, `P1`: 49, `P2`: 8
 
 ## Feature Coverage
 
@@ -38,6 +38,7 @@
 | `F22` | `herdr-core` | 多平台 IM 机器人桥接网关（飞书 / Telegram / 微信 / QQ） | L1-core-isolated, L2-app-sandbox | 2 | 16 / 0 / 0 / 0 |
 | `F23` | `herdr-core` | 远程 HTTP/WebSocket 移动网关与设备配对授权 | L1-core-isolated | 1 | 5 / 0 / 0 / 0 |
 | `F24` | `herdr-core` | 本地多 Git 工作区发现、状态聚合与无副作用 Worktree 规划 | L1-core-isolated | 3 | 3 / 0 / 0 / 0 |
+| `F25` | `herdr-core` | CLI 持久通信协议、Pair 任务版本与 Artifact 引用 | L1-core-isolated | 1 | 16 / 0 / 0 / 0 |
 
 ## Cases by Feature
 
@@ -386,3 +387,13 @@ Non-Git workspace discovery of independent local Git repositories (`workspace_re
 | `TC-WS-001` | 非 Git 根目录发现多仓库并读取只读状态与扫描选项 (workspace.repos discovery, status & scan options) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:1 |
 | `TC-WS-002` | 多仓库 Session Worktree 只读规划与非法路径拒绝 (workspace.worktree_plan read-only manifest & validation) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:1 |
 | `TC-WS-003` | 显式多仓库按路径安全提交、dry-run 与部分失败结果 (workspace.commit scoped commits & partial results) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:1 |
+
+### F25: CLI 持久通信协议、Pair 任务版本与 Artifact 引用
+
+Durable CLI-to-Core communication with persisted message envelopes and ordered events, idempotent receipts, sequence-gap replay, wait, cancellation and interruption results, version-checked Pair task dispatch/update/steer, bounded Artifact create/read, and a communication snapshot for conversation views and Core AI context.
+
+**Source globs**: `herdr-core/crates/herdr2/src/communication.rs`, `herdr-core/crates/herdr2/src/api/communication.rs`, `herdr-core/crates/herdr2/src/cli/communication.rs`
+
+| ID | Title | Tier | Mode | Priority | Platforms | Covers |
+| --- | --- | --- | --- | --- | --- | --- |
+| `TC-CORE-COMM-001` | CLI 持久消息、任务版本和 Artifact 协议 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:16 |

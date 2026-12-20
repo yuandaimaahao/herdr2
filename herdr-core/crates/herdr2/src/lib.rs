@@ -10,6 +10,7 @@ pub mod cli;
 pub mod cli_sessions;
 pub(crate) mod cli_sessions_worktree;
 pub mod client;
+pub mod communication;
 pub mod config;
 pub mod cron;
 pub mod drove;

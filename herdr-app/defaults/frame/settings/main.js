@@ -3,7 +3,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, TextareaState } from "gpui-base";
 import { theme, fonts, updates, settings, layouts, layout, spaces, keys, shared, setShared, appHome, readTextFile, writeTextFile, props, closeOverlay, notify, checking } from "herdr";
-import { UI_FEATURES } from "@herdr/shared/ui_features.js";
 import { parseKeysDoc, formatChord, findActionLabel } from "./shortcuts_model.js";
 import { I, ALL_SECTIONS, SECTIONS } from "./catalog.js";
 import { lookMethods } from "./sections/look.js";
@@ -34,11 +33,10 @@ export default class Settings extends View {
   }
 
   isSectionVisible(id) {
-    return SECTIONS().some((s) => s.id === id) || (id === "drove" && Boolean(this.droveSectionEnabled));
+    return SECTIONS().some((s) => s.id === id);
   }
 
   init(_props, cx) {
-    this.droveSectionEnabled = Boolean(UI_FEATURES?.drove);
     const asked = props()?.section;
     this.section = this.isSectionVisible(asked) ? asked : "look";
     this.sectionScrollHandles = Object.fromEntries(
@@ -268,10 +266,6 @@ export default class Settings extends View {
           this.loadDroveFixKnownAgents(cx);
           this.maybeAutoProbeDrove(cx);
         }
-        if (this.section === "drove") {
-          await Promise.all([this.loadMachines(), this.loadAi(), this.loadDrove()]);
-          this.maybeAutoProbeDrove(cx);
-        }
         if (this.section === "im") {
           await Promise.all([this.loadMachines(), this.loadIm()]);
           const m = this.imSelectedAccount()?.config?.defaultMachine ?? null;
@@ -478,12 +472,6 @@ export default class Settings extends View {
                 this.maybeAutoProbeDrove(cx);
                 cx.notify();
               });
-              if (s.id === "drove") cx.spawn(async (cx) => {
-                if (this.machineList === null) await this.loadMachines();
-                await Promise.all([this.loadDrove(), this.aiStatus ? Promise.resolve() : this.loadAi()]);
-                this.maybeAutoProbeDrove(cx);
-                cx.notify();
-              });
               if (s.id === "im") cx.spawn(async (cx) => {
                 if (this.machineList === null) await this.loadMachines();
                 await this.loadIm();
@@ -577,8 +565,6 @@ export default class Settings extends View {
                         ? this.ai(t, cx)
                       : activeSection === "agents"
                         ? this.agents(t, cx)
-                      : activeSection === "drove"
-                        ? this.drove(t, cx)
                       : activeSection === "im"
                         ? this.im(t, cx)
                       : activeSection === "skills"

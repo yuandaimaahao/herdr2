@@ -135,7 +135,7 @@ fn detect_cli_agent_key(cmd: &[String]) -> String {
 
 fn format_cursor_cli_model(model: &str, effort: Option<&str>) -> String {
     let trimmed = model.trim();
-    // Strip ACP-style bracket overrides (`grok-4.7[effort=high,fast=true]`) into hyphenated CLI slugs
+    // Strip CLI bracket overrides (`grok-4.7[effort=high,fast=true]`) into hyphenated CLI slugs
     // because `cursor-agent --model` rejects bracket syntax on non-parameterized models.
     let mut base = trimmed.to_owned();
     let mut bracket_effort: Option<String> = None;
@@ -433,15 +433,15 @@ fn acp_launch_failure_toast_spec(record: &Value, error_msg: Option<&str>, is_zh:
         };
         let body = if is_claude_onboarding {
             if is_zh {
-                "首次启动需先在 Claude CLI 中选择主题并完成登录，完成后再使用 ACP 模式。".to_string()
+                "首次启动需先在 Claude CLI 中选择主题并完成登录，完成后再使用 CLI。".to_string()
             } else {
-                "First-time setup requires choosing a theme and signing in via Claude CLI before using ACP.".to_string()
+                "First-time setup requires choosing a theme and signing in via Claude CLI before using the CLI.".to_string()
             }
         } else if is_claude {
             if is_zh {
                 "Claude 尚未登录，请先打开 Claude CLI 完成登录（或运行 /login）后再试。".to_string()
             } else {
-                "Not logged in. Open Claude CLI to sign in, then try ACP mode again.".to_string()
+                "Not logged in. Open Claude CLI to sign in, then try the CLI again.".to_string()
             }
         } else {
             match (&cmd_text, is_zh) {
@@ -488,7 +488,7 @@ fn acp_launch_failure_toast_spec(record: &Value, error_msg: Option<&str>, is_zh:
     }
 
     let title = if is_zh {
-        format!("{display_name} ACP 启动失败")
+        format!("{display_name} CLI 启动失败")
     } else {
         format!("{display_name} failed to start")
     };
@@ -509,9 +509,9 @@ fn acp_launch_failure_toast_spec(record: &Value, error_msg: Option<&str>, is_zh:
             _ => head.to_string(),
         }
     } else if is_zh {
-        "ACP 进程未能完成初始化，请检查该工具是否已安装并可用。".to_string()
+        "CLI 进程未能完成初始化，请检查该工具是否已安装并可用。".to_string()
     } else {
-        "ACP process failed to initialize. Check that the tool is installed and signed in.".to_string()
+        "CLI process failed to initialize. Check that the tool is installed and signed in.".to_string()
     };
     json!({
         "kind": "toast",
@@ -5886,6 +5886,12 @@ impl AppWindow {
                 };
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let acp = a.get("acp").and_then(Value::as_bool) == Some(true);
+                let requested_view = Self::arg(a, "view").map(|v| v.trim().to_ascii_lowercase());
+                if let Some(view) = requested_view.as_deref()
+                    && !matches!(view, "processing" | "conversation")
+                {
+                    return self.fail("tab.new view is \"processing\" or \"conversation\"");
+                }
                 let shell = Self::owned(a, "shell");
                 let model = Self::arg(a, "model");
                 let effort = Self::arg(a, "effort");
@@ -5913,6 +5919,13 @@ impl AppWindow {
                 };
                 if !images.is_empty() && let Ok(ref created) = r && let Some(addr) = created["terminal"].as_str() {
                     Self::spawn_initial_send_with_images(addr.to_owned(), Self::owned(a, "task"), images);
+                }
+                if requested_view.as_deref() == Some("conversation")
+                    && let Ok(ref created) = r
+                    && let Some(addr) = created["terminal"].as_str()
+                    && let Some(obj) = self.live.get_mut(addr).and_then(Value::as_object_mut)
+                {
+                    obj.entry("labels").or_insert_with(|| json!({}))["herdr.view"] = json!("peek");
                 }
                 self.answer(r);
             }

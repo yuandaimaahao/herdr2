@@ -90,8 +90,9 @@ pub const COMMANDS: &[Command] = &[
             opt("focus"),
             opt("worktree"),
             opt("worktree_name"),
+            opt("view"),
         ],
-        "Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv), model, reasoning effort, its first message (task), and attached image file paths (images); or with a mod as its only pane (`mod`, its `props`: a file, a board); or an ACP agent (`acp: true`, `agent`, optional `model`, `effort`, `task`, and `images`). `worktree` (`\"auto\"`, `\"always\"` or `\"off\"`) isolates an agent session in a Core-owned Git worktree (optional `worktree_name` customizes the branch/worktree name); without folder it launches from the space's origin checkout instead of another session worktree. It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).",
+        "Make a tab in a space with a native CLI agent. `view` selects `processing` for the full terminal or `conversation` for the structured event view. Both views share one session and Core queue. `worktree` (`\"auto\"`, `\"always\"` or `\"off\"`) isolates an agent session in a Core-owned Git worktree. With no space open, a person's new tab starts a space.",
     ),
     cmd(
         "tab.close",
@@ -173,7 +174,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "terminal.view",
         &[req("view"), opt("terminal"), opt("tab")],
-        "Switch how a terminal displays in its tab pane: \"peek\" (structured conversation view, like ACP), \"terminal\" (terminal grid), \"split\" (terminal left, chat right), or \"toggle\" (chat to terminal, terminal to chat). Targets terminal, all non-ACP terminals in tab, or the focused terminal.",
+        "Switch how a terminal displays in its tab pane: \"peek\" (structured conversation view), \"terminal\" (terminal grid), \"split\" (terminal left, chat right), or \"toggle\" (chat to terminal, terminal to chat). Targets terminal, all CLI terminals in tab, or the focused terminal.",
     ),
     cmd(
         "terminal.pin",
@@ -357,22 +358,22 @@ pub const COMMANDS: &[Command] = &[
             opt("steer"),
             opt("focus"),
         ],
-        "Send a message to a live ACP agent or CLI terminal (default target: focused or active session).",
+        "Send a message to a live CLI agent or terminal (default target: focused or active session).",
     ),
     cmd(
         "agent.approve",
         &[opt("agent"), opt("terminal"), opt("option")],
-        "Approve a pending permission request on an ACP agent (default target: focused or active session).",
+        "Approve a pending permission request on a CLI agent (default target: focused or active session).",
     ),
     cmd(
         "agent.deny",
         &[opt("agent"), opt("terminal"), opt("option")],
-        "Deny a pending permission request on an ACP agent (default target: focused or active session).",
+        "Deny a pending permission request on a CLI agent (default target: focused or active session).",
     ),
     cmd(
         "agent.interrupt",
         &[opt("agent"), opt("terminal")],
-        "Interrupt the active turn or waiting prompt on an ACP agent or CLI terminal.",
+        "Interrupt the active turn or waiting prompt on a CLI agent or CLI terminal.",
     ),
     cmd(
         "agent.send_review",
@@ -387,7 +388,7 @@ pub const COMMANDS: &[Command] = &[
             opt("focus"),
             opt("request_id"),
         ],
-        "Send structured line-level diff review comments to a live ACP agent or PTY terminal (default target: focused or active session).",
+        "Send structured line-level diff review comments to a live CLI agent or PTY terminal (default target: focused or active session).",
     ),
     cmd(
         "agent.next",
@@ -398,12 +399,12 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "prompt.polish",
         &[opt("terminal")],
-        "Polish the active prompt with Core AI (inline in ACP/CLI chat, Flash Note, or directly in-place in a CLI terminal).",
+        "Polish the active prompt with Core AI (inline in CLI chat, Flash Note, or directly in-place in a CLI terminal).",
     ),
     cmd(
         "prompt.polish_undo",
         &[opt("terminal")],
-        "Undo the last AI prompt polish and restore the pre-polish input (inline in ACP/CLI chat, Flash Note, Prompt modal, or directly in-place in a CLI terminal).",
+        "Undo the last AI prompt polish and restore the pre-polish input (inline in CLI chat, Flash Note, Prompt modal, or directly in-place in a CLI terminal).",
     ),
     cmd(
         "prompt.polish_cancel",
@@ -413,7 +414,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "prompt.predict",
         &[opt("terminal"), opt("bypass_cache")],
-        "Predict contextual follow-up prompts or inline draft completions with Core AI (ACP chat or CLI terminal).",
+        "Predict contextual follow-up prompts or inline draft completions with Core AI (conversation view or CLI terminal).",
     ),
     cmd(
         "prompt.predict_select",
@@ -548,7 +549,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "app.settings",
         &[opt("section")],
-        "Open the settings (section: look, keyboard, machines, ai, agents, drove, skills, alerts, updates).",
+        "Open the settings (section: look, keyboard, machines, ai, agents, skills, alerts, updates).",
     ),
     cmd(
         "app.reset",
