@@ -38,11 +38,122 @@ import {
 
 const source = await readFile(new URL("../defaults/mods/changes/main.js", import.meta.url), "utf8");
 const rowsSource = source.slice(source.indexOf("const untab ="), source.indexOf("\nexport default class"));
-const { diffRows } = new Function(`${rowsSource}; return { diffRows };`)();
+const {
+  diffRows,
+  multiRepoRowKey,
+  groupMultiRepoRows,
+  multiRepoCommitPlan,
+  singleRepoCommitArgs,
+  runMultiRepoCommitPlan,
+  formatMultiRepoCommitFailures,
+} = new Function(
+  `${rowsSource}; return { diffRows, multiRepoRowKey, groupMultiRepoRows, multiRepoCommitPlan, singleRepoCommitArgs, runMultiRepoCommitPlan, formatMultiRepoCommitFailures };`,
+)();
 
 test("Changes keeps tab indentation, to the next 4-column stop", () => {
   const rows = diffRows(["@@ -1,2 +1,2 @@", "-\tif x {", "+\t\tif x {", " a\tb", "+    spaces"]);
   expect(rows.map((r: { text: string }) => r.text)).toEqual(["@@ -1,2 +1,2 @@", "    if x {", "        if x {", "a   b", "    spaces"]);
+});
+
+test("Changes multi-repo commit plan groups selected rows by repo root and scopes every command", () => {
+  const rows = [
+    { path: "A1/src/a.js", relPath: "src/a.js", repoRoot: "/ws/A1", repoName: "A1" },
+    { path: "A1/README.md", relPath: "README.md", repoRoot: "/ws/A1", repoName: "A1" },
+    { path: "A2/lib/b.js", relPath: "lib/b.js", repoRoot: "/ws/A2", repoName: "A2" },
+    { path: "A3/c.txt", relPath: "c.txt", repoRoot: "/ws/A3", repoName: "A3" },
+  ];
+  expect(groupMultiRepoRows(rows).map((g: any) => [g.repoName, g.rows.length])).toEqual([
+    ["A1", 2],
+    ["A2", 1],
+    ["A3", 1],
+  ]);
+  expect(multiRepoRowKey({ repoRoot: "/ws/A1", relPath: "README.md" })).not.toBe(
+    multiRepoRowKey({ repoRoot: "/ws/A2", relPath: "README.md" }),
+  );
+  const selected = new Set([multiRepoRowKey(rows[1]), multiRepoRowKey(rows[2])]);
+  const plan = multiRepoCommitPlan(rows, selected, "fix: scoped");
+  expect(plan).toEqual([
+    {
+      repoRoot: "/ws/A1",
+      repoName: "A1",
+      paths: ["README.md"],
+      add: ["add", "-A", "--", "README.md"],
+      commit: ["commit", "-m", "fix: scoped", "--", "README.md"],
+    },
+    {
+      repoRoot: "/ws/A2",
+      repoName: "A2",
+      paths: ["lib/b.js"],
+      add: ["add", "-A", "--", "lib/b.js"],
+      commit: ["commit", "-m", "fix: scoped", "--", "lib/b.js"],
+    },
+  ]);
+  for (const group of plan) {
+    expect(group.add).not.toEqual(["add", "-A"]);
+    expect(group.add.slice(0, 3)).toEqual(["add", "-A", "--"]);
+    expect(group.commit).toContain("--");
+  }
+  const serialized = JSON.stringify(plan);
+  expect(serialized).not.toContain("A3");
+  expect(serialized).not.toContain("src/a.js");
+});
+
+test("Changes multi-repo commit plan isolates equal paths per repo and rejects unsafe paths", () => {
+  const rows = [
+    { path: "A1/README.md", relPath: "README.md", repoRoot: "/ws/A1", repoName: "A1" },
+    { path: "A2/README.md", relPath: "README.md", repoRoot: "/ws/A2", repoName: "A2" },
+    { path: "A1/escape", relPath: "../outside", repoRoot: "/ws/A1", repoName: "A1" },
+    { path: "A2/abs", relPath: "/etc/passwd", repoRoot: "/ws/A2", repoName: "A2" },
+    { path: "A1/space", relPath: "dir/a b.txt", repoRoot: "/ws/A1", repoName: "A1" },
+    { path: "A1/space-dup", relPath: "dir/a b.txt", repoRoot: "/ws/A1", repoName: "A1" },
+  ];
+  const selected = new Set(rows.map(multiRepoRowKey));
+  const plan = multiRepoCommitPlan(rows, selected, "msg");
+  expect(plan.map((g: any) => [g.repoName, g.paths])).toEqual([
+    ["A1", ["README.md", "dir/a b.txt"]],
+    ["A2", ["README.md"]],
+  ]);
+  expect(JSON.stringify(plan)).not.toContain("outside");
+  expect(JSON.stringify(plan)).not.toContain("/etc/passwd");
+});
+
+test("Changes multi-repo commit runner reports repository failures without cross-repo paths", async () => {
+  const rows = [
+    { path: "A1/src/a.js", relPath: "src/a.js", repoRoot: "/ws/A1", repoName: "A1" },
+    { path: "A2/lib/b.js", relPath: "lib/b.js", repoRoot: "/ws/A2", repoName: "A2" },
+    { path: "A3/c.txt", relPath: "c.txt", repoRoot: "/ws/A3", repoName: "A3" },
+  ];
+  const selected = new Set(rows.map(multiRepoRowKey));
+  const plan = multiRepoCommitPlan(rows, selected, "msg");
+  const calls: any[] = [];
+  const execFn = async (_cmd: string, args: string[], opts: any) => {
+    calls.push({ repo: opts.cwd, args });
+    if (opts.cwd === "/ws/A2" && args[0] === "commit") return { code: 1, stdout: "", stderr: "nothing to commit" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const result = await runMultiRepoCommitPlan(plan, execFn, null);
+  expect(result.committed).toBe(2);
+  expect(result.failures).toHaveLength(1);
+  expect(result.failures[0]).toMatchObject({ repoName: "A2", repoRoot: "/ws/A2" });
+  expect(result.failures[0].error).toContain("nothing to commit");
+  expect(formatMultiRepoCommitFailures(result.failures)).toContain("A2: nothing to commit");
+  const a1Calls = calls.filter((call) => call.repo === "/ws/A1");
+  expect(a1Calls.map((call) => call.args)).toEqual([
+    ["add", "-A", "--", "src/a.js"],
+    ["commit", "-m", "msg", "--", "src/a.js"],
+  ]);
+  expect(JSON.stringify(a1Calls)).not.toContain("lib/b.js");
+  expect(JSON.stringify(calls.filter((call) => call.repo === "/ws/A3"))).not.toContain("src/a.js");
+});
+
+test("Changes keeps single-repo commit behavior and routes multi-repo commits through the scoped plan", () => {
+  expect(singleRepoCommitArgs("fix: one")).toEqual([["add", "-A"], ["commit", "-m", "fix: one"]]);
+  expect(source).toContain("for (const args of singleRepoCommitArgs(message))");
+  expect(source).toContain("if (this.multiRepo) {");
+  expect(source).toContain("multiRepoCommitPlan(this.files, this.selectedChangeKeys, message)");
+  expect(source).toContain("runMultiRepoCommitPlan(plan, exec, on)");
+  expect(source).toContain("Partial commit failed:");
+  expect(source).toContain("this.message = \"\";");
 });
 
 test("Changes mod focuses strictly on git working tree without nested checkpoint tabs", () => {
