@@ -222,54 +222,67 @@ pub(super) fn ensure_multi_repo_dispatch_isolation(
                 })
             }
             _ => {
-                let status = newest.map(|record| record.status.as_str()).unwrap_or("none");
-                Err(RpcError::new(
-                    "worktree_protected",
-                    format!(
-                        "retained multi-repository checkout {active} cannot be replaced automatically for this dispatch (newTask={new_task}, status={status}); multi-repository task switching and retirement are not wired yet"
-                    ),
-                    "resolve or finish the retained multi-repository task, or unbind and use a fresh binding before starting another task",
-                ))
+                // A concluded task (or an explicit `--new-task` over a repairable task) starts a
+                // fresh aggregate checkout. The previous checkout is never overwritten: it must
+                // be clean, then `prepare_checkout` retires it into the Pair retention ledger.
+                for entry in &manifest.repos {
+                    if let Some(reason) = crate::worktree::clean_worktree_reason(&entry.worktree_path) {
+                        return Err(RpcError::new(
+                            "worktree_protected",
+                            format!(
+                                "retained multi-repository checkout {active} still holds uncommitted work in {} ({reason}); commit or remove it before starting a new task",
+                                entry.logical_name
+                            ),
+                            "commit or remove the dirty paths (Core never clears task worktrees), then retry --new-task",
+                        ));
+                    }
+                }
+                create_fresh_multi_repo_checkout(state_dir, binding, dispatch_id, workspace_root)
             }
         }
     } else {
-        let session_tag = multi_repo_session_tag(&binding.main_addr);
-        let manifest = crate::worktree::multi_repo::task::create_multi_repo_task_checkout(
-            workspace_root,
-            state_dir,
-            &session_tag,
-            dispatch_id,
+        create_fresh_multi_repo_checkout(state_dir, binding, dispatch_id, workspace_root)
+    }
+}
+
+fn create_fresh_multi_repo_checkout(
+    state_dir: &Path,
+    binding: &PairBinding,
+    dispatch_id: &str,
+    workspace_root: &Path,
+) -> Result<IsolationDecision, RpcError> {
+    let session_tag = multi_repo_session_tag(&binding.main_addr);
+    let manifest = crate::worktree::multi_repo::task::create_multi_repo_task_checkout(
+        workspace_root,
+        state_dir,
+        &session_tag,
+        dispatch_id,
+    )
+    .map_err(|e| {
+        RpcError::new(
+            "cannot_isolate",
+            format!("failed creating aggregate multi-repository checkout for {}: {e}", workspace_root.display()),
+            "verify every repository has an initial commit and no conflicting task branch, check disk space and Git worktree permissions, then re-dispatch",
         )
+    })?;
+    let verified = crate::worktree::multi_repo::task::validate_multi_repo_task_checkout(&manifest.session_root)
+        .and_then(|validated| {
+            if validated == manifest {
+                Ok(validated)
+            } else {
+                Err("persisted manifest does not match the created plan".into())
+            }
+        })
         .map_err(|e| {
+            let _ = crate::worktree::multi_repo::task::cleanup_multi_repo_task_checkout(&manifest.session_root);
             RpcError::new(
                 "cannot_isolate",
-                format!("failed creating aggregate multi-repository checkout for {}: {e}", workspace_root.display()),
-                "verify every repository has an initial commit and no conflicting task branch, check disk space and Git worktree permissions, then re-dispatch",
+                format!("created aggregate multi-repository checkout failed verification: {e}"),
+                "inspect the repositories and retry the dispatch",
             )
         })?;
-        let verified = crate::worktree::multi_repo::task::validate_multi_repo_task_checkout(&manifest.session_root)
-            .and_then(|validated| {
-                if validated == manifest {
-                    Ok(validated)
-                } else {
-                    Err("persisted manifest does not match the created plan".into())
-                }
-            })
-            .map_err(|e| {
-                let _ = crate::worktree::multi_repo::task::cleanup_multi_repo_task_checkout(&manifest.session_root);
-                RpcError::new(
-                    "cannot_isolate",
-                    format!("created aggregate multi-repository checkout failed verification: {e}"),
-                    "inspect the repositories and retry the dispatch",
-                )
-            })?;
-        let notice = multi_repo_task_notice(&verified);
-        Ok(IsolationDecision {
-            ctx: multi_repo_isolation_ctx(verified, notice)?,
-            freshly_created: true,
-            continuing: false,
-        })
-    }
+    let notice = multi_repo_task_notice(&verified);
+    Ok(IsolationDecision { ctx: multi_repo_isolation_ctx(verified, notice)?, freshly_created: true, continuing: false })
 }
 
 /// Verifies a pinned multi-repository candidate still matches the live aggregate checkout.
@@ -456,10 +469,23 @@ mod tests {
         }
         assert!(rework.ctx.notice.contains("Rework continues"), "{}", rework.ctx.notice);
 
-        // New task replacement is fail-closed on a retained aggregate checkout in this slice.
-        let error = ensure_dispatch_isolation(&state_dir, &updated, true, "dp_next", true, false).unwrap_err();
-        assert_eq!(error.kind, "worktree_protected");
-        assert!(error.message.contains("multi-repository"), "{}", error.message);
+        // A new task creates a fresh aggregate checkout and leaves the old checkout intact.
+        let next = ensure_dispatch_isolation(&state_dir, &updated, true, "dp_next", true, false).unwrap();
+        assert!(next.freshly_created);
+        assert!(!next.continuing);
+        let next_manifest = next.ctx.multi_repo_manifest.as_ref().expect("new multi-repo manifest");
+        assert_eq!(next_manifest.task_id, "dp_next");
+        assert_ne!(next_manifest.session_root, manifest.session_root);
+        assert!(manifest.session_root.is_dir(), "old checkout must not be overwritten or deleted");
+        assert!(
+            crate::worktree::multi_repo::task::validate_multi_repo_task_checkout(&next_manifest.session_root).is_ok()
+        );
+        for entry in &manifest.repos {
+            assert!(entry.worktree_path.is_dir());
+            assert_eq!(worktree_count(&entry.origin_root), 3);
+            assert_eq!(branch_count_for_task(&entry.origin_root, "dp_multi"), 1);
+            assert_eq!(branch_count_for_task(&entry.origin_root, "dp_next"), 1);
+        }
     }
 
     #[test]
@@ -520,5 +546,120 @@ mod tests {
         assert!(decision.ctx.worktree_dir.starts_with(state_dir.canonicalize().unwrap()));
         assert_eq!(run_git(&decision.ctx.worktree_dir, &["rev-parse", "HEAD"]), head);
         assert_eq!(run_git(&decision.ctx.worktree_dir, &["branch", "--show-current"]), "herdr2/task/dp_single");
+    }
+    #[tokio::test]
+    async fn prepare_checkout_retires_old_multi_repo_checkout_for_new_task() {
+        use crate::pair::isolation::ensure_dispatch_isolation;
+        use crate::pair::store;
+        use crate::pair::types::PairStateFile;
+        use crate::paths::Paths;
+
+        let scratch = Scratch::new("new-task-retire");
+        let workspace = scratch.path.join("workspace");
+        let state_root = scratch.path.join("state");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&state_root).unwrap();
+        init_repo(&workspace.join("A1"));
+        init_repo(&workspace.join("group/A2"));
+        let paths = Paths {
+            socket: scratch.path.join("core.sock"),
+            holder_socket: scratch.path.join("holder.sock"),
+            state: state_root.clone(),
+            config: scratch.path.join("config.toml"),
+        };
+        paths.create_dirs().unwrap();
+        let pair_dir = state_root.join("pair");
+        fs::create_dir_all(&pair_dir).unwrap();
+        let pair_dir = pair_dir.canonicalize().unwrap();
+        let binding = binding_for(&workspace);
+        let old = ensure_dispatch_isolation(&pair_dir, &binding, false, "dp_old_task", true, false).unwrap();
+        let old_manifest = old.ctx.multi_repo_manifest.clone().unwrap();
+        // Leave committed progress on the old checkout so retention must preserve it.
+        fs::write(old_manifest.repos[0].worktree_path.join("old.txt"), "old work\n").unwrap();
+        run_git(&old_manifest.repos[0].worktree_path, &["add", "old.txt"]);
+        run_git(&old_manifest.repos[0].worktree_path, &["commit", "-m", "old commit"]);
+
+        let session_root = old_manifest.session_root.to_string_lossy().into_owned();
+        let mut updated = binding.clone();
+        updated.active_worktree = Some(session_root.clone());
+        updated.active_worktree_base = Some(old.ctx.base_commit.clone());
+        updated.active_worktree_branch = Some(old.ctx.target_branch.clone());
+        updated.active_worktree_subdir = Some(String::new());
+        updated.multi_repo_manifest = Some(old_manifest.clone());
+        updated.history.push(crate::pair::types::PairDispatchRecord {
+            id: "dp_old_task".into(),
+            task_id: Some("dp_old_task".into()),
+            worktree: Some(session_root.clone()),
+            status: "done".into(),
+            delivery: Some("commits".into()),
+            ..Default::default()
+        });
+        let mut state = PairStateFile::default();
+        state.bindings.insert(binding.main_addr.clone(), updated.clone());
+        let state_path = store::state_path_from_state_dir(&paths.state);
+        fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+        store::save_state(&state_path, &state).unwrap();
+        let runtime = crate::pair::PairRuntime::open(&paths).unwrap();
+        let (new_binding, decision) =
+            runtime.prepare_checkout(updated, true, "dp_new_task", true, false).await.unwrap();
+        assert!(decision.freshly_created);
+        let new_manifest = decision.ctx.multi_repo_manifest.clone().unwrap();
+        assert_eq!(new_manifest.task_id, "dp_new_task");
+        assert_eq!(new_binding.active_worktree.as_deref(), Some(new_manifest.session_root.to_string_lossy().as_ref()));
+        assert_eq!(new_binding.multi_repo_manifest.as_ref(), Some(&new_manifest));
+
+        // The old checkout remains on disk and is tracked as a pending retirement, not lost.
+        assert!(old_manifest.session_root.is_dir());
+        for entry in &old_manifest.repos {
+            assert!(entry.worktree_path.is_dir());
+            assert!(branch_count_for_task(&entry.origin_root, "dp_old_task") == 1);
+            assert!(branch_count_for_task(&entry.origin_root, "dp_new_task") == 1);
+        }
+        {
+            let inner = runtime.inner.lock().unwrap();
+            let retired = inner.state.retired_worktrees.get(&session_root).expect("old checkout retirement");
+            assert_eq!(retired.state, crate::pair::retention::RetentionState::Pending);
+            assert_eq!(retired.multi_repo_manifest.as_ref(), Some(&old_manifest));
+            assert_eq!(
+                inner.state.bindings[&binding.main_addr].active_worktree.as_deref(),
+                Some(new_manifest.session_root.to_string_lossy().as_ref())
+            );
+        }
+    }
+
+    #[test]
+    fn new_task_refuses_dirty_retained_multi_repo_checkout_without_creating_checkout() {
+        let (_scratch, _workspace, state_dir, mut binding, _heads) = setup("new-task-dirty");
+        let old = ensure_dispatch_isolation(&state_dir, &binding, false, "dp_old_dirty", true, false).unwrap();
+        let old_manifest = old.ctx.multi_repo_manifest.clone().unwrap();
+        let session_root = old_manifest.session_root.to_string_lossy().into_owned();
+        binding.active_worktree = Some(session_root.clone());
+        binding.active_worktree_base = Some(old.ctx.base_commit.clone());
+        binding.active_worktree_branch = Some(old.ctx.target_branch.clone());
+        binding.active_worktree_subdir = Some(String::new());
+        binding.multi_repo_manifest = Some(old_manifest.clone());
+        binding.history.push(crate::pair::types::PairDispatchRecord {
+            id: "dp_old_dirty".into(),
+            task_id: Some("dp_old_dirty".into()),
+            worktree: Some(session_root.clone()),
+            status: "changes_requested".into(),
+            delivery: Some("commits".into()),
+            ..Default::default()
+        });
+        let dirty = old_manifest.repos[1].worktree_path.join("dirty.txt");
+        fs::write(&dirty, "uncommitted\n").unwrap();
+        let error = ensure_dispatch_isolation(&state_dir, &binding, true, "dp_new_dirty", true, false).unwrap_err();
+        assert_eq!(error.kind, "worktree_protected");
+        assert!(error.message.contains("uncommitted"), "{}", error.message);
+        assert!(error.message.contains("group/A2"), "{}", error.message);
+        let tasks_root = state_dir.join("worktrees").join("tasks");
+        let new_roots: Vec<_> = fs::read_dir(&tasks_root)
+            .unwrap()
+            .flatten()
+            .flat_map(|tag| fs::read_dir(tag.path()).unwrap().flatten())
+            .filter(|entry| entry.file_name() == "dp_new_dirty")
+            .collect();
+        assert!(new_roots.is_empty(), "dirty retained checkout must not create a new task checkout");
+        assert!(old_manifest.session_root.is_dir());
     }
 }

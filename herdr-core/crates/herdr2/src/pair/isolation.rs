@@ -160,11 +160,17 @@ impl super::PairRuntime {
         .map_err(|e| RpcError::internal(format!("worktree preparation failed: {e}")))??;
         let ctx = &decision.ctx;
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if decision.freshly_created
-            && super::provider::managed(&ctx.worktree_dir)
-            && let Some(old) =
-                inner.state.bindings.get(&main).filter(|b| b.bound_ms == bound && b.active_worktree.is_some()).cloned()
-        {
+        let old_binding =
+            inner.state.bindings.get(&main).filter(|b| b.bound_ms == bound && b.active_worktree.is_some()).cloned();
+        let new_checkout = ctx.worktree_dir.to_string_lossy();
+        let retire_old = decision.freshly_created
+            && (super::provider::managed(&ctx.worktree_dir)
+                || (ctx.multi_repo_manifest.is_some()
+                    && old_binding
+                        .as_ref()
+                        .and_then(|b| b.active_worktree.as_deref())
+                        .is_some_and(|old| old != new_checkout)));
+        if retire_old && let Some(old) = old_binding {
             self.retire_checkout(&mut inner.state, &old);
         }
         let Some(b) = inner.state.bindings.get_mut(&main).filter(|b| b.bound_ms == bound) else {
