@@ -552,6 +552,63 @@ function render(d, t) {
   return card;
 }
 
+function isManagedWorkerWorktreePath(path) {
+  if (typeof path !== "string" || !path.trim()) return false;
+  const segs = path.trim().replace(/\\/g, "/").split("/").filter(Boolean);
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    if (seg.startsWith("herdr2-wt-")) {
+      if (seg.startsWith("herdr2-wt-provider-") || seg.startsWith("herdr2-wt-harness-")) return true;
+      if (i >= 1 && (segs[i - 1] === "worktrees" || segs[i - 1] === "explore" || segs[i - 1] === "verify")
+        && segs.slice(0, i - 1).some((p) => p === "pair" || p === "drove" || p.includes("herdr2"))) {
+        return true;
+      }
+      if (i >= 2 && segs[i - 2] === "worktrees" && segs.slice(0, i - 2).includes("drove")) return true;
+    }
+    if (seg.startsWith("drove-") && i >= 1 && segs[i - 1].endsWith(".worktrees")) return true;
+  }
+  return false;
+}
+
+function buildTempWorktreeCloseSpec(d, wtPath) {
+  const machine = d.machine || null;
+  const rawSub = String(d.binding?.subAddr || "").trim();
+  const subAddr = rawSub ? (machine && !rawSub.includes("/") ? `${machine}/${rawSub}` : rawSub) : null;
+  const shortSub = subAddr ? subAddr.split("/").pop() : "";
+  const mainFolder = String(d.binding?.cwd || d.mainCwd || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  const mainSpaceName = mainFolder ? mainFolder.split("/").filter(Boolean).pop() || "" : "";
+  const wtBranch = String(d.binding?.activeWorktreeBranch || "").trim();
+  const rawMain = String(d.mainFull || d.mainLocal || "").trim();
+  const mainAgentAddr = rawMain ? (machine && !rawMain.includes("/") ? `${machine}/${rawMain}` : rawMain) : null;
+  return {
+    mod: "worktree",
+    kind: "dialog",
+    key: `wt-close-temp-${machine ?? "local"}-${wtPath}`,
+    width: 580,
+    height: 580,
+    props: {
+      action: "close",
+      space: null,
+      worktreeSpaceId: null,
+      worktreeName: shortSub ? `${d.binding?.spec?.agent || "sub"} (${shortSub})` : "",
+      worktreeFolder: wtPath,
+      worktreeBranch: wtBranch,
+      mainSpaceId: null,
+      mainSpaceName,
+      mainFolder,
+      machine,
+      isSessionWorktree: false,
+      isTempWorktree: true,
+      subAgentAddr: subAddr,
+      subAgents: [],
+      mainAgentAddr,
+      mainAgentName: "",
+      deleteWorktree: true,
+      deleteBranch: true,
+    },
+  };
+}
+
 async function unbind(d, cx, rec) {
   if (d.busy || d.loading) return;
   const last = latest(d.binding);
@@ -566,6 +623,11 @@ async function unbind(d, cx, rec) {
     d.error = [tr("Resolve pending edits before unbinding. To keep the worker use h2 pair unbind --keep-sub.",
       "请先处理未完成的修改再解绑。保留副手可用 h2 pair unbind --keep-sub。"), d.error].filter(Boolean).join(" ");
     cx.notify();
+    return;
+  }
+  const activeWt = String(d.binding?.activeWorktree || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  if (activeWt && isManagedWorkerWorktreePath(activeWt) && typeof d.openTempWorktreeClose === "function") {
+    d.openTempWorktreeClose(buildTempWorktreeCloseSpec(d, activeWt));
     return;
   }
   return d.doSimpleAction(cx, "unbind", ["unbind", "--main", d.mainLocal], tr("Unbound paired sub-agent.", "已解绑副 Agent。"), true);

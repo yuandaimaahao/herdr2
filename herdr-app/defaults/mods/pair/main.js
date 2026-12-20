@@ -660,6 +660,11 @@ export default class PairDialog extends View {
     cx.notify();
   }
 
+  openTempWorktreeClose(spec) {
+    closeOverlay(props()?.overlay);
+    openOverlay(spec);
+  }
+
   async doSimpleAction(cx, action, args, successMsg, closeAfter = false) {
     if (this.busy) return;
     this.busy = action;

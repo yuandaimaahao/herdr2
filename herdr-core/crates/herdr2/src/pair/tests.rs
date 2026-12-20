@@ -675,3 +675,149 @@ fn multi_repo_pair_isolation_error_is_actionable_and_creates_nothing() {
     crate::worktree::multi_repo::task::cleanup_multi_repo_task_checkout(&manifest.session_root).unwrap();
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn non_force_unbind_allows_empty_non_git_worktree_and_removes_it() {
+    let (root, paths) = pair_paths("empty-wt-unbind");
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let wt_root = isolation::worktrees_root(&core.pair.state_dir());
+    std::fs::create_dir_all(&wt_root).unwrap();
+    let wt_dir = wt_root.join("herdr2-wt-empty-leftover");
+    std::fs::create_dir_all(&wt_dir).unwrap();
+    let wt_canon = wt_dir.canonicalize().unwrap();
+    let main = {
+        let mut st = core.lock();
+        let id = st
+            .reg
+            .create(
+                crate::agents::NewAgent {
+                    argv: vec!["main".into()],
+                    cwd: root.to_string_lossy().into(),
+                    keep: true,
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        st.reg.agents[&id].address.clone()
+    };
+    {
+        let mut inner = core.pair.inner.lock().unwrap();
+        let mut spec = PairSubSpec::with_agent("codex");
+        spec.kind = PairSubKind::Acp;
+        let mut b = serde_json::from_value::<PairBinding>(serde_json::json!({
+            "mainAddr": main, "cwd": root, "spec": spec, "boundMs": 1, "updatedMs": 1
+        }))
+        .unwrap();
+        b.active_worktree = Some(wt_canon.to_string_lossy().into_owned());
+        b.active_worktree_base = Some("deadbeef".into());
+        inner.state.bindings.insert(main.clone(), b);
+    }
+
+    let res = core
+        .pair
+        .unbind(
+            &core,
+            PairUnbindParams { main: Some(main.clone()), kill_sub: true, force: false, ..Default::default() },
+        )
+        .await
+        .expect("non-force unbind must succeed for empty non-git dir");
+    assert!(res.unbound);
+    assert!(!wt_canon.exists(), "empty managed leftover directory must be removed on unbind");
+    {
+        let inner = core.pair.inner.lock().unwrap();
+        assert!(!inner.state.bindings.contains_key(&main));
+        assert!(
+            inner.state.retired_worktrees.is_empty(),
+            "empty managed directory must not linger in retired_worktrees: {:?}",
+            inner.state.retired_worktrees.keys().collect::<Vec<_>>()
+        );
+    }
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn force_unbind_clears_binding_and_kills_sub_on_broken_non_empty_worktree() {
+    let (root, paths) = pair_paths("broken-wt-force-unbind");
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let wt_root = isolation::worktrees_root(&core.pair.state_dir());
+    std::fs::create_dir_all(&wt_root).unwrap();
+    let wt_dir = wt_root.join("herdr2-wt-broken-leftover");
+    std::fs::create_dir_all(&wt_dir).unwrap();
+    std::fs::write(wt_dir.join("leftover.txt"), "keep me\n").unwrap();
+    let wt_canon = wt_dir.canonicalize().unwrap();
+    let (main, sub) = {
+        let mut st = core.lock();
+        let main_id = st
+            .reg
+            .create(
+                crate::agents::NewAgent {
+                    argv: vec!["main".into()],
+                    cwd: root.to_string_lossy().into(),
+                    keep: true,
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        let main_addr = st.reg.agents[&main_id].address.clone();
+        let sub_id = st
+            .reg
+            .create(
+                crate::agents::NewAgent {
+                    argv: vec!["sub".into()],
+                    cwd: wt_canon.to_string_lossy().into(),
+                    keep: true,
+                    parent: Some(main_addr.clone()),
+                    labels: BTreeMap::from([
+                        ("pair.role".into(), "sub".into()),
+                        ("pair.main".into(), main_addr.clone()),
+                    ]),
+                    ..Default::default()
+                },
+                2,
+            )
+            .unwrap();
+        let sub_addr = st.reg.agents[&sub_id].address.clone();
+        (main_addr, sub_addr)
+    };
+    {
+        let mut inner = core.pair.inner.lock().unwrap();
+        let mut spec = PairSubSpec::with_agent("codex");
+        spec.kind = PairSubKind::Acp;
+        let mut b = serde_json::from_value::<PairBinding>(serde_json::json!({
+            "mainAddr": main, "cwd": root, "spec": spec, "boundMs": 1, "updatedMs": 1
+        }))
+        .unwrap();
+        b.sub_addr = Some(sub.clone());
+        b.active_worktree = Some(wt_canon.to_string_lossy().into_owned());
+        b.active_worktree_base = Some("deadbeef".into());
+        inner.state.bindings.insert(main.clone(), b);
+    }
+
+    let err = core
+        .pair
+        .unbind(
+            &core,
+            PairUnbindParams { main: Some(main.clone()), kill_sub: true, force: false, ..Default::default() },
+        )
+        .await
+        .expect_err("non-force unbind must still refuse broken non-empty non-git dir");
+    assert_eq!(err.kind, "invalid_state");
+
+    let res = core
+        .pair
+        .unbind(&core, PairUnbindParams { main: Some(main.clone()), kill_sub: true, force: true, ..Default::default() })
+        .await
+        .expect("force unbind must succeed on broken non-empty non-git dir");
+    assert!(res.unbound);
+    assert_eq!(res.killed_sub.as_deref(), Some(sub.as_str()));
+    assert!(wt_canon.join("leftover.txt").is_file(), "unknown files in broken dir must be preserved safely");
+    {
+        let inner = core.pair.inner.lock().unwrap();
+        assert!(!inner.state.bindings.contains_key(&main));
+    }
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}

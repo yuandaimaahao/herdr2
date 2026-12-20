@@ -8,6 +8,7 @@ mod drove_and_explorer_spaces;
 mod idle_parked_agents;
 mod layouts_and_overlays;
 mod pair_pty_status;
+mod pair_temp_worktree_close;
 mod panes_and_models;
 mod space_auto_close;
 mod spaces_and_pair;
