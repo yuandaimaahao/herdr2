@@ -6007,28 +6007,7 @@ impl AppWindow {
             }
             // ---- panes
             "pane.split" => self.handle_pane_split(a, window),
-            "pane.close" => {
-                let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return self.fail("no pane to close") };
-                let Some(c) = self.model.tab_of(&pane) else { return self.fail(format!("no pane {pane:?}")) };
-                if c.root.find(&pane).is_some_and(|n| !n.closable()) {
-                    return;
-                }
-                let confirmed = a.get("confirmed").and_then(Value::as_bool) == Some(true);
-                if c.root.panes().len() == 1 {
-                    let id = c.id.clone();
-                    let mut args = json!({ "id": id });
-                    if confirmed {
-                        args["confirmed"] = json!(true);
-                    }
-                    return self.dispatch("tab.close", &args, person, window, cx);
-                }
-                let space_id = self.model.space_of(&pane).map(|s| s.id.clone());
-                let addr = self.model.any_address_of(&pane);
-                self.model.remove_pane(&pane);
-                if let Some(addr) = addr {
-                    self.close_split_pane_addr(&addr, space_id.as_deref(), cx);
-                }
-            }
+            "pane.close" => self.close_pane_command(a, person, window, cx),
             "pane.zoom" => {
                 if let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) {
                     self.model.toggle_zoom(&pane);
@@ -6277,7 +6256,7 @@ impl AppWindow {
                 } else if !self.live.contains_key(&t) {
                     return self.fail(format!("no running terminal {t:?}"));
                 } else if is_acp_addr(&t) || self.is_agent_pty(&t) {
-                    let r = self.trash_agent(&t, window, cx).map(|()| json!({ "trashed": t }));
+                    let r = self.trash_agent(&t, person, false, window, cx).map(|()| json!({ "trashed": t }));
                     self.answer(r);
                 } else {
                     if self.peeked_agent.as_deref() == Some(t.as_str()) {
@@ -6448,7 +6427,8 @@ impl AppWindow {
                     .or_else(|| self.model.focused_pane().and_then(|p| self.model.any_address_of(&p)))
                     .or_else(|| self.shown_agent())
                     .unwrap_or_default();
-                let r = self.trash_agent(&t, window, cx).map(|()| json!({ "trashed": t }));
+                let confirmed = a.get("confirmed").and_then(Value::as_bool) == Some(true);
+                let r = self.trash_agent(&t, person, confirmed, window, cx).map(|()| json!({ "trashed": t }));
                 self.answer(r);
             }
             "agent.restore" => {

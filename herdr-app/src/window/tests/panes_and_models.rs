@@ -927,7 +927,7 @@ fn fork_worktree_close_prompts_for_unmerged_and_merged_states(cx: &mut gpui::Tes
 
         // 4. Trashing a worktree fork when its space closes, then restoring it recreates its dedicated worktree space
         //    (NOT restoring into sp-main).
-        assert!(this.run_as("agent.trash", json!({ "terminal": "a3" }), true, window, cx).get("error").is_none());
+        assert!(this.run_as("agent.trash", json!({ "terminal": "a3", "confirmed": true }), true, window, cx).get("error").is_none());
         assert!(this.model.space(&wt2_id).is_none(), "test without live core closes 1-tab space");
         this.model.active = Some("sp-main".into());
         assert!(this.run_as("agent.restore", json!({ "terminal": "a3" }), true, window, cx).get("error").is_none());
@@ -938,8 +938,8 @@ fn fork_worktree_close_prompts_for_unmerged_and_merged_states(cx: &mut gpui::Tes
         this.live.insert("term-wt2".into(), json!({ "address": "term-wt2", "state": "live", "argv": ["zsh"], "cwd": "/tmp/wt-fork-2" }));
 
         // 5. Move both fork worktree agents to recycle bin (preserving them in trash without killing).
-        assert!(this.run_as("agent.trash", json!({ "terminal": "a2" }), true, window, cx).get("error").is_none());
-        assert!(this.run_as("agent.trash", json!({ "terminal": "a3" }), true, window, cx).get("error").is_none());
+        assert!(this.run_as("agent.trash", json!({ "terminal": "a2", "confirmed": true }), true, window, cx).get("error").is_none());
+        assert!(this.run_as("agent.trash", json!({ "terminal": "a3", "confirmed": true }), true, window, cx).get("error").is_none());
         assert!(!this.closing_terminals.contains_key("a2"));
         assert!(!this.closing_terminals.contains_key("a3"));
 

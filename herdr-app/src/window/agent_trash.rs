@@ -457,7 +457,7 @@ impl AppWindow {
         }
     }
 
-    pub(super) fn trash_agent(&mut self, addr: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+    pub(super) fn trash_agent(&mut self, addr: &str, person: bool, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         if addr.starts_with("pair-reviewer-pending:")
             || self
                 .live
@@ -485,6 +485,17 @@ impl AppWindow {
         let sub_addrs = self.collect_descendant_sub_agents(&[addr.to_owned()]);
         let mut exclude = vec![addr.to_owned()];
         exclude.extend(sub_addrs.clone());
+        if person
+            && !confirmed
+            && !is_side_chat
+            && !is_drove_worker_record(&rec)
+            && let Some(ref sp_id) = owner_space
+            && !self.space_has_active_workspace_agent(sp_id, &exclude)
+            && let Some(spec) = self.resolve_linked_worktree_close_spec(sp_id, Some(addr), Some(&rec))
+        {
+            self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+            return Ok(());
+        }
         self.close_sub_agent_panes_and_peek(&sub_addrs, Some(window), cx);
         if self.peeked_agent.as_deref() == Some(addr) {
             self.close_overlay("terminal-peek", window, cx);
@@ -517,10 +528,6 @@ impl AppWindow {
     /// workspace agent, synchronously closes the workspace it owned once nothing active
     /// remains there.
     pub(super) fn purge_agent_command(&mut self, t: &str, confirmed: bool, person: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if person && !confirmed && self.fork_worktree_info(t).is_some() {
-            self.prompt_purge_fork_worktree(t, window, cx);
-            return;
-        }
         let rec_before = self.live.get(t).or_else(|| self.ended_acp.get(t)).cloned();
         let was_already_trashed =
             rec_before.as_ref().is_some_and(is_trashed_record) || (rec_before.is_none() && self.model.any_pane_of(t).is_none());
@@ -534,6 +541,24 @@ impl AppWindow {
         let sub_addrs = self.collect_descendant_sub_agents(&[t.to_owned()]);
         let mut exclude = vec![t.to_owned()];
         exclude.extend(sub_addrs);
+        if person
+            && !confirmed
+            && !was_already_trashed
+            && !is_side_chat
+            && !is_pair_child
+            && !rec_before.as_ref().is_some_and(is_drove_worker_record)
+            && let Some(ref sp_id) = owner_space
+            && !self.space_has_active_workspace_agent(sp_id, &exclude)
+            && let Some(spec) = self.resolve_linked_worktree_close_spec(sp_id, Some(t), rec_before.as_ref())
+        {
+            self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+            self.answer(Ok(json!({ "prompted": t })));
+            return;
+        }
+        if person && !confirmed && self.fork_worktree_info(t).is_some() {
+            self.prompt_purge_fork_worktree(t, window, cx);
+            return;
+        }
         let mut removed_ui = false;
         if self.peeked_agent.as_deref() == Some(t) {
             self.close_overlay("terminal-peek", window, cx);
@@ -622,6 +647,13 @@ impl AppWindow {
                 self.park_agent_addresses(&live_agents, Some(&space_id), cx);
                 drop_ended(self);
             } else if !ended_workspace_agents.is_empty() {
+                if person
+                    && confirmed != Value::Bool(true)
+                    && let Some(spec) = self.resolve_linked_worktree_close_spec_for_addrs(&space_id, &ended_workspace_agents)
+                {
+                    self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+                    return;
+                }
                 // The last tab held an ended workspace agent and no active workspace agents
                 // remain: close the space synchronously, without confirmation.
                 let _ = self.model.remove_tab(id);
@@ -635,6 +667,16 @@ impl AppWindow {
             }
             return;
         }
+        if person
+            && confirmed != Value::Bool(true)
+            && live_agents.is_empty()
+            && !ended_workspace_agents.is_empty()
+            && !self.space_has_active_workspace_agent(&space_id, &ended_workspace_agents)
+            && let Some(spec) = self.resolve_linked_worktree_close_spec_for_addrs(&space_id, &ended_workspace_agents)
+        {
+            self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+            return;
+        }
         let _ = self.model.remove_tab(id);
         if !shell_ptys.is_empty() {
             self.kill(&shell_ptys, cx);
@@ -643,6 +685,46 @@ impl AppWindow {
         drop_ended(self);
         if live_agents.is_empty() && !ended_workspace_agents.is_empty() {
             self.close_space_if_no_active_agents(&space_id, &ended_workspace_agents, cx);
+        }
+    }
+
+    /// The `"pane.close"` command: dispatches single-pane tabs to `tab.close`, intercepts
+    /// closing the last ended workspace agent in a linked worktree split pane, and delegates
+    /// other split panes to `close_split_pane_addr`.
+    pub(super) fn close_pane_command(&mut self, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else {
+            return self.fail("no pane to close");
+        };
+        let Some(c) = self.model.tab_of(&pane) else {
+            return self.fail(format!("no pane {pane:?}"));
+        };
+        if c.root.find(&pane).is_some_and(|n| !n.closable()) {
+            return;
+        }
+        let confirmed = a.get("confirmed").and_then(Value::as_bool) == Some(true);
+        if c.root.panes().len() == 1 {
+            let id = c.id.clone();
+            let mut args = json!({ "id": id });
+            if confirmed {
+                args["confirmed"] = json!(true);
+            }
+            return self.dispatch("tab.close", &args, person, window, cx);
+        }
+        let space_id = self.model.space_of(&pane).map(|s| s.id.clone());
+        let addr = self.model.any_address_of(&pane);
+        if person
+            && !confirmed
+            && let Some(ref sp_id) = space_id
+            && let Some(ref a) = addr
+            && self.is_ended_workspace_agent_closing_space(a, sp_id)
+            && let Some(spec) = self.resolve_linked_worktree_close_spec(sp_id, Some(a), self.ended_acp.get(a))
+        {
+            self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+            return;
+        }
+        self.model.remove_pane(&pane);
+        if let Some(addr) = addr {
+            self.close_split_pane_addr(&addr, space_id.as_deref(), cx);
         }
     }
 
