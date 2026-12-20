@@ -8,16 +8,16 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::workspace_repos::{LocalGitRepo, discover_local_git_repos};
+use crate::workspace_repos::{LocalGitRepo, LocalRepoScanOptions, discover_local_git_repos_with_options};
 
 /// Branch namespace shared with single-repository session worktrees.
 const SESSION_BRANCH_PREFIX: &str = "herdr2/session/";
 
 /// One repository's planned session worktree.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MultiRepoWorktreeEntry {
     /// Stable workspace-relative logical name reported by local repository discovery.
     pub logical_name: String,
@@ -36,8 +36,7 @@ pub struct MultiRepoWorktreeEntry {
 }
 
 /// Deterministic manifest of repository worktrees for one multi-repository session.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MultiRepoWorktreeManifest {
     /// Canonical absolute non-Git workspace root.
     pub workspace_root: PathBuf,
@@ -62,12 +61,27 @@ pub fn plan_multi_repo_session_worktrees(
     state_dir: &Path,
     session_tag: &str,
 ) -> Result<MultiRepoWorktreeManifest, String> {
+    plan_multi_repo_session_worktrees_with_options(
+        workspace_root,
+        state_dir,
+        session_tag,
+        &LocalRepoScanOptions::default(),
+    )
+}
+
+/// Same as [`plan_multi_repo_session_worktrees`], with explicit repository scan options.
+pub fn plan_multi_repo_session_worktrees_with_options(
+    workspace_root: &Path,
+    state_dir: &Path,
+    session_tag: &str,
+    options: &LocalRepoScanOptions,
+) -> Result<MultiRepoWorktreeManifest, String> {
     let workspace_root = canonical_existing_dir(workspace_root, "workspace root")?;
     let state_dir = canonical_existing_dir(state_dir, "daemon state directory")?;
-    let repos = discover_local_git_repos(&workspace_root);
+    let repos = discover_local_git_repos_with_options(&workspace_root, options);
     if repos.iter().any(|repo| repo.logical_name == "." || repo.root == workspace_root) {
         return Err(format!(
-            "workspace root {} is itself a Git repository; multi-repository worktree planning requires a non-Git root",
+            "workspace root {} is a Git repository; multi-repository worktree planning requires a non-Git root containing independent Git repositories",
             workspace_root.display()
         ));
     }
@@ -75,7 +89,9 @@ pub fn plan_multi_repo_session_worktrees(
 }
 
 fn canonical_existing_dir(path: &Path, label: &str) -> Result<PathBuf, String> {
-    let canonical = path.canonicalize().map_err(|e| format!("invalid {label} {}: {e}", path.display()))?;
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| format!("{label} {} is unavailable: {e}; ensure it exists and is readable", path.display()))?;
     if !canonical.is_dir() {
         return Err(format!("{label} is not a directory: {}", canonical.display()));
     }
@@ -130,8 +146,12 @@ fn plan_from_repos(
 
     let mut entries = Vec::with_capacity(pending.len());
     for (logical_name, origin_root, relative_path, branch, worktree_path) in pending {
-        let base_head = repository_head(&origin_root)
-            .map_err(|e| format!("repository {logical_name} at {} has no valid HEAD: {e}", origin_root.display()))?;
+        let base_head = repository_head(&origin_root).map_err(|e| {
+            format!(
+                "repository {logical_name} at {} has no valid HEAD commit: {e}; make an initial commit or repair HEAD before planning a session worktree",
+                origin_root.display()
+            )
+        })?;
         entries.push(MultiRepoWorktreeEntry {
             logical_name,
             origin_root,
@@ -327,6 +347,36 @@ mod tests {
         for entry in &plan.repos {
             assert!(!entry.worktree_path.exists(), "planning must not create worktrees");
         }
+        let shallow = plan_multi_repo_session_worktrees_with_options(
+            &workspace,
+            &state,
+            "sess-1",
+            &LocalRepoScanOptions { max_depth: Some(1), exclude: Vec::new() },
+        )
+        .unwrap();
+        assert_eq!(shallow.repos.iter().map(|entry| entry.logical_name.as_str()).collect::<Vec<_>>(), vec!["A1", "A2"]);
+        let excluded = plan_multi_repo_session_worktrees_with_options(
+            &workspace,
+            &state,
+            "sess-1",
+            &LocalRepoScanOptions { max_depth: None, exclude: vec!["group".to_string()] },
+        )
+        .unwrap();
+        assert_eq!(
+            excluded.repos.iter().map(|entry| entry.logical_name.as_str()).collect::<Vec<_>>(),
+            vec!["A1", "A2"]
+        );
+    }
+
+    #[test]
+    fn missing_state_directory_has_actionable_error() {
+        let scratch = Scratch::new("missing-state");
+        let workspace = scratch.path.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let missing = scratch.path.join("missing-state");
+        let error = plan_multi_repo_session_worktrees(&workspace, &missing, "sess-1").unwrap_err();
+        assert!(error.contains("daemon state directory"), "{error}");
+        assert!(error.contains("ensure it exists"), "{error}");
     }
 
     #[test]

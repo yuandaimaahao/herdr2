@@ -104,6 +104,9 @@ methods! { 'a => Ctx<'a>;
     "workspace.repos" => workspace_repos, WorkspaceReposParams => WorkspaceReposResult,
         "Discover local Git repositories below a workspace directory and return read-only per-repository status.",
         errors ["invalid_params"];
+    "workspace.worktree_plan" => workspace_worktree_plan, WorkspaceWorktreePlanParams => WorkspaceWorktreePlanResult,
+        "Plan deterministic per-repository session worktrees for a non-Git multi-repository workspace without creating them.",
+        errors ["invalid_params"];
     "server.stop" => server_stop, Empty => StopResult,
         "Stop the core and its ACP agents. Kept agents recover when the core next starts.",
         errors [];
@@ -714,6 +717,55 @@ async fn workspace_repos(_: Ctx<'_>, p: WorkspaceReposParams) -> Result<Workspac
     let repositories = crate::workspace_repos::inspect_local_git_workspace_with_options(&root, &options);
     let repository_count = repositories.len();
     Ok(WorkspaceReposResult { workspace_root: root.to_string_lossy().into_owned(), repositories, repository_count })
+}
+
+async fn workspace_worktree_plan(
+    core: Ctx<'_>,
+    p: WorkspaceWorktreePlanParams,
+) -> Result<WorkspaceWorktreePlanResult, RpcError> {
+    let cwd = p
+        .cwd
+        .filter(|value| !value.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .ok_or_else(|| RpcError::invalid_params("workspace directory is unavailable"))?;
+    let root = cwd
+        .canonicalize()
+        .map_err(|e| RpcError::invalid_params(format!("invalid workspace directory {}: {e}", cwd.display())))?;
+    if !root.is_dir() {
+        return Err(RpcError::invalid_params(format!("workspace directory is not a directory: {}", root.display())));
+    }
+    let state_dir = core.paths.state.clone();
+    let options = crate::workspace_repos::LocalRepoScanOptions { max_depth: p.max_depth, exclude: p.exclude };
+    let session_tag = p.session_tag;
+    tokio::task::spawn_blocking(move || plan_workspace_worktree(&root, &state_dir, &session_tag, &options))
+        .await
+        .map_err(|e| RpcError::internal(format!("multi-repository worktree plan task panicked: {e}")))?
+}
+
+fn plan_workspace_worktree(
+    root: &std::path::Path,
+    state_dir: &std::path::Path,
+    session_tag: &str,
+    options: &crate::workspace_repos::LocalRepoScanOptions,
+) -> Result<WorkspaceWorktreePlanResult, RpcError> {
+    let manifest = crate::worktree::multi_repo::plan_multi_repo_session_worktrees_with_options(
+        root, state_dir, session_tag, options,
+    )
+    .map_err(|e| {
+        RpcError::invalid_params(format!("multi-repository worktree plan failed: {e}")).with_hint(
+            "check the workspace directory, session tag, daemon state directory, and that every repository has a valid HEAD commit",
+        )
+    })?;
+    let repositories = manifest.repos;
+    let repository_count = repositories.len();
+    Ok(WorkspaceWorktreePlanResult {
+        workspace_root: manifest.workspace_root.to_string_lossy().into_owned(),
+        session_tag: manifest.session_tag,
+        session_root: manifest.session_root.to_string_lossy().into_owned(),
+        repositories,
+        repository_count,
+    })
 }
 
 async fn server_stop(core: Ctx<'_>, _: Empty) -> Result<StopResult, RpcError> {

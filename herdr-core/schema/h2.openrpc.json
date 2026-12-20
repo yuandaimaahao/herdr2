@@ -6660,6 +6660,49 @@
         ],
         "type": "object"
       },
+      "MultiRepoWorktreeEntry": {
+        "description": "One repository's planned session worktree.",
+        "properties": {
+          "base_head": {
+            "description": "Origin `HEAD` commit the worktree will be based on.",
+            "type": "string"
+          },
+          "branch": {
+            "description": "Deterministic branch name planned for this repository's session worktree.",
+            "type": "string"
+          },
+          "exec_cwd": {
+            "description": "Working directory for commands executed in this repository's worktree.",
+            "type": "string"
+          },
+          "logical_name": {
+            "description": "Stable workspace-relative logical name reported by local repository discovery.",
+            "type": "string"
+          },
+          "origin_root": {
+            "description": "Canonical absolute origin repository root.",
+            "type": "string"
+          },
+          "relative_path": {
+            "description": "Workspace-relative repository path using `/` separators.",
+            "type": "string"
+          },
+          "worktree_path": {
+            "description": "Planned worktree path under daemon state.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "logical_name",
+          "origin_root",
+          "relative_path",
+          "base_head",
+          "branch",
+          "worktree_path",
+          "exec_cwd"
+        ],
+        "type": "object"
+      },
       "PairAcknowledgement": {
         "properties": {
           "acknowledgedMs": {
@@ -13305,6 +13348,42 @@
         ],
         "type": "object"
       },
+      "WorkspaceWorktreePlanResult": {
+        "properties": {
+          "repositories": {
+            "description": "Per-repository planned worktrees, sorted by logical name.",
+            "items": {
+              "$ref": "#/components/schemas/MultiRepoWorktreeEntry"
+            },
+            "type": "array"
+          },
+          "repository_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_root": {
+            "description": "Root directory under daemon state mirroring the workspace's repository layout.",
+            "type": "string"
+          },
+          "session_tag": {
+            "description": "Session tag used to namespace branches and daemon-state paths.",
+            "type": "string"
+          },
+          "workspace_root": {
+            "description": "Canonical absolute non-Git workspace root.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_root",
+          "session_tag",
+          "session_root",
+          "repositories",
+          "repository_count"
+        ],
+        "type": "object"
+      },
       "WorktreeMergeResult": {
         "description": "`worktree.merge` result.",
         "properties": {
@@ -13624,6 +13703,75 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/WorkspaceReposResult"
+        }
+      }
+    },
+    {
+      "description": "Plan deterministic per-repository session worktrees for a non-Git multi-repository workspace without creating them.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        }
+      ],
+      "name": "workspace.worktree_plan",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Project directory. It may be a non-Git directory containing independent Git repositories. Defaults to the current directory.",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Project directory. It may be a non-Git directory containing independent Git repositories. Defaults to the current directory.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Directory names to skip while scanning (repeatable). The workspace root itself is never excluded.",
+          "name": "exclude",
+          "required": false,
+          "schema": {
+            "description": "Directory names to skip while scanning (repeatable). The workspace root itself is never excluded.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "description": "Maximum subdirectory depth below the workspace root to scan (1 = direct children; default: unlimited).",
+          "name": "max_depth",
+          "required": false,
+          "schema": {
+            "description": "Maximum subdirectory depth below the workspace root to scan (1 = direct children; default: unlimited).",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Session tag used for planned worktree branches and daemon-state paths.",
+          "name": "session_tag",
+          "required": true,
+          "schema": {
+            "description": "Session tag used for planned worktree branches and daemon-state paths.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/WorkspaceWorktreePlanResult"
         }
       }
     },

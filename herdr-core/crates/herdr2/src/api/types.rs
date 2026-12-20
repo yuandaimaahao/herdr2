@@ -44,6 +44,38 @@ pub struct WorkspaceReposResult {
     pub repository_count: usize,
 }
 
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]
+pub struct WorkspaceWorktreePlanParams {
+    /// Project directory. It may be a non-Git directory containing independent Git repositories. Defaults to the current directory.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Session tag used for planned worktree branches and daemon-state paths.
+    #[arg(long, value_name = "TAG")]
+    pub session_tag: String,
+    /// Maximum subdirectory depth below the workspace root to scan (1 = direct children; default: unlimited).
+    #[arg(long, value_name = "N")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<usize>,
+    /// Directory names to skip while scanning (repeatable). The workspace root itself is never excluded.
+    #[arg(long = "exclude", value_name = "NAME")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct WorkspaceWorktreePlanResult {
+    /// Canonical absolute non-Git workspace root.
+    pub workspace_root: String,
+    /// Session tag used to namespace branches and daemon-state paths.
+    pub session_tag: String,
+    /// Root directory under daemon state mirroring the workspace's repository layout.
+    pub session_root: String,
+    /// Per-repository planned worktrees, sorted by logical name.
+    pub repositories: Vec<crate::worktree::multi_repo::MultiRepoWorktreeEntry>,
+    pub repository_count: usize,
+}
+
 // Request types below are both the API's params (serde, schema) and the CLI's
 // arguments (clap): one definition, one doc comment for `--help` and schema.
 // `#[arg(skip)]` fields are filled in by h2 itself.

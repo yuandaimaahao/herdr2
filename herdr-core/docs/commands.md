@@ -4868,8 +4868,9 @@ Discover independent Git repositories below a project directory and show their s
 Usage: h2 workspace [OPTIONS] <COMMAND>
 
 Commands:
-  repos  Discover independent Git repositories below a project directory
-  help   Print this message or the help of the given subcommand(s)
+  repos          Discover independent Git repositories below a project directory
+  worktree-plan  Plan read-only multi-repository session worktrees without creating them
+  help           Print this message or the help of the given subcommand(s)
 
 Options:
       --json  JSON output even in a terminal
@@ -4889,6 +4890,22 @@ Options:
       --max-depth <N>   Maximum subdirectory depth below the workspace root to scan (1 = direct children; default: unlimited)
       --exclude <NAME>  Directory names to skip while scanning (repeatable). The workspace root itself is never excluded
   -h, --help            Print help
+```
+
+## h2 workspace worktree-plan
+
+```text
+Plan read-only multi-repository session worktrees without creating them
+
+Usage: h2 workspace worktree-plan [OPTIONS] --session-tag <TAG>
+
+Options:
+      --cwd <CWD>          Project directory. It may be a non-Git directory containing independent Git repositories. Defaults to the current directory
+      --json               JSON output even in a terminal
+      --session-tag <TAG>  Session tag used for planned worktree branches and daemon-state paths
+      --max-depth <N>      Maximum subdirectory depth below the workspace root to scan (1 = direct children; default: unlimited)
+      --exclude <NAME>     Directory names to skip while scanning (repeatable). The workspace root itself is never excluded
+  -h, --help               Print help
 ```
 
 ## h2 worktree
