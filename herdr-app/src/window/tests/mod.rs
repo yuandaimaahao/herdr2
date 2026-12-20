@@ -13,6 +13,7 @@ mod panes_and_models;
 mod space_auto_close;
 mod spaces_and_pair;
 mod vm_recovery;
+mod worktree_last_agent_close;
 
 /// Runs `window::tests::<name>` alone in a test process of its own, on a
 /// fresh app home: a window takes process-wide things (the app home, the

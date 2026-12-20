@@ -57,10 +57,12 @@ pub struct Config {
     /// Maximum concurrent scheduled cron jobs executing in parallel (default 4).
     pub cron_max_parallel: Option<usize>,
     /// Maximum saved CLI agent terminals eagerly resumed on daemon startup; remaining sessions
-    /// stay parked and wake on attach/send/restore (default 1).
+    /// stay parked and wake on attach/send/restore (default: unlimited while memory is abundant,
+    /// `1` under memory pressure).
     pub max_eager_cli_recoveries: Option<usize>,
     /// Maximum kept ACP sessions eagerly resumed on daemon startup; remaining sessions stay
-    /// parked and wake on prompt/config/restore (default 2).
+    /// parked and wake on prompt/config/restore (default: unlimited while memory is abundant,
+    /// `2` under memory pressure).
     pub max_eager_acp_recoveries: Option<usize>,
     /// Seconds an unattached idle CLI agent terminal stays alive before parking (default 1800; 0 disables).
     pub pty_idle_park_secs: Option<u64>,
@@ -127,12 +129,12 @@ impl Config {
         self.inject_mcp.unwrap_or(true)
     }
 
-    pub fn max_eager_cli_recoveries(&self) -> usize {
-        self.max_eager_cli_recoveries.unwrap_or(1)
+    pub fn effective_eager_cli_recoveries(&self, mem_abundant: bool) -> usize {
+        self.max_eager_cli_recoveries.unwrap_or(if mem_abundant { usize::MAX } else { 1 })
     }
 
-    pub fn max_eager_acp_recoveries(&self) -> usize {
-        self.max_eager_acp_recoveries.unwrap_or(2)
+    pub fn effective_eager_acp_recoveries(&self, mem_abundant: bool) -> usize {
+        self.max_eager_acp_recoveries.unwrap_or(if mem_abundant { usize::MAX } else { 2 })
     }
 
     pub fn pty_idle_park_duration(&self) -> Option<Duration> {
@@ -408,6 +410,27 @@ claude = ["my-claude-acp", "--flag"]
         for bad in ["alt+x", "ctrl+", "ctrl+ab", "ctrl+1", "x"] {
             assert_eq!(key(bad).unwrap_err().kind, "config", "{bad}");
         }
+    }
+
+    #[test]
+    fn effective_eager_recoveries_respect_memory_and_explicit_overrides() {
+        let default_cfg = Config::default();
+        assert_eq!(default_cfg.effective_eager_cli_recoveries(true), usize::MAX);
+        assert_eq!(default_cfg.effective_eager_acp_recoveries(true), usize::MAX);
+        assert_eq!(default_cfg.effective_eager_cli_recoveries(false), 1);
+        assert_eq!(default_cfg.effective_eager_acp_recoveries(false), 2);
+
+        let zero_cfg: Config = toml::from_str("max_eager_cli_recoveries = 0\nmax_eager_acp_recoveries = 0\n").unwrap();
+        assert_eq!(zero_cfg.effective_eager_cli_recoveries(true), 0);
+        assert_eq!(zero_cfg.effective_eager_acp_recoveries(true), 0);
+        assert_eq!(zero_cfg.effective_eager_cli_recoveries(false), 0);
+        assert_eq!(zero_cfg.effective_eager_acp_recoveries(false), 0);
+
+        let custom: Config = toml::from_str("max_eager_cli_recoveries = 3\nmax_eager_acp_recoveries = 4\n").unwrap();
+        assert_eq!(custom.effective_eager_cli_recoveries(true), 3);
+        assert_eq!(custom.effective_eager_acp_recoveries(true), 4);
+        assert_eq!(custom.effective_eager_cli_recoveries(false), 3);
+        assert_eq!(custom.effective_eager_acp_recoveries(false), 4);
     }
 
     #[test]

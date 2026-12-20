@@ -443,8 +443,8 @@ while :; do sleep 1; done\n",
     });
     drop(c);
 
-    // 3) Simulate reboot: kill core + remaining holder/children, restart core.
-    //    Out of `t2` and `t3` (2 non-trashed kept CLI terminals), default `max_eager_cli_recoveries = 1`
+    // 3) Simulate reboot under constrained memory: kill core + remaining holder/children, restart core.
+    //    Out of `t2` and `t3` (2 non-trashed kept CLI terminals), default tight-memory `max_eager_cli_recoveries = 1`
     //    must eagerly spawn ONLY 1 and park the other (`reason == "parked"`), and keep trashed `t1` parked!
     let core_pid = s.json(&["server", "status"])["pid"].as_i64().unwrap();
     unsafe {
@@ -465,6 +465,8 @@ while :; do sleep 1; done\n",
     restart_cmd
         .args(["--json", "server", "start"])
         .env("HOME", &s.root)
+        .env("HERDR2_AVAILABLE_MEMORY_MB", "512")
+        .env("HERDR2_TOTAL_MEMORY_MB", "16384")
         .env("PATH", format!("{}:{}", fake_bin.display(), std::env::var("PATH").unwrap_or_default()));
     assert!(restart_cmd.output().unwrap().status.success());
 

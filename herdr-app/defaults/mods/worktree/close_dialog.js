@@ -398,12 +398,12 @@ export class WorktreeCloseController {
         run("space.close", { id: this.worktreeSpaceId, confirmed: true });
         // Also close any bound agents matched via cwd/lineage outside the space id.
         for (const ag of wtAgents) {
-          if (ag.spaceId !== this.worktreeSpaceId) run("agent.trash", { terminal: ag.address });
+          if (ag.spaceId !== this.worktreeSpaceId) run("agent.trash", { terminal: ag.address, confirmed: true });
         }
         return Promise.resolve();
       }
       for (const ag of wtAgents) {
-        run("agent.trash", { terminal: ag.address });
+        run("agent.trash", { terminal: ag.address, confirmed: true });
       }
       return Promise.resolve();
     }

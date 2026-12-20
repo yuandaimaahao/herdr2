@@ -564,7 +564,8 @@ pub(crate) async fn spawn_or_claim_session(
     let argv_for_stats = spec.argv.clone();
 
     if let Some(ref key) = warm_key
-        && let Some((started, warm_scope)) = core.warm_pool.claim(key, &spec).await
+        && let Some((started, warm_scope)) =
+            core.warm_pool.claim(key, &spec, core.settings().idle_park_below_available_mb).await
     {
         core.warm_pool.schedule_warm(core, preset.map(String::from), key.clone(), socket, mcp_exe);
         return Ok((started, Some(warm_scope)));

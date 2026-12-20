@@ -120,7 +120,7 @@ impl AppWindow {
         path.trim().replace('\\', "/").trim_end_matches('/').to_owned()
     }
 
-    fn wt_basename(path: &str) -> String {
+    pub(super) fn wt_basename(path: &str) -> String {
         let norm = Self::normalize_wt_path(path);
         norm.rsplit('/').next().unwrap_or("").to_owned()
     }

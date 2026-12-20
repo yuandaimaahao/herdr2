@@ -820,7 +820,8 @@ impl Core {
                     }
                     let warm_key = crate::acp::warm_pool::WarmKey::from_spec(&spec, has_custom_env);
                     if let Some(ref key) = warm_key
-                        && let Some((started, warm_scope)) = self.warm_pool.claim(key, &spec).await
+                        && let Some((started, warm_scope)) =
+                            self.warm_pool.claim(key, &spec, self.settings().idle_park_below_available_mb).await
                     {
                         self.warm_pool.schedule_warm(&self, preset_hint.clone(), key.clone(), socket_str, mcp_exe);
                         return Ok::<_, crate::rpc::RpcError>((started, Some(warm_scope)));
@@ -1032,7 +1033,13 @@ impl Core {
             }
         }
 
-        let max_eager_acp = self.settings().max_eager_acp_recoveries();
+        let max_eager_acp = if startup {
+            let settings = self.settings();
+            let mem_abundant = crate::platform::is_memory_abundant(settings.idle_park_below_available_mb);
+            settings.effective_eager_acp_recoveries(mem_abundant)
+        } else {
+            usize::MAX
+        };
         let candidates: Vec<_> = {
             let mut st = self.lock();
             if st.stopping || self.restart.load(Ordering::SeqCst) {
@@ -1330,7 +1337,13 @@ impl Core {
                         shell,
                         settings.restore_screen.unwrap_or(false),
                         settings.restore_cli_sessions(),
-                        settings.max_eager_cli_recoveries(),
+                        if startup {
+                            settings.effective_eager_cli_recoveries(crate::platform::is_memory_abundant(
+                                settings.idle_park_below_available_mb,
+                            ))
+                        } else {
+                            usize::MAX
+                        },
                         settings.resume,
                     )
                 })
