@@ -1,8 +1,10 @@
 //! Sequential owner-side merge for a validated multi-repository Pair candidate.
 //!
-//! Each repository is integrated independently through the normal per-repository merge guard.
-//! There is deliberately no cross-repository atomicity or automatic rollback: a later failure
-//! reports the exact per-repository outcome while earlier repositories remain landed.
+//! Every repository's per-repository merge guard is acquired in deterministic repository order
+//! before any owner branch is written. Each repository is then integrated independently while
+//! all guards stay held. There is deliberately no cross-repository atomicity or automatic
+//! rollback: a later failure reports the exact per-repository outcome while earlier repositories
+//! remain landed.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -39,15 +41,8 @@ fn target_branch_head(repo_root: &std::path::Path, branch: &str) -> Result<Strin
         .map_err(|e| format!("target branch {branch} is unavailable: {e}"))
 }
 
-/// Integrates every repository of a multi-repository candidate sequentially in logical-name
-/// order. One repository failing never rolls back earlier repositories and never blocks the
-/// remaining independent repositories from being attempted.
-pub fn merge_multi_repo_candidate(repos: &[MultiRepoCandidateRepo]) -> Vec<MultiRepoMergeOutcome> {
-    repos.iter().map(merge_one_repo).collect()
-}
-
-fn merge_one_repo(repo: &MultiRepoCandidateRepo) -> MultiRepoMergeOutcome {
-    let mut outcome = MultiRepoMergeOutcome {
+fn base_outcome(repo: &MultiRepoCandidateRepo) -> MultiRepoMergeOutcome {
+    MultiRepoMergeOutcome {
         logical_name: repo.logical_name.clone(),
         origin_root: repo.origin_root.to_string_lossy().into_owned(),
         base_commit: repo.base_commit.clone(),
@@ -60,7 +55,46 @@ fn merge_one_repo(repo: &MultiRepoCandidateRepo) -> MultiRepoMergeOutcome {
         reason: None,
         files: Vec::new(),
         preflight: None,
-    };
+    }
+}
+
+/// Integrates every repository of a multi-repository candidate sequentially in logical-name
+/// order after acquiring every repository's merge guard in deterministic origin-root order.
+/// If any guard cannot be acquired, no owner branch is written and every repository reports the
+/// lock error. Once all guards are held, one repository failing never rolls back earlier
+/// repositories and never blocks the remaining independent repositories from being attempted.
+pub fn merge_multi_repo_candidate(repos: &[MultiRepoCandidateRepo]) -> Vec<MultiRepoMergeOutcome> {
+    let mut order: Vec<usize> = (0..repos.len()).collect();
+    order.sort_by(|&a, &b| repos[a].origin_root.cmp(&repos[b].origin_root));
+    let mut guards: Vec<Option<wt::RepoMergeGuard>> = (0..repos.len()).map(|_| None).collect();
+    for idx in order {
+        match wt::RepoMergeGuard::acquire(&repos[idx].origin_root) {
+            Ok(guard) => guards[idx] = Some(guard),
+            Err(e) => {
+                let reason = format!("failed acquiring repository merge locks before writing: {e}");
+                return repos
+                    .iter()
+                    .map(|repo| {
+                        let mut outcome = base_outcome(repo);
+                        outcome.reason = Some(reason.clone());
+                        outcome
+                    })
+                    .collect();
+            }
+        }
+    }
+    repos
+        .iter()
+        .enumerate()
+        .map(|(idx, repo)| {
+            let guard = guards[idx].as_ref().expect("every repository merge guard is held");
+            merge_one_repo(repo, guard)
+        })
+        .collect()
+}
+
+fn merge_one_repo(repo: &MultiRepoCandidateRepo, guard: &wt::RepoMergeGuard) -> MultiRepoMergeOutcome {
+    let mut outcome = base_outcome(repo);
     if repo.commit == repo.base_commit && repo.changed_files.is_empty() {
         outcome.status = "unchanged".into();
         outcome.merged = true;
@@ -101,7 +135,7 @@ fn merge_one_repo(repo: &MultiRepoCandidateRepo) -> MultiRepoMergeOutcome {
         branch: Some(repo.branch.clone()),
         changed_files: repo.changed_files.clone(),
     };
-    match wt::merge_candidate(&repo.origin_root, &single) {
+    match wt::merge_candidate_guarded(&repo.origin_root, &single, guard) {
         Ok(MergeOutcome::Merged { landed_commit, target_branch }) => {
             outcome.target_branch = target_branch.clone();
             match target_branch_head(&repo.origin_root, &target_branch) {

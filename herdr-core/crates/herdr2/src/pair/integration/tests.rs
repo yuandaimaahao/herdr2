@@ -350,3 +350,28 @@ async fn single_repo_merge_result_defaults_are_unchanged() {
     let json = serde_json::to_value(&result).unwrap();
     assert!(json.get("partial").is_none() && json.get("repos").is_none());
 }
+#[tokio::test]
+async fn multi_repo_merge_locks_all_repositories_before_writing_any_owner_branch() {
+    let f = setup_pending_multi_candidate("locks").await;
+    let candidate_repos = f.candidate.multi_repo.as_ref().unwrap().repos.clone();
+    let a1 = &f.manifest.repos[0];
+    let a2 = &f.manifest.repos[1];
+    let a1_before = main_head(&a1.origin_root);
+    let a2_before = main_head(&a2.origin_root);
+    let held = crate::worktree::RepoMergeGuard::acquire(&a2.origin_root).unwrap();
+    let repos_for_thread = candidate_repos.clone();
+    let handle =
+        std::thread::spawn(move || crate::worktree::multi_repo::merge::merge_multi_repo_candidate(&repos_for_thread));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(
+        main_head(&a1.origin_root),
+        a1_before,
+        "no repository may be written while another repository's merge lock is held"
+    );
+    assert_eq!(main_head(&a2.origin_root), a2_before);
+    drop(held);
+    let outcomes = handle.join().unwrap();
+    assert!(outcomes.iter().all(|outcome| outcome.merged), "{outcomes:?}");
+    assert_eq!(main_head(&a1.origin_root), candidate_repos[0].commit);
+    assert_eq!(main_head(&a2.origin_root), candidate_repos[1].commit);
+}
