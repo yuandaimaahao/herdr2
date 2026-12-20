@@ -10,6 +10,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use crate::communication::{
+    ArtifactCreateParams, ArtifactReadParams, CommunicationSnapshot, EventRecord, MessageEnvelope, MessageReadParams,
+    MessageReadResult, MessageResult, MessageSendParams, MessageWaitParams, SessionRecord, TaskDispatchParams,
+    TaskRecord, TaskSteerParams, TaskUpdateParams,
+};
+
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 pub struct CoreInfo {
     /// Permanent random id, reset only when state is wiped.

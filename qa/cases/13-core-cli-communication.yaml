@@ -1,0 +1,29 @@
+suite: 13-core-cli-communication
+cases:
+  - id: TC-CORE-COMM-001
+    feature: F25
+    title: CLI 持久消息、任务版本和 Artifact 协议
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P0
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: [communication.snapshot, message.send, message.read, message.wait, message.ack, message.cancel, message.interrupt, task.dispatch, task.update, task.steer, task.ack, task.progress, task.finish, task.cancel, artifact.create, artifact.read]
+      cli: ["h2 message send", "h2 message read", "h2 message wait", "h2 message ack", "h2 message cancel", "h2 message interrupt", "h2 task dispatch", "h2 task update", "h2 task steer", "h2 artifact create", "h2 artifact read"]
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Run in a fresh QA sandbox with an isolated Core state directory."
+      - "Use two CLI session identities and keep the target session busy during the send."
+    steps:
+      - "Send a message with an idempotency key and repeat the same command."
+      - "Read events by sequence, then wait by message ID and record a delivered or completed receipt."
+      - "Dispatch a versioned task, update progress, steer to a new version, and reject a stale update."
+      - "Create a bounded Artifact, reference its ID from a message, and read it back."
+      - "Cancel an undelivered message and request an interrupt for an in-flight message."
+    oracles:
+      - "Repeated idempotency keys return the original message or task and do not append a second command."
+      - "Events have increasing per-session sequence numbers and sequence gaps are reported."
+      - "Stale task versions return stale_version and unknown interruption outcomes remain inspectable."
+      - "Artifact reads enforce the configured size and expiry limits."

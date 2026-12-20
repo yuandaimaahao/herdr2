@@ -30,7 +30,6 @@ import {
   PAGES,
   AI_PAGE,
   AGENTS_PAGE,
-  ACP_PERMISSIONS,
   AI_PROVIDERS,
   DEEPSEEK_PRESET,
   LANGUAGES,
@@ -250,7 +249,7 @@ export default class Welcome extends View {
           this.agentsError =
             parsed?.error?.message ||
             parsed?.message ||
-            (r?.stderr || r?.stdout || this.tr("ACP adapter installation failed", "ACP 适配器安装失败")).trim();
+            (r?.stderr || r?.stdout || this.tr("Skill installation failed", "Skill 安装失败")).trim();
         } else {
           const results = Array.isArray(parsed?.results) ? parsed.results : [];
           const failed = results.filter((x) => x.action === "failed");
@@ -259,8 +258,8 @@ export default class Welcome extends View {
             this.agentsError = failed.map((f) => `${f.preset_id}: ${f.error || "failed"}`).join("; ");
           } else if (changed.length > 0) {
             this.agentsNotice = this.tr(
-              `ACP adapters ready: ${changed.map((c) => `${c.preset_id}${c.version ? ` v${c.version}` : ""}`).join(", ")}`,
-              `ACP 适配器已就绪：${changed.map((c) => `${c.preset_id}${c.version ? ` v${c.version}` : ""}`).join("、")}`,
+              `Skills ready: ${changed.map((c) => `${c.preset_id}${c.version ? ` v${c.version}` : ""}`).join(", ")}`,
+              `Skill 已就绪：${changed.map((c) => `${c.preset_id}${c.version ? ` v${c.version}` : ""}`).join("、")}`,
             );
           }
         }
@@ -311,7 +310,7 @@ export default class Welcome extends View {
           this.agentsError =
             parsed?.error?.message ||
             parsed?.message ||
-            (r?.stderr || r?.stdout || this.tr("Failed to save ACP configuration", "保存 ACP 配置失败")).trim();
+            (r?.stderr || r?.stdout || this.tr("Failed to save Skill configuration", "保存 Skill 配置失败")).trim();
         } else {
           const next = normalizeAdapterStatus(parsed);
           if (next) this.adapterStatus = next;
@@ -941,8 +940,8 @@ export default class Welcome extends View {
           t,
           this.tr("Terminals and agents that stay alive in the background", "真终端与无头智能体，关闭窗口也在后台运行"),
           this.tr(
-            "Herdr2 runs your interactive terminals (t*) and headless ACP agents (a*) in h2. Close, update, or reopen this window anytime—your work keeps running.",
-            "Herdr2 由 h2 后台守护进程托管交互式终端（t*）与无头 ACP 智能体（a*）。关闭、更新或重开窗口，所有会话都会继续运行。",
+            "Herdr2 runs your interactive terminals (t*) and native CLI agents (a*) in h2. Close, update, or reopen this window anytime—your work keeps running.",
+            "Herdr2 由 h2 后台守护进程托管交互式终端（t*）与原生 CLI 智能体（a*）。关闭、更新或重开窗口，所有会话都会继续运行。",
           ),
         ),
       )
@@ -953,10 +952,10 @@ export default class Welcome extends View {
             this.feature(
               t,
               I("terminal"),
-              this.tr("Dual-mode workspace: real terminals & ACP chat", "双模工作区：Ghostty 真终端与结构化 ACP"),
+              this.tr("Dual-mode workspace: real terminals & conversation view", "双模工作区：Ghostty 真终端与对话视图"),
               this.tr(
-                "Use native Ghostty/PTY panes for shells and coding CLIs, or launch headless ACP agents with rich chat and inline approvals.",
-                "在 Ghostty 真终端运行 Shell 与编程 CLI，或启动无头 ACP 智能体，获得对话视图、附件与行内审批。",
+                "Use native Ghostty/PTY panes for shells and coding CLIs, or launch native CLI agents with rich chat and inline approvals.",
+                "在 Ghostty 真终端运行 Shell 与编程 CLI，或启动原生 CLI 智能体，获得对话视图、附件与行内审批。",
               ),
             ),
           )
@@ -1567,7 +1566,7 @@ export default class Welcome extends View {
       );
   }
 
-  // Page 4: Agents & ACP Detection / Configuration ---------------------
+  // Page 4: CLI Agent Detection / Configuration ---------------------
 
   toggleSwitch(t, id, on, onClick) {
     return div()
@@ -1587,333 +1586,33 @@ export default class Welcome extends View {
   }
 
   pageFourAgents(t) {
-    const summary = summarizeDetectedAgents(this.knownAgentsList, this.agentProbe, this.adapterStatus);
-    const displayRows = summary.rows.filter((r) => r.anyInstalled || Boolean(r.adapter));
-    const shownRows = displayRows.slice(0, 8);
-    const hiddenRowsCount = Math.max(0, displayRows.length - shownRows.length);
-
-    const autoInstall = this.adapterStatus?.autoInstall !== false;
-    const injectMcp = this.adapterStatus?.injectMcp !== false;
-    const currentPerm = this.adapterStatus?.defaultPermissions || "approve-reads";
-    const permItems = ACP_PERMISSIONS.map((p) => [p.id, this.tr(p.en, p.zh)]);
-
-    const pill = (text, color, border = t.border, bg = t.background) =>
-      div()
-        .px(6)
-        .py(1)
-        .rounded(5)
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .text_size(10.8)
-        .font_medium()
-        .text_color(color)
-        .child(text);
-
     return v_flex()
-      .id("w-agents-page")
-      .gap(11)
-      .child(
-        this.title(
-          t,
-          this.tr("Detect agents & configure ACP", "检测智能体与配置 ACP"),
-          this.tr(
-            "Check installed coding CLIs, prepare managed ACP adapters, and set default ACP behavior. Refine anytime in Settings → Agents & ACP.",
-            "检测本机已安装的编程 Agent，一键准备托管 ACP 适配器并配置默认 ACP 策略；之后可随时在「设置 → 智能体与 ACP」调整。",
-          ),
+      .gap(12)
+      .child(this.title(
+        t,
+        this.tr("CLI Agents and Herdr2 Skills", "CLI 智能体与 Herdr2 Skill"),
+        this.tr(
+          "Herdr2 starts native CLI agents. Install the herdr2 and pair Skills so every agent can use the durable h2 communication protocol.",
+          "Herdr2 启动原生 CLI 智能体。安装 herdr2 与 pair Skill，让智能体使用持久化 h2 通信协议。",
         ),
-      )
-      // Card 1: Agents & Managed ACP Adapters detection
-      .child(
-        v_flex()
-          .id("w-agents-card")
-          .gap(8)
-          .p(12)
-          .rounded(11)
-          .border_1()
-          .border_color(summary.acpErrorCount > 0 ? t.blocked : t.border)
-          .bg(t.raised)
-          .child(
-            h_flex()
-              .items_center()
-              .justify_between()
-              .gap(8)
-              .flex_wrap()
-              .child(
-                h_flex()
-                  .gap(7)
-                  .items_center()
-                  .flex_wrap()
-                  .child(svg(I("bot")).size(15).text_color(t.accent))
-                  .child(div().text_size(13).font_semibold().text_color(t.foreground).child(this.tr("Agents & ACP Detection", "Agent 与 ACP 检测")))
-                  .when(this.agentsProbing, (el) =>
-                    el.child(pill(this.tr("Detecting…", "检测中…"), t.accent, t.accent, t.accent + "18")),
-                  )
-                  .when(!this.agentsProbing && summary.cliCount > 0, (el) =>
-                    el.child(pill(`${summary.cliCount} CLI`, t.muted)),
-                  )
-                  .when(!this.agentsProbing && summary.acpReadyCount > 0, (el) =>
-                    el.child(pill(this.tr(`${summary.acpReadyCount} ACP ready`, `${summary.acpReadyCount} ACP 就绪`), t.ansi2, t.ansi2, t.ansi2 + "18")),
-                  )
-                  .when(!this.agentsProbing && summary.acpErrorCount > 0, (el) =>
-                    el.child(pill(this.tr(`${summary.acpErrorCount} error`, `${summary.acpErrorCount} 异常`), t.blocked, t.blocked, t.blocked + "18")),
-                  ),
-              )
-              .child(
-                h_flex()
-                  .gap(6)
-                  .items_center()
-                  .when(summary.missingAdapters.length > 0, (el) =>
-                    el.child(
-                      this.smallButton(
-                        t,
-                        "w-agents-install-missing",
-                        this.adapterBusy === "detected"
-                          ? this.tr("Installing…", "安装中…")
-                          : this.tr(`Install Missing (${summary.missingAdapters.length})`, `安装缺失适配器 (${summary.missingAdapters.length})`),
-                        (_e, cx) => this.installAdapters(cx, "detected"),
-                        true,
-                      ),
-                    ),
-                  )
-                  .child(
-                    this.smallButton(
-                      t,
-                      "w-agents-refresh",
-                      this.agentsProbing ? this.tr("Detecting…", "检测中…") : this.tr("Re-detect", "重新检测"),
-                      (_e, cx) => this.refreshAgentsProbe(cx),
-                    ),
-                  ),
-              ),
-          )
-          .child(
-            v_flex()
-              .id("w-agents-list")
-              .rounded(8)
-              .border_1()
-              .border_color(t.border)
-              .bg(t.background)
-              .overflow_hidden()
-              .when(shownRows.length === 0, (el) =>
-                el.child(
-                  div()
-                    .px(11)
-                    .py(10)
-                    .text_size(12)
-                    .line_height("18px")
-                    .text_color(t.muted)
-                    .child(
-                      this.tr(
-                        "No coding agents detected yet. Install Claude Code, Codex, Antigravity, Cursor, Grok, OpenCode, or Pi on PATH, then click Re-detect.",
-                        "暂未检测到已安装的编程 Agent。安装 Claude Code、Codex、Antigravity、Cursor、Grok、OpenCode 或 Pi 后点击「重新检测」。",
-                      ),
-                    ),
-                ),
-              )
-              .children(
-                shownRows.map((r, idx) => {
-                  const errLower = String(r.acpError ?? "").toLowerCase();
-                  const isAuthErr = Boolean(
-                    r.acpError &&
-                      (errLower.includes("authentication required") ||
-                        errLower.includes("auth_required") ||
-                        errLower.includes("configure an api key") ||
-                        errLower.includes("login required") ||
-                        errLower.includes("not logged in") ||
-                        errLower.includes("onboarding is incomplete") ||
-                        (errLower.includes("-32000") && (errLower.includes("auth") || errLower.includes("login")))),
-                  );
-                  const dotColor = r.acpReady
-                    ? t.ansi2
-                    : isAuthErr
-                      ? t.working
-                      : r.acpError
-                        ? t.blocked
-                        : r.adapterMissing || r.cliInstalled
-                          ? t.working
-                          : t.dim;
-                  const statusText = r.adapterInstalling || this.adapterBusy === `detected:${r.id}`
-                    ? this.tr("Installing adapter…", "正在安装适配器…")
-                    : r.acpReady
-                      ? (r.modelsCount > 0
-                          ? this.tr(`ACP Ready · ${r.modelsCount} models`, `ACP 就绪 · ${r.modelsCount} 模型`)
-                          : this.tr("ACP Ready", "ACP 就绪"))
-                      : isAuthErr
-                        ? this.tr("Login Required", "需登录")
-                        : r.acpError
-                          ? this.tr("ACP Error", "ACP 异常")
-                          : r.adapterMissing
-                            ? this.tr("Missing ACP Adapter", "缺少 ACP 适配器")
-                            : r.cliInstalled
-                              ? this.tr("CLI Ready", "CLI 可用")
-                              : this.tr("Not Installed", "未安装");
-                  const statusColor = r.acpReady
-                    ? t.ansi2
-                    : isAuthErr
-                      ? t.working
-                      : r.acpError
-                        ? t.blocked
-                        : r.adapterMissing
-                          ? t.working
-                          : r.cliInstalled
-                            ? t.foreground
-                            : t.dim;
-                  const showInstallBtn = Boolean(
-                    r.adapter && !r.adapter.installed && !r.adapterInstalling && (r.adapter.companion_installed || !r.adapter.companion_cli),
-                  );
-                  return h_flex()
-                    .id(`w-agent-row-${r.id}`)
-                    .px(11)
-                    .py(7)
-                    .gap(8)
-                    .items_center()
-                    .when(idx > 0, (el) => el.border_t(1).border_color(t.border))
-                    .child(div().w(7).h(7).rounded(4).flex_none().bg(dotColor))
-                    .child(
-                      v_flex()
-                        .flex_1()
-                        .min_w(0)
-                        .gap(1)
-                        .child(
-                          h_flex()
-                            .gap(6)
-                            .items_center()
-                            .child(div().text_size(12.4).font_medium().text_color(r.anyInstalled ? t.foreground : t.muted).child(r.name))
-                            .when(r.cliInstalled, (el) => el.child(div().text_size(10.5).text_color(t.dim).child("CLI"))),
-                        )
-                        .when(Boolean(r.acpError), (el) =>
-                          el.child(
-                            div()
-                              .truncate()
-                              .text_size(11)
-                              .text_color(t.blocked)
-                              .child(formatShortProbeError(r.acpError)),
-                          ),
-                        ),
-                    )
-                    .child(div().flex_none().text_size(11.3).text_color(statusColor).child(statusText))
-                    .when(showInstallBtn, (el) =>
-                      el.child(
-                        this.smallButton(
-                          t,
-                          `w-agent-inst-${r.id}`,
-                          this.adapterBusy === `detected:${r.id}` ? this.tr("Installing…", "安装中…") : this.tr("Install", "安装"),
-                          (_e, cx) => this.installAdapters(cx, "detected", r.id),
-                          Boolean(r.adapterMissing),
-                        ),
-                      ),
-                    );
-                }),
-              )
-              .when(hiddenRowsCount > 0, (el) =>
-                el.child(
-                  div()
-                    .px(11)
-                    .py(6)
-                    .border_t(1)
-                    .border_color(t.border)
-                    .text_size(11.2)
-                    .text_color(t.dim)
-                    .child(this.tr(`+${hiddenRowsCount} more in Settings → Agents & ACP`, `其余 ${hiddenRowsCount} 项可在「设置 → 智能体与 ACP」查看`)),
-                ),
-              ),
-          )
-          .when(Boolean(this.agentsError), (el) =>
-            el.child(
-              div()
-                .px(9)
-                .py(6)
-                .rounded(7)
-                .bg(t.blocked + "18")
-                .border_1()
-                .border_color(t.blocked)
-                .text_size(11.5)
-                .line_height("16px")
-                .text_color(t.blocked)
-                .child(this.agentsError),
-            ),
-          )
-          .when(Boolean(this.agentsNotice && !this.agentsError), (el) =>
-            el.child(
-              div()
-                .px(9)
-                .py(6)
-                .rounded(7)
-                .bg(t.ansi2 + "18")
-                .border_1()
-                .border_color(t.ansi2)
-                .text_size(11.5)
-                .text_color(t.ansi2)
-                .child(this.agentsNotice),
-            ),
-          ),
-      )
-      // Card 2: ACP Detection & Runtime Configuration
-      .child(
-        v_flex()
-          .id("w-acp-config-card")
-          .gap(9)
-          .p(12)
-          .rounded(11)
-          .border_1()
-          .border_color(t.border)
-          .bg(t.raised)
-          .child(div().text_size(13).font_semibold().text_color(t.foreground).child(this.tr("ACP Configuration", "ACP 运行与检测配置")))
-          .child(
-            h_flex()
-              .items_center()
-              .justify_between()
-              .gap(12)
-              .child(
-                v_flex()
-                  .flex_1()
-                  .min_w(0)
-                  .gap(1)
-                  .child(div().text_size(12.4).font_medium().text_color(t.foreground).child(this.tr("Auto-install managed ACP adapters", "自动安装托管 ACP 适配器")))
-                  .child(div().text_size(11.2).text_color(t.muted).child(this.tr("Download missing adapters into an isolated directory automatically.", "检测到 CLI 或启动会话时自动在隔离目录安装缺失适配器。"))),
-              )
-              .child(
-                this.toggleSwitch(t, "w-acp-auto-install", autoInstall, (_e, cx) =>
-                  this.saveAcpConfig({ autoInstall: !autoInstall }, cx),
-                ),
-              ),
-          )
-          .child(
-            h_flex()
-              .items_center()
-              .justify_between()
-              .gap(10)
-              .flex_wrap()
-              .child(div().text_size(12.4).font_medium().text_color(t.foreground).child(this.tr("Default ACP permissions", "默认 ACP 权限策略")))
-              .child(
-                this.segment(t, "acp-perm", permItems, currentPerm, (val, cx) =>
-                  this.saveAcpConfig({ defaultPermissions: val }, cx),
-                ),
-              ),
-          )
-          .child(
-            h_flex()
-              .items_center()
-              .justify_between()
-              .gap(12)
-              .child(
-                v_flex()
-                  .flex_1()
-                  .min_w(0)
-                  .gap(1)
-                  .child(div().text_size(12.4).font_medium().text_color(t.foreground).child(this.tr("Auto-inject herdr2 MCP server", "自动注入 herdr2 MCP 工具")))
-                  .child(div().text_size(11.2).text_color(t.muted).child(this.tr("Expose `h2 mcp` to headless ACP sessions for agent orchestration.", "向无头 ACP 会话自动注入内置 `h2 mcp`，支持子 Agent 编排。"))),
-              )
-              .child(
-                this.toggleSwitch(t, "w-acp-inject-mcp", injectMcp, (_e, cx) =>
-                  this.saveAcpConfig({ injectMcp: !injectMcp }, cx),
-                ),
-              ),
-          ),
-      );
+      ))
+      .child(v_flex().gap(8).p(14).rounded(10).border_1().border_color(t.border).bg(t.surface)
+        .child(div().text_size(12.5).text_color(t.foreground).child(this.tr(
+          "The processing view keeps the native terminal. The conversation view projects the same session events and message queue.",
+          "处理视图保留原生终端，对话视图展示同一会话的事件流和消息队列。",
+        )))
+        .child(div().text_size(12).text_color(t.muted).child(this.tr(
+          "Use Settings → Skills to install or update the bundled Skills. Existing third-party agent configuration is preserved.",
+          "请在设置 → Skills 安装或更新配套 Skill，不会修改第三方智能体配置。",
+        ))))
+      .child(h_flex().gap(8).child(this.button(
+        t,
+        "welcome-install-skills",
+        this.tr("Install or update Skills", "安装或更新 Skill"),
+        "primary",
+        (_e, cx) => this.installSkillsNow?.(cx),
+      )));
   }
-
-  // Page 5: Shortcuts, h2 CLI & Ready to Go ----------------------------
 
   pageFive(t) {
     const mac = this.isMac();
@@ -2026,15 +1725,10 @@ export default class Welcome extends View {
             this.para(
               t,
               this.skillMessage?.text
-                || (UI_FEATURES?.drove
-                  ? this.tr(
-                      "Install `herdr2` + `drove` skills into your detected coding agents (Antigravity, Claude Code, Codex, Cursor, Grok…) so they can orchestrate `h2` automatically. You can also use AI-assisted install anytime in Settings → Skills.",
-                      "自动为本机检测到的编程 Agent（Antigravity、Claude Code、Codex、Cursor、Grok 等）安装 `herdr2` 与 `drove` 配套 Skill，解锁无头子 Agent 编排；也可随时在「设置 → Skills」用 AI 智能安装。",
-                    )
-                  : this.tr(
-                      "Install `herdr2` + `pair` skills into your detected coding agents (Antigravity, Claude Code, Codex, Cursor, Grok…) so they can use `h2` and 1-to-1 Pair sub-agent workflows automatically. You can also use AI-assisted install anytime in Settings → Skills.",
-                      "自动为本机检测到的编程 Agent（Antigravity、Claude Code、Codex、Cursor、Grok 等）安装 `herdr2` 与 `pair` 配套 Skill，解锁 `h2` 与 1 对 1 Pair 主从协同；也可随时在「设置 → Skills」用 AI 智能安装。",
-                    )),
+                || this.tr(
+                  "Install `herdr2` + `pair` skills into your detected coding agents (Antigravity, Claude Code, Codex, Cursor, Grok…) so they can use `h2` and Pair workflows automatically. You can also use AI-assisted install anytime in Settings → Skills.",
+                  "自动为本机检测到的编程 Agent（Antigravity、Claude Code、Codex、Cursor、Grok 等）安装 `herdr2` 与 `pair` 配套 Skill，解锁 `h2` 与 Pair 主从协同；也可随时在「设置 → Skills」用 AI 智能安装。",
+                ),
             ),
           ),
       )

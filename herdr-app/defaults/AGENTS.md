@@ -17,9 +17,9 @@ from the same parts you have.
 ## Two programs
 
 - **`herdr2`**, the window: spaces, tabs, layouts, panels.
-- **`herdr2-core` (`h2`)**, which runs every workspace terminal (`t*`) and headless ACP agent (`a*`). They keep
+- **`herdr2-core` (`h2`)**, which runs every workspace terminal (`t*`) and headless CLI agent (`a*`). They keep
   running when the window closes or updates. You can use `h2` yourself:
-  spawn an ACP agent, read transcripts or terminal history, send prompts, wait on children
+  spawn a CLI agent, read transcripts or terminal history, send prompts, wait on children
   (`h2 --help`). The Herdr2 app is one client of it.
 
 `herdr2` controls this app; `h2` controls `herdr2-core`.
@@ -104,16 +104,16 @@ machine first, then machines by name; `space.move` stays inside its machine's bl
 In the expanded Spaces sidebar, drag a space to reorder it within its machine;
 the highlighted line shows where it will land.
 The Spaces sidebar hides a space used solely by a Pair worker, its optional
-reviewer or explorer, or a Drove worker. Expand the main session in Agents to
+reviewer or explorer. Expand the main session in Agents to
 see the worker. `spaces()` and `herdr2 ls` still include the space.
 
 The Pair task card lists provider repositories with their location, backend, optional profile and commit range. Verify the target and review the new candidate after a provider rebase. Provider conflicts require manual resolution.
 
-Adding a Pair worker starts it immediately: Core prepares the isolated checkout (for a non-Git multi-repository workspace root, a verified preflight aggregate checkout with one worktree and task branch per repository, reused by the first formal commit dispatch and released by clean unbind) and starts the ACP or CLI worker. The worker status distinguishes starting, awaiting your action in the worker terminal (for example a CLI folder-trust or login prompt), ready, and failure (including ACP handshake, authentication, or initialization errors). Retry and open-worker actions stay available; dirty or unverified checkouts are not removed automatically.
+Adding a Pair worker starts it immediately: Core prepares the isolated checkout (for a non-Git multi-repository workspace root, a verified preflight aggregate checkout with one worktree and task branch per repository, reused by the first formal commit dispatch and released by clean unbind) and starts the CLI worker. The worker status distinguishes starting, awaiting your action in the worker terminal (for example a CLI folder-trust or login prompt), ready, and failure (including CLI handshake, authentication, or initialization errors). Retry and open-worker actions stay available; dirty or unverified checkouts are not removed automatically.
 
 The Pair task card displays elapsed time, receipt state, worker-reported checks
 and independent Core checks separately. Model labels show the current request
-and a matching live worker's CLI status bar or ACP configuration. Neither
+and a matching live worker's CLI status bar or CLI configuration. Neither
 confirms the backend model or cost.
 An agent started by typing a command in a shell (including `codex resume`)
 cannot add or launch a Pair worker. Click **+ (New agent or terminal)** in
@@ -131,7 +131,7 @@ and PostToolUse commands in `/hooks`. While waiting, **Copy binding check** copi
 asking the main session to run `h2 pair status --compact`, verify the binding
 and report any existing task without authorizing edits or dispatching. Binding or rebinding during an in-flight turn delivers
 one automatic mid-turn notice (Codex PostToolUse additionalContext, Claude/ZCode
-PreToolUse, Antigravity PreInvocation, or one queued prompt for a working ACP
+PreToolUse, Antigravity PreInvocation, or one queued prompt for a working CLI
 main) without typing into the terminal; it states that it is not a new user
 request or authorization and only covers already-authorized unfinished work.
 PostCompact, `/clear`, and session changes keep the full protocol for the next
@@ -187,7 +187,7 @@ explicitly. Remote, stale, manual CLI, and legacy Core sessions stay read-only.
   with the same address; its original command is never run again. Splits
   and mod panes stay. An exited or killed terminal is closed, not restarted.
   Focus, zoom, recent spaces, settled tabs and seen attention stay on this screen.
-- Every terminal or ACP session is managed by `h2` core. Herdr2 labels the ones it owns in the window with
+- Every terminal or CLI session is managed by `h2` core. Herdr2 labels the ones it owns in the window with
   `herdr.space=<id>` and `herdr.tab=<id>`. **A session with those
   labels shows up there**, even one you start yourself:
   `h2 run --bg --keep --label herdr.space=<id> --label herdr.tab=<id> --agent claude --prompt "Review repo"`.
@@ -198,14 +198,14 @@ explicitly. Remote, stale, manual CLI, and legacy Core sessions stay read-only.
   with `pending: true`, then apply after the machine replies; failures show a toast.
   Normal quit waits for pending terminal changes and layout writes; remote waits are bounded.
   An id Herdr2 doesn't know becomes a new space or tab (unnamed: Herdr2's names).
-  Terminals and ACP workers without the labels stay out of Herdr2's
+  Terminals and CLI workers without the labels stay out of Herdr2's
   panes, and so do other machines' terminals, unless Herdr2 started them
   for a space on that machine.
-- **Agents** are ACP sessions (`a*`) or terminals (`t*`) whose program reports a status (OSC 7501 or Core AI state arbitration):
+- **Agents** are CLI sessions (`a*`) or terminals (`t*`) whose program reports a status (OSC 7501 or Core AI state arbitration):
   `working`, `blocked`, `idle`, or `done` = finished while the user wasn't
   looking (it becomes `idle` once they look). A space's and a tab's
   status is the most urgent of its agents: blocked > done > working > idle.
-- **Sub-agents** are headless ACP agents (`a*`) started with `h2 run`: the core
+- **Sub-agents** are headless CLI agents (`a*`) started with `h2 run`: the core
   records the starter as `parent` (see `terminals()`). Parent addresses use
   the app's machine names, or a bare ID for this computer, when they can be
   mapped; otherwise they stay as the core reported them. They belong to their
@@ -224,7 +224,7 @@ Each file is one whole window. `layout.switch` (`ctrl-shift-l`) cycles
 through them, `layout.switch {name}` picks one; `shared("layout")` is the
 shown one's name. Herdr2 ships `main` ("Herdr2": `workspace-chrome`, spaces by machine
 `spaces`, the agents list `agents`, and Flash Notes `flash-note` on the left; tabs as pills with a + menu
-that starts a terminal or any installed CLI/ACP agent `new-menu`; panes as cards
+that starts a terminal or any installed CLI agent `new-menu`; panes as cards
 with `pane` headers and `+ Pair` controls; right-side stack panels `files` [Files], `changes` [Changes],
 `checkpoints` [Checkpoints], `sessions` [CLI Agent Sessions], `cron` [Tasks], and `side-chat`, opened from
 the tab bar and remembered per space in shared `"workspace.panels"`; and a bottom status bar,
@@ -630,7 +630,7 @@ The main ones:
   agent to run, task: its first message, images: optional local image paths sent with the initial prompt, model/effort: optional model and reasoning effort; `worktree`: `"auto"` | `"always"` | `"off"` isolates an agent session in a Core-owned Git worktree, and without folder launches from the space's origin checkout instead of another session worktree). Agents run in your interactive
   shell (including fish), which stays open after the agent exits. A terminal
   that exits with a nonzero code within two seconds of launch shows an error
-  toast with its exit code and last output lines. Or `tab.new {name?, space?, folder?, acp: true, agent, task?, images?, model?, effort?, focus?, worktree?, worktree_name?}` for an ACP agent tab, or `tab.new {name?, space?, mod,
+  toast with its exit code and last output lines. Or `tab.new {name?, space?, folder?, agent, task?, images?, model?, effort?, focus?, worktree?, worktree_name?}` for a CLI agent tab, or `tab.new {name?, space?, mod,
   props?, focus?}` for a tab whose only pane is a mod (a file, a board; split a shell
   in beside it like any tab), `tab.close {id?, confirmed?}` (closing the last tab
   closes its space and asks first unless confirmed),
@@ -718,14 +718,14 @@ The main ones:
   Terminals display Kitty graphics, including Unicode placeholder images used by
   programs such as yazi; partial images and scrolling follow the placeholder cells.
 - Agents: `agent.next`, `agent.prev`, `agent.focus {terminal}`, `agent.rename {terminal?, name?}`, `agent.trash {terminal?}`, `agent.restore {terminal}`, `agent.purge {terminal}`, `agent.empty_trash`, `agent.status {status, terminal?}`, `agent.briefing {away_minutes?}`, `agent.handoff {source?, preset?, into?, kind?, mode?, prompt?, recent_turns?, max_bytes?, model?, effort?, open?}`, `agent.send_review {target?, comments, source?, checkpoint_turn?, repo_root?, note?, steer?, focus?, request_id?}`, `agent.send {agent?, text, steer?}`, `agent.interrupt {agent?}`, `agent.approve {agent?, option?}`, `agent.deny {agent?}`.
-- Prompts (Core AI): `prompt.polish` (`{terminal?}`: polish the active draft in ACP/CLI chat, Flash Note, or directly in-place inside a CLI terminal), `prompt.polish_undo` (`{terminal?}`: restore pre-polish input), `prompt.polish_cancel` (cancel an in-flight CLI polish), `prompt.predict` (`{terminal?, bypass_cache?}`: predict contextual follow-up prompts or inline draft completions), `prompt.predict_select` (`{index}`: highlight a predicted candidate in the CLI popup), `prompt.predict_apply` (`{index?}`: insert the selected predicted prompt), `prompt.predict_cancel` (cancel or dismiss prompt prediction).
+- Prompts (Core AI): `prompt.polish` (`{terminal?}`: polish the active draft in CLI chat, Flash Note, or directly in-place inside a CLI terminal), `prompt.polish_undo` (`{terminal?}`: restore pre-polish input), `prompt.polish_cancel` (cancel an in-flight CLI polish), `prompt.predict` (`{terminal?, bypass_cache?}`: predict contextual follow-up prompts or inline draft completions), `prompt.predict_select` (`{index}`: highlight a predicted candidate in the CLI popup), `prompt.predict_apply` (`{index?}`: insert the selected predicted prompt), `prompt.predict_cancel` (cancel or dismiss prompt prediction).
 - Layout: `layout.switch {name?}`, `layout.toggle {id}`, `layout.show {id}`, `layout.hide {id}`,
   `layout.resize {id, px | weight}`, `layout.select {stack, child}`, `layout.set {layout}`
   (personal tree edits; on shipped layouts only click/look fields change),
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
 - App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `space.open_vscode {id?, target?, turn?}` (open a local, WSL, or SSH space in VS Code or the configured editor), `files.open {path, line?, end_line?, on?, cwd?}` (open a workspace or external file in the Files panel and jump to line), `files.open_vscode {path, line?, column?, dir?, on?, cwd?}` (open a local, WSL, or SSH file or folder in VS Code or the configured editor), `files.new_file {parent?, name?, on?, cwd?}` (create a new file in the Files panel, prompting inline when `name` is omitted), `files.new_folder {parent?, name?, on?, cwd?}` (create a new folder in the Files panel, prompting inline when `name` is omitted), `files.rename {path?, name?, on?, cwd?}` (rename a file or folder in the Files panel, prompting inline when `name` is omitted), `files.delete {path, dir?, confirmed?, on?, cwd?}` (delete a file or folder in the Files panel, confirming first unless `confirmed: true`), `files.open_external {path, on?, cwd?}` (open a local file or folder with the OS default app), `files.reveal {path, on?, cwd?}` (reveal a local file or folder in the OS file manager), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}`
-  (sections: look, keyboard, machines, ai, agents, im, skills, alerts, updates — `drove` is hidden in default desktop UI when `UI_FEATURES.drove` is false; Machines lists, renames and removes SSH machines; AI configures the shared Core AI assistant & KV-cache metrics; Agents & ACP configures managed ACP adapters, permissions, and Pair Mode tips; Drove configures roles, AI policies, and optional Magpie quota when enabled; IM Bots configures native Feishu/WeChat/QQ/Telegram bots; Skills installs or syncs companion skills; Updates configures `releases_url` & UI hot-update policy; settings edit the same files you do),
+  (sections: look, keyboard, machines, ai, agents, im, skills, alerts, updates — Machines lists, renames and removes SSH machines; AI configures the shared Core AI assistant & KV-cache metrics; Agents configures detected CLIs, Skills, and Pair Mode tips; IM Bots configures native Feishu/WeChat/QQ/Telegram bots; Skills installs or syncs companion skills; Updates configures `releases_url` & UI hot-update policy; settings edit the same files you do),
   `app.welcome`, `app.reset`, `app.reload_mods` (hot-reload all UI mods in a fresh script VM without restarting the window or terminals), `app.restart` (restart the Herdr2 window cleanly while terminals stay alive in `h2` core), `app.check_updates` (check for app, UI bundle, and `h2` core updates now), `app.apply_ui_update` (apply a staged UI bundle hot-update live in ~200ms without restarting), `app.update` (apply a staged app update and restart), `app.update_core` (update `h2` core in the background without interrupting terminals),
   `app.theme {name}`, `app.language {language}` (`"en"` or `"zh-CN"`), `app.shell` (`{shell}`: set the default local terminal shell — `"auto"`, `"powershell"`, `"pwsh"`, `"git-bash"`, `"cmd"`, or a custom executable path), `app.editor` (`{editor}`: set the external code editor command — `"code"`, `"code-insiders"`, `"cursor"`, `"windsurf"`, `"trae"`, or a custom executable path), `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`.
   Add machine lists all named ssh-config hosts in a scrollable list and provides a
@@ -948,8 +948,8 @@ has 125 programs (agents, editors, runtimes, tools, databases, infra);
 - All 29 shipped defaults are mods too — read them as examples:
   `agents`, `changes`, `checkpoints`, `confirm`, `cron` (the Tasks panel),
   `files`, `flash-note`, `handoff`, `help`, `machine-add`, `menu`, `new-menu`,
-  `pair` (inspect worker and task states separately, compare cumulative, latest-round and live changes, queue guidance while the worker is active, take over a returned checkout, read the idle worker and reviewer conversations under Main in Agents, read worker-reported checks, and finish Main edits with direct integration, choose prompt-based review with local checks or restricted ACP review requiring Linux bwrap and sandbox via `/pair bind <agent> --reviewer <reviewer> --reviewer-access restricted`, inspect external file counts via `/pair diff --external-repo NAME` or local candidates, confirm or record a merge, request rework, preview discard or revert and confirm the same dispatch and checkout fingerprint), `pane` (pane header, including a one-click Merge button for unmerged session worktrees and a merged worktree badge),
-  `peek` (structured ACP & CLI conversation view + side-chat), `picker`,
+  `pair` (inspect worker and task states separately, compare cumulative, latest-round and live changes, queue guidance while the worker is active, take over a returned checkout, read the idle worker and reviewer conversations under Main in Agents, read worker-reported checks, and finish Main edits with direct integration, choose prompt-based review with local checks or restricted CLI review requiring Linux bwrap and sandbox via `/pair bind <agent> --reviewer <reviewer> --reviewer-access restricted`, inspect external file counts via `/pair diff --external-repo NAME` or local candidates, confirm or record a merge, request rework, preview discard or revert and confirm the same dispatch and checkout fingerprint), `pane` (pane header, including a one-click Merge button for unmerged session worktrees and a merged worktree badge),
+  `peek` (structured CLI & CLI conversation view + side-chat), `picker`,
   `polish-progress`, `prompt`, `prompt-predict`, `sessions` (CLI session history),
   `spaces`, `tabs` (the tab bar), `terminals-bar`, `terminals-pane`, `toast`,
   `win98`, `workspace-chrome`, `workspace-status`, and `worktree`
@@ -1192,19 +1192,18 @@ Other built-ins: `localStorage` (per mod copy), `console.log`, `fetch`,
 ## `herdr2-core` (`h2`)
 
 `herdr2 --skill` prints the manual for driving this window;
-`h2 --skill` prints the manual for running and coordinating headless ACP agents and workspace terminals,
-and `h2 skill install --all` installs the bundled companion skills (`herdr2`, `drove`, `drove-add`, `drove-setup`, `pair`).
+`h2 --skill` prints the manual for coordinating native CLI sessions through durable messages and Pair tasks,
+and `h2 skill install --all` installs the bundled companion skills (`herdr2`, `pair`).
 `herdr2 commands` lists app commands and arguments without needing an open window.
 
 - `h2 ls --json`, `h2 read a1 --last`, `h2 read t3 --lines 50`, `h2 run --bg --cwd <dir> --agent claude --prompt "Check tests"`,
   `h2 label t3 k=v`, `h2 send a1 "text"`, `h2 wait a1`. `h2 --help` for all.
-- Other machines: `h2 machine ls`; `h2 run --bg --on <machine> ...` starts an ACP
-  agent there (`vps/a7`), `h2 exec --on <machine> git status` runs one
+- Other machines: `h2 machine ls`; `h2 exec --on <machine> git status` runs one
   command there and prints exactly its output.
 
 ### Asking the user to choose: `herdr-question` blocks
 
-When an ACP adapter cannot emit `elicitation/create` (plain chat text only), end the
+When a CLI adapter cannot emit `elicitation/create` (plain chat text only), end the
 assistant reply with a fenced block and Peek renders the same clickable question card:
 
 ````text

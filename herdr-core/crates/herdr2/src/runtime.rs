@@ -75,6 +75,7 @@ pub struct Core {
     save_due: Notify,
     pub(crate) image_due: Notify,
     pub ai: Arc<crate::ai::AiRuntime>,
+    pub communication: Arc<crate::communication::CommunicationRuntime>,
     pub drove: Arc<crate::drove::DroveRuntime>,
     pub cron: Arc<crate::cron::CronRuntime>,
     pub gateway: Arc<crate::gateway::GatewayRuntime>,
@@ -245,6 +246,7 @@ impl Core {
         let machines = read_state(&paths.state.join("machines.json"))?;
         let peers = read_state(&paths.state.join("peers.json"))?;
         let ai = crate::ai::AiRuntime::open(&paths)?;
+        let communication = crate::communication::CommunicationRuntime::open(&paths)?;
         let drove = crate::drove::DroveRuntime::open(&paths, ai.clone())?;
         let cron = crate::cron::CronRuntime::open(&paths.state, &paths.config)?;
         let gateway = crate::gateway::GatewayRuntime::open(&paths.state, &paths.config)?;
@@ -274,6 +276,7 @@ impl Core {
             save_due: Notify::new(),
             image_due: Notify::new(),
             ai,
+            communication,
             drove,
             cron,
             gateway,

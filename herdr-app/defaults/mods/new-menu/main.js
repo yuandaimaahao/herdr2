@@ -8,7 +8,7 @@ const tr = (en, zh) => (isZh() ? zh : en);
 
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
-const MODE_KEY = "new-menu.agent-mode";
+const VIEW_KEY = "new-menu.agent-view";
 const WORKTREE_KEY = "new-menu.worktree-mode";
 const GIT_KEY = "new-menu.git-repo";
 const GIT_CACHE_LIMIT = 32;
@@ -26,12 +26,9 @@ function worktreeMode() {
   try { configured = settings()?.worktrees?.agentMode ?? "off"; } catch { configured = "off"; }
   return normalizeWorktreeMode(configured);
 }
-const ACP_PRESETS = new Set(["claude", "codex", "antigravity", "agy", "opencode", "copilot", "cursor", "grok", "kimi", "qwen", "pi", "hermes", "glm", "zcode", "trae", "qodercn", "codebuddy", "dsh-tui", "dsh"]);
-const ACP_AGENT_KEY = { antigravity: "agy", "dsh-tui": "dsh", "codebuddy-code": "codebuddy", cbc: "codebuddy", "codebuddy-cli": "codebuddy" };
-function canPairMainPreset(agent, acpMode) {
+function canPairMainPreset(agent) {
   const k = String(agent?.key ?? "").trim().toLowerCase();
   if (!k) return false;
-  if (acpMode) return ACP_PRESETS.has(k);
   if (typeof agent?.pairCapable === "boolean") return agent.pairCapable;
   return typeof PAIR_SUPPORTED_CLI_KEYS !== "undefined" ? PAIR_SUPPORTED_CLI_KEYS.has(k) : false;
 }
@@ -205,7 +202,7 @@ export default class NewMenu extends View {
     else probe(null);
     return ctx;
   }
-  launchAgent(a, space, acpMode) {
+  launchAgent(a, space, view) {
     closeOverlay(props().overlay);
     const ctx = this.syncGitRepo();
     const canUseWorktree = Boolean(this.gitRepo);
@@ -216,18 +213,11 @@ export default class NewMenu extends View {
     const folder = worktree === "always"
       ? (liveDir && isSessionWorktreePath(liveDir) ? (mainFolder || liveDir) : (liveDir || mainFolder))
       : (liveDir || mainFolder);
-    if (acpMode && ACP_PRESETS.has(a.key)) {
-      const preset = ACP_AGENT_KEY[a.key] ?? a.key;
-      const args = { space: space?.id, acp: true, agent: preset, worktree };
-      if (worktreeName) args.worktree_name = worktreeName;
-      if (folder) args.folder = folder;
-      run("tab.new", args);
-      return;
-    }
     const runArgv = a.key === "cursor" && Array.isArray(a.run) && a.run[0] === "agent"
       ? ["cursor-agent", ...a.run.slice(1)]
       : a.run;
     const args = { name: a.name, space: space?.id, argv: runArgv, worktree };
+    if (view === "conversation") args.view = view;
     if (worktreeName) args.worktree_name = worktreeName;
     if (folder) args.folder = folder;
     run("tab.new", args);
@@ -236,7 +226,7 @@ export default class NewMenu extends View {
     const t = theme();
     const { space, currentDir } = this.syncGitRepo(cx);
     const canUseWorktree = Boolean(this.gitRepo);
-    const acpMode = (shared(MODE_KEY) ?? "terminal") === "acp";
+    const view = String(shared(VIEW_KEY) ?? "processing") === "conversation" ? "conversation" : "processing";
     const winInfo = window();
     const isWinLocal = winInfo?.platform === "windows" && !space?.machine;
     const installedWinShells = Array.isArray(winInfo?.shells)
@@ -256,11 +246,11 @@ export default class NewMenu extends View {
           : rawShell;
     const activeShellLabel = winShells.find((sh) => sh.id === activeShell)?.label ?? "";
     const pairGuide = Boolean(props()?.pairGuide);
-    const baseAgents = pairGuide ? this.agents.filter((a) => canPairMainPreset(a, acpMode)) : this.agents;
+    const baseAgents = pairGuide ? this.agents.filter((a) => canPairMainPreset(a)) : this.agents;
     const installed = baseAgents.filter(a => a.installed);
     const choices = this.failed ? installed : [...installed, ...baseAgents.filter(a => !a.installed).slice(0, 2)];
     const worktreeModeId = canUseWorktree ? worktreeMode() : "off";
-    const modeChip = (id, label, active, key = MODE_KEY, prefix = "nm-mode", disabled = false) => div()
+    const modeChip = (id, label, active, key = VIEW_KEY, prefix = "nm-mode", disabled = false) => div()
       .id(`${prefix}-${id}`)
       .px(6)
       .py(2)
@@ -295,7 +285,7 @@ export default class NewMenu extends View {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
         const agent = /^[1-9]$/.test(e.key) ? installed[Number(e.key) - 1] : null;
         if (!agent) return;
-        this.launchAgent(agent, space, acpMode);
+        this.launchAgent(agent, space, view);
       })
       .when(pairGuide, (el) =>
         el.child(
@@ -365,7 +355,9 @@ export default class NewMenu extends View {
           .items_center()
           .justify_between()
           .child(div().text_size(11).text_color(t.dim).child(tr("Start an agent", "启动智能体")))
-          .child(h_flex().gap(4).items_center().child(modeChip("terminal", tr("CLI", "终端"), !acpMode)).child(modeChip("acp", "ACP", acpMode))),
+          .child(h_flex().gap(4).items_center()
+            .child(modeChip("processing", tr("Processing", "处理视图"), view === "processing", VIEW_KEY, "nm-view"))
+            .child(modeChip("conversation", tr("Conversation", "对话视图"), view === "conversation", VIEW_KEY, "nm-view"))),
       )
       .child(
         h_flex()
@@ -403,14 +395,13 @@ export default class NewMenu extends View {
       ))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
         .children(choices.map((a, i) => {
-          const canAcp = ACP_PRESETS.has(a.key);
-          const enabled = a.installed && (!acpMode || canAcp);
-          const hint = !a.installed ? tr("not installed", "未安装") : (acpMode && !canAcp) ? tr("CLI only", "仅终端") : (i < 9 ? String(i + 1) : "");
+          const enabled = a.installed;
+          const hint = !a.installed ? tr("not installed", "未安装") : (i < 9 ? String(i + 1) : "");
           return this.row(
             a.key,
             a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14),
             a.name,
-            () => this.launchAgent(a, space, acpMode),
+            () => this.launchAgent(a, space, view),
             hint,
             enabled,
           );

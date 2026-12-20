@@ -14,6 +14,7 @@ use std::io::{IsTerminal, Read};
 
 mod adapter;
 mod checkpoint;
+mod communication;
 mod cron;
 mod file;
 mod gateway;
@@ -206,7 +207,7 @@ enum AiCmd {
 }
 
 #[derive(Parser)]
-#[command(name = "h2", version = env!("H2_LONG_VERSION"), about = "herdr2: headless ACP orchestration runtime for coding agents")]
+#[command(name = "h2", version = env!("H2_LONG_VERSION"), about = "herdr2: durable CLI agent communication runtime")]
 struct Cli {
     /// JSON output even in a terminal.
     #[arg(long, global = true)]
@@ -217,7 +218,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Start an ACP agent preset, command, or template: `h2 run claude "fix tests"`.
+    /// Start a native CLI agent: `h2 run claude "fix tests"`.
     Run(RunParams),
     /// List live agents.
     Ls(ListParams),
@@ -258,6 +259,12 @@ enum Cmd {
     Config(ConfigParams),
     /// Print an agent's transcript or final assistant text (`--last`).
     Read(ReadParams),
+    /// Read and write the durable CLI communication protocol.
+    Message(communication::CommunicationCli),
+    /// Dispatch and update versioned CLI worker tasks.
+    Task(communication::TaskCli),
+    /// Create or read bounded artifacts referenced by communication messages.
+    Artifact(communication::ArtifactCli),
     /// Hand off, fork, open a side chat, or merge back context across ACP/PTY agents.
     Handoff(HandoffParams),
     /// Stage a local file beside a live agent (on its machine); prints its path.
@@ -283,17 +290,20 @@ enum Cmd {
     Events(SubscribeParams),
     /// Templates you can run by name (~/.config/herdr2/templates).
     Templates,
-    /// Run the built-in stdio MCP server (`h2 mcp`).
+    /// Removed in 2.1.0. Herdr2 capabilities are provided by CLI + Skill.
+    #[command(hide = true)]
     Mcp {
         /// Tool surface profile (`default`, `drove-worker`, `pair-main` or `pair-worker`).
         #[arg(long, value_name = "PROFILE")]
         profile: Option<String>,
     },
     /// Manage multi-agent Drove orchestration (`drove status`, `drove web`, `drove settings`, ...).
+    #[command(hide = true)]
     Drove(crate::drove::cli::DroveCli),
     /// Detect coding agents and install/update bundled Herdr2 companion skills (`status`, `install`, `sync`, `ai-install`).
     Skill(skill::SkillCli),
     /// Inspect, install, or update managed ACP adapters (`status`, `install`, `update`).
+    #[command(hide = true)]
     Adapter(adapter::AdapterCli),
     /// Inspect or configure the shared Core AI assistant (`ai status`, `ai settings-set`, `ai test`).
     Ai {
@@ -644,8 +654,12 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             Out { json: r, human: "keys sent".into() }
         }
         Cmd::Mcp { profile } => {
-            crate::mcp::serve_stdio_profile(profile.as_deref())?;
-            return Ok(None);
+            let _ = profile;
+            return Err(RpcError::new(
+                "removed",
+                "MCP support was removed in 2.1.0; use the h2 CLI with the herdr2 Skill",
+                "run `h2 --skill` and use `h2 message` or `h2 task`",
+            ));
         }
         Cmd::Drove(p) => {
             let (json, human) = crate::drove::cli::execute(&paths, p)?;
@@ -923,6 +937,9 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let human = describe_wait(&r);
             Out { json: r, human }
         }
+        Cmd::Message(p) => communication::execute(&paths, p.action)?,
+        Cmd::Task(p) => communication::execute_task(&paths, p.action)?,
+        Cmd::Artifact(p) => communication::execute_artifact(&paths, p.action)?,
         Cmd::Send(mut p) => {
             if !p.images.is_empty() || !p.resources.is_empty() || !p.resource_links.is_empty() {
                 p.content = crate::acp::media::cli_files_to_content_blocks(&p.images, &p.resources, &p.resource_links)?;

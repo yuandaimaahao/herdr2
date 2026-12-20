@@ -1,7 +1,6 @@
 // Shared catalog constants and pure formatting helpers for Settings.
 
 import { shared } from "herdr";
-import { UI_FEATURES } from "@herdr/shared/ui_features.js";
 
 export const I = (name) => `frame/settings/${name}.svg`;
 
@@ -10,15 +9,14 @@ export const ALL_SECTIONS = [
   { id: "keyboard", title: "Shortcuts", zh: "快捷键", icon: "keyboard" },
   { id: "machines", title: "Machines", zh: "主机", icon: "server" },
   { id: "ai", title: "AI", zh: "AI 助手", icon: "sparkles" },
-  { id: "agents", title: "Agents & ACP", zh: "智能体与 ACP", icon: "bot" },
-  { id: "drove", title: "Drove", zh: "Drove", icon: "layers" },
+  { id: "agents", title: "Agents", zh: "CLI 智能体", icon: "bot" },
   { id: "im", title: "IM Bots", zh: "IM 机器人", icon: "messages" },
   { id: "skills", title: "Skills", zh: "Skills", icon: "sparkles" },
   { id: "alerts", title: "Alerts", zh: "提醒", icon: "bell" },
   { id: "updates", title: "Updates", zh: "更新", icon: "refresh" },
 ];
 
-export const SECTIONS = () => (UI_FEATURES?.drove ? ALL_SECTIONS : ALL_SECTIONS.filter((s) => s.id !== "drove"));
+export const SECTIONS = () => ALL_SECTIONS;
 
 // IM channels currently exposed in Settings UI. Other gateways (wechat, qq, telegram)
 // stay implemented in herdr-core and can be re-enabled here once verified.
@@ -125,8 +123,8 @@ export const DROVE_AGENT_ICONS = {
   empryo: { path: "icons/empryo.svg", tint: false },
 };
 
-// Canonical catalog of all Herdr2-supported CLI & ACP agents so the Agents & ACP
-// settings page always displays every supported agent with accurate CLI / ACP capabilities
+// Canonical catalog of all Herdr2-supported CLI agents so the Agents
+// settings page always displays every supported agent with accurate CLI capabilities
 // and one-click install metadata.
 export const SUPPORTED_AGENTS_CATALOG = [
   {
@@ -357,7 +355,7 @@ export const PANELS = [
   ["files", "Files", "文件", "The folder you're in as a tree, with highlighted file preview.", "以树形结构浏览当前目录，支持语法高亮只读预览。"],
   ["changes", "Changes", "变更", "Every file changed in git, its diff, and a commit box.", "查看 Git 工作区改动、逐行 diff 并直接提交。"],
   ["checkpoints", "Checkpoints", "快照", "Turn-by-turn snapshots with diff preview and session/workspace restore.", "按对话轮次查看快照时间轴、对比 diff 并一键恢复会话或工作区。"],
-  ["cron", "Tasks", "任务", "Create manual or scheduled ACP and CLI agent tasks, run them by number in agents, and inspect run history.", "管理手动或定时执行的 ACP / CLI Agent 任务，支持在 Agent 中按编号编排执行并查看执行历史与归档输出。"],
+  ["cron", "Tasks", "任务", "Create manual or scheduled CLI agent tasks, run them by number in agents, and inspect run history.", "管理手动或定时执行的 CLI Agent 任务，支持在 Agent 中按编号编排执行并查看执行历史与归档输出。"],
 ];
 
 export function resolveEnabledPanels(defaultIds) {

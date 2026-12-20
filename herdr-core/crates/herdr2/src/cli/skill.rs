@@ -1,5 +1,5 @@
 //! `h2 skill`: detect installed coding agents and install/update bundled Herdr2 companion skills
-//! (`herdr2`, `drove`, `drove-add`, `drove-setup`), optionally using Core AI (`ai.complete`)
+//! (`herdr2`, `pair`), optionally using Core AI (`ai.complete`)
 //! to discover non-standard agent skill directories and explain installation results.
 
 use super::{Out, call};
@@ -12,9 +12,6 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 const SKILL_HERDR2: &str = include_str!("../../../../skills/herdr2/SKILL.md");
-const SKILL_DROVE: &str = include_str!("../../../../../skills/drove/SKILL.md");
-const SKILL_DROVE_ADD: &str = include_str!("../../../../../skills/drove-add/SKILL.md");
-const SKILL_DROVE_SETUP: &str = include_str!("../../../../../skills/drove-setup/SKILL.md");
 const SKILL_PAIR: &str = include_str!("../../../../../skills/pair/SKILL.md");
 
 #[derive(Clone, Copy)]
@@ -29,26 +26,8 @@ pub(crate) const BUNDLED_SKILLS: &[BundledSkill] = &[
     BundledSkill {
         id: "herdr2",
         content: SKILL_HERDR2,
-        summary_en: "Core h2 CLI orchestration, ACP sub-agents, permissions, and reuse rules.",
-        summary_zh: "核心 h2 CLI 编排、无头 ACP 子智能体、权限审批与复用规则。",
-    },
-    BundledSkill {
-        id: "drove",
-        content: SKILL_DROVE,
-        summary_en: "Multi-agent DAG planning, role routing, worktree isolation, and review gates.",
-        summary_zh: "Drove 多智能体 DAG 编排、角色路由、Worktree 隔离与交叉审查。",
-    },
-    BundledSkill {
-        id: "drove-add",
-        content: SKILL_DROVE_ADD,
-        summary_en: "Append incremental tasks to an active Drove Run.",
-        summary_zh: "向运行中的 Drove Run 动态追加新任务。",
-    },
-    BundledSkill {
-        id: "drove-setup",
-        content: SKILL_DROVE_SETUP,
-        summary_en: "Configure Drove role candidates, fallback chains, and AI endpoints.",
-        summary_zh: "配置 Drove 角色候选链、故障顺延与 AI 端点。",
+        summary_en: "Core h2 CLI communication, durable events, views, and recovery rules.",
+        summary_zh: "核心 h2 CLI 通信、持久事件、双视图与恢复规则。",
     },
     BundledSkill {
         id: "pair",
@@ -72,7 +51,7 @@ pub(crate) enum SkillAction {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Install or update bundled Herdr2 companion skills (`herdr2`, `drove`, `drove-add`, `drove-setup`).
+    /// Install or update bundled Herdr2 companion skills (`herdr2`, `pair`).
     Install {
         /// Install into all detected agent skill directories.
         #[arg(long)]
@@ -1054,11 +1033,11 @@ fn run_remote_ai_install(
     let system_prompt = "You are Herdr2's built-in Skill Installation Assistant for a remote SSH machine. \
 Given the remote machine's home directory, detected coding agent CLIs/config folders, and optional user request, \
 recommend the exact skill root directories on that remote machine (STRICTLY inside the remote user's home directory) where Herdr2's \
-bundled skills (`herdr2`, `drove`, `drove-add`, `drove-setup`) should be installed.\n\
+bundled skills (`herdr2`, `pair`) should be installed.\n\
 If `userHint` specifies particular agents, paths, exclusions, or skill subsets, follow `userHint` strictly.\n\
 Never recommend agents that are not installed/detected on that machine unless `userHint` explicitly requests them.\n\
 Return STRICT JSON only: \
-{\"targets\":[{\"agent\":\"claude\",\"path\":\"~/.claude/skills\",\"skills\":[\"herdr2\",\"drove\",\"drove-add\",\"drove-setup\"],\"reason\":\"...\"}],\"summary\":\"...\",\"tips\":[\"...\"]}. \
+{\"targets\":[{\"agent\":\"claude\",\"path\":\"~/.claude/skills\",\"skills\":[\"herdr2\",\"pair\"],\"reason\":\"...\"}],\"summary\":\"...\",\"tips\":[\"...\"]}. \
 Never suggest paths outside the remote home directory or containing '..'.";
 
     let user_payload = json!({
@@ -1356,11 +1335,11 @@ pub(super) fn run(paths: &Paths, cli: SkillCli) -> Result<Out, RpcError> {
             let system_prompt = "You are Herdr2's built-in Skill Installation Assistant. \
 Given the user's OS, home directory, detected coding agent CLIs/config folders, and optional user request, \
 recommend the exact local skill root directories (STRICTLY inside the user's home directory) where Herdr2's \
-bundled skills (`herdr2`, `drove`, `drove-add`, `drove-setup`) should be installed.\n\
+bundled skills (`herdr2`, `pair`) should be installed.\n\
 If `userHint` specifies particular agents, paths, exclusions, or skill subsets, follow `userHint` strictly.\n\
 Never recommend agents that are not installed/detected on this machine unless `userHint` explicitly requests them.\n\
 Return STRICT JSON only (no markdown fences needed): \
-{\"targets\":[{\"agent\":\"claude\",\"path\":\"~/.claude/skills\",\"skills\":[\"herdr2\",\"drove\",\"drove-add\",\"drove-setup\"],\"reason\":\"...\"}],\"summary\":\"...\",\"tips\":[\"...\"]}. \
+{\"targets\":[{\"agent\":\"claude\",\"path\":\"~/.claude/skills\",\"skills\":[\"herdr2\",\"pair\"],\"reason\":\"...\"}],\"summary\":\"...\",\"tips\":[\"...\"]}. \
 Never suggest paths outside the user's home directory or containing '..'.";
 
             let user_payload = json!({
@@ -1541,9 +1520,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_skills_contain_herdr2_and_drove_suite() {
+    fn bundled_skills_contain_only_cli_skills() {
         let ids: Vec<_> = BUNDLED_SKILLS.iter().map(|s| s.id).collect();
-        assert_eq!(ids, vec!["herdr2", "drove", "drove-add", "drove-setup", "pair"]);
+        assert_eq!(ids, vec!["herdr2", "pair"]);
         for sk in BUNDLED_SKILLS {
             assert!(sk.content.contains(&format!("name: {}", sk.id)));
         }
@@ -1567,19 +1546,19 @@ mod tests {
         let skills_dir = dir.join(".claude/skills");
         let (st, inst, out, miss) = inspect_skills_dir(&skills_dir);
         assert_eq!(st, "not_installed");
-        assert!(inst.is_empty() && out.is_empty() && miss.len() == 5);
+        assert!(inst.is_empty() && out.is_empty() && miss.len() == 2);
 
         let all: Vec<_> = BUNDLED_SKILLS.iter().collect();
         write_skills_to_dir(&skills_dir, &all).unwrap();
         let (st, inst, out, miss) = inspect_skills_dir(&skills_dir);
         assert_eq!(st, "up_to_date");
-        assert_eq!(inst.len(), 5);
+        assert_eq!(inst.len(), 2);
         assert!(out.is_empty() && miss.is_empty());
 
         std::fs::write(skills_dir.join("herdr2/SKILL.md"), "stale content").unwrap();
         let (st, inst, out, miss) = inspect_skills_dir(&skills_dir);
         assert_eq!(st, "outdated");
-        assert_eq!(inst.len(), 4);
+        assert_eq!(inst.len(), 1);
         assert_eq!(out, vec!["herdr2"]);
         assert!(miss.is_empty());
 
@@ -1654,18 +1633,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let skills_dir = dir.join("skills");
 
-        // Partial installation (only 2 of 4 skills, with CRLF line endings on one).
-        let subset = select_skills(&["herdr2".into(), "drove".into(), "herdr2".into()]).unwrap();
-        assert_eq!(subset.len(), 2);
+        // Partial installation (only one of two skills, with CRLF line endings on one).
+        let subset = select_skills(&["herdr2".into(), "herdr2".into()]).unwrap();
+        assert_eq!(subset.len(), 1);
         write_skills_to_dir(&skills_dir, &subset).unwrap();
         let crlf = SKILL_HERDR2.replace('\n', "\r\n");
         std::fs::write(skills_dir.join("herdr2/SKILL.md"), crlf).unwrap();
 
         let (st, inst, out, miss) = inspect_skills_dir(&skills_dir);
         assert_eq!(st, "partial");
-        assert_eq!(inst, vec!["herdr2", "drove"]);
+        assert_eq!(inst, vec!["herdr2"]);
         assert!(out.is_empty());
-        assert_eq!(miss, vec!["drove-add", "drove-setup", "pair"]);
+        assert_eq!(miss, vec!["pair"]);
 
         // Unknown skill filter fails cleanly.
         assert!(select_skills(&["nonexistent".into()]).is_err());

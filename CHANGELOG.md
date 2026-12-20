@@ -1,5 +1,23 @@
 # Changelog
 
+## v2.1.0
+
+### 中文
+
+- 统一使用原生 CLI Agent 和 Herdr2 Skills，新增处理视图与对话视图入口，并让两种视图共享同一会话队列。
+- 新增 Core 持久通信协议，提供消息、事件、Session、版本化 Task、Artifact、幂等回执、序列补读、取消/中断和恢复语义。
+- `h2 message`、`h2 task`、`h2 artifact` 提供 JSON 与人类可读通信操作，Pair 派单改为结构化 CLI Worker 流程。
+- 设置页支持一键安装或更新 `herdr2` 与 `pair` Skills，软件更新会同步已安装 Skills。
+- MCP 入口返回移除提示，旧 ACP/Drove 入口不再出现在新的产品路径中。
+
+### English
+
+- Standardize on native CLI agents and Herdr2 Skills, with processing and conversation views sharing one session queue.
+- Add a durable Core communication protocol for messages, events, sessions, versioned tasks, artifacts, idempotent receipts, sequence replay, cancellation, interruption and recovery.
+- Add JSON and human-readable `h2 message`, `h2 task` and `h2 artifact` operations for structured CLI Worker Pair flows.
+- Add one-click installation and updates for the `herdr2` and `pair` Skills, including synchronization after software updates.
+- Return an explicit removal message for the MCP entry and remove legacy ACP/Drove paths from the new product surface.
+
 ## v2.0.59
 
 ### 中文
