@@ -164,6 +164,67 @@ test("closeTempWorktreeNow handles empty non-git managed dir, passes --force, an
   expect(execCalls.some(([cmd, args]) => cmd === "rm" && args[0] === "-rf" && args[1] === "--" && args[2] === wtDir)).toBe(true);
 });
 
+test("closeTempWorktreeNow finishes when herdr.exec rejects for a worktree folder already removed", async () => {
+  const mainDir = "/repo/herdr2";
+  const wtDir = "/home/dev/.local/state/herdr2/default/pair/worktrees/herdr2-wt-gone";
+  const branch = "herdr2/task/dp_gone";
+  const execCalls: Array<{ cmd: string; args: string[]; cwd?: string }> = [];
+  const h2Calls: string[][] = [];
+  let closed = 0;
+
+  const execImpl = async (cmd: string, args: string[], opts?: any) => {
+    execCalls.push({ cmd, args, cwd: opts?.cwd });
+    if (opts?.cwd === wtDir) {
+      // What the app's herdr.exec returns when the working folder vanished.
+      throw new Error(`herdr.exec: cannot start folder \`${wtDir}\`: No such file or directory (os error 2)`);
+    }
+    if (cmd === "git" && args[0] === "worktree" && args[1] === "list") {
+      return { code: 0, stdout: `worktree ${mainDir}\nHEAD aaa\n`, stderr: "" };
+    }
+    if (cmd === "test" && args[0] === "-L") return { code: 1, stdout: "", stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+
+  const { ctrl, cx, ran } = await buildCloseController(
+    {
+      overlay: "ov-gone",
+      action: "close",
+      worktreeFolder: wtDir,
+      worktreeBranch: branch,
+      mainFolder: mainDir,
+      mainAgentAddr: "t12f",
+      subAgentAddr: "t12m",
+      subAgents: [],
+      isTempWorktree: true,
+      deleteWorktree: true,
+      deleteBranch: true,
+    },
+    execImpl,
+    {
+      closed: () => closed++,
+      terminalsList: [{ address: "t12m", state: "live" }],
+      h2Impl: async (args: string[]) => {
+        h2Calls.push(args);
+        if (args[0] === "pair" && args[1] === "worktrees") {
+          return { code: 0, stdout: JSON.stringify({ entries: [] }), stderr: "" };
+        }
+        return { code: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  );
+
+  expect(ctrl.error).toBe("");
+  await ctrl.closeOnly(cx);
+  expect(ctrl.error).toBe("");
+  expect(closed).toBe(1);
+  expect(h2Calls.some((a) => a[0] === "pair" && a[1] === "unbind" && a.includes("--force"))).toBe(true);
+  expect(h2Calls.some((a) => a[0] === "kill" && a[1] === "t12m")).toBe(true);
+  expect(h2Calls.some((a) => a[0] === "rm" && a[1] === "t12m")).toBe(true);
+  expect(ran.some(([cmd, args]) => cmd === "agent.purge" && args?.terminal === "t12m" && args?.confirmed === true)).toBe(true);
+  expect(execCalls.some((c) => c.cmd === "rm" && c.args[0] === "-rf" && c.args[2] === wtDir)).toBe(true);
+  expect(execCalls.some((c) => c.cmd === "git" && c.cwd === mainDir && c.args.includes("branch") && c.args.includes(branch))).toBe(true);
+});
+
 test("closeTempWorktreeNow surfaces real pair unbind errors and ignores not_found", async () => {
   const wtDir = "/state/herdr2/default/pair/worktrees/herdr2-wt-err";
   let closed = 0;

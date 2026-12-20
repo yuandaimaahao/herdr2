@@ -7,8 +7,16 @@ import { exec } from "herdr";
 import { normalizePath, samePath } from "./merge_model.js";
 
 export async function git(cwd, args, on, timeout) {
-  const r = await exec("git", args, { cwd, on, ...(timeout === undefined ? {} : { timeout }) });
-  return { ok: r.code === 0, code: r.code, out: (r.stdout ?? "").trim(), err: (r.stderr ?? r.stdout ?? "").trim() };
+  try {
+    const r = await exec("git", args, { cwd, on, ...(timeout === undefined ? {} : { timeout }) });
+    return { ok: r.code === 0, code: r.code, out: (r.stdout ?? "").trim(), err: (r.stderr ?? r.stdout ?? "").trim() };
+  } catch (e) {
+    // `herdr.exec` rejects before git runs when `cwd` no longer exists (for example a
+    // temporary worktree already removed by `pair unbind --force`) or git can't start.
+    // Report it like a failed git run so callers can fall back to the main repo and
+    // still finish closing the worktree and its agents.
+    return { ok: false, code: -1, out: "", err: String(e?.message ?? e).trim() };
+  }
 }
 
 // Daemon-owned Pair/Drove isolated worktrees must never be removed or opened from
