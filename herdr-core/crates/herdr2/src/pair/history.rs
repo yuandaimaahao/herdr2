@@ -13,7 +13,7 @@ impl PairRuntime {
         if p.live {
             return self.diff_live(main_addr, p).await;
         }
-        let (cwd, rec) = {
+        let (cwd, rec, previous_multi) = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let b = inner.state.bindings.get(&main_addr).ok_or_else(|| {
                 RpcError::new("not_found", format!("{main_addr} has no paired sub-agent"), "run `h2 pair bind` first")
@@ -34,7 +34,26 @@ impl PairRuntime {
             };
             let rec = found
                 .ok_or_else(|| RpcError::new("not_found", "no dispatch checkpoint diff found for this pair", ""))?;
-            (b.cwd.clone(), rec)
+            let previous_multi = p
+                .attempt
+                .then(|| {
+                    let idx = b.history.iter().position(|r| r.id == rec.id)?;
+                    let current = &b.history[idx];
+                    if !current.candidate.as_ref().is_some_and(|candidate| candidate.multi_repo.is_some()) {
+                        return None;
+                    }
+                    let task_id = current.task_id.clone().unwrap_or_else(|| current.id.clone());
+                    b.history[..idx]
+                        .iter()
+                        .rev()
+                        .find(|r| {
+                            r.task_id.clone().unwrap_or_else(|| r.id.clone()) == task_id
+                                && r.candidate.as_ref().is_some_and(|candidate| candidate.multi_repo.is_some())
+                        })
+                        .and_then(|r| r.candidate.clone())
+                })
+                .flatten();
+            (b.cwd.clone(), rec, previous_multi)
         };
         if let Some(repo) = p.external_repo.as_deref() {
             return evidence::diff(main_addr, rec, Some(repo), p.path.as_deref());
@@ -72,22 +91,54 @@ impl PairRuntime {
             });
         }
         let mut rec = rec;
+        let mut attempt_previous_multi: Option<crate::worktree::Candidate> = None;
         if p.attempt {
-            let before =
-                rec.attempt_base.as_ref().ok_or_else(|| RpcError::invalid_params("no recorded rework baseline"))?;
-            let c = rec.candidate.as_mut().ok_or_else(|| RpcError::invalid_params("no pinned candidate"))?;
-            c.base_commit = before.clone();
-            c.validate().map_err(RpcError::internal)?;
-            rec.files = isolation::changed_file_stats(
-                &crate::worktree::changed_files_between(Path::new(&cwd), before, &c.commit)
-                    .map_err(RpcError::internal)?,
-            );
+            if let Some(candidate) = rec.candidate.as_ref().filter(|candidate| candidate.multi_repo.is_some()) {
+                let before =
+                    rec.attempt_base.as_ref().ok_or_else(|| RpcError::invalid_params("no recorded rework baseline"))?;
+                if before != &candidate.base_commit {
+                    let previous = previous_multi.ok_or_else(|| {
+                        RpcError::new(
+                            "unavailable",
+                            "previous aggregate candidate is no longer retained for this attempt diff",
+                            "run `h2 pair diff --id ID` for the full aggregate diff",
+                        )
+                    })?;
+                    rec.files = isolation::changed_file_stats(
+                        &crate::worktree::multi_repo::candidate::multi_repo_changed_files_between(
+                            Some(&previous),
+                            candidate,
+                        )
+                        .map_err(RpcError::internal)?,
+                    );
+                    attempt_previous_multi = Some(previous);
+                }
+            } else {
+                let before =
+                    rec.attempt_base.as_ref().ok_or_else(|| RpcError::invalid_params("no recorded rework baseline"))?;
+                let c = rec.candidate.as_mut().ok_or_else(|| RpcError::invalid_params("no pinned candidate"))?;
+                c.base_commit = before.clone();
+                c.validate().map_err(RpcError::internal)?;
+                rec.files = isolation::changed_file_stats(
+                    &crate::worktree::changed_files_between(Path::new(&cwd), before, &c.commit)
+                        .map_err(RpcError::internal)?,
+                );
+            }
         }
         let path_filter = p.path.clone();
         // Approval must show the exact object Git will land, even if the display patch
         // was truncated, removed or edited after verification.
         if let Some(candidate) = &rec.candidate {
-            let raw = crate::worktree::diff_patch(Path::new(&cwd), candidate, &[]).map_err(RpcError::internal)?;
+            let raw = if candidate.multi_repo.is_some() {
+                crate::worktree::multi_repo::candidate::multi_repo_candidate_patch(
+                    candidate,
+                    attempt_previous_multi.as_ref(),
+                    None,
+                )
+                .map_err(RpcError::internal)?
+            } else {
+                crate::worktree::diff_patch(Path::new(&cwd), candidate, &[]).map_err(RpcError::internal)?
+            };
             let (files, filtered) = if let Some(filter) =
                 path_filter.as_deref().map(str::trim).filter(|s| !s.is_empty())
             {
@@ -98,11 +149,16 @@ impl PairRuntime {
             };
             let (patch, truncated) =
                 patch_file::truncate_patch_bytes_safely(filtered.as_bytes(), patch_file::MAX_SAVED_PATCH_BYTES);
+            let pre_ref = if p.attempt {
+                rec.attempt_base.clone().unwrap_or_else(|| candidate.base_commit.clone())
+            } else {
+                candidate.base_commit.clone()
+            };
             return Ok(PairDiffResult {
                 attempt: p.attempt,
                 dispatch_id: rec.id,
                 main_addr,
-                pre_ref: candidate.base_commit.clone(),
+                pre_ref,
                 post_ref: candidate.commit.clone(),
                 files,
                 patch,

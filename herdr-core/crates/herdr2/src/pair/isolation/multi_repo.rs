@@ -272,6 +272,26 @@ pub(super) fn ensure_multi_repo_dispatch_isolation(
     }
 }
 
+/// Verifies a pinned multi-repository candidate still matches the live aggregate checkout.
+pub(super) fn drift(i: &IsolationCtx, candidate: Option<&crate::worktree::Candidate>) -> Option<String> {
+    let manifest = i.multi_repo_manifest.as_ref()?;
+    let current = match crate::worktree::multi_repo::candidate::build_multi_repo_candidate(manifest) {
+        Ok(current) => current,
+        Err(e) => return Some(format!("multi-repository checkout verification failed: {e}")),
+    };
+    match (candidate, current) {
+        (Some(expected), Some(actual)) if expected == &actual => None,
+        (Some(_), Some(actual)) => {
+            Some(format!("multi-repository worktree changed after pinning (current candidate {})", actual.commit))
+        }
+        (Some(_), None) => Some("multi-repository task branches returned to base after pinning".into()),
+        (None, None) => None,
+        (None, Some(actual)) => {
+            Some(format!("multi-repository worktree changed after verification (candidate {})", actual.commit))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

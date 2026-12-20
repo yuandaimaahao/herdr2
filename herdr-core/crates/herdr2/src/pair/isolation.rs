@@ -977,6 +977,9 @@ pub(super) async fn check_drift(
 }
 
 pub(super) fn drift(i: &IsolationCtx, candidate: Option<&crate::worktree::Candidate>) -> Option<String> {
+    if i.multi_repo_manifest.is_some() {
+        return multi_repo::drift(i, candidate);
+    }
     if super::provider::managed(&i.worktree_dir) {
         return super::provider::action(
             &i.repo_root,

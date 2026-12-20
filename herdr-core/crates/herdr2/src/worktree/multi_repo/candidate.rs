@@ -204,6 +204,135 @@ fn build_candidate_from_validated_checkout(
     Ok(Some(candidate))
 }
 
+/// Aggregate changed files for `current` relative to `previous` (or the recorded base when
+/// `previous` is `None`). Paths are prefixed with each repository's `logical_name` and sorted.
+pub(crate) fn multi_repo_changed_files_between(
+    previous: Option<&wt::Candidate>,
+    current: &wt::Candidate,
+) -> Result<Vec<wt::ChangedFile>, String> {
+    validate_multi_repo_candidate(current)?;
+    let current_multi = current.multi_repo.as_ref().ok_or("candidate is not a multi-repository candidate")?;
+    let Some(previous) = previous else {
+        return Ok(current.changed_files.clone());
+    };
+    validate_multi_repo_candidate(previous)?;
+    let previous_multi = previous.multi_repo.as_ref().ok_or("baseline candidate is not multi-repository")?;
+    let mut changed: BTreeMap<String, wt::FileChange> = BTreeMap::new();
+    for repo in &current_multi.repos {
+        let previous_repo = previous_multi
+            .repos
+            .iter()
+            .find(|entry| entry.logical_name == repo.logical_name)
+            .ok_or_else(|| format!("baseline candidate is missing repository {}", repo.logical_name))?;
+        if previous_repo.relative_path != repo.relative_path || previous_repo.origin_root != repo.origin_root {
+            return Err(format!("baseline repository {} does not match the current candidate", repo.logical_name));
+        }
+        if previous_repo.commit == repo.commit {
+            continue;
+        }
+        let files = wt::changed_files_between(&repo.origin_root, &previous_repo.commit, &repo.commit)
+            .map_err(|e| format!("failed computing changed files for {}: {e}", repo.logical_name))?;
+        for file in files {
+            validate_relative_path(&file.path, "changed file path")?;
+            let path = format!("{}/{}", repo.logical_name, file.path);
+            validate_relative_path(&path, "aggregate changed file path")?;
+            if changed.insert(path.clone(), file.change).is_some() {
+                return Err(format!("duplicate aggregate changed file path: {path}"));
+            }
+        }
+    }
+    Ok(changed.into_iter().map(|(path, change)| wt::ChangedFile { path, change }).collect())
+}
+
+/// Generates a reviewable aggregate unified diff for a multi-repository candidate.
+///
+/// `from` is the previous aggregate candidate for an attempt-only rework delta (`None` diffs each
+/// repository's recorded base to its candidate commit). `path` optionally filters to one
+/// aggregate `<logical_name>` or `<logical_name>/<repo-relative-path>`. Headers are prefixed with
+/// each repository's `logical_name` so identical relative paths never collide. Read-only.
+pub(crate) fn multi_repo_candidate_patch(
+    candidate: &wt::Candidate,
+    from: Option<&wt::Candidate>,
+    path: Option<&str>,
+) -> Result<String, String> {
+    validate_multi_repo_candidate(candidate)?;
+    let multi = candidate.multi_repo.as_ref().ok_or("candidate is not a multi-repository candidate")?;
+    let previous = match from {
+        Some(previous) => {
+            validate_multi_repo_candidate(previous)?;
+            Some(previous.multi_repo.as_ref().ok_or("baseline candidate is not multi-repository")?)
+        }
+        None => None,
+    };
+    let filter = path
+        .map(|value| value.trim().trim_start_matches("./").trim_end_matches('/'))
+        .filter(|value| !value.is_empty() && *value != ".");
+    if let Some(filter) = filter {
+        validate_relative_path(filter, "diff path filter")?;
+    }
+    let mut patch = String::new();
+    for repo in &multi.repos {
+        let repo_filter = match filter {
+            None => None,
+            Some(filter) if filter == repo.logical_name => None,
+            Some(filter) => match filter.strip_prefix(&format!("{}/", repo.logical_name)) {
+                Some(rest) if !rest.is_empty() => Some(rest),
+                _ => continue,
+            },
+        };
+        let from_commit = match previous {
+            Some(previous) => {
+                let previous_repo = previous
+                    .repos
+                    .iter()
+                    .find(|entry| entry.logical_name == repo.logical_name)
+                    .ok_or_else(|| format!("baseline candidate is missing repository {}", repo.logical_name))?;
+                if previous_repo.relative_path != repo.relative_path || previous_repo.origin_root != repo.origin_root {
+                    return Err(format!(
+                        "baseline repository {} does not match the current candidate",
+                        repo.logical_name
+                    ));
+                }
+                previous_repo.commit.as_str()
+            }
+            None => repo.base_commit.as_str(),
+        };
+        if from_commit == repo.commit {
+            continue;
+        }
+        let src_prefix = format!("--src-prefix=a/{}/", repo.logical_name);
+        let dst_prefix = format!("--dst-prefix=b/{}/", repo.logical_name);
+        let mut args: Vec<&str> = vec![
+            "-c",
+            "core.autocrlf=false",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            &src_prefix,
+            &dst_prefix,
+            from_commit,
+            &repo.commit,
+        ];
+        if let Some(repo_filter) = repo_filter {
+            args.push("--");
+            args.push(repo_filter);
+        }
+        let bytes = crate::checkpoint::run_git_bytes(&repo.origin_root, &args, &[], None)
+            .map_err(|e| format!("failed generating diff for {}: {e}", repo.logical_name))?;
+        if bytes.is_empty() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        if !patch.is_empty() && !patch.ends_with('\n') {
+            patch.push('\n');
+        }
+        patch.push_str(&text);
+    }
+    Ok(patch.trim_end().to_string())
+}
+
 #[derive(Serialize)]
 struct DigestEnvelope<'a, T: Serialize> {
     schema: &'static str,
