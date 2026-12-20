@@ -570,3 +570,97 @@ fn inactive_workspace_names_stay_accurate_on_initial_render_and_across_idle_park
         );
     });
 }
+
+#[test]
+fn warm_retention_caps_follow_host_memory_abundance() {
+    use crate::window::{AppWindow, term_retention};
+    use serde_json::json;
+    use std::collections::HashSet;
+
+    assert_eq!(AppWindow::max_warm_bg_tabs_for(true), usize::MAX);
+    assert_eq!(AppWindow::max_warm_bg_mod_tabs_for(true), usize::MAX);
+    assert_eq!(AppWindow::max_cross_space_agent_terms_for(true), usize::MAX);
+
+    assert_eq!(AppWindow::max_warm_bg_tabs_for(false), 2);
+    assert_eq!(AppWindow::max_warm_bg_mod_tabs_for(false), 6);
+    assert_eq!(
+        AppWindow::max_cross_space_agent_terms_for(false),
+        term_retention::MAX_CROSS_SPACE_AGENT_TERMS
+    );
+
+    let rec = json!({ "program": { "agent": true }, "status": "idle" });
+    let panes: Vec<(String, String)> = (0..20).map(|i| (format!("p{i}"), format!("t{i}"))).collect();
+    let cands: Vec<term_retention::CrossSpacePane<'_>> = panes
+        .iter()
+        .map(|(pane_id, addr)| term_retention::CrossSpacePane {
+            pane_id,
+            addr,
+            is_peek_pane: false,
+            rec: Some(&rec),
+        })
+        .collect();
+    let empty = HashSet::new();
+
+    let kept_abundant = term_retention::select_cross_space_agent_panes(
+        cands.iter().copied(),
+        &empty,
+        &empty,
+        AppWindow::max_cross_space_agent_terms_for(true),
+    );
+    assert_eq!(kept_abundant.len(), 20, "abundant memory must retain all cross-space PTY agents");
+
+    let kept_tight = term_retention::select_cross_space_agent_panes(
+        cands.iter().copied(),
+        &empty,
+        &empty,
+        AppWindow::max_cross_space_agent_terms_for(false),
+    );
+    assert_eq!(kept_tight.len(), 16, "constrained memory keeps the bounded cross-space cap");
+}
+
+#[test]
+fn env_memory_override_bypasses_cache_for_abundant_and_tight() {
+    use crate::window::AppWindow;
+
+    let exe = std::env::current_exe().unwrap();
+    if std::env::var("HERDR2_TEST_ENV_MEM").as_deref() == Ok("1") {
+        assert_eq!(AppWindow::max_warm_bg_tabs(), usize::MAX);
+        assert_eq!(AppWindow::max_warm_bg_mod_tabs(), usize::MAX);
+        assert_eq!(AppWindow::max_cross_space_agent_terms(), usize::MAX);
+        return;
+    }
+    if std::env::var("HERDR2_TEST_ENV_MEM").as_deref() == Ok("2") {
+        assert_eq!(AppWindow::max_warm_bg_tabs(), 2);
+        assert_eq!(AppWindow::max_warm_bg_mod_tabs(), 6);
+        assert_eq!(AppWindow::max_cross_space_agent_terms(), 16);
+        return;
+    }
+    let test_name = "window::tests::idle_parked_agents::env_memory_override_bypasses_cache_for_abundant_and_tight";
+    let abundant = std::process::Command::new(&exe)
+        .args(["--exact", test_name, "--test-threads=1"])
+        .env("HERDR2_TEST_ENV_MEM", "1")
+        .env("HERDR2_AVAILABLE_MEMORY_MB", "81920")
+        .env("HERDR2_TOTAL_MEMORY_MB", "96256")
+        .output()
+        .unwrap();
+    assert!(
+        abundant.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&abundant.stdout),
+        String::from_utf8_lossy(&abundant.stderr)
+    );
+
+    let tight = std::process::Command::new(&exe)
+        .args(["--exact", test_name, "--test-threads=1"])
+        .env("HERDR2_TEST_ENV_MEM", "2")
+        .env("HERDR2_AVAILABLE_MEMORY_MB", "512")
+        .env("HERDR2_TOTAL_MEMORY_MB", "16384")
+        .output()
+        .unwrap();
+    assert!(
+        tight.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&tight.stdout),
+        String::from_utf8_lossy(&tight.stderr)
+    );
+}

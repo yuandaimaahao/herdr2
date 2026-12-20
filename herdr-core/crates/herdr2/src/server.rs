@@ -102,7 +102,7 @@ pub fn serve() -> io::Result<()> {
         core.use_im_daemon.store(true, std::sync::atomic::Ordering::SeqCst);
         let im_supervisor = crate::im::daemon::start_supervisor(core.paths.clone());
         crate::acp::adapters::start_background(&core);
-        core.warm_pool.start_reaper();
+        core.warm_pool.start_reaper(&core);
         crate::pair::PairRuntime::start_reaper(&core);
         tokio::spawn(core.clone().save_when_due());
         let term = platform::termination();

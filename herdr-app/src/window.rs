@@ -2361,9 +2361,10 @@ impl AppWindow {
                 }
             }
         }
-        // Keep active-tab terminals attached plus up to 2 recent non-settled background tabs in
-        // the active space (excluding `#peek`-mode structured panes and parked sessions so
-        // background tabs never allocate unused client `Vt`s or wake parked CLI processes).
+        // Keep active-tab terminals attached plus non-settled background tabs in the active space
+        // (unlimited while host RAM is abundant, capped at 2 under memory pressure; excludes
+        // `#peek`-mode structured panes and parked sessions so background tabs never allocate
+        // unused client `Vt`s or wake parked CLI processes).
         let max_warm_bg_tabs = Self::max_warm_bg_tabs();
         if let Some(active_tab) = self.model.active_tab() {
             for n in active_tab.root.terminals() {
@@ -2432,7 +2433,7 @@ impl AppWindow {
                 candidates,
                 &wanted,
                 &attached,
-                term_retention::MAX_CROSS_SPACE_AGENT_TERMS,
+                Self::max_cross_space_agent_terms(),
             ) {
                 terms.push((p.pane_id, p.addr));
             }

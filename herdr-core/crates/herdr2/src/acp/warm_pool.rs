@@ -165,13 +165,13 @@ impl WarmPool {
             .is_some_and(|k| self.inner.lock().unwrap_or_else(|p| p.into_inner()).observed_slow.contains(&k))
     }
 
-    fn take_live_entry(&self, key: &WarmKey) -> Option<WarmEntry> {
+    fn take_live_entry(&self, key: &WarmKey, min_available_mb: Option<u64>) -> Option<WarmEntry> {
+        let (_, idle_ttl) = effective_warm_limits(min_available_mb);
         let mut st = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         if st.shutdown {
             return None;
         }
         // Evict expired entries first.
-        let (_, idle_ttl) = effective_warm_limits(None);
         let mut kept = VecDeque::with_capacity(st.entries.len());
         while let Some(entry) = st.entries.pop_front() {
             if entry.created_at.elapsed() >= idle_ttl {
@@ -195,11 +195,16 @@ impl WarmPool {
     /// Attempts to claim a live pre-warmed session matching `key`, bind its `H2_AGENT_ID_FILE`
     /// to `spec.address`, and apply any requested `mode`/`model`/`config_overrides`.
     /// Returns `Some((StartedSession, scope))` on hit, or `None` on miss/failure.
-    pub async fn claim(&self, key: &WarmKey, spec: &SpawnSpec) -> Option<(StartedSession, String)> {
+    pub async fn claim(
+        &self,
+        key: &WarmKey,
+        spec: &SpawnSpec,
+        min_available_mb: Option<u64>,
+    ) -> Option<(StartedSession, String)> {
         if !self.enabled {
             return None;
         }
-        let mut entry = self.take_live_entry(key)?;
+        let mut entry = self.take_live_entry(key, min_available_mb)?;
         let t0 = Instant::now();
         if let Err(e) = write_id_file(&entry.id_file, &spec.address) {
             eprintln!("core: warm pool cannot bind id file {}: {e}", entry.id_file.display());
@@ -341,19 +346,24 @@ impl WarmPool {
     }
 
     /// Periodically reaps expired standby processes so idle warm sessions never linger indefinitely.
-    pub fn start_reaper(self: &Arc<Self>) {
+    pub fn start_reaper(self: &Arc<Self>, core: &Arc<Core>) {
         if !self.enabled {
             return;
         }
         let pool = Arc::clone(self);
+        let weak = Arc::downgrade(core);
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(60)).await;
+                let Some(core) = weak.upgrade() else {
+                    break;
+                };
+                let min_available_mb = core.settings().idle_park_below_available_mb;
+                let (max_warm, idle_ttl) = effective_warm_limits(min_available_mb);
                 let mut st = pool.inner.lock().unwrap_or_else(|p| p.into_inner());
                 if st.shutdown {
                     break;
                 }
-                let (max_warm, idle_ttl) = effective_warm_limits(None);
                 let mut kept = VecDeque::with_capacity(st.entries.len());
                 while let Some(mut entry) = st.entries.pop_front() {
                     if entry.created_at.elapsed() >= idle_ttl || !entry.check_alive() {

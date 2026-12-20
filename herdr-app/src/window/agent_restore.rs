@@ -476,17 +476,38 @@ impl AppWindow {
     }
 
     /// Returns the number of background tabs kept attached in the active workspace:
-    /// scales up from `2` to `6` when host RAM is comfortable so tab switches stay instant
-    /// and background CLI terminals keep an active viewer without unnecessary parking.
+    /// unlimited (`usize::MAX`) while host RAM is abundant so tab switches stay instant
+    /// and background CLI terminals keep an active viewer without unnecessary parking;
+    /// capped at `2` under memory pressure.
+    pub(super) fn max_warm_bg_tabs_for(abundant: bool) -> usize {
+        if abundant { usize::MAX } else { 2 }
+    }
+
     pub(super) fn max_warm_bg_tabs() -> usize {
-        if host_memory_is_abundant() { 6 } else { 2 }
+        Self::max_warm_bg_tabs_for(host_memory_is_abundant())
     }
 
     /// Number of background tabs whose already-loaded pane mods (such as structured
-    /// chat views) stay warm in memory so switching tabs returns instantly without
-    /// reloading transcripts or resetting scroll position.
+    /// chat views) stay warm in memory: unlimited (`usize::MAX`) while host RAM is
+    /// abundant so switching tabs returns instantly without reloading transcripts or
+    /// resetting scroll position; capped at `6` under memory pressure.
+    pub(super) fn max_warm_bg_mod_tabs_for(abundant: bool) -> usize {
+        if abundant { usize::MAX } else { 6 }
+    }
+
     pub(super) fn max_warm_bg_mod_tabs() -> usize {
-        if host_memory_is_abundant() { 12 } else { 6 }
+        Self::max_warm_bg_mod_tabs_for(host_memory_is_abundant())
+    }
+
+    /// Maximum live PTY agent panes kept attached outside the active workspace:
+    /// unlimited (`usize::MAX`) while host RAM is abundant; capped at
+    /// `term_retention::MAX_CROSS_SPACE_AGENT_TERMS` (`16`) under memory pressure.
+    pub(super) fn max_cross_space_agent_terms_for(abundant: bool) -> usize {
+        if abundant { usize::MAX } else { term_retention::MAX_CROSS_SPACE_AGENT_TERMS }
+    }
+
+    pub(super) fn max_cross_space_agent_terms() -> usize {
+        Self::max_cross_space_agent_terms_for(host_memory_is_abundant())
     }
 
     /// Proactively wakes mounted/kept ACP agents that were previously parked (`reason == "parked"`)
@@ -682,7 +703,25 @@ thread_local! {
     static WAKING_PARKED_ACP: RefCell<HashMap<(usize, String), Instant>> = RefCell::new(HashMap::new());
 }
 
+fn env_host_memory_abundant() -> Option<bool> {
+    let avail_mb = std::env::var("HERDR2_AVAILABLE_MEMORY_MB")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())?;
+    let default_total_mb = avail_mb.saturating_mul(4).max(16 * 1024);
+    let total_mb = std::env::var("HERDR2_TOTAL_MEMORY_MB")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(default_total_mb)
+        .max(avail_mb)
+        .max(1);
+    const MIB: u64 = 1024 * 1024;
+    Some(is_abundant_pair(total_mb.saturating_mul(MIB), avail_mb.saturating_mul(MIB)))
+}
+
 fn host_memory_is_abundant() -> bool {
+    if let Some(abundant) = env_host_memory_abundant() {
+        return abundant;
+    }
     const TTL: Duration = Duration::from_secs(15);
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(Instant, bool)>>> = std::sync::OnceLock::new();
     let mutex = CACHE.get_or_init(|| std::sync::Mutex::new(None));
@@ -712,8 +751,17 @@ fn is_abundant_pair(total_bytes: u64, avail_bytes: u64) -> bool {
     avail_bytes >= reserve
 }
 
-#[cfg(target_os = "linux")]
+/// Probes host memory abundance, honoring `HERDR2_AVAILABLE_MEMORY_MB` (and optional
+/// `HERDR2_TOTAL_MEMORY_MB`) for deterministic testing and diagnostics.
 fn probe_host_memory_abundant() -> bool {
+    if let Some(abundant) = env_host_memory_abundant() {
+        return abundant;
+    }
+    probe_os_memory_abundant()
+}
+
+#[cfg(target_os = "linux")]
+fn probe_os_memory_abundant() -> bool {
     let Ok(text) = std::fs::read_to_string("/proc/meminfo") else { return false };
     let mut total_kb = 0u64;
     let mut avail_kb = 0u64;
@@ -733,7 +781,7 @@ fn probe_host_memory_abundant() -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn probe_host_memory_abundant() -> bool {
+fn probe_os_memory_abundant() -> bool {
     unsafe {
         let mut total: u64 = 0;
         let mut total_len = std::mem::size_of::<u64>();
@@ -767,7 +815,7 @@ fn probe_host_memory_abundant() -> bool {
 }
 
 #[cfg(windows)]
-fn probe_host_memory_abundant() -> bool {
+fn probe_os_memory_abundant() -> bool {
     #[repr(C)]
     struct MemoryStatusEx {
         dw_length: u32,
@@ -795,6 +843,6 @@ fn probe_host_memory_abundant() -> bool {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn probe_host_memory_abundant() -> bool {
+fn probe_os_memory_abundant() -> bool {
     false
 }
