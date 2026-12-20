@@ -36,19 +36,19 @@ import {
   formatCommitFileDiffLines,
 } from "../defaults/mods/changes/git_info.js";
 
-const source = await readFile(new URL("../defaults/mods/changes/main.js", import.meta.url), "utf8");
-const rowsSource = source.slice(source.indexOf("const untab ="), source.indexOf("\nexport default class"));
-const {
-  diffRows,
+import {
   multiRepoRowKey,
   groupMultiRepoRows,
   multiRepoCommitPlan,
   singleRepoCommitArgs,
   runMultiRepoCommitPlan,
   formatMultiRepoCommitFailures,
-} = new Function(
-  `${rowsSource}; return { diffRows, multiRepoRowKey, groupMultiRepoRows, multiRepoCommitPlan, singleRepoCommitArgs, runMultiRepoCommitPlan, formatMultiRepoCommitFailures };`,
-)();
+} from "../defaults/mods/changes/multi_repo.js";
+
+const source = await readFile(new URL("../defaults/mods/changes/main.js", import.meta.url), "utf8");
+const multiRepoSource = await readFile(new URL("../defaults/mods/changes/multi_repo.js", import.meta.url), "utf8");
+const rowsSource = source.slice(source.indexOf("const untab ="), source.indexOf("\nexport default class"));
+const { diffRows } = new Function(`${rowsSource}; return { diffRows };`)();
 
 test("Changes keeps tab indentation, to the next 4-column stop", () => {
   const rows = diffRows(["@@ -1,2 +1,2 @@", "-\tif x {", "+\t\tif x {", " a\tb", "+    spaces"]);
@@ -149,11 +149,11 @@ test("Changes multi-repo commit runner reports repository failures without cross
 test("Changes keeps single-repo commit behavior and routes multi-repo commits through the scoped plan", () => {
   expect(singleRepoCommitArgs("fix: one")).toEqual([["add", "-A"], ["commit", "-m", "fix: one"]]);
   expect(source).toContain("for (const args of singleRepoCommitArgs(message))");
-  expect(source).toContain("if (this.multiRepo) {");
-  expect(source).toContain("multiRepoCommitPlan(this.files, this.selectedChangeKeys, message)");
-  expect(source).toContain("runMultiRepoCommitPlan(plan, exec, on)");
-  expect(source).toContain("Partial commit failed:");
-  expect(source).toContain("this.message = \"\";");
+  expect(source).toContain("commitMultiRepo(this, cx, { exec, tr });");
+  expect(multiRepoSource).toContain("multiRepoCommitPlan(view.files, view.selectedChangeKeys, message)");
+  expect(multiRepoSource).toContain("runMultiRepoCommitPlan(plan, exec, on)");
+  expect(multiRepoSource).toContain("Partial commit failed:");
+  expect(multiRepoSource).toContain("view.message = \"\";");
 });
 
 test("Changes mod focuses strictly on git working tree without nested checkpoint tabs", () => {

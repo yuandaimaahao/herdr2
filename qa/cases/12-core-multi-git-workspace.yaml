@@ -1,0 +1,54 @@
+suite: 12-core-multi-git-workspace
+cases:
+  - id: TC-WS-001
+    feature: F24
+    title: 非 Git 根目录发现多仓库并读取只读状态与扫描选项 (workspace.repos discovery, status & scan options)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P1
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: [workspace.repos]
+      cli: ["h2 workspace repos --cwd <dir>", "h2 workspace repos --max-depth 1 --exclude vendor"]
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Create a temporary non-Git workspace directory A with independent Git repositories A1, A2, and a nested repository under a subdirectory; each repository has at least one commit."
+      - "Place a nested repository inside an excluded directory name and an uninitialized nested .git directory to verify skip and exclusion behavior."
+      - "Run an isolated herdr2 daemon (H2_SESSION and XDG dirs under a fresh temp sandbox)."
+    steps:
+      - "Call `workspace.repos` with `cwd` set to A and verify repository_count, logical_name, root, branch, HEAD, and changed path status."
+      - "Call `workspace.repos` with `max_depth: 1`, then with `exclude: [\"vendor\"]`, and compare returned repositories."
+      - "Run `h2 workspace repos --json --cwd A` and the human-readable CLI form."
+    oracles:
+      - "Default discovery returns all independent repositories sorted by stable workspace-relative logical name; repositories under .git internals are not discovered."
+      - "max_depth counts subdirectory levels below A (1 = direct children only); exclude matches exact directory names at any depth and never excludes the workspace root itself."
+      - "Each repository reports its own branch, HEAD, changed_files, and changed_paths without mutating Git state or requiring Git at A."
+      - "JSON and CLI output agree; an empty non-Git root returns repository_count 0 and an empty repository list."
+
+  - id: TC-WS-002
+    feature: F24
+    title: 多仓库 Session Worktree 只读规划与非法路径拒绝 (workspace.worktree_plan read-only manifest & validation)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P1
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: [workspace.worktree_plan]
+      cli: ["h2 workspace worktree-plan --cwd <dir> --session-tag sess-1"]
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Temporary non-Git workspace A contains committed independent repositories A1 and A2; daemon state directory exists."
+      - "Run an isolated herdr2 daemon and capture the pre-call `git worktree list` output for A1 and A2."
+    steps:
+      - "Call `workspace.worktree_plan` with cwd A, session_tag sess-1, and optional max_depth/exclude; repeat the call and compare results."
+      - "Verify each returned worktree_path and exec_cwd lies under the daemon state worktrees/sessions/sess-1 directory and preserves relative paths; verify no directory or Git worktree was created."
+      - "Call with a Git repository as cwd, an unborn repository, an invalid session tag, or unsafe duplicate inputs and inspect invalid_params errors."
+      - "Run `h2 workspace worktree-plan --json --cwd A --session-tag sess-1`."
+    oracles:
+      - "The result is deterministic and contains per-repo logical_name, origin_root, relative_path, base_head, branch, worktree_path, exec_cwd, repository_count, and session_root."
+      - "Planning is strictly read-only: no directories, worktree registrations, branches, or state files are created."
+      - "Git workspace roots, repositories without a valid HEAD, unsafe/duplicate logical names or paths, and invalid tags return actionable invalid_params errors; defaults remain unlimited depth with no exclusions."

@@ -42,6 +42,13 @@ import {
   renderCommitFilesHeader,
   renderCommitFileRows,
 } from "./commit_ui.js";
+import {
+  buildChangeRowItems,
+  commitMultiRepo,
+  loadMultiRepoStatus,
+  selectedMultiRepoRowCount,
+  singleRepoCommitArgs,
+} from "./multi_repo.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -109,103 +116,6 @@ function diffRows(lines) {
     if (kind === " ") { old++; return { kind, number: next++, text: untab(line.slice(1)) || " " }; }
     return { kind: "", text: line };
   });
-}
-
-// Multi-repo Changes rows carry both repoRoot and relPath. Selection keys use
-// the exact pair so two repositories with equal relative paths stay distinct.
-function multiRepoRowKey(row) {
-  return JSON.stringify([String(row?.repoRoot ?? ""), String(row?.relPath ?? "")]);
-}
-
-function isSafeRepoRelPath(relPath) {
-  const p = String(relPath ?? "");
-  if (!p || p.includes("\0")) return false;
-  if (p.startsWith("/") || /^[A-Za-z]:/.test(p)) return false;
-  const trimmed = p.replace(/[\\/]+$/, "");
-  if (!trimmed) return false;
-  return trimmed.split(/[\\/]/).every((seg) => seg && seg !== "." && seg !== "..");
-}
-
-function repoNameForRow(row, repoRoot) {
-  const fallback = repoRoot.split(/[\\/]/).filter(Boolean).pop() || repoRoot;
-  return String(row?.repoName ?? row?.logicalName ?? fallback);
-}
-
-function groupMultiRepoRows(rows) {
-  const groups = new Map();
-  for (const row of Array.isArray(rows) ? rows : []) {
-    const repoRoot = String(row?.repoRoot ?? "").trim();
-    if (!repoRoot) continue;
-    let group = groups.get(repoRoot);
-    if (!group) {
-      group = { repoRoot, repoName: repoNameForRow(row, repoRoot), rows: [] };
-      groups.set(repoRoot, group);
-    }
-    group.rows.push(row);
-  }
-  return Array.from(groups.values());
-}
-
-// Builds one explicit, pathspec-limited command group per selected repository.
-// A multi-repo commit never uses an unscoped `git add -A` or plain `git commit`.
-function multiRepoCommitPlan(rows, selectedKeys, message) {
-  const selected = selectedKeys instanceof Set ? selectedKeys : new Set(Array.isArray(selectedKeys) ? selectedKeys : []);
-  const groups = new Map();
-  for (const row of Array.isArray(rows) ? rows : []) {
-    if (!selected.has(multiRepoRowKey(row))) continue;
-    const repoRoot = String(row?.repoRoot ?? "").trim();
-    const relPath = String(row?.relPath ?? "");
-    if (!repoRoot || !isSafeRepoRelPath(relPath)) continue;
-    let group = groups.get(repoRoot);
-    if (!group) {
-      group = { repoRoot, repoName: repoNameForRow(row, repoRoot), paths: [], seen: new Set() };
-      groups.set(repoRoot, group);
-    }
-    if (group.seen.has(relPath)) continue;
-    group.seen.add(relPath);
-    group.paths.push(relPath);
-  }
-  return Array.from(groups.values()).map(({ repoRoot, repoName, paths }) => ({
-    repoRoot,
-    repoName,
-    paths,
-    add: ["add", "-A", "--", ...paths],
-    commit: ["commit", "-m", String(message ?? ""), "--", ...paths],
-  }));
-}
-
-function singleRepoCommitArgs(message) {
-  return [["add", "-A"], ["commit", "-m", message]];
-}
-
-async function runMultiRepoCommitPlan(plan, execFn, on) {
-  const failures = [];
-  let committed = 0;
-  for (const group of plan) {
-    try {
-      for (const args of [group.add, group.commit]) {
-        const result = await execFn("git", args, { cwd: group.repoRoot, on });
-        if (result?.code !== 0) {
-          const detail = String(result?.stderr || result?.stdout || "").trim() || "git command failed";
-          throw new Error(detail);
-        }
-      }
-      committed += 1;
-    } catch (e) {
-      failures.push({
-        repoName: group.repoName,
-        repoRoot: group.repoRoot,
-        error: String(e?.message ?? e).trim() || "commit failed",
-      });
-    }
-  }
-  return { committed, failures };
-}
-
-function formatMultiRepoCommitFailures(failures) {
-  return (Array.isArray(failures) ? failures : [])
-    .map((failure) => `${failure.repoName}: ${failure.error}`)
-    .join("; ");
 }
 
 export default class Changes extends View {
@@ -314,59 +224,7 @@ export default class Changes extends View {
   }
 
   loadMultiRepoStatus(cwd, on, context, cx) {
-    if (this.multiRepoLoading || on || typeof h2 !== "function") return;
-    this.multiRepoLoading = true;
-    cx.spawn(async (acx) => {
-      try {
-        const args = ["workspace", "repos", "--json", "--cwd", cwd];
-        const res = await h2(args, { timeout: 15000 });
-        if (this.viewKey() !== context || res?.code !== 0) return;
-        const parsed = JSON.parse(res.stdout || "{}");
-        const rows = [];
-        for (const repo of Array.isArray(parsed.repositories) ? parsed.repositories : []) {
-          const repoRoot = String(repo.root || "");
-          const name = String(repo.logical_name || repoRoot);
-          for (const relPath of Array.isArray(repo.changed_paths) ? repo.changed_paths : []) {
-            rows.push({
-              path: `${name}/${relPath}`,
-              relPath,
-              repoRoot,
-              repoName: name,
-              status: "M",
-              add: 0,
-              del: 0,
-              staged: false,
-            });
-          }
-        }
-        const selectionScope = `${on ?? ""}\0${cwd}`;
-        const rowKeys = new Set(rows.map((row) => multiRepoRowKey(row)));
-        if (this.multiRepoSelectionScope !== selectionScope) {
-          this.selectedChangeKeys = new Set(rowKeys);
-          this.multiRepoSelectionScope = selectionScope;
-        } else {
-          this.selectedChangeKeys = new Set(Array.from(this.selectedChangeKeys ?? []).filter((key) => rowKeys.has(key)));
-        }
-        this.multiRepo = true;
-        this.root = null;
-        this.cwd = cwd;
-        this.on = on;
-        this.files = rows;
-        this.error = rows.length ? null : tr("No uncommitted changes in discovered repositories", "发现的仓库暂无未提交变更");
-        this.gitBranch = null;
-        this.gitStatus = null;
-        this.gitLog = [];
-        this.gitCommitTotal = 0;
-        this.selectedExternal = null;
-        this.open = rows.length ? rows[0].path : null;
-        acx.notify();
-      } catch (e) {
-        if (this.viewKey() === context) this.error = String(e);
-      } finally {
-        this.multiRepoLoading = false;
-        acx.notify();
-      }
-    });
+    loadMultiRepoStatus(this, cx, cwd, on, context, { h2, tr });
   }
 
   viewKey() {
@@ -1413,67 +1271,10 @@ export default class Changes extends View {
     cx.notify();
   }
 
-  isMultiRepoRowSelected(row) {
-    return Boolean(this.selectedChangeKeys?.has(multiRepoRowKey(row)));
-  }
-
-  toggleMultiRepoRow(row, cx) {
-    if (!this.multiRepo) return;
-    if (!(this.selectedChangeKeys instanceof Set)) this.selectedChangeKeys = new Set();
-    const key = multiRepoRowKey(row);
-    if (this.selectedChangeKeys.has(key)) this.selectedChangeKeys.delete(key);
-    else this.selectedChangeKeys.add(key);
-    cx.notify();
-  }
-
-  toggleMultiRepoGroup(rows, cx) {
-    if (!this.multiRepo) return;
-    if (!(this.selectedChangeKeys instanceof Set)) this.selectedChangeKeys = new Set();
-    const keys = rows.map((row) => multiRepoRowKey(row));
-    const allSelected = keys.length > 0 && keys.every((key) => this.selectedChangeKeys.has(key));
-    for (const key of keys) {
-      if (allSelected) this.selectedChangeKeys.delete(key);
-      else this.selectedChangeKeys.add(key);
-    }
-    cx.notify();
-  }
-
   commit(cx) {
     if (!this.message.trim() || this.busy || this.loading || this.context !== this.viewKey()) return;
     if (this.multiRepo) {
-      const message = this.message.trim();
-      const plan = multiRepoCommitPlan(this.files, this.selectedChangeKeys, message);
-      if (!plan.length) {
-        this.note = tr("Select at least one changed file to commit", "请先选择至少一个要提交的变更文件");
-        cx.notify();
-        return;
-      }
-      const on = this.on, context = this.context;
-      this.busy = true; this.note = null;
-      cx.spawn(async (cx) => {
-        try {
-          const result = await runMultiRepoCommitPlan(plan, exec, on);
-          if (this.viewKey() === context) {
-            if (result.failures.length > 0) {
-              const detail = formatMultiRepoCommitFailures(result.failures);
-              this.note = result.committed > 0
-                ? tr(`Partial commit failed: ${detail}`, `部分仓库提交失败：${detail}`)
-                : tr(`Commit failed: ${detail}`, `提交失败：${detail}`);
-            } else if (result.committed > 0) {
-              this.message = "";
-              this.aiCommitUsedAi = false;
-              this.input.set_value("");
-            }
-          }
-        } catch (e) {
-          if (this.viewKey() === context) this.note = tr(`Commit failed: ${e}`, `提交失败：${e}`);
-        } finally {
-          this.busy = false;
-          this.refresh(cx);
-          cx.notify();
-        }
-      });
-      cx.notify();
+      commitMultiRepo(this, cx, { exec, tr });
       return;
     }
     if (!this.root) return;
@@ -2615,119 +2416,12 @@ export default class Changes extends View {
       );
   }
 
-  renderRepoGroupHeader(group, t, accent) {
-    const keys = group.rows.map((row) => multiRepoRowKey(row));
-    const selectedCount = keys.filter((key) => this.selectedChangeKeys?.has(key)).length;
-    const allSelected = keys.length > 0 && selectedCount === keys.length;
-    const someSelected = selectedCount > 0 && selectedCount < keys.length;
-    return h_flex()
-      .id(`change-repo-${group.repoRoot}`)
-      .w_full()
-      .min_w(0)
-      .h(26)
-      .flex_none()
-      .px(8)
-      .gap(6)
-      .items_center()
-      .rounded(6)
-      .cursor_pointer()
-      .tooltip(group.repoRoot)
-      .hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        this.toggleMultiRepoGroup(group.rows, cx);
-      })
-      .child(
-        div()
-          .w(14)
-          .flex_none()
-          .text_size(11)
-          .text_color(allSelected || someSelected ? accent : t.dim)
-          .child(allSelected ? "☑" : someSelected ? "◩" : "☐"),
-      )
-      .child(div().flex_1().min_w(0).truncate().text_size(11).font_semibold().text_color(t.foreground).child(group.repoName))
-      .child(div().flex_none().text_size(10).text_color(t.dim).child(`${selectedCount}/${keys.length}`));
-  }
-
-  renderChangeListRow(f, t, countByFile, accent) {
-    const parts = f.path.split("/"), name = parts.pop();
-    const cCount = countByFile.get(f.path) ?? 0;
-    const multiSelected = this.multiRepo ? this.isMultiRepoRowSelected(f) : true;
-    return h_flex()
-      .id(`change-${f.path}`)
-      .h(28)
-      .flex_none()
-      .px(8)
-      .gap(6)
-      .items_center()
-      .rounded(7)
-      .cursor_pointer()
-      .tooltip(f.path)
-      .when(!this.selectedCommit && !this.selectedExternal && this.open === f.path, (e) => e.bg(t.selected))
-      .hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => this.pick(f.path, cx))
-      .when(this.multiRepo, (e) =>
-        e.child(
-          div()
-            .w(14)
-            .flex_none()
-            .text_size(11)
-            .text_color(multiSelected ? accent : t.dim)
-            .tooltip(tr("Include this file in the repository commit", "选择此文件参与所属仓库提交"))
-            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-            .on_click((_e, cx) => {
-              cx.stop_propagation();
-              this.toggleMultiRepoRow(f, cx);
-            })
-            .child(multiSelected ? "☑" : "☐"),
-        ),
-      )
-      .child(div().w(14).flex_none().text_size(11).text_color(f.status === "A" ? t.ansi2 : f.status === "D" ? t.ansi1 : f.status === "U" ? t.ansi1 : t.blocked).child(f.status))
-      .child(
-        h_flex()
-          .flex_1()
-          .min_w(0)
-          .when(parts.length > 0, (e) => e.child(div().min_w(0).truncate().text_color(t.dim).child(parts.join("/") + "/")))
-          .child(div().min_w(0).truncate().child(name)),
-      )
-      .when(Boolean(f.staged), (e) =>
-        e.child(
-          div()
-            .flex_none()
-            .px(4)
-            .py(1)
-            .rounded(4)
-            .bg(withAlpha(t.ansi2, "1c") ?? t.raised)
-            .text_size(9.5)
-            .text_color(t.ansi2)
-            .tooltip(tr("Staged in index", "已暂存到暂存区"))
-            .child(tr("staged", "暂存")),
-        ),
-      )
-      .when(cCount > 0, (e) =>
-        e.child(
-          div()
-            .flex_none()
-            .px(5)
-            .py(1)
-            .rounded(4)
-            .bg(withAlpha(accent, "22") ?? t.raised)
-            .text_size(10)
-            .font_semibold()
-            .text_color(accent)
-            .child(String(cCount)),
-        ),
-      )
-      .when(f.add > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${f.add}`)))
-      .when(f.del > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${f.del}`)));
-  }
-
   render(cx) {
     if (this.viewKey() !== this.context) this.refresh(cx);
     this.consumeOpenRequest(cx);
     this.syncLastResult();
     const t = theme(), add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
-    const selectedMultiRepoCount = this.multiRepo ? this.files.filter((f) => this.isMultiRepoRowSelected(f)).length : 0;
+    const selectedMultiRepoCount = selectedMultiRepoRowCount(this);
     const enabled = Boolean(
       this.message.trim() && !this.busy && !this.loading &&
       (this.root || (this.multiRepo && selectedMultiRepoCount > 0)),
@@ -2760,13 +2454,7 @@ export default class Changes extends View {
     const openFileRec = !this.selectedCommit && !this.selectedExternal && this.open ? this.files.find((f) => f.path === this.open) : null;
     const diffListId = diffMode === "split" ? "changes-diff-split" : "changes-diff";
     const externalList = Array.isArray(this.externalFiles) ? this.externalFiles : [];
-    const repoGroups = this.multiRepo ? groupMultiRepoRows(this.files) : [];
-    const changeRowItems = this.multiRepo
-      ? repoGroups.flatMap((group) => [
-          this.renderRepoGroupHeader(group, t, accent),
-          ...group.rows.map((f) => this.renderChangeListRow(f, t, countByFile, accent)),
-        ])
-      : this.files.map((f) => this.renderChangeListRow(f, t, countByFile, accent));
+    const changeRowItems = buildChangeRowItems(this, t, countByFile, accent, { div, h_flex, withAlpha, tr });
 
     const fileListPane = v_flex()
       .id("changes-sidebar")

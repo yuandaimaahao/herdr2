@@ -64,11 +64,14 @@ use im::*;
 use pair::*;
 use pty::*;
 pub(crate) use pty::{codex_wayland_display_quirk, prepare_windows_pty_env, pty_child_env, terminal_env};
+mod checkpoint_multi;
 mod waiting;
+mod workspace;
 mod worktree;
 pub(crate) use run::{agent_env, child_env, not_stopping, tail_address};
 pub use types::*;
 use waiting::*;
+use workspace::{workspace_repos, workspace_worktree_plan};
 
 /// The whole API as an OpenRPC document, generated from the method table.
 pub fn openrpc() -> serde_json::Value {
@@ -697,74 +700,6 @@ async fn server_status(core: Ctx<'_>, _: Empty) -> Result<StatusResult, RpcError
         installed_by: crate::client::installed_by().map(String::from),
         keeps_running_after_logout,
         logout_linger_user,
-    })
-}
-
-async fn workspace_repos(_: Ctx<'_>, p: WorkspaceReposParams) -> Result<WorkspaceReposResult, RpcError> {
-    let cwd = p
-        .cwd
-        .filter(|value| !value.trim().is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::current_dir().ok())
-        .ok_or_else(|| RpcError::invalid_params("workspace directory is unavailable"))?;
-    let root = cwd
-        .canonicalize()
-        .map_err(|e| RpcError::invalid_params(format!("invalid workspace directory {}: {e}", cwd.display())))?;
-    if !root.is_dir() {
-        return Err(RpcError::invalid_params(format!("workspace directory is not a directory: {}", root.display())));
-    }
-    let options = crate::workspace_repos::LocalRepoScanOptions { max_depth: p.max_depth, exclude: p.exclude };
-    let repositories = crate::workspace_repos::inspect_local_git_workspace_with_options(&root, &options);
-    let repository_count = repositories.len();
-    Ok(WorkspaceReposResult { workspace_root: root.to_string_lossy().into_owned(), repositories, repository_count })
-}
-
-async fn workspace_worktree_plan(
-    core: Ctx<'_>,
-    p: WorkspaceWorktreePlanParams,
-) -> Result<WorkspaceWorktreePlanResult, RpcError> {
-    let cwd = p
-        .cwd
-        .filter(|value| !value.trim().is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::current_dir().ok())
-        .ok_or_else(|| RpcError::invalid_params("workspace directory is unavailable"))?;
-    let root = cwd
-        .canonicalize()
-        .map_err(|e| RpcError::invalid_params(format!("invalid workspace directory {}: {e}", cwd.display())))?;
-    if !root.is_dir() {
-        return Err(RpcError::invalid_params(format!("workspace directory is not a directory: {}", root.display())));
-    }
-    let state_dir = core.paths.state.clone();
-    let options = crate::workspace_repos::LocalRepoScanOptions { max_depth: p.max_depth, exclude: p.exclude };
-    let session_tag = p.session_tag;
-    tokio::task::spawn_blocking(move || plan_workspace_worktree(&root, &state_dir, &session_tag, &options))
-        .await
-        .map_err(|e| RpcError::internal(format!("multi-repository worktree plan task panicked: {e}")))?
-}
-
-fn plan_workspace_worktree(
-    root: &std::path::Path,
-    state_dir: &std::path::Path,
-    session_tag: &str,
-    options: &crate::workspace_repos::LocalRepoScanOptions,
-) -> Result<WorkspaceWorktreePlanResult, RpcError> {
-    let manifest = crate::worktree::multi_repo::plan_multi_repo_session_worktrees_with_options(
-        root, state_dir, session_tag, options,
-    )
-    .map_err(|e| {
-        RpcError::invalid_params(format!("multi-repository worktree plan failed: {e}")).with_hint(
-            "check the workspace directory, session tag, daemon state directory, and that every repository has a valid HEAD commit",
-        )
-    })?;
-    let repositories = manifest.repos;
-    let repository_count = repositories.len();
-    Ok(WorkspaceWorktreePlanResult {
-        workspace_root: manifest.workspace_root.to_string_lossy().into_owned(),
-        session_tag: manifest.session_tag,
-        session_root: manifest.session_root.to_string_lossy().into_owned(),
-        repositories,
-        repository_count,
     })
 }
 
@@ -2510,46 +2445,7 @@ async fn checkpoint_diff(
         .ok_or_else(|| RpcError::invalid_params(format!("no checkpoint at turn {to_turn} for {addr}")))?
         .clone();
     if let (Some(from_multi), Some(to_multi)) = (from_meta.multi_repo.clone(), to_meta.multi_repo.clone()) {
-        let result = tokio::task::spawn_blocking(move || -> Result<crate::checkpoint::CheckpointDiff, String> {
-            let mut files = Vec::new();
-            let mut patches = Vec::new();
-            for to_repo in &to_multi.repos {
-                let Some(from_repo) = from_multi.repos.iter().find(|repo| repo.logical_name == to_repo.logical_name)
-                else {
-                    continue;
-                };
-                let Some(repo) = crate::checkpoint::probe_repo(std::path::Path::new(&to_repo.root)) else {
-                    continue;
-                };
-                let diff = crate::checkpoint::diff_checkpoints(
-                    &repo,
-                    from_turn,
-                    to_turn,
-                    &from_repo.ref_name,
-                    &to_repo.ref_name,
-                )?;
-                files.extend(diff.files.into_iter().map(|mut file| {
-                    file.path = format!("{}/{}", to_repo.logical_name, file.path);
-                    file
-                }));
-                if !diff.patch.trim().is_empty() {
-                    patches.push(prefix_multi_repo_patch(&diff.patch, &to_repo.logical_name));
-                }
-            }
-            Ok(crate::checkpoint::CheckpointDiff {
-                from_turn,
-                to_turn,
-                from_ref: "multi-repository".into(),
-                to_ref: "multi-repository".into(),
-                files,
-                patch: patches.join("\n"),
-                truncated: false,
-            })
-        })
-        .await
-        .map_err(|e| RpcError::internal(format!("multi-repository diff task panicked: {e}")))?
-        .map_err(RpcError::internal)?;
-        return Ok(result);
+        return checkpoint_multi::multi_repo_diff(from_multi, to_multi, from_turn, to_turn).await;
     }
     let pre_ref = if p.from.is_none() { tc.pre_turn_refs.get(&to_turn).cloned() } else { None };
     let repo_dir = tc.repo_root.clone().unwrap_or_else(|| cwd.clone());
@@ -2571,78 +2467,13 @@ async fn checkpoint_diff(
     .map_err(RpcError::internal)
 }
 
-fn prefix_multi_repo_patch(patch: &str, logical_name: &str) -> String {
-    patch
-        .lines()
-        .map(|line| {
-            if let Some(rest) = line.strip_prefix("diff --git a/") {
-                if let Some((left, right)) = rest.split_once(" b/") {
-                    return format!("diff --git a/{logical_name}/{left} b/{logical_name}/{right}");
-                }
-            }
-            if let Some(rest) = line.strip_prefix("--- a/") {
-                return format!("--- a/{logical_name}/{rest}");
-            }
-            if let Some(rest) = line.strip_prefix("+++ b/") {
-                return format!("+++ b/{logical_name}/{rest}");
-            }
-            line.to_string()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 async fn checkpoint_rollback(
     core: Ctx<'_>,
     p: CheckpointRollbackParams,
 ) -> Result<crate::checkpoint::CheckpointRollbackResult, RpcError> {
     let tk = resolve_any(core, &p.target)?;
-    let multi = {
-        let mut st = core.lock();
-        let addr = match tk {
-            TargetKey::Agent(id) => st.reg.agents.get(&id).map(|agent| agent.address.clone()),
-            TargetKey::Terminal(id) => st.pty_reg.terminals.get(&id).map(|terminal| terminal.address.clone()),
-        };
-        addr.and_then(|addr| {
-            let tc = core.target_checkpoints(&mut st, &addr);
-            tc.checkpoints
-                .iter()
-                .find(|checkpoint| checkpoint.turn == p.to)
-                .and_then(|checkpoint| checkpoint.multi_repo.clone())
-        })
-    };
-    if let Some(multi) = multi {
-        if !p.restore_files {
-            return match tk {
-                TargetKey::Agent(id) => crate::acp::rollback_acp_agent(core, id, p.to, false, p.confirm).await,
-                TargetKey::Terminal(id) => {
-                    crate::pty_adapters::rollback_pty_terminal(core, id, p.to, false, p.confirm).await
-                }
-            };
-        }
-        let live_snapshot = {
-            let st = core.lock();
-            crate::checkpoint_safety::snapshot_live_targets(&st)
-        };
-        for repo_meta in &multi.repos {
-            let repo = crate::checkpoint::probe_repo(std::path::Path::new(&repo_meta.root)).ok_or_else(|| {
-                RpcError::invalid_params(format!("repository `{}` is no longer a Git worktree", repo_meta.root))
-            })?;
-            crate::checkpoint_safety::enforce_restore_safety(&p.target, &repo, &live_snapshot, p.confirm)?;
-        }
-        let restore = multi.clone();
-        tokio::task::spawn_blocking(move || crate::checkpoint::restore_multi_repo_checkpoint(&restore))
-            .await
-            .map_err(|e| RpcError::internal(format!("multi-repository restore task panicked: {e}")))?
-            .map_err(RpcError::internal)?;
-        let mut result = match tk {
-            TargetKey::Agent(id) => crate::acp::rollback_acp_agent(core, id, p.to, false, p.confirm).await?,
-            TargetKey::Terminal(id) => {
-                crate::pty_adapters::rollback_pty_terminal(core, id, p.to, false, p.confirm).await?
-            }
-        };
-        result.restored_files = true;
-        return Ok(result);
+    if let Some(multi) = checkpoint_multi::multi_repo_for_turn(core, tk, p.to) {
+        return checkpoint_multi::multi_repo_rollback(core, &p, tk, multi).await;
     }
     match tk {
         TargetKey::Agent(id) => crate::acp::rollback_acp_agent(core, id, p.to, p.restore_files, p.confirm).await,
