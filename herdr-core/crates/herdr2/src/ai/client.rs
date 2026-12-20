@@ -127,6 +127,12 @@ pub struct EndpointCapabilities {
     pub supports_effort_none: bool,
     #[serde(default)]
     pub supports_enable_thinking: bool,
+    /// Whether the Anthropic endpoint accepts `output_config.effort`.
+    #[serde(default = "default_true")]
+    pub supports_anthropic_effort: bool,
+    /// Whether the Anthropic endpoint accepts `thinking: { type: "disabled" }`.
+    #[serde(default = "default_true")]
+    pub supports_anthropic_thinking: bool,
     #[serde(default)]
     pub supports_num_ctx: bool,
     #[serde(default = "default_true")]
@@ -157,6 +163,8 @@ impl EndpointCapabilities {
             supports_reasoning_effort: true,
             supports_effort_none: !enable_thinking_host,
             supports_enable_thinking: enable_thinking_host,
+            supports_anthropic_effort: true,
+            supports_anthropic_thinking: true,
             supports_num_ctx: !strict_cloud,
             supports_temperature: true,
             supports_json_object: !anthropic_like,
@@ -227,7 +235,7 @@ pub struct PayloadVariant {
     pub body: String,
     pub used_cache_key: bool,
     pub used_effort: Option<String>,
-    pub used_enable_thinking: bool,
+    pub used_thinking_off: bool,
     pub used_num_ctx: bool,
     pub used_temperature: bool,
     pub used_json_object: bool,
@@ -421,7 +429,7 @@ pub fn build_chat_payload_candidates(
             body: Value::Object(obj).to_string(),
             used_cache_key: cache_key.is_some(),
             used_effort: eff.map(String::from),
-            used_enable_thinking: enable_thinking,
+            used_thinking_off: enable_thinking,
             used_num_ctx: ctx.is_some(),
             used_temperature: with_temp,
             used_json_object: with_json,
@@ -487,11 +495,12 @@ pub fn build_chat_payload_candidates(
 }
 
 /// Builds Anthropic Messages API (`POST /v1/messages`) payload candidates with progressive
-/// optional-field fallback (`cache_control` -> plain text -> bare minimal without `temperature`).
+/// optional-field fallback (`cache_control`, `output_config.effort`/`thinking`, then `temperature`).
 pub fn build_anthropic_payload_candidates(
     model: &str,
     messages: &[ChatMessage],
     max_tokens: u32,
+    effort: &str,
     temperature: f32,
     prompt_cache_key: Option<&str>,
     caps: EndpointCapabilities,
@@ -527,59 +536,77 @@ pub fn build_anthropic_payload_candidates(
     let system_text = system_parts.join("\n\n");
     let want_cache_control = prompt_cache_key.is_some() && caps.supports_anthropic_cache_control;
     let want_temp = caps.supports_temperature;
-
-    let make_variant = |with_temp: bool, with_cache_control: bool| -> PayloadVariant {
-        let mut obj = serde_json::Map::new();
-        obj.insert("model".into(), json!(model));
-        obj.insert("max_tokens".into(), json!(max_tokens.max(1)));
-        if !system_text.is_empty() {
-            if with_cache_control {
-                obj.insert(
-                    "system".into(),
-                    json!([{
-                        "type": "text",
-                        "text": system_text,
-                        "cache_control": { "type": "ephemeral" }
-                    }]),
-                );
-            } else {
-                obj.insert("system".into(), json!(system_text));
-            }
+    let clean_effort = effort.trim().to_ascii_lowercase();
+    let want_effort = if caps.supports_anthropic_effort {
+        match clean_effort.as_str() {
+            "low" | "medium" | "high" => Some(clean_effort.as_str()),
+            _ => None,
         }
-        let cache_msg_idx = if with_cache_control && chat_msgs.len() >= 3 { Some(chat_msgs.len() - 2) } else { None };
-        let encoded_msgs: Vec<Value> = chat_msgs
-            .iter()
-            .enumerate()
-            .map(|(idx, (role, content))| {
-                if cache_msg_idx == Some(idx) && !content.is_empty() {
-                    json!({
-                        "role": role,
-                        "content": [{
-                            "type": "text",
-                            "text": content,
-                            "cache_control": { "type": "ephemeral" }
-                        }]
-                    })
-                } else {
-                    json!({ "role": role, "content": content })
-                }
-            })
-            .collect();
-        obj.insert("messages".into(), Value::Array(encoded_msgs));
-        if with_temp {
-            obj.insert("temperature".into(), json!(temperature));
-        }
-        PayloadVariant {
-            body: Value::Object(obj).to_string(),
-            used_cache_key: false,
-            used_effort: None,
-            used_enable_thinking: false,
-            used_num_ctx: false,
-            used_temperature: with_temp,
-            used_json_object: false,
-            used_cache_control: with_cache_control,
-        }
+    } else {
+        None
     };
+    let want_thinking_off = clean_effort == "none" && caps.supports_anthropic_thinking;
+
+    let make_variant =
+        |with_temp: bool, with_cache_control: bool, eff: Option<&str>, thinking_off: bool| -> PayloadVariant {
+            let mut obj = serde_json::Map::new();
+            obj.insert("model".into(), json!(model));
+            obj.insert("max_tokens".into(), json!(max_tokens.max(1)));
+            if !system_text.is_empty() {
+                if with_cache_control {
+                    obj.insert(
+                        "system".into(),
+                        json!([{
+                            "type": "text",
+                            "text": system_text,
+                            "cache_control": { "type": "ephemeral" }
+                        }]),
+                    );
+                } else {
+                    obj.insert("system".into(), json!(system_text));
+                }
+            }
+            let cache_msg_idx =
+                if with_cache_control && chat_msgs.len() >= 3 { Some(chat_msgs.len() - 2) } else { None };
+            let encoded_msgs: Vec<Value> = chat_msgs
+                .iter()
+                .enumerate()
+                .map(|(idx, (role, content))| {
+                    if cache_msg_idx == Some(idx) && !content.is_empty() {
+                        json!({
+                            "role": role,
+                            "content": [{
+                                "type": "text",
+                                "text": content,
+                                "cache_control": { "type": "ephemeral" }
+                            }]
+                        })
+                    } else {
+                        json!({ "role": role, "content": content })
+                    }
+                })
+                .collect();
+            obj.insert("messages".into(), Value::Array(encoded_msgs));
+            if with_temp {
+                obj.insert("temperature".into(), json!(temperature));
+            }
+            if let Some(e) = eff {
+                obj.insert("output_config".into(), json!({ "effort": e }));
+            }
+            if thinking_off {
+                obj.insert("thinking".into(), json!({ "type": "disabled" }));
+            }
+            PayloadVariant {
+                body: Value::Object(obj).to_string(),
+                used_cache_key: false,
+                used_effort: eff.map(String::from),
+                used_thinking_off: thinking_off,
+                used_num_ctx: false,
+                used_temperature: with_temp,
+                used_json_object: false,
+                used_cache_control: with_cache_control,
+            }
+        };
 
     let mut out = Vec::new();
     let push_unique = |list: &mut Vec<PayloadVariant>, item: PayloadVariant| {
@@ -588,11 +615,30 @@ pub fn build_anthropic_payload_candidates(
         }
     };
 
-    push_unique(&mut out, make_variant(want_temp, want_cache_control));
+    let has_effort_ctl = want_effort.is_some() || want_thinking_off;
+    // 1. Full requested payload.
+    push_unique(&mut out, make_variant(want_temp, want_cache_control, want_effort, want_thinking_off));
+    // 2. Strip `cache_control`.
     if want_cache_control {
-        push_unique(&mut out, make_variant(want_temp, false));
+        push_unique(&mut out, make_variant(want_temp, false, want_effort, want_thinking_off));
     }
-    push_unique(&mut out, make_variant(false, false));
+    // 3. Strip Anthropic effort/thinking control.
+    if has_effort_ctl {
+        push_unique(&mut out, make_variant(want_temp, want_cache_control, None, false));
+    }
+    // 4. Strip both `cache_control` and effort/thinking control.
+    if want_cache_control && has_effort_ctl {
+        push_unique(&mut out, make_variant(want_temp, false, None, false));
+    }
+    // 5. Strip `temperature` while keeping effort control when present.
+    if want_temp && has_effort_ctl {
+        if want_cache_control {
+            push_unique(&mut out, make_variant(false, true, want_effort, want_thinking_off));
+        }
+        push_unique(&mut out, make_variant(false, false, want_effort, want_thinking_off));
+    }
+    // 6. Bare minimal payload.
+    push_unique(&mut out, make_variant(false, false, None, false));
     out
 }
 
@@ -610,6 +656,8 @@ pub fn should_retry_without_optional_fields(status: u16, body: &str) -> bool {
         "options",
         "num_ctx",
         "reasoning_effort",
+        "output_config",
+        "thinking",
         "temperature",
         "system",
         "unknown",
@@ -652,20 +700,34 @@ pub fn refine_capabilities_from_error_for_protocol(
         caps.supports_json_object = false;
         matched_specific = true;
     }
-    if attempted.used_enable_thinking && lower.contains("enable_thinking") {
-        caps.supports_enable_thinking = false;
-        matched_specific = true;
-    }
     if attempted.used_num_ctx && (lower.contains("options") || lower.contains("num_ctx")) {
         caps.supports_num_ctx = false;
         matched_specific = true;
     }
-    if attempted.used_effort.as_deref() == Some("none") && lower.contains("reasoning_effort") {
-        caps.supports_effort_none = false;
-        matched_specific = true;
-    } else if attempted.used_effort.is_some() && lower.contains("reasoning_effort") {
-        caps.supports_reasoning_effort = false;
-        matched_specific = true;
+    match protocol {
+        AiProtocol::Openai => {
+            if attempted.used_thinking_off && lower.contains("enable_thinking") {
+                caps.supports_enable_thinking = false;
+                matched_specific = true;
+            }
+            if attempted.used_effort.as_deref() == Some("none") && lower.contains("reasoning_effort") {
+                caps.supports_effort_none = false;
+                matched_specific = true;
+            } else if attempted.used_effort.is_some() && lower.contains("reasoning_effort") {
+                caps.supports_reasoning_effort = false;
+                matched_specific = true;
+            }
+        }
+        AiProtocol::Anthropic => {
+            if attempted.used_effort.is_some() && (lower.contains("output_config") || lower.contains("effort")) {
+                caps.supports_anthropic_effort = false;
+                matched_specific = true;
+            }
+            if attempted.used_thinking_off && lower.contains("thinking") {
+                caps.supports_anthropic_thinking = false;
+                matched_specific = true;
+            }
+        }
     }
     if attempted.used_temperature && lower.contains("temperature") {
         caps.supports_temperature = false;
@@ -678,8 +740,14 @@ pub fn refine_capabilities_from_error_for_protocol(
                 AiProtocol::Anthropic => caps.supports_anthropic_cache_control = false,
             }
         }
-        if attempted.used_enable_thinking {
-            caps.supports_enable_thinking = false;
+        if attempted.used_thinking_off {
+            match protocol {
+                AiProtocol::Openai => caps.supports_enable_thinking = false,
+                AiProtocol::Anthropic => caps.supports_anthropic_thinking = false,
+            }
+        }
+        if protocol == AiProtocol::Anthropic && attempted.used_effort.is_some() {
+            caps.supports_anthropic_effort = false;
         }
         if attempted.used_cache_key {
             caps.supports_prompt_cache_key = false;
@@ -711,7 +779,7 @@ pub fn record_winning_variant_for_protocol(
             if !winning.used_cache_control {
                 caps.supports_cache_control = false;
             }
-            if !winning.used_enable_thinking {
+            if !winning.used_thinking_off {
                 caps.supports_enable_thinking = false;
             }
             if !winning.used_num_ctx {
@@ -1352,7 +1420,8 @@ mod tests {
             ChatMessage::assistant("{\"ack\":true}"),
             ChatMessage::user("actual turn"),
         ];
-        let cands = build_anthropic_payload_candidates("claude-sonnet-4-6", &msgs, 256, 0.1, Some("h2:cp:v1"), caps);
+        let cands =
+            build_anthropic_payload_candidates("claude-sonnet-4-6", &msgs, 256, "auto", 0.1, Some("h2:cp:v1"), caps);
         assert_eq!(cands.len(), 3);
         let first: Value = serde_json::from_str(&cands[0].body).unwrap();
         assert_eq!(first["model"], "claude-sonnet-4-6");
@@ -1388,6 +1457,87 @@ mod tests {
         assert!(is_valid_protocol_response(&resp, AiProtocol::Anthropic));
         assert!(!is_valid_protocol_response(&resp, AiProtocol::Openai));
         assert_eq!(extract_response_content(&resp, AiProtocol::Anthropic), ("{\"ok\":true}".into(), "length".into()));
+    }
+
+    #[test]
+    fn anthropic_payload_maps_effort_and_falls_back_when_rejected() {
+        let msgs = vec![ChatMessage::system("sys"), ChatMessage::user("hi")];
+        let caps = EndpointCapabilities::default_for_url("https://api.anthropic.com");
+        for (effort, expected) in [("low", "low"), ("medium", "medium"), ("high", "high")] {
+            let cands = build_anthropic_payload_candidates(
+                "claude-sonnet-4-6",
+                &msgs,
+                256,
+                effort,
+                0.2,
+                Some("h2:cp:v1"),
+                caps,
+            );
+            let first: Value = serde_json::from_str(&cands[0].body).unwrap();
+            assert_eq!(first["output_config"]["effort"], expected);
+            assert!(first.get("thinking").is_none());
+            assert!(first.get("reasoning_effort").is_none());
+        }
+
+        let cands =
+            build_anthropic_payload_candidates("claude-sonnet-4-6", &msgs, 256, "none", 0.2, Some("h2:cp:v1"), caps);
+        let first: Value = serde_json::from_str(&cands[0].body).unwrap();
+        assert_eq!(first["thinking"]["type"], "disabled");
+        assert!(first.get("output_config").is_none());
+
+        let cands =
+            build_anthropic_payload_candidates("claude-sonnet-4-6", &msgs, 256, "auto", 0.2, Some("h2:cp:v1"), caps);
+        let first: Value = serde_json::from_str(&cands[0].body).unwrap();
+        assert!(first.get("output_config").is_none());
+        assert!(first.get("thinking").is_none());
+
+        // Rejecting output_config remembers the capability and stops sending it.
+        let mut caps_no_effort = caps;
+        let cands =
+            build_anthropic_payload_candidates("claude-sonnet-4-6", &msgs, 256, "high", 0.2, Some("h2:cp:v1"), caps);
+        refine_capabilities_from_error_for_protocol(
+            &mut caps_no_effort,
+            AiProtocol::Anthropic,
+            &cands[0],
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"output_config: Extra inputs are not permitted"}}"#,
+        );
+        assert!(!caps_no_effort.supports_anthropic_effort);
+        assert!(caps_no_effort.supports_anthropic_thinking);
+        let cands = build_anthropic_payload_candidates(
+            "claude-sonnet-4-6",
+            &msgs,
+            256,
+            "high",
+            0.2,
+            Some("h2:cp:v1"),
+            caps_no_effort,
+        );
+        let first: Value = serde_json::from_str(&cands[0].body).unwrap();
+        assert!(first.get("output_config").is_none());
+
+        // Rejecting `thinking: {type: disabled}` is remembered separately.
+        let mut caps_no_thinking = caps;
+        let cands =
+            build_anthropic_payload_candidates("claude-sonnet-4-6", &msgs, 256, "none", 0.2, Some("h2:cp:v1"), caps);
+        refine_capabilities_from_error_for_protocol(
+            &mut caps_no_thinking,
+            AiProtocol::Anthropic,
+            &cands[0],
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"thinking: Extra inputs are not permitted"}}"#,
+        );
+        assert!(!caps_no_thinking.supports_anthropic_thinking);
+        assert!(caps_no_thinking.supports_anthropic_effort);
+        let cands = build_anthropic_payload_candidates(
+            "claude-sonnet-4-6",
+            &msgs,
+            256,
+            "none",
+            0.2,
+            Some("h2:cp:v1"),
+            caps_no_thinking,
+        );
+        let first: Value = serde_json::from_str(&cands[0].body).unwrap();
+        assert!(first.get("thinking").is_none());
     }
 
     #[test]

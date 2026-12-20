@@ -422,6 +422,12 @@ pub fn validate_config(cfg: &mut AiCoreConfig) -> Result<(), RpcError> {
     Ok(())
 }
 
+fn sanitize_loaded_effort(cfg: &mut AiCoreConfig) {
+    let clean = cfg.effort.trim().to_ascii_lowercase();
+    cfg.effort =
+        if matches!(clean.as_str(), "auto" | "none" | "low" | "medium" | "high") { clean } else { default_effort() };
+}
+
 /// Loads `ai.json`, transparently falling back to legacy `drove.json`'s `ai` block on first upgrade.
 pub fn load_config(paths: &AiPaths) -> Result<AiCoreConfig, RpcError> {
     match std::fs::read_to_string(&paths.config_file) {
@@ -429,6 +435,7 @@ pub fn load_config(paths: &AiPaths) -> Result<AiCoreConfig, RpcError> {
             let mut cfg: AiCoreConfig = serde_json::from_str(&text)
                 .map_err(|e| RpcError::new("config", format!("{}: {e}", paths.config_file.display()), "fix ai.json"))?;
             let _ = validate_config(&mut cfg);
+            sanitize_loaded_effort(&mut cfg);
             Ok(cfg)
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -462,6 +469,7 @@ pub fn load_config(paths: &AiPaths) -> Result<AiCoreConfig, RpcError> {
                     cfg.language = norm;
                 }
                 let _ = validate_config(&mut cfg);
+                sanitize_loaded_effort(&mut cfg);
                 return Ok(cfg);
             }
             Ok(AiCoreConfig::default())
@@ -652,6 +660,27 @@ mod tests {
             assert!(k3.is_none());
         }
 
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn invalid_stored_effort_falls_back_to_low_on_load() {
+        let tmp = crate::test_tmp().join(format!("ai-cfg-effort-{}", crate::platform::random_hex()));
+        let paths = Paths {
+            socket: tmp.join("core.sock"),
+            holder_socket: tmp.join("holder.sock"),
+            state: tmp.join("state"),
+            config: tmp.join("config/config.toml"),
+        };
+        std::fs::create_dir_all(tmp.join("config")).unwrap();
+        std::fs::write(tmp.join("config/ai.json"), r#"{"effort":"bogus","model":"m"}"#).unwrap();
+        let cfg = load_config(&AiPaths::from_paths(&paths)).unwrap();
+        assert_eq!(cfg.effort, "low");
+        assert_eq!(cfg.model, "m");
+
+        std::fs::write(tmp.join("config/ai.json"), r#"{"effort":" HIGH ","model":"m"}"#).unwrap();
+        let cfg = load_config(&AiPaths::from_paths(&paths)).unwrap();
+        assert_eq!(cfg.effort, "high");
         let _ = std::fs::remove_dir_all(tmp);
     }
 

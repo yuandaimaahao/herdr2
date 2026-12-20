@@ -952,11 +952,12 @@ impl AiRuntime {
             next.prompt_cache_enabled = true;
         }
 
+        let effort_changed = !next.effort.trim().eq_ignore_ascii_case(prev.effort.trim());
         let prompt_mode_changed = next.resolved_prompt_mode() != prev.resolved_prompt_mode();
         let cfg_changed = next.enabled != prev.enabled
             || url_changed
             || model_changed
-            || !next.effort.trim().eq_ignore_ascii_case(prev.effort.trim())
+            || effort_changed
             || next.context_window != prev.context_window
             || next.max_tokens != prev.max_tokens
             || next.language != prev.language
@@ -1007,6 +1008,10 @@ impl AiRuntime {
             || next.redact_secrets != prev.redact_secrets
         {
             self.sessions.clear_all();
+            self.result_cache.clear();
+        } else if effort_changed {
+            // Keep append-only sessions (same model/system KV-cache prefix), but drop cached
+            // responses so an effort change cannot be masked by a stale local result.
             self.result_cache.clear();
         }
         Ok(self.status_refresh_models().await)
@@ -1576,6 +1581,7 @@ impl AiRuntime {
                     &model,
                     &messages,
                     eff_max_tokens,
+                    effective_effort,
                     temperature,
                     prompt_cache_key,
                     caps,
@@ -1611,13 +1617,15 @@ impl AiRuntime {
                                     || (variant.used_cache_key && !caps.supports_prompt_cache_key)
                                     || (variant.used_cache_control && !caps.supports_cache_control)
                                     || (variant.used_json_object && !caps.supports_json_object)
-                                    || (variant.used_enable_thinking && !caps.supports_enable_thinking)
+                                    || (variant.used_thinking_off && !caps.supports_enable_thinking)
                                     || (variant.used_effort.is_some() && !caps.supports_reasoning_effort)
                                     || (variant.used_effort.as_deref() == Some("none") && !caps.supports_effort_none)
                                     || (variant.used_temperature && !caps.supports_temperature)
                             }
                             AiProtocol::Anthropic => {
                                 (variant.used_cache_control && !caps.supports_anthropic_cache_control)
+                                    || (variant.used_effort.is_some() && !caps.supports_anthropic_effort)
+                                    || (variant.used_thinking_off && !caps.supports_anthropic_thinking)
                                     || (variant.used_temperature && !caps.supports_temperature)
                             }
                         };
@@ -2244,6 +2252,196 @@ mod tests {
         assert_eq!(reqs[0]["reasoning_effort"], "none");
         assert_eq!(reqs[1]["reasoning_effort"], "low");
         assert_eq!(reqs[2]["reasoning_effort"], "high");
+
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn anthropic_effort_reaches_requests_per_tier_and_model_switch_keeps_it() {
+        let tmp = crate::test_tmp().join(format!("ai-claude-effort-{}", crate::platform::random_hex()));
+        let paths = Paths {
+            socket: tmp.join("core.sock"),
+            holder_socket: tmp.join("holder.sock"),
+            state: tmp.join("state"),
+            config: tmp.join("config/config.toml"),
+        };
+        paths.create_dirs().unwrap();
+
+        let ok_msg = r#"{"id":"msg_ok","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"{\"ok\":true}"}],"stop_reason":"end_turn","usage":{"input_tokens":40,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":12}}"#;
+        let (url, captured) = spawn_mock_anthropic(false, vec![(200, ok_msg.into()); 6]).await;
+
+        let rt = AiRuntime::open(&paths).unwrap();
+        rt.update_settings(AiSettingsSetParams {
+            enabled: Some(true),
+            base_url: Some(url),
+            model: Some("claude-sonnet-4-6".into()),
+            effort: Some("high".into()),
+            api_key: Some("sk-claude-secret".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let call = |tier: AiTaskTier| AiCompleteRequest {
+            op: "task_diagnose".into(),
+            tier,
+            user_prompt: "diagnose".into(),
+            max_tokens: 128,
+            ..Default::default()
+        };
+        for tier in [AiTaskTier::Standard, AiTaskTier::Fast, AiTaskTier::Nano] {
+            rt.complete_fg(call(tier)).await.unwrap();
+        }
+
+        // Explicit "none" disables thinking; "auto" sends neither effort control.
+        rt.update_settings(AiSettingsSetParams { effort: Some("none".into()), ..Default::default() }).await.unwrap();
+        rt.complete_fg(call(AiTaskTier::Standard)).await.unwrap();
+        rt.update_settings(AiSettingsSetParams { effort: Some("auto".into()), ..Default::default() }).await.unwrap();
+        rt.complete_fg(call(AiTaskTier::Standard)).await.unwrap();
+
+        // Switching model preserves the configured effort and applies it to the new model.
+        rt.update_settings(AiSettingsSetParams { effort: Some("high".into()), ..Default::default() }).await.unwrap();
+        let switched = rt
+            .update_settings(AiSettingsSetParams { model: Some("claude-opus-4-8".into()), ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(switched.effort, "high");
+        rt.complete_fg(call(AiTaskTier::Standard)).await.unwrap();
+
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 6);
+        assert_eq!(reqs[0].2["output_config"]["effort"], "high");
+        assert!(reqs[0].2.get("reasoning_effort").is_none());
+        assert!(reqs[0].2.get("thinking").is_none());
+        assert_eq!(reqs[1].2["output_config"]["effort"], "low");
+        assert_eq!(reqs[2].2["thinking"]["type"], "disabled");
+        assert!(reqs[2].2.get("output_config").is_none());
+        assert_eq!(reqs[3].2["thinking"]["type"], "disabled");
+        assert!(reqs[3].2.get("output_config").is_none());
+        assert!(reqs[4].2.get("output_config").is_none());
+        assert!(reqs[4].2.get("thinking").is_none());
+        assert_eq!(reqs[5].2["model"], "claude-opus-4-8");
+        assert_eq!(reqs[5].2["output_config"]["effort"], "high");
+
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn anthropic_effort_falls_back_when_endpoint_rejects_output_config() {
+        let tmp = crate::test_tmp().join(format!("ai-claude-effort-fb-{}", crate::platform::random_hex()));
+        let paths = Paths {
+            socket: tmp.join("core.sock"),
+            holder_socket: tmp.join("holder.sock"),
+            state: tmp.join("state"),
+            config: tmp.join("config/config.toml"),
+        };
+        paths.create_dirs().unwrap();
+
+        let ok_msg = r#"{"id":"msg_ok","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"{\"ok\":true}"}],"stop_reason":"end_turn","usage":{"input_tokens":40,"output_tokens":12}}"#;
+        let (url, captured) = spawn_mock_anthropic(
+            false,
+            vec![
+                (
+                    400,
+                    r#"{"type":"error","error":{"type":"invalid_request_error","message":"output_config: Extra inputs are not permitted"}}"#
+                        .into(),
+                ),
+                (200, ok_msg.into()),
+                (200, ok_msg.into()),
+            ],
+        )
+        .await;
+
+        let rt = AiRuntime::open(&paths).unwrap();
+        rt.update_settings(AiSettingsSetParams {
+            enabled: Some(true),
+            base_url: Some(url),
+            model: Some("claude-sonnet-4-6".into()),
+            effort: Some("high".into()),
+            api_key: Some("sk-claude-secret".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let req = || AiCompleteRequest {
+            op: "task_diagnose".into(),
+            tier: AiTaskTier::Standard,
+            user_prompt: "diagnose".into(),
+            max_tokens: 128,
+            ..Default::default()
+        };
+        rt.complete_fg(req()).await.unwrap();
+        rt.complete_fg(req()).await.unwrap();
+
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(reqs[0].2["output_config"]["effort"], "high");
+        assert!(reqs[1].2.get("output_config").is_none());
+        assert!(reqs[2].2.get("output_config").is_none());
+
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn effort_change_clears_local_result_cache_and_model_switch_preserves_effort() {
+        let tmp = crate::test_tmp().join(format!("ai-effort-cache-{}", crate::platform::random_hex()));
+        let paths = Paths {
+            socket: tmp.join("core.sock"),
+            holder_socket: tmp.join("holder.sock"),
+            state: tmp.join("state"),
+            config: tmp.join("config/config.toml"),
+        };
+        paths.create_dirs().unwrap();
+
+        let ok = r#"{"choices":[{"message":{"content":"{\"ok\":true}"}}]}"#;
+        let (url, captured) = spawn_mock_openai(vec![(200, ok.into()), (200, ok.into()), (200, ok.into())]).await;
+        let rt = AiRuntime::open(&paths).unwrap();
+        rt.update_settings(AiSettingsSetParams {
+            enabled: Some(true),
+            base_url: Some(url),
+            model: Some("model-a".into()),
+            effort: Some("high".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let req = || AiCompleteRequest {
+            op: "task_diagnose".into(),
+            tier: AiTaskTier::Standard,
+            user_prompt: "diagnose".into(),
+            max_tokens: 128,
+            cache_key: Some("effort-cache:1".into()),
+            cache_ttl: Some(Duration::from_secs(60)),
+            ..Default::default()
+        };
+        let first = rt.complete_fg(req()).await.unwrap();
+        assert!(!first.from_local_cache);
+        let second = rt.complete_fg(req()).await.unwrap();
+        assert!(second.from_local_cache);
+        assert_eq!(captured.lock().unwrap().len(), 1);
+
+        // Effort change must not reuse the old cached response.
+        rt.update_settings(AiSettingsSetParams { effort: Some("medium".into()), ..Default::default() }).await.unwrap();
+        let third = rt.complete_fg(req()).await.unwrap();
+        assert!(!third.from_local_cache);
+
+        // Model switch keeps the configured effort and clears the cache as well.
+        let switched = rt
+            .update_settings(AiSettingsSetParams { model: Some("model-b".into()), ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(switched.effort, "medium");
+        let fourth = rt.complete_fg(req()).await.unwrap();
+        assert!(!fourth.from_local_cache);
+
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(reqs[0]["reasoning_effort"], "high");
+        assert_eq!(reqs[1]["reasoning_effort"], "medium");
+        assert_eq!(reqs[2]["model"], "model-b");
+        assert_eq!(reqs[2]["reasoning_effort"], "medium");
 
         let _ = std::fs::remove_dir_all(tmp);
     }
