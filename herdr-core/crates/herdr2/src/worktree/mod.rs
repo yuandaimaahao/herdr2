@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub mod multi_repo;
 pub(crate) mod provider;
 pub mod rebase;
 pub(crate) mod session;
