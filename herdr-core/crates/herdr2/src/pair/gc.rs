@@ -267,6 +267,16 @@ impl PairRuntime {
                 "use `--retry` or normal `h2 pair gc --apply` for non-quarantined entries",
             ));
         }
+        if entry.multi_repo_manifest.is_some() {
+            return Err(RpcError::new(
+                "invalid_state",
+                format!(
+                    "checkout `{}` is a multi-repository aggregate checkout; digest-confirmed discard is not supported",
+                    entry.checkout_id
+                ),
+                "resolve the task branches and retry `h2 pair gc --retry --apply` for clean aggregate checkouts",
+            ));
+        }
         let _guard = self.checkout_lock_for(&path).try_lock_owned().map_err(|_| {
             RpcError::new("busy", format!("checkout `{}` is busy", entry.checkout_id), "try again shortly")
         })?;

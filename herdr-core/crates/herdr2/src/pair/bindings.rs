@@ -106,6 +106,25 @@ fn check_live_checkout_clean_for_unbind(b: &PairBinding) -> Result<(), RpcError>
     if !dir.is_dir() || provider::managed(dir) {
         return Ok(());
     }
+    if b.multi_repo_manifest.is_some()
+        || crate::worktree::multi_repo::task::task_checkout_manifest_path(dir).symlink_metadata().is_ok()
+    {
+        let checked = crate::worktree::multi_repo::task::validate_multi_repo_task_checkout(dir).and_then(|manifest| {
+            for entry in &manifest.repos {
+                if let Some(reason) = crate::worktree::clean_worktree_reason(&entry.worktree_path) {
+                    return Err(format!("repository {} is not clean: {reason}", entry.logical_name));
+                }
+            }
+            Ok(())
+        });
+        return checked.map_err(|e| {
+            RpcError::new(
+                "invalid_state",
+                format!("multi-repository checkout {active} cannot be cleanly retired: {e}"),
+                "resolve the multi-repository task branches or pass --force to retire it for quarantine inspection",
+            )
+        });
+    }
     let latest = b.history.iter().rev().find(|r| r.worktree.as_deref() == Some(active));
     // Rolling back the owner's landing leaves the worker checkout at its pinned tree.
     // Only recognize that exact automatic landing. inspect_uncovered still checks live drift.

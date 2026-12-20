@@ -65,6 +65,10 @@ pub(super) struct RetiredCheckout {
     pub(super) uncovered: Vec<worktree::UncoveredPath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) fingerprint: Option<String>,
+    /// Persisted multi-repository aggregate checkout manifest. Present only for retired
+    /// non-Git multi-repository task checkouts; old state JSON defaults this to None.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) multi_repo_manifest: Option<crate::worktree::multi_repo::task::MultiRepoTaskCheckoutManifest>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -169,6 +173,43 @@ pub(super) fn validate_path(state_dir: &Path, dir: &Path) -> Result<(), String> 
     Ok(())
 }
 
+/// Validates a multi-repository aggregate task checkout path under
+/// `<state_dir>/worktrees/tasks/<session_tag>/<task_id>` without following symlinks.
+pub(super) fn validate_multi_repo_path(state_dir: &Path, dir: &Path) -> Result<(), String> {
+    if !dir.file_name().is_some() {
+        return Err("outside managed multi-repository task checkouts".into());
+    }
+    if dir.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+        return Err("refusing symlink multi-repository checkout".into());
+    }
+    let state_root = state_dir.canonicalize().map_err(|e| format!("state directory unavailable: {e}"))?;
+    let tasks_root_raw = state_root.join("worktrees").join("tasks");
+    if tasks_root_raw.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+        return Err("refusing symlinked multi-repository tasks root".into());
+    }
+    let tasks_root = tasks_root_raw.canonicalize().map_err(|e| format!("multi-repository tasks root missing: {e}"))?;
+    let canonical = dir.canonicalize().map_err(|e| format!("multi-repository checkout path changed: {e}"))?;
+    if canonical != dir {
+        return Err("checkout path changed".into());
+    }
+    let relative =
+        canonical.strip_prefix(&tasks_root).map_err(|_| "outside managed multi-repository tasks root".to_string())?;
+    let parts: Vec<_> = relative.components().collect();
+    if parts.len() != 2 || !parts.iter().all(|part| matches!(part, std::path::Component::Normal(_))) {
+        return Err("outside managed multi-repository task checkout layout".into());
+    }
+    let manifest_path = crate::worktree::multi_repo::task::task_checkout_manifest_path(&canonical);
+    let meta = manifest_path.symlink_metadata().map_err(|e| format!("missing multi-repository manifest: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("invalid multi-repository manifest path".into());
+    }
+    Ok(())
+}
+
+fn is_multi_repo_checkout(dir: &Path) -> bool {
+    crate::worktree::multi_repo::task::task_checkout_manifest_path(dir).symlink_metadata().is_ok()
+}
+
 fn backoff_ms(attempts: u32) -> u64 {
     let shift = attempts.saturating_sub(1).min(8);
     BASE_RETRY_BACKOFF_MS.saturating_mul(1u64 << shift).min(MAX_RETRY_BACKOFF_MS)
@@ -187,13 +228,28 @@ impl PairRuntime {
             return if kept.is_some() { Err("no managed checkout to retain".into()) } else { Ok(()) };
         };
         let dir = Path::new(path);
-        validate_path(&self.state_dir(), dir)?;
+        let multi_repo_manifest = if b.multi_repo_manifest.is_some() || is_multi_repo_checkout(dir) {
+            validate_multi_repo_path(&self.state_dir(), dir)?;
+            let live = crate::worktree::multi_repo::task::validate_multi_repo_task_checkout_for_candidate(dir)
+                .map_err(|e| format!("invalid multi-repository checkout: {e}"))?;
+            if let Some(expected) = &b.multi_repo_manifest
+                && expected != &live
+            {
+                return Err("multi-repository manifest changed".into());
+            }
+            Some(live)
+        } else {
+            validate_path(&self.state_dir(), dir)?;
+            None
+        };
         let latest = b.history.iter().rev().find(|r| r.worktree.as_ref() == Some(path));
         let landed_candidate = latest
             .filter(|r| r.status == "merged" && r.landed.as_ref().is_some_and(|l| !l.manual))
             .and_then(|r| r.candidate.clone());
         let provider_concluded = latest.is_none_or(|r| matches!(r.status.as_str(), "done" | "merged" | "rolled_back"));
-        let (marker_val, repo_root) = if provider::managed(dir) {
+        let (marker_val, repo_root) = if let Some(manifest) = &multi_repo_manifest {
+            (format!("multi_repo={}", manifest.task_id), None)
+        } else if provider::managed(dir) {
             let id = latest
                 .and_then(|r| r.candidate.as_ref())
                 .map(|c| &c.commit)
@@ -232,6 +288,7 @@ impl PairRuntime {
                 recovery_refs: Vec::new(),
                 uncovered: Vec::new(),
                 fingerprint: None,
+                multi_repo_manifest: multi_repo_manifest.clone(),
             },
         );
         Ok(())
@@ -278,6 +335,7 @@ impl PairRuntime {
                         recovery_refs: Vec::new(),
                         uncovered: Vec::new(),
                         fingerprint: None,
+                        multi_repo_manifest: b.multi_repo_manifest.clone(),
                     },
                 );
             }
@@ -541,7 +599,80 @@ impl PairRuntime {
 }
 
 impl RetiredCheckout {
+    fn release_multi_repo(
+        &self,
+        state: &Path,
+        dir: &Path,
+        manifest: &crate::worktree::multi_repo::task::MultiRepoTaskCheckoutManifest,
+    ) -> ReleaseOutcome {
+        let missing = dir.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+        if missing {
+            return ReleaseOutcome::Released { recovery_ref: None };
+        }
+        if let Err(e) = validate_multi_repo_path(state, dir) {
+            return ReleaseOutcome::NeedsAttention { reason: e };
+        }
+        let live = match crate::worktree::multi_repo::task::validate_multi_repo_task_checkout_for_candidate(dir) {
+            Ok(live) => live,
+            Err(e) => {
+                return ReleaseOutcome::NeedsAttention {
+                    reason: format!("multi-repository checkout ownership verification failed: {e}"),
+                };
+            }
+        };
+        if &live != manifest {
+            return ReleaseOutcome::NeedsAttention {
+                reason: "multi-repository manifest changed since retirement".into(),
+            };
+        }
+        match crate::worktree::multi_repo::task::validate_multi_repo_task_checkout(dir) {
+            Ok(_) => {}
+            Err(e) if e.contains("moved from recorded") => {
+                return ReleaseOutcome::Quarantined {
+                    recovery_ref: None,
+                    uncovered: Vec::new(),
+                    fingerprint: None,
+                    reason: format!("multi-repository task branch has commits: {e}"),
+                };
+            }
+            Err(e) => {
+                return ReleaseOutcome::NeedsAttention {
+                    reason: format!("multi-repository checkout verification failed: {e}"),
+                };
+            }
+        }
+        let mut dirty = Vec::new();
+        for entry in &live.repos {
+            if let Some(reason) = worktree::clean_worktree_reason(&entry.worktree_path) {
+                dirty.push(worktree::UncoveredPath { path: entry.logical_name.clone(), reason });
+            }
+        }
+        if !dirty.is_empty() {
+            let reason =
+                format!("multi-repository checkout has uncommitted changes in {} repository(ies)", dirty.len());
+            return ReleaseOutcome::Quarantined { recovery_ref: None, uncovered: dirty, fingerprint: None, reason };
+        }
+        match crate::worktree::multi_repo::task::cleanup_multi_repo_task_checkout(dir) {
+            Ok(_) => ReleaseOutcome::Released { recovery_ref: None },
+            Err(e) => {
+                if e.contains("refusing") || e.contains("moved") || e.contains("not clean") {
+                    ReleaseOutcome::Quarantined {
+                        recovery_ref: None,
+                        uncovered: Vec::new(),
+                        fingerprint: None,
+                        reason: format!("multi-repository cleanup refused: {e}"),
+                    }
+                } else {
+                    ReleaseOutcome::Retryable { reason: format!("multi-repository cleanup failed: {e}") }
+                }
+            }
+        }
+    }
+
     fn release(&self, state: &Path, dir: &Path) -> ReleaseOutcome {
+        if let Some(manifest) = &self.multi_repo_manifest {
+            return self.release_multi_repo(state, dir, manifest);
+        }
         let is_provider = provider::managed(dir) || self.marker.starts_with("provider=");
         let missing = dir.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
         if missing {
@@ -579,5 +710,303 @@ impl RetiredCheckout {
             },
         }
         .run(dir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pair::types::{PairDispatchRecord, PairSubSpec};
+    use crate::paths::Paths;
+    use crate::worktree::multi_repo::candidate::{MULTI_REPO_CANDIDATE_TARGET_BRANCH, multi_repo_base_digest};
+    use crate::worktree::multi_repo::task::{
+        MULTI_REPO_TASK_MANIFEST, MultiRepoTaskCheckoutManifest, create_multi_repo_task_checkout,
+        task_checkout_manifest_path,
+    };
+    use std::fs;
+    use std::process::Command;
+    use std::sync::Arc;
+
+    struct Scratch {
+        path: PathBuf,
+    }
+
+    impl Scratch {
+        fn new(label: &str) -> Self {
+            let path = crate::test_tmp().join(format!("h2-pair-retention-{label}-{}", crate::platform::random_hex()));
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn run_git(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {:?} in {} failed: {}",
+            args,
+            dir.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    fn init_repo(path: &Path) -> String {
+        fs::create_dir_all(path).unwrap();
+        run_git(path, &["init", "-b", "main"]);
+        fs::write(path.join("README.md"), "base\n").unwrap();
+        run_git(path, &["add", "."]);
+        run_git(path, &["commit", "-m", "base"]);
+        run_git(path, &["config", "herdr2.pairDelivery", "commits"]);
+        run_git(path, &["rev-parse", "HEAD"])
+    }
+
+    fn worktree_count(repo: &Path) -> usize {
+        run_git(repo, &["worktree", "list", "--porcelain"]).lines().filter(|line| line.starts_with("worktree ")).count()
+    }
+
+    fn branch_exists(repo: &Path, branch: &str) -> bool {
+        Command::new("git")
+            .args(["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+            .current_dir(repo)
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    fn marker_path(worktree: &Path) -> PathBuf {
+        let admin = run_git(worktree, &["rev-parse", "--absolute-git-dir"]);
+        PathBuf::from(admin).join(crate::worktree::OWNERSHIP_MARKER)
+    }
+
+    struct Env {
+        _scratch: Scratch,
+        paths: Paths,
+        pair_dir: PathBuf,
+        manifest: MultiRepoTaskCheckoutManifest,
+        binding: PairBinding,
+        runtime: Arc<PairRuntime>,
+        state: PairStateFile,
+    }
+
+    impl Env {
+        fn new(label: &str) -> Self {
+            let scratch = Scratch::new(label);
+            let workspace = scratch.path.join("workspace");
+            let state_root = scratch.path.join("state");
+            fs::create_dir_all(&workspace).unwrap();
+            fs::create_dir_all(&state_root).unwrap();
+            init_repo(&workspace.join("A1"));
+            init_repo(&workspace.join("group/A2"));
+            let paths = Paths {
+                socket: scratch.path.join("core.sock"),
+                holder_socket: scratch.path.join("holder.sock"),
+                state: state_root.clone(),
+                config: scratch.path.join("config.toml"),
+            };
+            paths.create_dirs().unwrap();
+            let pair_dir = paths.state.join("pair");
+            fs::create_dir_all(&pair_dir).unwrap();
+            let pair_dir = pair_dir.canonicalize().unwrap();
+            let manifest =
+                create_multi_repo_task_checkout(&workspace, &pair_dir, "t1-retire", "dp_retire_task").unwrap();
+            let session_root = manifest.session_root.to_string_lossy().into_owned();
+            let mut binding: PairBinding = serde_json::from_value(serde_json::json!({
+                "mainAddr": "t1",
+                "cwd": workspace.to_string_lossy(),
+                "spec": PairSubSpec::with_agent("fake"),
+                "boundMs": 1,
+                "updatedMs": 1
+            }))
+            .unwrap();
+            binding.active_worktree = Some(session_root.clone());
+            binding.active_worktree_base = Some(multi_repo_base_digest(&manifest).unwrap());
+            binding.active_worktree_branch = Some(MULTI_REPO_CANDIDATE_TARGET_BRANCH.to_string());
+            binding.active_worktree_subdir = Some(String::new());
+            binding.multi_repo_manifest = Some(manifest.clone());
+            binding.history.push(PairDispatchRecord {
+                id: "dp_retire_task".into(),
+                task_id: Some("dp_retire_task".into()),
+                worktree: Some(session_root),
+                status: "done".into(),
+                delivery: Some("commits".into()),
+                ..Default::default()
+            });
+            let mut state = PairStateFile::default();
+            state.bindings.insert("t1".into(), binding.clone());
+            let state_path = store::state_path_from_state_dir(&paths.state);
+            fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+            store::save_state(&state_path, &state).unwrap();
+            let runtime = PairRuntime::open(&paths).unwrap();
+            Self { _scratch: scratch, paths, pair_dir, manifest, binding, runtime, state }
+        }
+
+        fn retire(&mut self) -> RetiredCheckout {
+            self.runtime.retire_checkout_with_reason(&mut self.state, &self.binding, false, "unbind");
+            let path = self.manifest.session_root.to_string_lossy().into_owned();
+            self.state.retired_worktrees.get(&path).cloned().expect("retired ledger entry")
+        }
+    }
+
+    fn assert_released(outcome: ReleaseOutcome) {
+        match outcome {
+            ReleaseOutcome::Released { recovery_ref } => assert!(recovery_ref.is_none()),
+            ReleaseOutcome::Quarantined { reason, .. } => panic!("expected released, quarantined: {reason}"),
+            ReleaseOutcome::NeedsAttention { reason } => panic!("expected released, needs attention: {reason}"),
+            ReleaseOutcome::Retryable { reason } => panic!("expected released, retryable: {reason}"),
+        }
+    }
+
+    fn assert_quarantined(outcome: ReleaseOutcome) -> (Vec<worktree::UncoveredPath>, String) {
+        match outcome {
+            ReleaseOutcome::Quarantined { uncovered, reason, .. } => (uncovered, reason),
+            ReleaseOutcome::Released { .. } => panic!("expected quarantined, was released"),
+            ReleaseOutcome::NeedsAttention { reason } => panic!("expected quarantined, needs attention: {reason}"),
+            ReleaseOutcome::Retryable { reason } => panic!("expected quarantined, retryable: {reason}"),
+        }
+    }
+
+    fn assert_needs_attention(outcome: ReleaseOutcome) -> String {
+        match outcome {
+            ReleaseOutcome::NeedsAttention { reason } => reason,
+            ReleaseOutcome::Released { .. } => panic!("expected needs attention, was released"),
+            ReleaseOutcome::Quarantined { reason, .. } => panic!("expected needs attention, quarantined: {reason}"),
+            ReleaseOutcome::Retryable { reason } => panic!("expected needs attention, retryable: {reason}"),
+        }
+    }
+
+    #[test]
+    fn retired_multi_repo_checkout_clean_release_removes_worktrees_and_branches() {
+        let mut env = Env::new("clean");
+        let entry = env.retire();
+        assert_eq!(entry.state, RetentionState::Pending);
+        assert!(entry.marker.starts_with("multi_repo="), "{}", entry.marker);
+        assert_eq!(entry.multi_repo_manifest.as_ref(), Some(&env.manifest));
+        assert_eq!(entry.repo_root, None);
+
+        let serialized = serde_json::to_value(&entry).unwrap();
+        assert!(serialized.get("multiRepoManifest").is_some());
+        let roundtrip: RetiredCheckout = serde_json::from_value(serialized).unwrap();
+        assert_eq!(roundtrip.multi_repo_manifest.as_ref(), Some(&env.manifest));
+
+        assert_released(entry.release(&env.pair_dir, &env.manifest.session_root));
+        assert!(!env.manifest.session_root.exists(), "clean aggregate checkout must be fully removed");
+        assert!(!task_checkout_manifest_path(&env.manifest.session_root).exists());
+        for repo in &env.manifest.repos {
+            assert!(!repo.worktree_path.exists());
+            assert_eq!(worktree_count(&repo.origin_root), 1);
+            assert!(!branch_exists(&repo.origin_root, &repo.branch), "Core-owned task branch must be removed");
+        }
+        let _ = &env.paths;
+    }
+
+    #[test]
+    fn retired_multi_repo_checkout_preserves_dirty_and_moved_worktrees() {
+        let mut env = Env::new("dirty");
+        let entry = env.retire();
+        let dirty = env.manifest.repos[1].worktree_path.join("dirty.txt");
+        fs::write(&dirty, "uncommitted\n").unwrap();
+        let (uncovered, reason) = assert_quarantined(entry.release(&env.pair_dir, &env.manifest.session_root));
+        assert_eq!(uncovered.len(), 1);
+        assert_eq!(uncovered[0].path, "group/A2");
+        assert!(reason.contains("uncommitted"), "{reason}");
+        assert!(env.manifest.session_root.exists());
+        for repo in &env.manifest.repos {
+            assert!(repo.worktree_path.is_dir());
+            assert!(branch_exists(&repo.origin_root, &repo.branch));
+        }
+
+        let mut env = Env::new("moved");
+        let entry = env.retire();
+        let moved = &env.manifest.repos[0];
+        run_git(&moved.worktree_path, &["commit", "--allow-empty", "-m", "worker commit"]);
+        let moved_head = run_git(&moved.worktree_path, &["rev-parse", "HEAD"]);
+        let (uncovered, reason) = assert_quarantined(entry.release(&env.pair_dir, &env.manifest.session_root));
+        assert!(uncovered.is_empty());
+        assert!(reason.contains("commits") || reason.contains("moved"), "{reason}");
+        assert!(env.manifest.session_root.exists());
+        for repo in &env.manifest.repos {
+            assert!(repo.worktree_path.is_dir());
+            assert!(branch_exists(&repo.origin_root, &repo.branch));
+        }
+        assert_eq!(run_git(&moved.origin_root, &["rev-parse", &format!("refs/heads/{}", moved.branch)]), moved_head);
+    }
+
+    #[test]
+    fn retired_multi_repo_checkout_needs_attention_on_tamper_and_unsafe_path() {
+        // Tampered ownership marker: retirement tracking falls back to NeedsAttention and release refuses.
+        let mut env = Env::new("tampered-marker");
+        let marker = marker_path(&env.manifest.repos[1].worktree_path);
+        let original = fs::read_to_string(&marker).unwrap();
+        let tampered: String =
+            original.lines().filter(|line| !line.starts_with("branch=")).collect::<Vec<_>>().join("\n");
+        fs::write(&marker, tampered).unwrap();
+        let entry = env.retire();
+        assert_eq!(entry.state, RetentionState::NeedsAttention);
+        assert!(entry.multi_repo_manifest.is_some());
+        let reason = assert_needs_attention(entry.release(&env.pair_dir, &env.manifest.session_root));
+        assert!(reason.contains("ownership") || reason.contains("branch") || reason.contains("marker"), "{reason}");
+        assert!(env.manifest.session_root.exists());
+        for repo in &env.manifest.repos {
+            assert!(repo.worktree_path.is_dir());
+            assert!(branch_exists(&repo.origin_root, &repo.branch));
+        }
+        fs::write(&marker, original).unwrap();
+
+        // Tampered on-disk manifest after clean enqueue: release refuses and preserves everything.
+        let mut env = Env::new("tampered-manifest");
+        let entry = env.retire();
+        let manifest_path = task_checkout_manifest_path(&env.manifest.session_root);
+        let original = fs::read_to_string(&manifest_path).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&original).unwrap();
+        json["repos"][0]["base_head"] = serde_json::Value::String("0".repeat(40));
+        fs::write(&manifest_path, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+        let reason = assert_needs_attention(entry.release(&env.pair_dir, &env.manifest.session_root));
+        assert!(reason.contains("ownership") || reason.contains("base") || reason.contains("marker"), "{reason}");
+        assert!(env.manifest.session_root.exists());
+        fs::write(&manifest_path, original).unwrap();
+
+        // A spoofed path outside the managed tasks root is never touched.
+        let mut env = Env::new("spoof");
+        let entry = env.retire();
+        let spoof = fs::canonicalize(&env.binding.cwd).unwrap().join("A1");
+        assert!(validate_multi_repo_path(&env.pair_dir, &spoof).is_err());
+        let mut spoofed = entry.clone();
+        spoofed.multi_repo_manifest = Some(env.manifest.clone());
+        let reason = assert_needs_attention(spoofed.release(&env.pair_dir, &spoof));
+        assert!(reason.contains("outside") || reason.contains("manifest") || reason.contains("changed"), "{reason}");
+        assert!(spoof.join("README.md").is_file());
+        assert!(env.manifest.session_root.exists());
+    }
+
+    #[test]
+    fn retired_checkout_legacy_json_defaults_multi_repo_manifest_to_none() {
+        let legacy = serde_json::json!({
+            "checkoutId": "wt_legacy",
+            "main": "t1",
+            "owner": "/tmp/owner",
+            "marker": "repo=/tmp/repo\nbase=x\ncreated=y\n",
+            "kept": null
+        });
+        let entry: RetiredCheckout = serde_json::from_value(legacy).unwrap();
+        assert!(entry.multi_repo_manifest.is_none());
+        assert_eq!(entry.state, RetentionState::Pending);
+        let serialized = serde_json::to_value(&entry).unwrap();
+        assert!(serialized.get("multiRepoManifest").is_none());
+        assert_eq!(MULTI_REPO_TASK_MANIFEST, "herdr2-multi-task-checkout.json");
     }
 }
