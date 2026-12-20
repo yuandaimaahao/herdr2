@@ -6,7 +6,7 @@
 
 #### 新增功能
 
-- **本地多 Git 仓库工作区发现与状态聚合**：从非 Git 项目根目录启动 Agent 时，Core 可发现独立子仓库并通过 `h2 workspace repos` 查询分支、HEAD 与变更路径，桌面 Changes 和工作区状态栏展示聚合状态；Pair 与 Drove 的默认基线记录也会按发现到的仓库处理。
+- **本地多 Git 仓库工作区发现与状态聚合**：从非 Git 项目根目录启动 Agent 时，Core 可发现独立子仓库并通过 `h2 workspace repos` 查询分支、HEAD 与变更路径，桌面 Changes 和工作区状态栏展示聚合状态；Changes 支持按仓库和文件范围安全提交；Checkpoint 支持逐仓快照、空轮次、pre-turn 基线、跨仓 diff 和安全回滚；`workspace.worktree_plan` 提供无副作用的聚合 Worktree 规划。Pair 对暂未支持的聚合候选协议在创建目录前明确拒绝，Worktree manifest 提供逐仓创建失败回收、所有权校验和安全清理；Drove 的默认基线记录按发现到的仓库处理。
 - **Pair Provider `verification` 验收门禁与结构化进展阶段**：新增可选 Provider `verification` 验收门禁（`op=verification`，与自述 `workerCheck` 分离，支持 `build`/`deploy`/`device-check`/`feature-check` 子集，跨返工、变基、恢复、`takeover`/`finish` 与合入前再核验保留），以及 `pair_progress` 可选结构化 `stage`，并在桌面时间线展示。
 - **AI 助手设置支持一键拉取模型列表**：在设置页 AI 助手配置中新增「拉取模型」按钮，支持协议探测、加载态反馈与状态提示，并在修改地址或密钥时清理过期结果。
 
@@ -19,7 +19,7 @@
 
 #### New Features
 
-- **Local Multi-Git Workspace Discovery & Status Aggregation**: Discover independent repositories below a non-Git project root, expose branch, HEAD, and changed paths through `h2 workspace repos`, show the aggregate in Changes and the workspace status bar, and initialize Pair/Drove default baselines per discovered repository.
+- **Local Multi-Git Workspace Discovery & Status Aggregation**: Discover independent repositories below a non-Git project root, expose branch, HEAD, and changed paths through `h2 workspace repos`, show the aggregate in Changes and the workspace status bar, support repository/file-scoped safe commits, per-repository checkpoints including no-op and pre-turn baselines, cross-repository diff and guarded rollback, and provide the side-effect-free `workspace.worktree_plan` manifest. Pair rejects unsupported aggregate candidate protocols before creating directories, while the Worktree manifest provides all-or-nothing creation, ownership validation, and safe cleanup. Pair/Drove default baselines remain per discovered repository.
 - **Pair Provider `verification` Gate & Structured Progress Stages**: Add an optional provider `verification` gate (`op=verification`, distinct from self-reported `workerCheck`, supporting subsets of `build`/`deploy`/`device-check`/`feature-check` and preserved across rework, rebase, resume, `takeover`/`finish`, and pre-merge re-checks) plus optional structured `stage` values on `pair_progress` shown in the desktop timeline.
 - **Fetch Models Button in AI Assistant Settings**: Add a Fetch Models button to AI assistant settings with protocol detection, loading and status feedback, and automatic clearing of stale results when endpoint or key changes.
 
