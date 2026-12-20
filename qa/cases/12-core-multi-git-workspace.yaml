@@ -52,3 +52,30 @@ cases:
       - "The result is deterministic and contains per-repo logical_name, origin_root, relative_path, base_head, branch, worktree_path, exec_cwd, repository_count, and session_root."
       - "Planning is strictly read-only: no directories, worktree registrations, branches, or state files are created."
       - "Git workspace roots, repositories without a valid HEAD, unsafe/duplicate logical names or paths, and invalid tags return actionable invalid_params errors; defaults remain unlimited depth with no exclusions."
+
+  - id: TC-WS-003
+    feature: F24
+    title: 显式多仓库按路径安全提交、dry-run 与部分失败结果 (workspace.commit scoped commits & partial results)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P1
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: [workspace.commit]
+      cli: ["h2 workspace commit --selection A1:path --message TEXT --dry-run"]
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Temporary non-Git workspace A contains independent committed repositories A1 and A2 with selected and unselected dirty files."
+      - "Run an isolated herdr2 daemon and record each repository HEAD and status."
+    steps:
+      - "Call `workspace.commit` with `dry_run: true`, explicit repo/path selections, and a message; verify no Git state changes."
+      - "Call `workspace.commit` with selections for A1 and A2 and verify each repository stages and commits only its selected paths; unselected dirty or untracked paths remain uncommitted."
+      - "Call with one valid repo and one missing path selection to verify per-repo partial results and command phases."
+      - "Call with empty selections, empty message, duplicate paths, escaping/absolute paths, unknown repository, and a Git workspace root; verify invalid_params errors and no commits."
+    oracles:
+      - "Commands never use unscoped `git add -A` or `git commit`; each repository gets explicit paths after `--` and selected paths from other repositories are never included."
+      - "Results include per-repository logical_name, root, paths, attempted/succeeded/failed booleans, phase (`dry_run`/`add`/`commit`/`done`), and error; partial failures preserve successful repository commits."
+      - "dry_run performs validation only and leaves HEAD, index, and working tree untouched."
+      - "Invalid selections are rejected before any repository is committed without weakening single-repository behavior."

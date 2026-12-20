@@ -1067,8 +1067,9 @@ features:
       read-only per-repository status, and deterministic multi-repository session worktree
       planning (`worktree/multi_repo.rs`, `workspace.worktree_plan`) that validates repository
       HEADs and security-checked relative paths without creating worktrees. Also covers the
-      CLI `h2 workspace repos` and `h2 workspace worktree-plan` entry points and the
-      fail-closed Pair isolation preflight for aggregate non-Git multi-repository roots.
+      CLI `h2 workspace repos`, `h2 workspace worktree-plan`, and explicit scoped
+      `workspace.commit` orchestration (`h2 workspace commit`, dry-run and partial per-repo
+      results) plus the fail-closed Pair isolation preflight for aggregate non-Git roots.
     tiers: [L1-core-isolated]
     source_globs:
       - "herdr-core/crates/herdr2/src/workspace_repos.rs"
@@ -1080,6 +1081,7 @@ features:
       rpc:
         - workspace.repos
         - workspace.worktree_plan
+        - workspace.commit
       app_commands: []
       mods: []
       frames: []

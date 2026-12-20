@@ -68,6 +68,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("checkpoint bisect", "checkpoint.bisect"),
     ("workspace repos", "workspace.repos"),
     ("workspace worktree-plan", "workspace.worktree_plan"),
+    ("workspace commit", "workspace.commit"),
     ("session ls", "session.list"),
     ("session read", "session.read"),
     ("adapter status", "adapter.status"),

@@ -71,7 +71,7 @@ mod worktree;
 pub(crate) use run::{agent_env, child_env, not_stopping, tail_address};
 pub use types::*;
 use waiting::*;
-use workspace::{workspace_repos, workspace_worktree_plan};
+use workspace::{workspace_commit, workspace_repos, workspace_worktree_plan};
 
 /// The whole API as an OpenRPC document, generated from the method table.
 pub fn openrpc() -> serde_json::Value {
@@ -109,6 +109,9 @@ methods! { 'a => Ctx<'a>;
         errors ["invalid_params"];
     "workspace.worktree_plan" => workspace_worktree_plan, WorkspaceWorktreePlanParams => WorkspaceWorktreePlanResult,
         "Plan deterministic per-repository session worktrees for a non-Git multi-repository workspace without creating them.",
+        errors ["invalid_params"];
+    "workspace.commit" => workspace_commit, WorkspaceCommitParams => WorkspaceCommitResult,
+        "Stage and commit explicitly selected repository-relative paths per discovered repository without an unscoped Git command.",
         errors ["invalid_params"];
     "server.stop" => server_stop, Empty => StopResult,
         "Stop the core and its ACP agents. Kept agents recover when the core next starts.",

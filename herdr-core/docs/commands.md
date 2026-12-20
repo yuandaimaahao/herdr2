@@ -4870,11 +4870,28 @@ Usage: h2 workspace [OPTIONS] <COMMAND>
 Commands:
   repos          Discover independent Git repositories below a project directory
   worktree-plan  Plan read-only multi-repository session worktrees without creating them
+  commit         Stage and commit selected repository-relative paths in independent Git repositories
   help           Print this message or the help of the given subcommand(s)
 
 Options:
       --json  JSON output even in a terminal
   -h, --help  Print help
+```
+
+## h2 workspace commit
+
+```text
+Stage and commit selected repository-relative paths in independent Git repositories
+
+Usage: h2 workspace commit [OPTIONS] --selection <REPO:PATH> --message <TEXT>
+
+Options:
+      --cwd <CWD>              Project directory. It may be a non-Git directory containing independent Git repositories. Defaults to the current directory
+      --json                   JSON output even in a terminal
+      --selection <REPO:PATH>  Repository/path selection in `REPO:PATH` form (repeatable; REPO is a logical name from `workspace repos`)
+  -m, --message <TEXT>         Commit message shared by every selected repository
+      --dry-run                Validate selections and report the planned per-repository commits without running Git
+  -h, --help                   Print help
 ```
 
 ## h2 workspace repos

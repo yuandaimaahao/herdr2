@@ -22,6 +22,7 @@ pub struct CoreInfo {
 pub struct Empty {}
 
 pub use super::workspace::{
+    WorkspaceCommitParams, WorkspaceCommitRepositoryResult, WorkspaceCommitResult, WorkspaceCommitSelection,
     WorkspaceReposParams, WorkspaceReposResult, WorkspaceWorktreePlanParams, WorkspaceWorktreePlanResult,
 };
 

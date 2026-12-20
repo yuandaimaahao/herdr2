@@ -1,7 +1,7 @@
 use clap::{Args, Subcommand};
 use serde_json::json;
 
-use crate::api::{WorkspaceReposParams, WorkspaceWorktreePlanParams};
+use crate::api::{WorkspaceCommitParams, WorkspaceReposParams, WorkspaceWorktreePlanParams};
 use crate::paths::Paths;
 
 use super::{Out, call};
@@ -18,6 +18,8 @@ pub enum WorkspaceSub {
     Repos(WorkspaceReposParams),
     /// Plan read-only multi-repository session worktrees without creating them.
     WorktreePlan(WorkspaceWorktreePlanParams),
+    /// Stage and commit selected repository-relative paths in independent Git repositories.
+    Commit(WorkspaceCommitParams),
 }
 
 fn worktree_plan_human(value: &serde_json::Value) -> String {
@@ -37,6 +39,41 @@ fn worktree_plan_human(value: &serde_json::Value) -> String {
             let path = repo["worktree_path"].as_str().unwrap_or("?");
             lines.push(format!("  {name:<24} {branch:<48} {head:<12}  {path}"));
         }
+    }
+    lines.join("\n")
+}
+
+fn commit_human(value: &serde_json::Value) -> String {
+    let count = value["repository_count"].as_u64().unwrap_or(0);
+    let dry_run = value["dry_run"].as_bool().unwrap_or(false);
+    let message = value["message"].as_str().unwrap_or("");
+    let succeeded = value["succeeded_count"].as_u64().unwrap_or(0);
+    let failed = value["failed_count"].as_u64().unwrap_or(0);
+    let mode = if dry_run { "dry-run" } else { "commit" };
+    let mut lines =
+        vec![format!("workspace {mode}: {count} repository selection(s), {succeeded} succeeded, {failed} failed")];
+    if let Some(repos) = value["repositories"].as_array() {
+        for repo in repos {
+            let name = repo["logical_name"].as_str().unwrap_or("?");
+            let phase = repo["phase"].as_str().unwrap_or("?");
+            let paths = repo["paths"]
+                .as_array()
+                .map(|items| items.iter().filter_map(|p| p.as_str()).collect::<Vec<_>>().join(", "))
+                .unwrap_or_default();
+            if dry_run {
+                lines.push(format!("  {name} [{phase}] would commit: {paths}"));
+            } else if repo["failed"].as_bool().unwrap_or(false) {
+                let error = repo["error"].as_str().unwrap_or("git failed");
+                lines.push(format!("  {name} failed at {phase}: {error} ({paths})"));
+            } else if repo["succeeded"].as_bool().unwrap_or(false) {
+                lines.push(format!("  {name} succeeded [{phase}]: {paths}"));
+            } else {
+                lines.push(format!("  {name} [{phase}]: {paths}"));
+            }
+        }
+    }
+    if !message.is_empty() {
+        lines.push(format!("  message: {message}"));
     }
     lines.join("\n")
 }
@@ -69,6 +106,11 @@ pub fn execute(paths: &Paths, cli: WorkspaceCli) -> Result<Out, crate::rpc::RpcE
         WorkspaceSub::WorktreePlan(params) => {
             let value = call(paths, "workspace.worktree_plan", json!(params))?;
             let human = worktree_plan_human(&value);
+            Ok(Out { json: value, human })
+        }
+        WorkspaceSub::Commit(params) => {
+            let value = call(paths, "workspace.commit", json!(params))?;
+            let human = commit_human(&value);
             Ok(Out { json: value, human })
         }
     }
@@ -210,5 +252,66 @@ mod tests {
             "repositories": []
         }));
         assert!(empty.contains("No Git repositories to plan"), "{empty}");
+    }
+
+    fn parsed_commit(args: &[&str]) -> WorkspaceCommitParams {
+        let cli = Cli::try_parse_from([&["h2", "workspace", "commit"], args].concat()).unwrap();
+        match cli.cmd.unwrap() {
+            Cmd::Workspace(WorkspaceCli { sub: WorkspaceSub::Commit(params) }) => params,
+            _ => panic!("expected workspace commit command"),
+        }
+    }
+
+    #[test]
+    fn workspace_commit_cli_and_json_parse_repeated_selections_and_dry_run() {
+        let params = parsed_commit(&[
+            "--cwd",
+            "/work/project",
+            "--selection",
+            "A1:src/a.js",
+            "--selection",
+            "A2:README.md",
+            "--message",
+            "fix scoped commit",
+            "--dry-run",
+        ]);
+        assert_eq!(params.cwd.as_deref(), Some("/work/project"));
+        assert_eq!(params.message, "fix scoped commit");
+        assert!(params.dry_run);
+        assert_eq!(params.selections.len(), 2);
+        assert_eq!(params.selections[0].repo, "A1");
+        assert_eq!(params.selections[0].path, "src/a.js");
+        assert_eq!(params.selections[1].repo, "A2");
+        assert_eq!(params.selections[1].path, "README.md");
+        assert!(Cli::try_parse_from(["h2", "workspace", "commit", "--selection", "bad", "--message", "x"]).is_err());
+        assert!(Cli::try_parse_from(["h2", "workspace", "commit", "--message", "x"]).is_err());
+
+        let json_params: WorkspaceCommitParams = serde_json::from_str(
+            r#"{"cwd":"/work/project","message":"fix","selections":[{"repo":"A1","path":"a.txt"},{"repo":"A2","path":"b.txt"}]}"#,
+        )
+        .unwrap();
+        assert!(!json_params.dry_run);
+        assert_eq!(json_params.selections.len(), 2);
+        assert_eq!(json_params.selections[1].repo, "A2");
+        let encoded = serde_json::to_value(&json_params).unwrap();
+        assert_eq!(encoded["selections"][0]["path"], "a.txt");
+        assert!(encoded.get("dry_run").is_none());
+
+        let human = commit_human(&json!({
+            "workspace_root": "/work/project",
+            "dry_run": false,
+            "message": "fix",
+            "repository_count": 2,
+            "attempted_count": 2,
+            "succeeded_count": 1,
+            "failed_count": 1,
+            "repositories": [
+                {"logical_name":"A1","root":"/work/A1","paths":["a.txt"],"attempted":true,"succeeded":true,"failed":false,"phase":"done","multi_repo":null},
+                {"logical_name":"A2","root":"/work/A2","paths":["b.txt"],"attempted":true,"succeeded":false,"failed":true,"phase":"commit","error":"nothing to commit"}
+            ]
+        }));
+        assert!(human.contains("workspace commit: 2 repository selection(s), 1 succeeded, 1 failed"), "{human}");
+        assert!(human.contains("A1 succeeded [done]: a.txt"), "{human}");
+        assert!(human.contains("A2 failed at commit: nothing to commit (b.txt)"), "{human}");
     }
 }

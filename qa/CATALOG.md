@@ -5,10 +5,10 @@
 ## Summary
 
 - **Features**: 24
-- **Test Cases**: 129
-- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 90, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
-- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 102
-- **By Priority**: `P0`: 73, `P1`: 48, `P2`: 8
+- **Test Cases**: 130
+- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 91, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
+- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 103
+- **By Priority**: `P0`: 73, `P1`: 49, `P2`: 8
 
 ## Feature Coverage
 
@@ -37,7 +37,7 @@
 | `F21` | `cross-cutting` | 原生 Cron 定时调度器、回收站生命周期与桌面 Cron 面板 | L0-static, L1-core-isolated, L2-app-sandbox | 4 | 18 / 3 / 1 / 0 |
 | `F22` | `herdr-core` | 多平台 IM 机器人桥接网关（飞书 / Telegram / 微信 / QQ） | L1-core-isolated, L2-app-sandbox | 2 | 16 / 0 / 0 / 0 |
 | `F23` | `herdr-core` | 远程 HTTP/WebSocket 移动网关与设备配对授权 | L1-core-isolated | 1 | 5 / 0 / 0 / 0 |
-| `F24` | `herdr-core` | 本地多 Git 工作区发现、状态聚合与无副作用 Worktree 规划 | L1-core-isolated | 2 | 2 / 0 / 0 / 0 |
+| `F24` | `herdr-core` | 本地多 Git 工作区发现、状态聚合与无副作用 Worktree 规划 | L1-core-isolated | 3 | 3 / 0 / 0 / 0 |
 
 ## Cases by Feature
 
@@ -377,7 +377,7 @@ Single-port remote HTTP/WebSocket gateway (`herdr-core/crates/herdr2/src/gateway
 
 ### F24: 本地多 Git 工作区发现、状态聚合与无副作用 Worktree 规划
 
-Non-Git workspace discovery of independent local Git repositories (`workspace_repos.rs`, `workspace.repos`) with stable relative logical names, max_depth/exclude scan options, read-only per-repository status, and deterministic multi-repository session worktree planning (`worktree/multi_repo.rs`, `workspace.worktree_plan`) that validates repository HEADs and security-checked relative paths without creating worktrees. Also covers the CLI `h2 workspace repos` and `h2 workspace worktree-plan` entry points and the fail-closed Pair isolation preflight for aggregate non-Git multi-repository roots.
+Non-Git workspace discovery of independent local Git repositories (`workspace_repos.rs`, `workspace.repos`) with stable relative logical names, max_depth/exclude scan options, read-only per-repository status, and deterministic multi-repository session worktree planning (`worktree/multi_repo.rs`, `workspace.worktree_plan`) that validates repository HEADs and security-checked relative paths without creating worktrees. Also covers the CLI `h2 workspace repos`, `h2 workspace worktree-plan`, and explicit scoped `workspace.commit` orchestration (`h2 workspace commit`, dry-run and partial per-repo results) plus the fail-closed Pair isolation preflight for aggregate non-Git roots.
 
 **Source globs**: `herdr-core/crates/herdr2/src/workspace_repos.rs`, `herdr-core/crates/herdr2/src/worktree/multi_repo.rs`, `herdr-core/crates/herdr2/src/api/workspace.rs`, `herdr-core/crates/herdr2/src/api/checkpoint_multi.rs`, `herdr-core/crates/herdr2/src/cli/workspace.rs`
 
@@ -385,3 +385,4 @@ Non-Git workspace discovery of independent local Git repositories (`workspace_re
 | --- | --- | --- | --- | --- | --- | --- |
 | `TC-WS-001` | 非 Git 根目录发现多仓库并读取只读状态与扫描选项 (workspace.repos discovery, status & scan options) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:1 |
 | `TC-WS-002` | 多仓库 Session Worktree 只读规划与非法路径拒绝 (workspace.worktree_plan read-only manifest & validation) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:1 |
+| `TC-WS-003` | 显式多仓库按路径安全提交、dry-run 与部分失败结果 (workspace.commit scoped commits & partial results) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:1 |

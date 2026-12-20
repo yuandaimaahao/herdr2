@@ -13262,6 +13262,120 @@
         ],
         "type": "object"
       },
+      "WorkspaceCommitRepositoryResult": {
+        "description": "Per-repository result for `workspace.commit`.",
+        "properties": {
+          "attempted": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failed": {
+            "type": "boolean"
+          },
+          "logical_name": {
+            "type": "string"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "phase": {
+            "description": "Command phase reached: `dry_run`, `add`, `commit`, or `done`.",
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "succeeded": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "logical_name",
+          "root",
+          "paths",
+          "attempted",
+          "succeeded",
+          "failed",
+          "phase"
+        ],
+        "type": "object"
+      },
+      "WorkspaceCommitResult": {
+        "properties": {
+          "attempted_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "failed_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "repositories": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceCommitRepositoryResult"
+            },
+            "type": "array"
+          },
+          "repository_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "succeeded_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workspace_root": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_root",
+          "dry_run",
+          "message",
+          "repositories",
+          "repository_count",
+          "attempted_count",
+          "succeeded_count",
+          "failed_count"
+        ],
+        "type": "object"
+      },
+      "WorkspaceCommitSelection": {
+        "description": "One repository/path selection for `workspace.commit`.",
+        "properties": {
+          "path": {
+            "description": "Repository-relative path to stage and commit.",
+            "type": "string"
+          },
+          "repo": {
+            "description": "Repository logical name from `workspace.repos`, or its absolute root path.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "path"
+        ],
+        "type": "object"
+      },
       "WorkspaceIsolation": {
         "description": "Three-tier workspace safety assessment for checkpoint file restoration.",
         "oneOf": [
@@ -13772,6 +13886,71 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/WorkspaceWorktreePlanResult"
+        }
+      }
+    },
+    {
+      "description": "Stage and commit explicitly selected repository-relative paths per discovered repository without an unscoped Git command.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        }
+      ],
+      "name": "workspace.commit",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Project directory. It may be a non-Git directory containing independent Git repositories. Defaults to the current directory.",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Project directory. It may be a non-Git directory containing independent Git repositories. Defaults to the current directory.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Validate selections and report the planned per-repository commits without running Git.",
+          "name": "dry_run",
+          "required": false,
+          "schema": {
+            "description": "Validate selections and report the planned per-repository commits without running Git.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Commit message shared by every selected repository.",
+          "name": "message",
+          "required": true,
+          "schema": {
+            "description": "Commit message shared by every selected repository.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Repository/path selection in `REPO:PATH` form (repeatable; REPO is a logical name from `workspace repos`).",
+          "name": "selections",
+          "required": false,
+          "schema": {
+            "default": [],
+            "description": "Repository/path selection in `REPO:PATH` form (repeatable; REPO is a logical name from `workspace repos`).",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceCommitSelection"
+            },
+            "type": "array"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/WorkspaceCommitResult"
         }
       }
     },
