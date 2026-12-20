@@ -253,16 +253,22 @@ fn explore_retained_worktree(binding: &PairBinding) -> Result<Option<ExploreDeci
             "restore or resolve the retained checkout before exploring",
         ));
     }
-    let norm = crate::worktree::normalize_owner(Path::new(&binding.cwd)).map_err(|e| {
-        RpcError::new(
-            "cannot_isolate",
-            format!(
-                "Pair requires an isolated Git worktree, but the bound cwd {} cannot be isolated: {e}",
-                binding.cwd
-            ),
-            "initialize the workspace as a Git repository with at least one commit, then retry",
-        )
-    })?;
+    let norm = match crate::worktree::normalize_owner(Path::new(&binding.cwd)) {
+        Ok(norm) => norm,
+        Err(e) => {
+            if let Some(error) = multi_repo_isolation_error(&binding.cwd) {
+                return Err(error);
+            }
+            return Err(RpcError::new(
+                "cannot_isolate",
+                format!(
+                    "Pair requires an isolated Git worktree, but the bound cwd {} cannot be isolated: {e}",
+                    binding.cwd
+                ),
+                "initialize the workspace as a Git repository with at least one commit, then retry",
+            ));
+        }
+    };
     crate::worktree::validate_owned_worktree(&norm.repo_root, &dir).map_err(RpcError::internal)?;
     let Some(target_branch) = binding.active_worktree_branch.clone().or(norm.branch.clone()) else {
         return Err(RpcError::new(
@@ -308,6 +314,30 @@ fn ensure_explore_isolation(state_dir: &Path, binding: &PairBinding) -> Result<E
     Ok(ExploreDecision { ctx: decision.ctx, preserved: false })
 }
 
+/// Precise fail-closed error when a Pair binding starts at a non-Git workspace containing
+/// independent Git repositories. The existing candidate/snapshot/commit machinery is
+/// single-repository and cannot safely represent aggregate refs, so no worktrees are created.
+pub(super) fn multi_repo_isolation_error(cwd: &str) -> Option<RpcError> {
+    let repos = crate::workspace_repos::discover_local_git_repos(Path::new(cwd));
+    if repos.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = repos.iter().take(4).map(|repo| repo.logical_name.as_str()).collect();
+    let more = if repos.len() > 4 { format!(" +{} more", repos.len() - 4) } else { String::new() };
+    let example = repos.first().map(|repo| repo.root.display().to_string()).unwrap_or_default();
+    Some(RpcError::new(
+        "cannot_isolate",
+        format!(
+            "multi-repository workspace {cwd} contains {} independent Git repositories ({}{more}); Pair isolation cannot safely represent aggregate commit-mode task branches, snapshot candidates, or merge refs yet, so no worktrees were created",
+            repos.len(),
+            names.join(", ")
+        ),
+        format!(
+            "bind Pair from one repository inside the workspace (for example {example}), or use Changes and checkpoints for the aggregate workspace; do not run `git init` at the workspace root as a workaround"
+        ),
+    ))
+}
+
 /// Resolves or creates the isolated worktree for a new dispatch. Fails closed when the owner
 /// path is not a Git work tree with a HEAD commit on a named branch.
 ///
@@ -326,16 +356,22 @@ pub(crate) fn ensure_dispatch_isolation(
     {
         return super::provider::prepare(state_dir, binding, new_task);
     }
-    let norm = crate::worktree::normalize_owner(std::path::Path::new(&binding.cwd)).map_err(|e| {
-        RpcError::new(
-            "cannot_isolate",
-            format!(
-                "Pair v2 requires an isolated Git worktree, but the bound cwd {} cannot be isolated: {e}",
-                binding.cwd
-            ),
-            "initialize the workspace as a Git repository with at least one commit, then re-dispatch",
-        )
-    })?;
+    let norm = match crate::worktree::normalize_owner(std::path::Path::new(&binding.cwd)) {
+        Ok(norm) => norm,
+        Err(e) => {
+            if let Some(error) = multi_repo_isolation_error(&binding.cwd) {
+                return Err(error);
+            }
+            return Err(RpcError::new(
+                "cannot_isolate",
+                format!(
+                    "Pair v2 requires an isolated Git worktree, but the bound cwd {} cannot be isolated: {e}",
+                    binding.cwd
+                ),
+                "initialize the workspace as a Git repository with at least one commit, then re-dispatch",
+            ));
+        }
+    };
 
     if norm.branch.is_none() {
         return Err(RpcError::new(

@@ -583,3 +583,83 @@ fn main_session_change_drops_sub_resume() {
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn multi_repo_pair_isolation_error_is_actionable_and_creates_nothing() {
+    use std::collections::BTreeSet;
+    use std::process::Command;
+    let root = crate::test_tmp().join(format!(
+        "h2-pair-multi-preflight-{}-{}",
+        std::process::id(),
+        crate::platform::random_hex()
+    ));
+    let workspace = root.join("workspace");
+    for name in ["A1", "A2"] {
+        let repo = workspace.join(name);
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-b", "main"]);
+        std::fs::write(repo.join("README.md"), "base\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-m", "base"]);
+        git(&["config", "herdr2.pairDelivery", "commits"]);
+    }
+    let plain = root.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    assert!(super::isolation::multi_repo_isolation_error(plain.to_str().unwrap()).is_none());
+
+    let error = super::isolation::multi_repo_isolation_error(workspace.to_str().unwrap()).unwrap();
+    assert_eq!(error.kind, "cannot_isolate");
+    assert!(error.message.contains("multi-repository workspace"), "{}", error.message);
+    assert!(error.message.contains("A1") && error.message.contains("A2"), "{}", error.message);
+    assert!(error.message.contains("commit-mode"), "{}", error.message);
+    assert!(error.message.contains("no worktrees were created"), "{}", error.message);
+    assert!(!error.message.contains("initialize the workspace"), "{}", error.message);
+    assert!(error.hint.contains("one repository"), "{}", error.hint);
+    assert!(error.hint.contains("do not run `git init`"), "{}", error.hint);
+    let entries: BTreeSet<String> = std::fs::read_dir(&workspace)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, BTreeSet::from(["A1".to_string(), "A2".to_string()]));
+
+    let binding: PairBinding = serde_json::from_value(serde_json::json!({
+        "mainAddr": "t1",
+        "cwd": workspace.to_string_lossy(),
+        "spec": PairSubSpec::with_agent("fake"),
+        "boundMs": 1,
+        "updatedMs": 1
+    }))
+    .unwrap();
+    let state_dir = root.join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    for formal in [false, true] {
+        let error = super::isolation::ensure_dispatch_isolation(
+            &state_dir,
+            &binding,
+            false,
+            "dp_multi_preflight",
+            formal,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, "cannot_isolate", "{error:?}");
+        assert!(error.message.contains("multi-repository workspace"), "{}", error.message);
+        assert!(error.message.contains("commit-mode"), "{}", error.message);
+        assert!(error.message.contains("no worktrees were created"), "{}", error.message);
+        assert!(!state_dir.join("worktrees").exists(), "preflight must not create any worktree directory");
+    }
+    let _ = std::fs::remove_dir_all(root);
+}

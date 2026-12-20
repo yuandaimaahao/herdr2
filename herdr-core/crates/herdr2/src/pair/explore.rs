@@ -742,6 +742,11 @@ async fn run_restricted(
 ) -> Result<PairExploreResult, RpcError> {
     let start = Instant::now();
     let owner = binding.cwd.clone();
+    if crate::worktree::normalize_owner(Path::new(&owner)).is_err()
+        && let Some(error) = super::isolation::multi_repo_isolation_error(&owner)
+    {
+        return Err(error);
+    }
     let parent = core.pair.state_dir().join("explore");
     let (checkout, cwd, base) = tokio::task::spawn_blocking(move || {
         let norm = worktree::normalize_owner(Path::new(&owner))?;

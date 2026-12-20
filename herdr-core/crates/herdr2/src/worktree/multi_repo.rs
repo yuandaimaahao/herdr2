@@ -6,6 +6,8 @@
 //! branches, or worktrees, and does not change session spawn or merge behavior.
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -46,6 +48,34 @@ pub struct MultiRepoWorktreeManifest {
     pub session_root: PathBuf,
     /// Per-repository entries, sorted by logical name.
     pub repos: Vec<MultiRepoWorktreeEntry>,
+}
+
+/// Aggregate checkout manifest file stored inside the daemon-owned session root.
+pub const MULTI_REPO_AGGREGATE_MANIFEST: &str = "herdr2-multi-checkout.json";
+
+/// Per-repository record persisted by an aggregate multi-repository checkout.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MultiRepoCheckoutEntry {
+    pub logical_name: String,
+    pub origin_root: PathBuf,
+    pub relative_path: String,
+    pub base_head: String,
+    pub worktree_path: PathBuf,
+    pub exec_cwd: PathBuf,
+}
+
+/// Persisted manifest for a daemon-owned aggregate checkout.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MultiRepoCheckoutManifest {
+    pub workspace_root: PathBuf,
+    pub session_tag: String,
+    pub session_root: PathBuf,
+    pub repos: Vec<MultiRepoCheckoutEntry>,
+}
+
+/// Path of the aggregate checkout manifest inside `session_root`.
+pub fn aggregate_manifest_path(session_root: &Path) -> PathBuf {
+    session_root.join(MULTI_REPO_AGGREGATE_MANIFEST)
 }
 
 /// Plans deterministic session worktrees for every independent Git repository discovered below
@@ -170,6 +200,281 @@ fn plan_from_repos(
         session_root,
         repos: entries,
     })
+}
+
+/// Creates a daemon-owned aggregate directory with one detached worktree per discovered
+/// repository, preserving relative paths and writing an ownership manifest. Any partial
+/// failure rolls back every worktree and directory created so far.
+pub fn create_multi_repo_aggregate_checkout(
+    workspace_root: &Path,
+    state_dir: &Path,
+    session_tag: &str,
+) -> Result<MultiRepoCheckoutManifest, String> {
+    let plan = plan_multi_repo_session_worktrees(workspace_root, state_dir, session_tag)?;
+    if plan.repos.is_empty() {
+        return Err("no Git repositories discovered to isolate".into());
+    }
+    create_aggregate_checkout_from_plan(&plan)
+}
+
+fn create_aggregate_checkout_from_plan(plan: &MultiRepoWorktreeManifest) -> Result<MultiRepoCheckoutManifest, String> {
+    let session_root = plan.session_root.as_path();
+    if session_root.symlink_metadata().is_ok() {
+        return Err(format!(
+            "aggregate checkout directory already exists: {}; refusing to overwrite",
+            session_root.display()
+        ));
+    }
+    fs::create_dir_all(session_root)
+        .map_err(|e| format!("failed creating aggregate checkout directory {}: {e}", session_root.display()))?;
+    let mut created: Vec<&MultiRepoWorktreeEntry> = Vec::new();
+    let result = (|| -> Result<MultiRepoCheckoutManifest, String> {
+        for entry in &plan.repos {
+            validate_relative_path(&entry.relative_path, "repository relative path")?;
+            super::require_hex_sha("session base", &entry.base_head)?;
+            let expected =
+                entry.relative_path.split('/').fold(session_root.to_path_buf(), |path, segment| path.join(segment));
+            if expected != entry.worktree_path || entry.exec_cwd != entry.worktree_path {
+                return Err(format!("unsafe or inconsistent planned worktree path for {}", entry.logical_name));
+            }
+            if let Some(parent) = expected.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed creating aggregate parent {}: {e}", parent.display()))?;
+            }
+            super::git(
+                &entry.origin_root,
+                &["worktree", "add", "--detach", &expected.to_string_lossy(), &entry.base_head],
+                &[],
+            )
+            .map_err(|e| format!("failed creating worktree for {}: {e}", entry.logical_name))?;
+            if let Err(e) = mark_aggregate_worktree(entry, plan) {
+                let _ = super::git(
+                    &entry.origin_root,
+                    &["worktree", "remove", "--force", &expected.to_string_lossy()],
+                    &[],
+                );
+                return Err(format!("failed marking aggregate worktree for {}: {e}", entry.logical_name));
+            }
+            created.push(entry);
+        }
+        let manifest = MultiRepoCheckoutManifest {
+            workspace_root: plan.workspace_root.clone(),
+            session_tag: plan.session_tag.clone(),
+            session_root: session_root.to_path_buf(),
+            repos: plan
+                .repos
+                .iter()
+                .map(|entry| MultiRepoCheckoutEntry {
+                    logical_name: entry.logical_name.clone(),
+                    origin_root: entry.origin_root.clone(),
+                    relative_path: entry.relative_path.clone(),
+                    base_head: entry.base_head.clone(),
+                    worktree_path: entry.worktree_path.clone(),
+                    exec_cwd: entry.exec_cwd.clone(),
+                })
+                .collect(),
+        };
+        let bytes = serde_json::to_vec_pretty(&manifest)
+            .map_err(|e| format!("failed serializing aggregate checkout manifest: {e}"))?;
+        let manifest_path = aggregate_manifest_path(session_root);
+        if manifest_path.symlink_metadata().is_ok() {
+            return Err(format!("aggregate manifest already exists: {}", manifest_path.display()));
+        }
+        fs::write(&manifest_path, bytes).map_err(|e| format!("failed writing aggregate checkout manifest: {e}"))?;
+        Ok(manifest)
+    })();
+    if result.is_err() {
+        for entry in created.iter().rev() {
+            let _ = super::git(
+                &entry.origin_root,
+                &["worktree", "remove", "--force", &entry.worktree_path.to_string_lossy()],
+                &[],
+            );
+        }
+        let _ = fs::remove_file(aggregate_manifest_path(session_root));
+        let _ = remove_empty_tree(session_root);
+    }
+    result
+}
+
+fn mark_aggregate_worktree(entry: &MultiRepoWorktreeEntry, plan: &MultiRepoWorktreeManifest) -> Result<(), String> {
+    let marker = super::ownership_marker_path(&entry.worktree_path)?;
+    if marker.symlink_metadata().is_ok() {
+        return Err(format!("ownership marker already exists for {}", entry.worktree_path.display()));
+    }
+    let body = format!(
+        "repo={}\nbase={}\ncreated={}\naggregate={}\n",
+        entry.origin_root.display(),
+        entry.base_head,
+        plan.session_tag,
+        plan.session_root.display()
+    );
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)
+        .and_then(|mut file| file.write_all(body.as_bytes()))
+        .map_err(|e| format!("failed writing aggregate ownership marker: {e}"))?;
+    super::reuse::write_active_base(&entry.worktree_path, &entry.base_head);
+    Ok(())
+}
+
+fn remove_empty_tree(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return fs::remove_dir(dir).is_ok();
+    };
+    for entry in entries.flatten() {
+        if let Ok(file_type) = entry.file_type()
+            && file_type.is_dir()
+            && !file_type.is_symlink()
+        {
+            let _ = remove_empty_tree(&entry.path());
+        }
+    }
+    fs::remove_dir(dir).is_ok()
+}
+
+/// Validates an aggregate checkout manifest, every owned worktree marker, registration, and
+/// recorded `HEAD`. Read-only; returns the persisted manifest.
+pub fn validate_multi_repo_aggregate_checkout(session_root: &Path) -> Result<MultiRepoCheckoutManifest, String> {
+    let metadata = session_root
+        .symlink_metadata()
+        .map_err(|e| format!("aggregate checkout directory {} is unavailable: {e}", session_root.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(format!("refusing invalid aggregate checkout directory: {}", session_root.display()));
+    }
+    let root = session_root
+        .canonicalize()
+        .map_err(|e| format!("aggregate checkout directory {} is unavailable: {e}", session_root.display()))?;
+    let manifest_path = aggregate_manifest_path(&root);
+    let manifest_meta = manifest_path
+        .symlink_metadata()
+        .map_err(|e| format!("missing aggregate ownership manifest {}: {e}", manifest_path.display()))?;
+    if manifest_meta.file_type().is_symlink() || !manifest_meta.is_file() {
+        return Err(format!("invalid aggregate ownership manifest: {}", manifest_path.display()));
+    }
+    let manifest: MultiRepoCheckoutManifest =
+        serde_json::from_slice(&fs::read(&manifest_path).map_err(|e| format!("cannot read aggregate manifest: {e}"))?)
+            .map_err(|e| format!("invalid aggregate manifest {}: {e}", manifest_path.display()))?;
+    validate_session_tag(&manifest.session_tag)?;
+    if manifest.session_root != root {
+        return Err("aggregate manifest session root does not match its directory".into());
+    }
+    if manifest.repos.is_empty() {
+        return Err("aggregate manifest contains no repositories".into());
+    }
+    let workspace_root = manifest
+        .workspace_root
+        .canonicalize()
+        .map_err(|e| format!("aggregate workspace root {} is unavailable: {e}", manifest.workspace_root.display()))?;
+    if workspace_root != manifest.workspace_root {
+        return Err("aggregate manifest workspace root is not canonical".into());
+    }
+    let mut seen_logical = BTreeSet::new();
+    let mut seen_relative = BTreeSet::new();
+    let mut seen_worktrees = BTreeSet::new();
+    for entry in &manifest.repos {
+        validate_relative_path(&entry.logical_name, "logical repository name")?;
+        validate_relative_path(&entry.relative_path, "repository relative path")?;
+        super::require_hex_sha("base_head", &entry.base_head)?;
+        if !seen_logical.insert(entry.logical_name.clone()) {
+            return Err(format!("duplicate logical repository name in aggregate manifest: {}", entry.logical_name));
+        }
+        if !seen_relative.insert(entry.relative_path.clone()) {
+            return Err(format!("duplicate repository relative path in aggregate manifest: {}", entry.relative_path));
+        }
+        let expected_root = entry.relative_path.split('/').fold(root.clone(), |path, segment| path.join(segment));
+        if entry.worktree_path != expected_root || entry.exec_cwd != entry.worktree_path {
+            return Err(format!("unsafe or inconsistent aggregate worktree path for {}", entry.logical_name));
+        }
+        if !seen_worktrees.insert(entry.worktree_path.clone()) {
+            return Err(format!("duplicate worktree path in aggregate manifest: {}", entry.worktree_path.display()));
+        }
+        let origin = entry
+            .origin_root
+            .canonicalize()
+            .map_err(|e| format!("origin repository {} is unavailable: {e}", entry.origin_root.display()))?;
+        if origin != entry.origin_root {
+            return Err(format!("origin repository root is not canonical: {}", entry.origin_root.display()));
+        }
+        let expected_origin =
+            entry.relative_path.split('/').fold(workspace_root.clone(), |path, segment| path.join(segment));
+        if origin != expected_origin {
+            return Err(format!("aggregate manifest origin does not match workspace path for {}", entry.logical_name));
+        }
+        super::validate_owned_worktree(&origin, &entry.worktree_path)?;
+        let marker_path = super::ownership_marker_path(&entry.worktree_path)?;
+        let marker_meta = marker_path
+            .symlink_metadata()
+            .map_err(|e| format!("missing aggregate ownership marker {}: {e}", marker_path.display()))?;
+        if marker_meta.file_type().is_symlink() || !marker_meta.is_file() {
+            return Err(format!("invalid aggregate ownership marker: {}", marker_path.display()));
+        }
+        let marker =
+            fs::read_to_string(&marker_path).map_err(|e| format!("cannot read aggregate ownership marker: {e}"))?;
+        let marker_repo = marker_value(&marker, "repo")
+            .ok_or_else(|| format!("aggregate ownership marker missing repo for {}", entry.logical_name))?;
+        let marker_repo_canon = Path::new(marker_repo)
+            .canonicalize()
+            .map_err(|e| format!("aggregate ownership marker repo is unavailable: {e}"))?;
+        if marker_repo_canon != origin {
+            return Err(format!("aggregate worktree for {} is owned by another repository", entry.logical_name));
+        }
+        if marker_value(&marker, "base") != Some(entry.base_head.as_str()) {
+            return Err(format!("aggregate worktree for {} has a mismatched base marker", entry.logical_name));
+        }
+        let marker_aggregate = marker_value(&marker, "aggregate")
+            .ok_or_else(|| format!("aggregate ownership marker missing session for {}", entry.logical_name))?;
+        let marker_aggregate_canon = Path::new(marker_aggregate)
+            .canonicalize()
+            .map_err(|e| format!("aggregate ownership marker session is unavailable: {e}"))?;
+        if marker_aggregate_canon != root {
+            return Err(format!("worktree for {} is owned by another aggregate session", entry.logical_name));
+        }
+        let head = super::git_head_of(&entry.worktree_path)?;
+        if head != entry.base_head {
+            return Err(format!(
+                "aggregate worktree for {} moved from recorded HEAD {} to {}",
+                entry.logical_name, entry.base_head, head
+            ));
+        }
+    }
+    Ok(manifest)
+}
+
+fn marker_value<'a>(body: &'a str, key: &str) -> Option<&'a str> {
+    let prefix = format!("{key}=");
+    body.lines().find_map(|line| line.strip_prefix(&prefix).map(str::trim).filter(|value| !value.is_empty()))
+}
+
+/// Removes all worktrees of an aggregate checkout only when every repository is owned by that
+/// manifest and clean. Any dirty, moved-HEAD, foreign, or tampered entry refuses the whole cleanup.
+pub fn cleanup_multi_repo_aggregate_checkout(session_root: &Path) -> Result<Vec<String>, String> {
+    let manifest = validate_multi_repo_aggregate_checkout(session_root)?;
+    for entry in &manifest.repos {
+        if let Some(reason) = super::clean_worktree_reason(&entry.worktree_path) {
+            return Err(format!(
+                "refusing to remove aggregate checkout: {} ({}) is not clean: {reason}",
+                entry.logical_name,
+                entry.worktree_path.display()
+            ));
+        }
+    }
+    for entry in &manifest.repos {
+        super::discard_owned_worktree(&entry.origin_root, &entry.worktree_path).map_err(|e| {
+            format!("failed removing owned worktree {} ({}): {e}", entry.logical_name, entry.worktree_path.display())
+        })?;
+    }
+    let manifest_path = aggregate_manifest_path(&manifest.session_root);
+    fs::remove_file(&manifest_path)
+        .map_err(|e| format!("failed removing aggregate manifest {}: {e}", manifest_path.display()))?;
+    if !remove_empty_tree(&manifest.session_root) {
+        return Err(format!(
+            "aggregate checkout directory {} is not empty after removing owned worktrees; remaining files were kept",
+            manifest.session_root.display()
+        ));
+    }
+    Ok(manifest.repos.into_iter().map(|entry| entry.logical_name).collect())
 }
 
 fn repository_head(root: &Path) -> Result<String, String> {
@@ -448,5 +753,125 @@ mod tests {
         init_repo(&git_root);
         let error = plan_multi_repo_session_worktrees(&git_root, &state, "sess-git").unwrap_err();
         assert!(error.contains("requires a non-Git root"), "{error}");
+    }
+
+    #[test]
+    fn aggregate_checkout_creates_owned_detached_worktrees_and_manifest() {
+        let scratch = Scratch::new("aggregate");
+        let workspace = scratch.path.join("workspace");
+        let state = scratch.path.join("state");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        let head1 = init_repo(&workspace.join("A1"));
+        let head2 = init_repo(&workspace.join("group/A2"));
+
+        let manifest = create_multi_repo_aggregate_checkout(&workspace, &state, "pair-1").unwrap();
+        assert_eq!(manifest.repos.len(), 2);
+        assert_eq!(
+            manifest.repos.iter().map(|entry| entry.logical_name.as_str()).collect::<Vec<_>>(),
+            vec!["A1", "group/A2"]
+        );
+        assert!(aggregate_manifest_path(&manifest.session_root).is_file());
+        assert_eq!(validate_multi_repo_aggregate_checkout(&manifest.session_root).unwrap(), manifest);
+        for (index, entry) in manifest.repos.iter().enumerate() {
+            assert_eq!(entry.base_head.as_str(), if index == 0 { head1.as_str() } else { head2.as_str() });
+            assert_eq!(entry.worktree_path, manifest.session_root.join(&entry.relative_path));
+            assert_eq!(entry.exec_cwd, entry.worktree_path);
+            assert!(entry.worktree_path.is_dir());
+            assert_eq!(run_git(&entry.worktree_path, &["rev-parse", "HEAD"]), entry.base_head);
+            assert_eq!(run_git(&entry.worktree_path, &["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD");
+            let marker = super::super::ownership_marker_path(&entry.worktree_path).unwrap();
+            let body = fs::read_to_string(marker).unwrap();
+            assert!(body.contains(&format!("aggregate={}", manifest.session_root.display())), "{body}");
+            let listing = run_git(&entry.origin_root, &["worktree", "list", "--porcelain"]);
+            let worktree = entry.worktree_path.to_string_lossy();
+            assert!(listing.contains(worktree.as_ref()), "{listing}");
+        }
+
+        let removed = cleanup_multi_repo_aggregate_checkout(&manifest.session_root).unwrap();
+        assert_eq!(removed, vec!["A1".to_string(), "group/A2".to_string()]);
+        assert!(!manifest.session_root.exists());
+        for entry in &manifest.repos {
+            assert!(!entry.worktree_path.exists());
+            assert_eq!(
+                run_git(&entry.origin_root, &["worktree", "list", "--porcelain"])
+                    .lines()
+                    .filter(|line| line.starts_with("worktree "))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn aggregate_checkout_creation_rolls_back_partial_worktrees() {
+        let scratch = Scratch::new("aggregate-rollback");
+        let workspace = scratch.path.join("workspace");
+        let state = scratch.path.join("state");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        init_repo(&workspace.join("A1"));
+        init_repo(&workspace.join("A2"));
+        let mut plan = plan_multi_repo_session_worktrees(&workspace, &state, "pair-fail").unwrap();
+        plan.repos[1].base_head = "0000000000000000000000000000000000000000".into();
+
+        let error = create_aggregate_checkout_from_plan(&plan).unwrap_err();
+        assert!(error.contains("A2") || error.contains("failed creating worktree"), "{error}");
+        assert!(!plan.session_root.exists(), "partial aggregate directory must be removed");
+        assert!(!aggregate_manifest_path(&plan.session_root).exists());
+        for entry in &plan.repos {
+            assert!(!entry.worktree_path.exists());
+            assert_eq!(
+                run_git(&entry.origin_root, &["worktree", "list", "--porcelain"])
+                    .lines()
+                    .filter(|line| line.starts_with("worktree "))
+                    .count(),
+                1,
+                "no partial worktree may remain registered in {}",
+                entry.logical_name
+            );
+        }
+    }
+
+    #[test]
+    fn aggregate_cleanup_refuses_dirty_or_tampered_owned_worktrees() {
+        let scratch = Scratch::new("aggregate-cleanup");
+        let workspace = scratch.path.join("workspace");
+        let state = scratch.path.join("state");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        init_repo(&workspace.join("A1"));
+        init_repo(&workspace.join("A2"));
+        let manifest = create_multi_repo_aggregate_checkout(&workspace, &state, "pair-clean").unwrap();
+
+        let dirty = manifest.repos[0].worktree_path.join("dirty.txt");
+        fs::write(&dirty, "uncommitted\n").unwrap();
+        let error = cleanup_multi_repo_aggregate_checkout(&manifest.session_root).unwrap_err();
+        assert!(error.contains("is not clean"), "{error}");
+        assert!(manifest.session_root.exists());
+        for entry in &manifest.repos {
+            assert!(entry.worktree_path.exists(), "cleanup must not partially remove worktrees");
+        }
+        fs::remove_file(&dirty).unwrap();
+
+        let marker = super::super::ownership_marker_path(&manifest.repos[1].worktree_path).unwrap();
+        let original = fs::read_to_string(&marker).unwrap();
+        let tampered: String =
+            original.lines().filter(|line| !line.starts_with("aggregate=")).collect::<Vec<_>>().join("\n");
+        fs::write(&marker, tampered).unwrap();
+        let error = validate_multi_repo_aggregate_checkout(&manifest.session_root).unwrap_err();
+        assert!(error.contains("aggregate ownership marker") || error.contains("aggregate session"), "{error}");
+        assert!(cleanup_multi_repo_aggregate_checkout(&manifest.session_root).is_err());
+        for entry in &manifest.repos {
+            assert!(entry.worktree_path.exists(), "ownership failure must not remove any worktree");
+        }
+        fs::write(&marker, original).unwrap();
+
+        let removed = cleanup_multi_repo_aggregate_checkout(&manifest.session_root).unwrap();
+        assert_eq!(removed.len(), 2);
+        assert!(!manifest.session_root.exists());
+        for entry in &manifest.repos {
+            assert!(!entry.worktree_path.exists());
+        }
     }
 }
