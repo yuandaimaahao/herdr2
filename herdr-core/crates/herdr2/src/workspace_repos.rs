@@ -79,21 +79,47 @@ pub struct RepoCheckpointSnapshot {
     pub files: Vec<CheckpointFileStat>,
 }
 
-/// Builds a stable, collision-resistant checkpoint ref for one repository in
-/// a multi-repository turn. The readable logical-name prefix is combined with
-/// a SHA-256 digest of the exact logical name so distinct names that sanitize
-/// to the same slug cannot share a ref.
-pub fn repo_checkpoint_ref(session_slug: &str, addr: &str, logical_name: &str, turn: u64) -> String {
+/// Builds a stable, collision-resistant checkpoint ref component for one
+/// repository in a multi-repository turn. The readable logical-name prefix is
+/// combined with a SHA-256 digest of the exact logical name so distinct names
+/// that sanitize to the same slug cannot share a ref.
+fn repo_checkpoint_key(logical_name: &str) -> String {
     let digest = crate::drove::crypto::sha256_hex(logical_name.as_bytes());
     let readable: String = crate::checkpoint::slug_segment(logical_name).chars().take(32).collect();
+    format!("{readable}-{}", &digest[..16])
+}
+
+/// Builds a stable, collision-resistant checkpoint ref for one repository in
+/// a multi-repository turn.
+pub fn repo_checkpoint_ref(session_slug: &str, addr: &str, logical_name: &str, turn: u64) -> String {
     format!(
-        "refs/herdr2/checkpoints/{}/{}/repos/{}-{}/{}",
+        "refs/herdr2/checkpoints/{}/{}/repos/{}/{}",
         crate::checkpoint::slug_segment(session_slug),
         crate::checkpoint::slug_segment(addr),
-        readable,
-        &digest[..16],
+        repo_checkpoint_key(logical_name),
         turn
     )
+}
+
+/// Builds the per-repository pre-turn baseline ref for a multi-repository turn.
+pub fn repo_pre_turn_checkpoint_ref(session_slug: &str, addr: &str, logical_name: &str, turn: u64) -> String {
+    format!(
+        "refs/herdr2/checkpoints/{}/{}/repos/{}/pre-{}",
+        crate::checkpoint::slug_segment(session_slug),
+        crate::checkpoint::slug_segment(addr),
+        repo_checkpoint_key(logical_name),
+        turn
+    )
+}
+
+/// Deterministic aggregate marker stored for one multi-repository turn checkpoint.
+pub fn multi_repo_checkpoint_ref(ref_owner: &str, turn: u64) -> String {
+    format!("refs/herdr2/multi-checkpoints/{}/{}", crate::checkpoint::slug_segment(ref_owner), turn)
+}
+
+/// Deterministic aggregate pre-turn marker stored in the target's pre-turn map.
+pub fn multi_repo_pre_turn_marker(ref_owner: &str, turn: u64) -> String {
+    format!("refs/herdr2/multi-checkpoints/{}/pre-{}", crate::checkpoint::slug_segment(ref_owner), turn)
 }
 
 /// Converts one repository capture into per-repository checkpoint metadata,
