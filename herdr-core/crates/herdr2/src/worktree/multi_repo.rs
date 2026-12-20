@@ -53,6 +53,10 @@ pub struct MultiRepoWorktreeManifest {
 /// Aggregate checkout manifest file stored inside the daemon-owned session root.
 pub const MULTI_REPO_AGGREGATE_MANIFEST: &str = "herdr2-multi-checkout.json";
 
+/// Task-level aggregate checkout helpers used by focused tests; wired into Pair isolation next.
+#[allow(dead_code)]
+pub(crate) mod task;
+
 /// Per-repository record persisted by an aggregate multi-repository checkout.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MultiRepoCheckoutEntry {
@@ -106,6 +110,17 @@ pub fn plan_multi_repo_session_worktrees_with_options(
     session_tag: &str,
     options: &LocalRepoScanOptions,
 ) -> Result<MultiRepoWorktreeManifest, String> {
+    let (workspace_root, state_dir, repos) = discover_non_git_workspace_repos(workspace_root, state_dir, options)?;
+    plan_from_repos(&workspace_root, &state_dir, session_tag, &repos)
+}
+
+/// Validates the workspace/state directories and discovers independent Git repositories below a
+/// non-Git workspace root. Shared by session planning and task-level aggregate checkout helpers.
+pub(super) fn discover_non_git_workspace_repos(
+    workspace_root: &Path,
+    state_dir: &Path,
+    options: &LocalRepoScanOptions,
+) -> Result<(PathBuf, PathBuf, Vec<LocalGitRepo>), String> {
     let workspace_root = canonical_existing_dir(workspace_root, "workspace root")?;
     let state_dir = canonical_existing_dir(state_dir, "daemon state directory")?;
     let repos = discover_local_git_repos_with_options(&workspace_root, options);
@@ -115,10 +130,10 @@ pub fn plan_multi_repo_session_worktrees_with_options(
             workspace_root.display()
         ));
     }
-    plan_from_repos(&workspace_root, &state_dir, session_tag, &repos)
+    Ok((workspace_root, state_dir, repos))
 }
 
-fn canonical_existing_dir(path: &Path, label: &str) -> Result<PathBuf, String> {
+pub(super) fn canonical_existing_dir(path: &Path, label: &str) -> Result<PathBuf, String> {
     let canonical = path
         .canonicalize()
         .map_err(|e| format!("{label} {} is unavailable: {e}; ensure it exists and is readable", path.display()))?;
@@ -128,14 +143,24 @@ fn canonical_existing_dir(path: &Path, label: &str) -> Result<PathBuf, String> {
     Ok(canonical)
 }
 
-fn plan_from_repos(
+/// Shared validated, sorted worktree plan for one discovered repository.
+pub(super) struct PlannedRepoWorktree {
+    pub(super) logical_name: String,
+    pub(super) origin_root: PathBuf,
+    pub(super) relative_path: String,
+    pub(super) base_head: String,
+    pub(super) branch: String,
+    pub(super) worktree_path: PathBuf,
+}
+
+/// Validates repository discovery results and computes deterministic per-repository worktree
+/// paths and branches. Read-only: creates no directories, refs or worktrees.
+pub(super) fn plan_repo_worktrees(
     workspace_root: &Path,
-    state_dir: &Path,
-    session_tag: &str,
+    session_root: &Path,
     repos: &[LocalGitRepo],
-) -> Result<MultiRepoWorktreeManifest, String> {
-    let session_tag = validate_session_tag(session_tag)?;
-    let session_root = state_dir.join("worktrees").join("sessions").join(session_tag);
+    branch_for: impl Fn(&str) -> Result<String, String>,
+) -> Result<Vec<PlannedRepoWorktree>, String> {
     let mut seen_logical = BTreeSet::new();
     let mut seen_relative = BTreeSet::new();
     let mut seen_branches = BTreeSet::new();
@@ -161,14 +186,16 @@ fn plan_from_repos(
         if !seen_relative.insert(relative_path.clone()) {
             return Err(format!("duplicate repository relative path: {relative_path}"));
         }
-        let branch = repo_session_branch(session_tag, &repo.logical_name);
+        let branch = branch_for(&repo.logical_name)
+            .map_err(|e| format!("invalid planned branch for {}: {e}", repo.logical_name))?;
         super::require_branch_name(&branch)
             .map_err(|e| format!("invalid planned branch for {}: {e}", repo.logical_name))?;
         if !seen_branches.insert(branch.clone()) {
             return Err(format!("duplicate planned worktree branch: {branch}"));
         }
-        let worktree_path = relative_path.split('/').fold(session_root.clone(), |path, segment| path.join(segment));
-        if !worktree_path.starts_with(&session_root) || worktree_path == session_root {
+        let worktree_path =
+            relative_path.split('/').fold(session_root.to_path_buf(), |path, segment| path.join(segment));
+        if !worktree_path.starts_with(session_root) || worktree_path == session_root {
             return Err(format!("unsafe worktree path for {}: {}", repo.logical_name, worktree_path.display()));
         }
         pending.push((repo.logical_name.clone(), origin_root, relative_path, branch, worktree_path));
@@ -182,17 +209,42 @@ fn plan_from_repos(
                 origin_root.display()
             )
         })?;
-        entries.push(MultiRepoWorktreeEntry {
+        entries.push(PlannedRepoWorktree {
             logical_name,
             origin_root,
             relative_path,
             base_head,
             branch,
-            exec_cwd: worktree_path.clone(),
             worktree_path,
         });
     }
     entries.sort_by(|a, b| a.logical_name.cmp(&b.logical_name));
+    Ok(entries)
+}
+
+fn plan_from_repos(
+    workspace_root: &Path,
+    state_dir: &Path,
+    session_tag: &str,
+    repos: &[LocalGitRepo],
+) -> Result<MultiRepoWorktreeManifest, String> {
+    let session_tag = validate_session_tag(session_tag)?;
+    let session_root = state_dir.join("worktrees").join("sessions").join(session_tag);
+    let planned = plan_repo_worktrees(workspace_root, &session_root, repos, |logical_name| {
+        Ok(repo_session_branch(session_tag, logical_name))
+    })?;
+    let entries = planned
+        .into_iter()
+        .map(|planned| MultiRepoWorktreeEntry {
+            logical_name: planned.logical_name,
+            origin_root: planned.origin_root,
+            relative_path: planned.relative_path,
+            base_head: planned.base_head,
+            branch: planned.branch,
+            exec_cwd: planned.worktree_path.clone(),
+            worktree_path: planned.worktree_path,
+        })
+        .collect();
 
     Ok(MultiRepoWorktreeManifest {
         workspace_root: workspace_root.to_path_buf(),
@@ -319,7 +371,7 @@ fn mark_aggregate_worktree(entry: &MultiRepoWorktreeEntry, plan: &MultiRepoWorkt
     Ok(())
 }
 
-fn remove_empty_tree(dir: &Path) -> bool {
+pub(super) fn remove_empty_tree(dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return fs::remove_dir(dir).is_ok();
     };
@@ -442,7 +494,7 @@ pub fn validate_multi_repo_aggregate_checkout(session_root: &Path) -> Result<Mul
     Ok(manifest)
 }
 
-fn marker_value<'a>(body: &'a str, key: &str) -> Option<&'a str> {
+pub(super) fn marker_value<'a>(body: &'a str, key: &str) -> Option<&'a str> {
     let prefix = format!("{key}=");
     body.lines().find_map(|line| line.strip_prefix(&prefix).map(str::trim).filter(|value| !value.is_empty()))
 }
@@ -477,7 +529,7 @@ pub fn cleanup_multi_repo_aggregate_checkout(session_root: &Path) -> Result<Vec<
     Ok(manifest.repos.into_iter().map(|entry| entry.logical_name).collect())
 }
 
-fn repository_head(root: &Path) -> Result<String, String> {
+pub(super) fn repository_head(root: &Path) -> Result<String, String> {
     let head = super::git(root, &["rev-parse", "--verify", "HEAD^{commit}"], &[])?;
     if head.is_empty() {
         return Err("HEAD is empty".into());
@@ -513,7 +565,7 @@ fn relative_repo_path(origin_root: &Path, workspace_root: &Path) -> Result<Strin
     Ok(path)
 }
 
-fn validate_relative_path(raw: &str, label: &str) -> Result<(), String> {
+pub(super) fn validate_relative_path(raw: &str, label: &str) -> Result<(), String> {
     let unsafe_path = || Err(format!("unsafe {label}: {raw:?}"));
     if raw.is_empty() || raw.starts_with('/') || raw.ends_with('/') || raw.contains("//") || raw.contains(['\0', '\\'])
     {
@@ -533,7 +585,7 @@ fn validate_relative_path(raw: &str, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_session_tag(raw: &str) -> Result<&str, String> {
+pub(super) fn validate_session_tag(raw: &str) -> Result<&str, String> {
     let tag = raw.trim();
     if tag.is_empty() {
         return Err("session tag must not be empty".into());
