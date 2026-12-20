@@ -212,6 +212,8 @@ pub struct TerminalView {
     /// the program is about to repaint, so the response draws at once and its
     /// redraw is not mistaken for new working output.
     scrolled_at: Cell<Option<Instant>>,
+    /// A fallback repaint for a forwarded scroll is already scheduled.
+    scroll_repaint_pending: Cell<bool>,
     /// Best-effort live tracker of what the person has typed into the CLI prompt since last submit/clear.
     draft: RefCell<CliDraftTracker>,
     /// When the person last pressed Enter/newline in this pane.
@@ -1261,6 +1263,7 @@ impl TerminalView {
             shown_in: Cell::new(0),
             typed_at: Cell::new(None),
             scrolled_at: Cell::new(None),
+            scroll_repaint_pending: Cell::new(false),
             draft: RefCell::new(CliDraftTracker::default()),
             last_enter_at: Cell::new(None),
             last_submit_at: Cell::new(None),
@@ -1637,6 +1640,7 @@ impl TerminalView {
         let now = Instant::now();
         let mut saw_data = false;
         let mut candidate_output = false;
+        let mut scrolled_repaint = false;
         let (title, saw_output) = {
             let mut g = self.grid.borrow_mut();
             for item in batch {
@@ -1647,6 +1651,7 @@ impl TerminalView {
                             let settled = now.saturating_duration_since(self.attached_at) >= Duration::from_millis(450);
                             let just_typed = self.typed_at.get().is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(280));
                             let just_scrolled = self.scrolled_at.get().is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(280));
+                            scrolled_repaint |= just_scrolled;
                             let just_entered = self.last_enter_at.get().is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(350));
                             let already_working = self.has_active_output(now) || self.has_recent_submit(now);
                             // Full-screen TUI CLIs (Cursor/Ink, Grok/Ratatui) under Windows ConPTY redraw
@@ -1737,7 +1742,9 @@ impl TerminalView {
         // Output in a terminal nobody sees doesn't redraw the window; it's
         // drawn fresh when shown again. Nor does output that changed nothing
         // on screen (an agent spinning its title).
-        if self.shown_in.get() == FRAME.load(Ordering::Relaxed) && self.grid.borrow_mut().vt.shows_change() {
+        if self.shown_in.get() == FRAME.load(Ordering::Relaxed)
+            && (scrolled_repaint || self.grid.borrow_mut().vt.shows_change())
+        {
             self.redraw_soon(cx);
         }
         open
@@ -2356,8 +2363,33 @@ impl TerminalView {
         } else if forwarded > 0 {
             // The local VT is unchanged: notifying now would paint the stale
             // frame again. The program's response redraws through redraw_soon.
+            self.publish_scroll_if_changed(cx);
             self.scrolled_at.set(Some(Instant::now()));
+            self.schedule_scroll_repaint(cx);
         }
+    }
+
+    /// A mouse-tracking or alt-screen TUI normally repaints in response to a
+    /// forwarded wheel/arrow scroll. A finished agent turn may coalesce or
+    /// suppress that repaint (and echo-only output skips `shows_change`), which
+    /// leaves the view showing an old frame until the view is recreated by a
+    /// chat/terminal toggle. Keep one fallback repaint scheduled so the view
+    /// always catches up with the terminal's current state.
+    fn schedule_scroll_repaint(&self, cx: &mut Context<Self>) {
+        if self.scroll_repaint_pending.replace(true) {
+            return;
+        }
+        let me = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(Duration::from_millis(33)).await;
+            let _ = me.update(cx, |this, cx| {
+                this.scroll_repaint_pending.set(false);
+                if this.shown_in.get() == FRAME.load(Ordering::Relaxed) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn scroll_history(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
@@ -7694,6 +7726,72 @@ mod tests {
             t.scrolled_at.set(Some(Instant::now() - Duration::from_millis(400)));
             assert!(t.ingest([crate::hc::Stream::Data(b"\x1b[2J\x1b[H\x1b[4;1Hactually finished> ".to_vec())], cx));
             assert!(t.last_output_at().is_some(), "genuine output after scrolling still marks the turn");
+        });
+    }
+    #[gpui::test]
+    fn forwarded_scroll_after_agent_reply_finishes_schedules_repaint(cx: &mut gpui::TestAppContext) {
+        use gpui::*;
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        struct Root(Entity<super::TerminalView>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+
+        cx.update(gpui_base::init);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            Root(cx.new(|cx| {
+                let mut terminal = super::TerminalView::attach(crate::hc::offline(), "t_scroll_done".into(), (40, 8), cx);
+                terminal.attached_at = std::time::Instant::now() - Duration::from_secs(30);
+                // Codex-class TUI: alternate screen with mouse tracking, and its
+                // answer just finished, leaving the screen idle.
+                terminal.grid.borrow_mut().vt.write(
+                    b"\x1b[?1049h\x1b[?1003h\x1b[?1006h\x1b[?1007l\x1b[2J\x1b[Hanswer ready\r\n> ",
+                );
+                terminal
+            }))
+        });
+        cx.run_until_parked();
+        let terminal = root.read_with(cx, |root, _| root.0.clone());
+        cx.update(|window, app| {
+            window.simulate_next_frame(app);
+            window.draw(app).clear(app);
+        });
+        cx.run_until_parked();
+
+        let notifies = Rc::new(Cell::new(0usize));
+        let _sub = cx.update(|_, app| {
+            app.observe(&terminal, {
+                let notifies = notifies.clone();
+                move |_, _| notifies.set(notifies.get() + 1)
+            })
+        });
+        cx.run_until_parked();
+        notifies.set(0);
+
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(px(40.), px(60.)),
+            delta: ScrollDelta::Lines(point(0., 1.)),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+        });
+        terminal.read_with(cx, |terminal, _| {
+            assert!(terminal.scrolled_at.get().is_some(), "wheel was forwarded to the TUI");
+            assert!(terminal.scroll_repaint_pending.get(), "a fallback repaint is scheduled");
+        });
+        cx.executor().advance_clock(Duration::from_millis(40));
+        cx.run_until_parked();
+        assert!(
+            notifies.get() >= 1,
+            "a forwarded scroll after the agent reply must repaint the terminal even without a TUI redraw, got {} notifications",
+            notifies.get()
+        );
+        terminal.read_with(cx, |terminal, _| {
+            assert!(!terminal.scroll_repaint_pending.get(), "coalesced fallback repaint cleared after firing");
         });
     }
 }
