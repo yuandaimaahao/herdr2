@@ -8,6 +8,7 @@
 
 - **本地多 Git 仓库工作区发现与状态聚合**：从非 Git 项目根目录启动 Agent 时，Core 可发现独立子仓库并通过 `h2 workspace repos` 查询分支、HEAD 与变更路径，桌面 Changes 和工作区状态栏展示聚合状态；Changes 和 `h2 workspace commit` 支持按仓库和文件范围安全提交，`workspace.commit` 提供 dry-run、逐仓结果和部分失败保留；Checkpoint 支持逐仓快照、空轮次、pre-turn 基线、跨仓 diff 和安全回滚；`workspace.worktree_plan` 提供无副作用的聚合 Worktree 规划。Pair 对暂未支持的聚合候选协议在创建目录前明确拒绝，Worktree manifest 提供逐仓创建失败回收、所有权校验和安全清理；Drove 的默认基线记录按发现到的仓库处理。
 - **Pair Provider `verification` 验收门禁与结构化进展阶段**：新增可选 Provider `verification` 验收门禁（`op=verification`，与自述 `workerCheck` 分离，支持 `build`/`deploy`/`device-check`/`feature-check` 子集，跨返工、变基、恢复、`takeover`/`finish` 与合入前再核验保留），以及 `pair_progress` 可选结构化 `stage`，并在桌面时间线展示。
+- **Pair 本地多仓候选、审查差异与逐仓合入**：Pair 正式 commit dispatch 在非 Git 多仓工作区创建逐仓任务分支聚合 checkout，按仓库固定聚合候选与带仓库前缀的审查差异，支持重做尝试差异；合入时按仓库顺序独立快进，逐仓报告 `repos` 结果并以 `partial` / `partial_merged` 明确部分失败，不提供跨仓原子性或自动回滚，单仓行为保持不变。
 - **AI 助手设置支持一键拉取模型列表**：在设置页 AI 助手配置中新增「拉取模型」按钮，支持协议探测、加载态反馈与状态提示，并在修改地址或密钥时清理过期结果。
 
 #### 问题修复
@@ -21,6 +22,7 @@
 
 - **Local Multi-Git Workspace Discovery & Status Aggregation**: Discover independent repositories below a non-Git project root, expose branch, HEAD, and changed paths through `h2 workspace repos`, show the aggregate in Changes and the workspace status bar, support repository/file-scoped safe commits, `workspace.commit` dry-run and partial per-repository results, per-repository checkpoints including no-op and pre-turn baselines, cross-repository diff and guarded rollback, and provide the side-effect-free `workspace.worktree_plan` manifest. Pair rejects unsupported aggregate candidate protocols before creating directories, while the Worktree manifest provides all-or-nothing creation, ownership validation, and safe cleanup. Pair/Drove default baselines remain per discovered repository.
 - **Pair Provider `verification` Gate & Structured Progress Stages**: Add an optional provider `verification` gate (`op=verification`, distinct from self-reported `workerCheck`, supporting subsets of `build`/`deploy`/`device-check`/`feature-check` and preserved across rework, rebase, resume, `takeover`/`finish`, and pre-merge re-checks) plus optional structured `stage` values on `pair_progress` shown in the desktop timeline.
+- **Pair Local Multi-Repository Candidates, Review Diffs & Sequential Merge**: Formal Pair commit dispatches on non-Git multi-repository workspaces create per-repository task-branch aggregate checkouts, pin validated aggregate candidates with repository-prefixed review diffs and rework attempt deltas, and merge sequentially per repository with per-repository `repos` outcomes plus explicit `partial` / `partial_merged` reporting instead of cross-repository atomicity or automatic rollback. Single-repository behavior is unchanged.
 - **Fetch Models Button in AI Assistant Settings**: Add a Fetch Models button to AI assistant settings with protocol detection, loading and status feedback, and automatic clearing of stale results when endpoint or key changes.
 
 #### Bug Fixes

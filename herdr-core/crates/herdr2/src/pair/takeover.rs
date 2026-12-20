@@ -340,6 +340,8 @@ impl PairRuntime {
                 reason: drift,
                 files: vec![],
                 preflight: None,
+                partial: false,
+                repos: Vec::new(),
                 hint: None,
             });
         }

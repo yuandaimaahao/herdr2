@@ -148,9 +148,9 @@ impl PairRuntime {
         if !record.prior_evidence.is_empty() && expected.as_deref().is_none_or(|sha| sha.trim().is_empty()) {
             return Err(RpcError::invalid_params("re-check the rebased candidate and pass its SHA with --candidate"));
         }
-        let dispatch_id = record.id;
-        let worktree_dir = record.worktree.unwrap_or_default();
-        let candidate = record.candidate.expect("validated candidate");
+        let dispatch_id = record.id.clone();
+        let worktree_dir = record.worktree.clone().unwrap_or_default();
+        let candidate = record.candidate.clone().expect("validated candidate");
         if record.by_main && expected.as_deref().is_none_or(|v| v.trim().is_empty()) {
             return Err(RpcError::invalid_params("give the Main candidate SHA with --candidate"));
         }
@@ -172,6 +172,11 @@ impl PairRuntime {
         let provider = !candidate.provider_repos.is_empty();
         if provider && expected.as_deref() != Some(&candidate.commit) {
             return Err(RpcError::invalid_params("confirm the Provider manifest with --candidate"));
+        }
+        if candidate.multi_repo.is_some() {
+            return self
+                .integrate_multi_repo_locked(core, &main_addr, &dispatch_id, &record, &candidate, &worktree_dir)
+                .await;
         }
         if !provider && !worktree_dir.is_empty() {
             let dir = worktree_dir.clone();
@@ -221,6 +226,8 @@ impl PairRuntime {
                     reason: Some(reason),
                     files: drift_files,
                     preflight: None,
+                    partial: false,
+                    repos: Vec::new(),
                     hint: Some(if record.by_main {
                         "run pair finish again in the retained Main checkout".into()
                     } else {
@@ -303,6 +310,8 @@ impl PairRuntime {
                     reason: None,
                     files: Vec::new(),
                     preflight: None,
+                    partial: false,
+                    repos: Vec::new(),
                     hint: None,
                 })
             }
@@ -332,6 +341,8 @@ impl PairRuntime {
                     ),
                     files,
                     preflight: None,
+                    partial: false,
+                    repos: Vec::new(),
                     hint: Some("commit the applied delta when satisfied, or run `h2 pair rollback` to undo it".into()),
                 })
             }
@@ -357,10 +368,160 @@ impl PairRuntime {
                     reason: Some(reason),
                     files,
                     preflight,
+                    partial: false,
+                    repos: Vec::new(),
                     hint: Some(hint),
                 })
             }
         }
+    }
+
+    async fn integrate_multi_repo_locked(
+        &self,
+        core: &Core,
+        main_addr: &str,
+        dispatch_id: &str,
+        record: &PairDispatchRecord,
+        candidate: &worktree::Candidate,
+        worktree_dir: &str,
+    ) -> Result<PairMergeResult, RpcError> {
+        if record.verification.is_some() {
+            return Err(RpcError::new("invalid_state", "verification requires a workspace provider candidate", ""));
+        }
+        let dir = worktree_dir.to_string();
+        let expected = candidate.clone();
+        let drift = tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
+            crate::worktree::multi_repo::validate_multi_repo_candidate(&expected)?;
+            if expected.multi_repo.as_ref().is_none_or(|multi| multi.repos.is_empty()) {
+                return Ok(Some("multi-repository candidate contains no repositories".into()));
+            }
+            if dir.is_empty() {
+                return Ok(Some("multi-repository candidate has no retained aggregate checkout".into()));
+            }
+            match crate::worktree::multi_repo::candidate::build_multi_repo_candidate_at(Path::new(&dir))? {
+                Some(current) if current == expected => Ok(None),
+                Some(current) => Ok(Some(format!(
+                    "multi-repository worktree changed after pinning (current candidate {})",
+                    current.commit
+                ))),
+                None => Ok(Some("multi-repository task branches no longer contain the pinned changes".into())),
+            }
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("multi-repository drift check failed: {e}")))?
+        .map_err(RpcError::internal)?;
+        if let Some(reason) = drift {
+            if record.status != "dispatching" {
+                self.update_binding_state(core, main_addr, |b| {
+                    if let Some(r) = b.history.last_mut() {
+                        r.status = "workspace_changed".into();
+                    }
+                });
+            }
+            return Ok(PairMergeResult {
+                external_repos: record.external_repos.clone(),
+                dispatch_id: dispatch_id.to_string(),
+                main_addr: main_addr.to_string(),
+                merged: false,
+                status: "rejected_stale".into(),
+                landed_commit: None,
+                target_branch: candidate.target_branch.clone(),
+                reason: Some(reason),
+                files: Vec::new(),
+                preflight: None,
+                partial: false,
+                repos: Vec::new(),
+                hint: Some("re-dispatch the drift as a new round, or run `h2 pair reject`".into()),
+            });
+        }
+        let repos = candidate.multi_repo.as_ref().map(|multi| multi.repos.clone()).unwrap_or_default();
+        let outcomes =
+            tokio::task::spawn_blocking(move || crate::worktree::multi_repo::merge::merge_multi_repo_candidate(&repos))
+                .await
+                .map_err(|e| RpcError::internal(format!("multi-repository merge task failed: {e}")))?;
+        let failed: Vec<&crate::worktree::multi_repo::merge::MultiRepoMergeOutcome> =
+            outcomes.iter().filter(|outcome| !outcome.merged).collect();
+        if failed.is_empty() {
+            let landed = worktree::LandedRecord {
+                base_commit: candidate.base_commit.clone(),
+                landed_commit: candidate.commit.clone(),
+                target_branch: candidate.target_branch.clone(),
+                manual: true,
+                auto_revert_safe: false,
+                candidate: Some(candidate.clone()),
+                worktree_applied: false,
+            };
+            self.conclude_record(core, main_addr, dispatch_id, "merged", Some(landed), candidate).await?;
+            return Ok(PairMergeResult {
+                external_repos: record.external_repos.clone(),
+                dispatch_id: dispatch_id.to_string(),
+                main_addr: main_addr.to_string(),
+                merged: true,
+                status: "merged".into(),
+                landed_commit: None,
+                target_branch: candidate.target_branch.clone(),
+                reason: None,
+                files: Vec::new(),
+                preflight: None,
+                partial: false,
+                repos: outcomes,
+                hint: Some(
+                    "multi-repository changes merged per repository (see repos for each landed commit); no cross-repository automatic rollback is available"
+                        .into(),
+                ),
+            });
+        }
+        let any_merged = outcomes.iter().any(|outcome| outcome.status == "merged");
+        let partial = any_merged;
+        let reason = failed
+            .iter()
+            .map(|outcome| {
+                format!(
+                    "{}: {}",
+                    outcome.logical_name,
+                    outcome.reason.clone().unwrap_or_else(|| outcome.status.clone())
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        let mut files = Vec::new();
+        for outcome in &failed {
+            for file in &outcome.files {
+                let path = if file.starts_with(&format!("{}/", outcome.logical_name)) {
+                    file.clone()
+                } else {
+                    format!("{}/{}", outcome.logical_name, file)
+                };
+                if !files.contains(&path) {
+                    files.push(path);
+                }
+            }
+        }
+        let preflight = failed.iter().find_map(|outcome| outcome.preflight.clone());
+        let hint = if partial {
+            format!(
+                "already merged repositories remain landed; resolve the failed repositories manually, then re-run `h2 pair merge --id {dispatch_id}` for the remaining work (no cross-repository automatic rollback)"
+            )
+        } else {
+            format!(
+                "resolve the blocking repository state, then retry `h2 pair merge --id {dispatch_id}` (no cross-repository automatic rollback)"
+            )
+        };
+        Ok(PairMergeResult {
+            external_repos: record.external_repos.clone(),
+            dispatch_id: dispatch_id.to_string(),
+            main_addr: main_addr.to_string(),
+            merged: false,
+            status: if partial { "partial_merged".into() } else { "manual_required".into() },
+            landed_commit: None,
+            target_branch: candidate.target_branch.clone(),
+            reason: Some(reason),
+            files,
+            preflight,
+            partial,
+            repos: outcomes,
+            hint: Some(hint),
+        })
     }
 
     /// `pair.merged` — register the real commit a manual integration produced. Validates the
@@ -385,6 +546,11 @@ impl PairRuntime {
         let owner = cwd.clone();
         if !candidate.provider_repos.is_empty() {
             return Err(RpcError::invalid_params("a single manual commit cannot confirm a Provider manifest"));
+        }
+        if candidate.multi_repo.is_some() {
+            return Err(RpcError::invalid_params(
+                "multi-repository candidates merge per repository; a single manual commit cannot confirm them",
+            ));
         }
         let base = candidate.base_commit.clone();
         let branch = candidate.target_branch.clone();
@@ -518,3 +684,6 @@ impl PairRuntime {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

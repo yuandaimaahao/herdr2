@@ -60,6 +60,9 @@ pub(crate) mod task;
 /// Multi-repository candidate model and builder/validator helpers; wired into Pair scope next.
 #[allow(dead_code)]
 pub(crate) mod candidate;
+
+/// Sequential per-repository owner merge helpers for multi-repository Pair candidates.
+pub mod merge;
 pub(crate) use candidate::{MultiRepoCandidate, validate_multi_repo_candidate};
 
 /// Per-repository record persisted by an aggregate multi-repository checkout.
