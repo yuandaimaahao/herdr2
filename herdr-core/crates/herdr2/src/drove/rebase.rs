@@ -180,6 +180,7 @@ async fn finish_clean(
 ) -> Result<Value, ApiErr> {
     let new_candidate = worktree::Candidate {
         provider_repos: Default::default(),
+        multi_repo: None,
         base_commit: new_base.to_string(),
         snapshot_parent: None,
         commit: new_head.to_string(),

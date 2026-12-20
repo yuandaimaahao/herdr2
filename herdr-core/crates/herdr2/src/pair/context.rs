@@ -78,6 +78,7 @@ impl PairRuntime {
             active_worktree_base: None,
             active_worktree_branch: None,
             active_worktree_subdir: None,
+            multi_repo_manifest: None,
             sub_cwd: None,
             spec,
             status: PairStatus::Ready,

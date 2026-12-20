@@ -613,6 +613,8 @@ Target IDs (`id`, `pane`, `space`, `terminal`) must be strings. Other non-null
 types are rejected before a current-target default applies; null means omitted.
 The main ones:
 
+- Multi-repository projects: run `h2 workspace repos --cwd <project>` to discover independent Git repositories below a non-Git project root and read each repository's branch, HEAD, and changed-file count. The Changes and workspace status views use the same Core query. In Changes, select repositories/files and commit them explicitly per repository: each selected repository stages and commits only its selected paths, never an unscoped `git add -A`, and partial failures show the repository name and error. A non-Git project root itself is never committed or rolled back as a whole.
+
 - Spaces: `space.new {name?, folder?, tab?, argv?, task?, model?, effort?, machine?, shell?, focus?}`
   (machine: another machine from `h2 machine ls`; omitted: the focused space's
   machine for keys and clicks, this computer for scripts; `""`: this computer.

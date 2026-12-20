@@ -52,6 +52,7 @@ pub(super) fn checkout(b: &PairBinding) -> Result<IsolationCtx, RpcError> {
         notice: String::new(),
         task_branch,
         prev_candidate,
+        multi_repo_manifest: None,
     })
 }
 
@@ -339,6 +340,8 @@ impl PairRuntime {
                 reason: drift,
                 files: vec![],
                 preflight: None,
+                partial: false,
+                repos: Vec::new(),
                 hint: None,
             });
         }

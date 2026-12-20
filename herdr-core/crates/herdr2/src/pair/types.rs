@@ -764,6 +764,10 @@ pub struct PairBinding {
     /// Owner sub-directory (repo-relative) mirrored into the worktree for the sub-agent cwd.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_worktree_subdir: Option<String>,
+    /// Active multi-repository aggregate task checkout manifest for non-Git multi-repo
+    /// workspaces. Omitted for single-repository, provider and legacy snapshot bindings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_repo_manifest: Option<crate::worktree::multi_repo::task::MultiRepoTaskCheckoutManifest>,
     /// cwd the live sub-agent process was spawned in (warm reuse must match the active worktree).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_cwd: Option<String>,

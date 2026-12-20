@@ -332,7 +332,13 @@ pub(crate) fn cli_patch_record(dispatch_id: &str, repos: &[String]) -> Result<Va
     }
     let mut entries = read_ledger_entries(&ledger);
     let targets: Vec<String> = if repos.is_empty() {
-        vec![".".into()]
+        let cwd = std::env::current_dir().map_err(|e| format!("failed to read current directory: {e}"))?;
+        let discovered = crate::workspace_repos::discover_local_git_repos(&cwd);
+        if discovered.is_empty() {
+            vec![".".into()]
+        } else {
+            discovered.into_iter().map(|repo| repo.root.to_string_lossy().into_owned()).collect()
+        }
     } else {
         repos.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
     };

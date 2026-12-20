@@ -659,7 +659,14 @@ pub(super) async fn finalize_dispatch(
             && let Some(attempt_base) = start.attempt_base()
             && attempt_base != cand.base_commit
         {
-            let (delta, capped) = provider::preview(iso, cand, Some(attempt_base)).await?;
+            let (delta, capped) = if cand.multi_repo.is_some() {
+                let previous = start
+                    .multi_repo_before()
+                    .ok_or_else(|| RpcError::internal("missing multi-repository rework baseline"))?;
+                provider::preview_multi_attempt(cand, previous).await?
+            } else {
+                provider::preview(iso, cand, Some(attempt_base)).await?
+            };
             patch_truncated |= capped;
             Some(delta)
         } else {
@@ -785,6 +792,7 @@ pub(super) async fn finalize_dispatch(
     let stored_candidate = if keep_candidate { pinned.clone() } else { None };
     if let (Some(iso), Some(c)) = (&ctx.isolation, &stored_candidate)
         && c.provider_repos.is_empty()
+        && c.multi_repo.is_none()
     {
         post_ref = Some(scope::retain_commit(&ctx.core.pair, &ctx.main_addr, &ctx.dispatch_id, iso, c)?);
     }
@@ -1053,3 +1061,6 @@ pub(super) async fn finalize_dispatch(
         review_skipped_reason,
     })
 }
+
+#[cfg(test)]
+mod tests;

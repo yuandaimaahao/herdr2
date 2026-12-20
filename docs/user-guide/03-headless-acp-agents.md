@@ -216,6 +216,10 @@ h2 pair inbox --id dp_1
 
 ### 6.2 副手的工作区与任务生命周期
 
+#### 非 Git 根目录中的多仓库项目
+
+从非 Git 项目根目录启动 Agent 时，Core 会按项目目录递归发现独立 Git 仓库。可以用 `h2 workspace repos --cwd <项目目录>` 查看每个仓库的逻辑名称、根路径、分支、HEAD 和未提交文件。桌面端 Changes 和工作区状态栏复用同一查询，并按仓库汇总变更。项目根目录本身仍然不是 Git 仓库，因此提交和 Worktree 隔离仍按仓库分别处理。Agent 轮次 Checkpoint 会记录逐仓快照 ref、基线 HEAD 和文件统计，跨仓库 diff 与带确认的逐仓回滚也会复用这些记录；无修改的空轮次复用上一轮各仓 ref，轮次开始前也会保存逐仓 pre-turn 基线。Pair 目前不会为这类非 Git 多仓根目录创建聚合隔离工作区：绑定或派单会在创建工作区前明确返回不支持聚合 commit-mode、snapshot/merge refs 的能力错误，不会留下半成品 worktree；请从单个子仓库绑定 Pair，或继续使用 Changes 和 Checkpoints。不要把在项目根目录执行 `git init` 当作绕过方式。需要显式跨仓库提交时，可使用 `h2 workspace commit --cwd <项目目录> --selection A1:相对路径 --selection A2:相对路径 --message <说明>`（JSON/RPC `workspace.commit`）：每仓只对选中的仓库内路径执行带 `--` 的 `git add -A` 与 `git commit`，dry-run 只校验不落盘，逐仓返回 attempted/succeeded/failed、阶段与错误；空选择、重复或越界路径及 Git 根目录会被拒绝。
+
 - **工作区与副手启动**。在 Git 仓库中手动绑定时，Core 默认先准备隔离工作区，再启动 ACP 副手（`a*`）或 CLI 副手（`t*`）。使用 `--lazy` 或自动绑定时，首次派单或首次执行普通 `explore` 会启动副手。如果要求立即启动审查员，Core 会提前准备工作区。受限调查使用独立的临时工作区。
 - **空闲休眠**。副手和审查员默认空闲满 **30 分钟** 后可自动休眠，内存充足时会继续运行。绑定时传 `--idle-ttl 0` 可关闭 Pair 的空闲休眠。下次派发会按需重新启动已休眠的 Agent。关闭主会话会一并回收两者。
 - **派单前检查主仓**。普通 Git 项目默认用提交交付。主 Agent 先核对当前分支、暂存区和工作区。提交可确认归属的修改、为明确的编译产物补充 `.gitignore` 前，先告知用户，再按路径提交。遇到密钥、归属不明、并发修改或同一文件分开暂存时，保留原状并先确认。Core 不代为暂存、提交或推送。主仓有未提交或未忽略的文件、处于分离 HEAD 或正在合并、变基时，派单会被拦截。

@@ -23,6 +23,14 @@ pub struct CheckpointFileStat {
     pub binary: bool,
 }
 
+pub use crate::workspace_repos::{
+    MultiRepoCheckpointMeta, RepoCheckpointMeta, RepoCheckpointSnapshot, multi_repo_checkpoint_meta,
+    repo_checkpoint_meta, repo_checkpoint_ref,
+};
+
+mod multi_repo;
+pub use multi_repo::restore_multi_repo_checkpoint;
+
 /// Persisted metadata for a single turn/manual checkpoint.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct CheckpointMeta {
@@ -42,6 +50,9 @@ pub struct CheckpointMeta {
     pub label_source: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<CheckpointFileStat>,
+    /// Per-repository snapshots when the target lives in a non-Git multi-repository workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_repo: Option<crate::workspace_repos::MultiRepoCheckpointMeta>,
     pub ts_ms: u64,
 }
 
@@ -1112,7 +1123,7 @@ pub async fn capture_target_checkpoint_with_session_turn(
 ) -> Result<Option<CheckpointMeta>, String> {
     use crate::runtime::TargetKey;
 
-    let (addr, cwd, ckpt_turn, prev_ref, effective_prompt, session_slug, ref_owner) = {
+    let (addr, cwd, ckpt_turn, prev_ref, prev_multi_repo, effective_prompt, session_slug, ref_owner) = {
         let mut st = core.lock();
         let (addr, cwd, target_turn) = match target {
             TargetKey::Agent(id) => {
@@ -1166,26 +1177,33 @@ pub async fn capture_target_checkpoint_with_session_turn(
         let prev_ref = tc.pre_turn_refs.get(&ckpt_turn).cloned().or_else(|| {
             tc.checkpoints.iter().filter(|c| c.turn < ckpt_turn).max_by_key(|c| c.turn).map(|c| c.ref_name.clone())
         });
+        let prev_multi_repo = tc
+            .checkpoints
+            .iter()
+            .filter(|c| c.turn < ckpt_turn)
+            .max_by_key(|c| c.turn)
+            .and_then(|c| c.multi_repo.clone());
         let effective_prompt = prompt.or_else(|| (ckpt_turn > 0).then(|| tc.active_turn_prompt.clone()).flatten());
-        (addr, cwd, ckpt_turn, prev_ref, effective_prompt, core.session_slug(), ref_owner)
+        (addr, cwd, ckpt_turn, prev_ref, prev_multi_repo, effective_prompt, core.session_slug(), ref_owner)
     };
 
     let Some(repo) = probe_repo(Path::new(&cwd)) else {
-        if ckpt_turn > 0 {
-            let mut st = core.lock();
-            let mut tc = core.target_checkpoints(&mut st, &addr);
-            if tc.active_turn_num.is_none() || tc.active_turn_num == Some(ckpt_turn) {
-                let had =
-                    tc.active_turn_num.is_some() || tc.active_turn_prompt.is_some() || tc.active_session_turn.is_some();
-                tc.active_turn_num = None;
-                tc.active_turn_prompt = None;
-                tc.active_session_turn = None;
-                if had {
-                    core.save_target_checkpoints(&mut st, tc);
-                }
-            }
-        }
-        return Ok(None);
+        return multi_repo::capture_non_git_target_checkpoint(
+            core,
+            target,
+            &addr,
+            &cwd,
+            ckpt_turn,
+            session_turn,
+            prev_multi_repo,
+            effective_prompt,
+            label,
+            skip_if_present,
+            record_transcript_entry,
+            &session_slug,
+            &ref_owner,
+        )
+        .await;
     };
 
     let ref_name = checkpoint_ref(&session_slug, &ref_owner, ckpt_turn);
@@ -1255,6 +1273,7 @@ pub async fn capture_target_checkpoint_with_session_turn(
             label: clean_label,
             label_source,
             files: capped_files,
+            multi_repo: None,
             ts_ms,
         };
 
@@ -1433,7 +1452,16 @@ pub async fn capture_pre_turn_baseline(
     };
 
     let Some(repo) = probe_repo(Path::new(&cwd)) else {
-        return Ok(None);
+        return multi_repo::capture_multi_repo_pre_turn_baseline(
+            core,
+            target,
+            &addr,
+            &cwd,
+            turn,
+            &session_slug,
+            &ref_owner,
+        )
+        .await;
     };
     let pre_ref = pre_turn_checkpoint_ref(&session_slug, &ref_owner, turn);
     let _ckpt_guard = core.repo_ckpt_lock(&repo.toplevel).lock_owned().await;
@@ -1507,21 +1535,21 @@ pub async fn capture_noop_target_checkpoint(
     };
 
     let Some(repo) = probe_repo(Path::new(&cwd)) else {
-        if turn > 0 {
-            let mut st = core.lock();
-            let mut tc = core.target_checkpoints(&mut st, &addr);
-            if tc.active_turn_num.is_none() || tc.active_turn_num == Some(turn) {
-                let had =
-                    tc.active_turn_num.is_some() || tc.active_turn_prompt.is_some() || tc.active_session_turn.is_some();
-                tc.active_turn_num = None;
-                tc.active_turn_prompt = None;
-                tc.active_session_turn = None;
-                if had {
-                    core.save_target_checkpoints(&mut st, tc);
-                }
-            }
-        }
-        return Ok(None);
+        return multi_repo::capture_non_git_noop_target_checkpoint(
+            core,
+            target,
+            &addr,
+            &cwd,
+            turn,
+            prev_meta,
+            stale_pre_ref,
+            effective_prompt,
+            skip_if_present,
+            record_transcript_entry,
+            &session_slug,
+            &ref_owner,
+        )
+        .await;
     };
 
     let ref_name = checkpoint_ref(&session_slug, &ref_owner, turn);
@@ -1581,6 +1609,7 @@ pub async fn capture_noop_target_checkpoint(
         label: None,
         label_source: None,
         files: Vec::new(),
+        multi_repo: None,
         ts_ms,
     };
 

@@ -345,6 +345,7 @@ pub(crate) fn pin_branch_candidate(
     let changed_files = super::changed_files_between(worktree_dir, base_commit, &tree)?;
     Ok(Some(Candidate {
         provider_repos: Default::default(),
+        multi_repo: None,
         base_commit: base_commit.to_string(),
         snapshot_parent: None,
         commit: head,

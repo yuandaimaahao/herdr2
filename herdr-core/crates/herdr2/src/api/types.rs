@@ -21,6 +21,11 @@ pub struct CoreInfo {
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct Empty {}
 
+pub use super::workspace::{
+    WorkspaceCommitParams, WorkspaceCommitRepositoryResult, WorkspaceCommitResult, WorkspaceCommitSelection,
+    WorkspaceReposParams, WorkspaceReposResult, WorkspaceWorktreePlanParams, WorkspaceWorktreePlanResult,
+};
+
 // Request types below are both the API's params (serde, schema) and the CLI's
 // arguments (clap): one definition, one doc comment for `--help` and schema.
 // `#[arg(skip)]` fields are filled in by h2 itself.

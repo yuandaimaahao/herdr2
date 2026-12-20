@@ -711,6 +711,7 @@ mod tests {
                 worker_id: "wrk_1".into(),
                 candidate: Some(crate::worktree::Candidate {
                     provider_repos: BTreeMap::new(),
+                    multi_repo: None,
                     base_commit: "base".into(),
                     snapshot_parent: None,
                     commit: "deadbeef".into(),

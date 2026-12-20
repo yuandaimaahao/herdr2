@@ -165,6 +165,7 @@ mod tests {
     fn pinned(commit: &str) -> Delivery {
         let candidate = crate::worktree::Candidate {
             provider_repos: Default::default(),
+            multi_repo: None,
             base_commit: "b".repeat(40),
             snapshot_parent: None,
             commit: commit.into(),

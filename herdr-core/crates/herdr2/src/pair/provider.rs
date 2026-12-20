@@ -27,6 +27,7 @@ pub(super) fn candidate(p: backend::Pin, base: &str, target: &str) -> Result<Can
         branch: None,
         changed_files: p.files,
         provider_repos: p.repos,
+        multi_repo: None,
     };
     candidate.validate()?;
     Ok(candidate)
@@ -96,6 +97,7 @@ pub(super) fn retained(binding: &PairBinding, worktree_dir: PathBuf) -> Result<I
         notice,
         task_branch: None,
         prev_candidate: None,
+        multi_repo_manifest: None,
     })
 }
 
@@ -143,6 +145,7 @@ pub(super) fn prepare(state: &Path, b: &PairBinding, new_task: bool) -> Result<I
             notice,
             task_branch: None,
             prev_candidate: None,
+            multi_repo_manifest: None,
         })
     };
     let ctx = setup().map_err(|e| {
@@ -161,6 +164,21 @@ pub(super) fn prepare(state: &Path, b: &PairBinding, new_task: bool) -> Result<I
 }
 
 pub(super) async fn preview(iso: &IsolationCtx, c: &Candidate, from: Option<&str>) -> Result<(String, bool), RpcError> {
+    if c.multi_repo.is_some() {
+        if from.is_some() {
+            return Err(RpcError::invalid_params(
+                "multi-repository candidate preview requires the previous aggregate candidate for an attempt diff",
+            ));
+        }
+        let candidate = c.clone();
+        return tokio::task::spawn_blocking(move || {
+            crate::worktree::multi_repo::candidate::multi_repo_candidate_patch(&candidate, None, None)
+                .map(|patch| (patch, false))
+        })
+        .await
+        .map_err(|e| RpcError::internal(e.to_string()))?
+        .map_err(RpcError::internal);
+    }
     let iso = iso.clone();
     let c = c.clone();
     let from = from.map(str::to_owned);
@@ -174,6 +192,21 @@ pub(super) async fn preview(iso: &IsolationCtx, c: &Candidate, from: Option<&str
         } else {
             diff(&iso.repo_root, &c.commit, from.as_deref(), None).map(|d| (d.patch, d.truncated))
         }
+    })
+    .await
+    .map_err(|e| RpcError::internal(e.to_string()))?
+    .map_err(RpcError::internal)
+}
+
+pub(super) async fn preview_multi_attempt(
+    current: &Candidate,
+    previous: &Candidate,
+) -> Result<(String, bool), RpcError> {
+    let current = current.clone();
+    let previous = previous.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::worktree::multi_repo::candidate::multi_repo_candidate_patch(&current, Some(&previous), None)
+            .map(|patch| (patch, false))
     })
     .await
     .map_err(|e| RpcError::internal(e.to_string()))?

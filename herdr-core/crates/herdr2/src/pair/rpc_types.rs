@@ -510,7 +510,7 @@ pub struct PairMergeResult {
     pub main_addr: String,
     /// True after successful integration, including a working-tree application.
     pub merged: bool,
-    /// `"merged" | "applied" | "manual_required" | "rejected_stale" | "done" (finish without changes)`.
+    /// `"merged" | "applied" | "partial_merged" | "manual_required" | "rejected_stale" | "done" (finish without changes)`.
     pub status: String,
     /// Present only when integration landed a commit on the owner branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -529,6 +529,14 @@ pub struct PairMergeResult {
     /// `manual_required` outcomes caused by a moved target branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preflight: Option<crate::worktree::rebase::MergePreflight>,
+    /// True when a multi-repository merge landed some repositories but left others for manual
+    /// integration. Earlier repositories remain landed; integration is not atomic.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub partial: bool,
+    /// Per-repository outcomes for a multi-repository candidate, in logical-name order.
+    /// Empty for single-repository and provider merges.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<crate::worktree::multi_repo::merge::MultiRepoMergeOutcome>,
 }
 
 /// `pair.merged` — record a manually integrated commit for a pending candidate.

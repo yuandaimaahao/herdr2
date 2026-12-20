@@ -650,6 +650,7 @@ mod tests {
             label: None,
             label_source: None,
             files: vec![],
+            multi_repo: None,
             ts_ms: t0,
         });
 
@@ -680,6 +681,7 @@ mod tests {
                     deleted: 1,
                     binary: false,
                 }],
+                multi_repo: None,
                 ts_ms: ts,
             });
         }

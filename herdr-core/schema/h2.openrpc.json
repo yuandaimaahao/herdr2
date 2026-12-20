@@ -1843,6 +1843,17 @@
             "description": "Candidate commit SHA (exactly one parent: the base) — unless `branch` is set, in which\ncase the tip of the worker's task branch (a linear chain of worker commits on the base).",
             "type": "string"
           },
+          "multiRepo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MultiRepoCandidate"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Multi-repo candidate."
+          },
           "providerRepos": {
             "additionalProperties": {
               "$ref": "#/components/schemas/RepositoryCommit"
@@ -2129,6 +2140,17 @@
               "string",
               "null"
             ]
+          },
+          "multi_repo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MultiRepoCheckpointMeta"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Per-repository snapshots when the target lives in a non-Git multi-repository workspace."
           },
           "prompt": {
             "type": [
@@ -6119,6 +6141,57 @@
         ],
         "type": "object"
       },
+      "LocalGitRepoStatus": {
+        "description": "The observable state of one repository in a local workspace.",
+        "properties": {
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "changed_files": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "changed_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "clean": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "head": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "logical_name": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "logical_name",
+          "root",
+          "changed_files",
+          "changed_paths",
+          "clean"
+        ],
+        "type": "object"
+      },
       "LoginSession": {
         "description": "The OS login a process inherited, rather than text restored from its environment.",
         "properties": {
@@ -6546,6 +6619,342 @@
         ],
         "type": "string"
       },
+      "MultiRepoCandidate": {
+        "description": "Per-repository evidence attached to an aggregate multi-repository `Candidate`.",
+        "properties": {
+          "repos": {
+            "description": "Per-repository candidates, sorted by logical name.",
+            "items": {
+              "$ref": "#/components/schemas/MultiRepoCandidateRepo"
+            },
+            "type": "array"
+          },
+          "session_tag": {
+            "description": "Session tag of the task checkout the candidate came from.",
+            "type": "string"
+          },
+          "task_id": {
+            "description": "Task id embedded in every repository's Core-owned task branch.",
+            "type": "string"
+          },
+          "workspace_root": {
+            "description": "Canonical absolute non-Git workspace root.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_root",
+          "session_tag",
+          "task_id",
+          "repos"
+        ],
+        "type": "object"
+      },
+      "MultiRepoCandidateRepo": {
+        "description": "One repository's evidence inside a multi-repository candidate.",
+        "properties": {
+          "base_commit": {
+            "description": "Origin commit the task branch and worktree started from.",
+            "type": "string"
+          },
+          "branch": {
+            "description": "Core-owned task branch checked out in the worktree.",
+            "type": "string"
+          },
+          "changed_files": {
+            "description": "Repo-relative changed files relative to `base_commit`, sorted by path.",
+            "items": {
+              "$ref": "#/components/schemas/ChangedFile"
+            },
+            "type": "array"
+          },
+          "commit": {
+            "description": "Original task branch HEAD commit preserved for this repository.",
+            "type": "string"
+          },
+          "logical_name": {
+            "description": "Stable workspace-relative logical name reported by local repository discovery.",
+            "type": "string"
+          },
+          "origin_root": {
+            "description": "Canonical absolute origin repository root.",
+            "type": "string"
+          },
+          "relative_path": {
+            "description": "Workspace-relative repository path using `/` separators.",
+            "type": "string"
+          },
+          "target_branch": {
+            "description": "Checked-out target branch of the origin repository.",
+            "type": "string"
+          },
+          "tree": {
+            "description": "Tree SHA of the task branch HEAD commit.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "logical_name",
+          "origin_root",
+          "relative_path",
+          "base_commit",
+          "commit",
+          "tree",
+          "target_branch",
+          "branch",
+          "changed_files"
+        ],
+        "type": "object"
+      },
+      "MultiRepoCheckpointMeta": {
+        "description": "Multi-repository snapshot metadata for one turn.",
+        "properties": {
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label_source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repos": {
+            "items": {
+              "$ref": "#/components/schemas/RepoCheckpointMeta"
+            },
+            "type": "array"
+          },
+          "session_turn": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ts_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "turn": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "turn",
+          "ts_ms"
+        ],
+        "type": "object"
+      },
+      "MultiRepoMergeOutcome": {
+        "description": "Per-repository outcome of a sequential multi-repository merge.",
+        "properties": {
+          "baseCommit": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "landedCommit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "logicalName": {
+            "type": "string"
+          },
+          "merged": {
+            "description": "True when this repository required no remaining integration action.",
+            "type": "boolean"
+          },
+          "originRoot": {
+            "type": "string"
+          },
+          "preflight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MergePreflight"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "`\"merged\" | \"already_merged\" | \"unchanged\" | \"manual_required\" | \"error\"`.",
+            "type": "string"
+          },
+          "targetBranch": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "logicalName",
+          "originRoot",
+          "baseCommit",
+          "commit",
+          "branch",
+          "targetBranch",
+          "status",
+          "merged"
+        ],
+        "type": "object"
+      },
+      "MultiRepoTaskCheckoutEntry": {
+        "description": "One repository's task-level aggregate worktree.",
+        "properties": {
+          "base_head": {
+            "description": "Origin `HEAD` commit the task branch and worktree start from.",
+            "type": "string"
+          },
+          "branch": {
+            "description": "Core-owned create-only task branch checked out in the worktree.",
+            "type": "string"
+          },
+          "delivery_mode": {
+            "description": "Delivery mode recorded for this repository (currently always `commits`).",
+            "type": "string"
+          },
+          "exec_cwd": {
+            "description": "Working directory for commands executed in this repository's worktree.",
+            "type": "string"
+          },
+          "logical_name": {
+            "description": "Stable workspace-relative logical name reported by local repository discovery.",
+            "type": "string"
+          },
+          "origin_root": {
+            "description": "Canonical absolute origin repository root.",
+            "type": "string"
+          },
+          "relative_path": {
+            "description": "Workspace-relative repository path using `/` separators.",
+            "type": "string"
+          },
+          "worktree_path": {
+            "description": "Daemon-owned worktree path under the task checkout root.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "logical_name",
+          "origin_root",
+          "relative_path",
+          "base_head",
+          "branch",
+          "worktree_path",
+          "exec_cwd",
+          "delivery_mode"
+        ],
+        "type": "object"
+      },
+      "MultiRepoTaskCheckoutManifest": {
+        "description": "Persisted manifest for one task-level aggregate checkout.",
+        "properties": {
+          "repos": {
+            "description": "Per-repository entries, sorted by logical name.",
+            "items": {
+              "$ref": "#/components/schemas/MultiRepoTaskCheckoutEntry"
+            },
+            "type": "array"
+          },
+          "session_root": {
+            "description": "Root directory under daemon state containing the repository worktrees.",
+            "type": "string"
+          },
+          "session_tag": {
+            "description": "Session tag used to namespace daemon-state paths.",
+            "type": "string"
+          },
+          "task_id": {
+            "description": "Task id embedded in every repository's Core-owned task branch.",
+            "type": "string"
+          },
+          "workspace_root": {
+            "description": "Canonical absolute non-Git workspace root.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_root",
+          "session_tag",
+          "task_id",
+          "session_root",
+          "repos"
+        ],
+        "type": "object"
+      },
+      "MultiRepoWorktreeEntry": {
+        "description": "One repository's planned session worktree.",
+        "properties": {
+          "base_head": {
+            "description": "Origin `HEAD` commit the worktree will be based on.",
+            "type": "string"
+          },
+          "branch": {
+            "description": "Deterministic branch name planned for this repository's session worktree.",
+            "type": "string"
+          },
+          "exec_cwd": {
+            "description": "Working directory for commands executed in this repository's worktree.",
+            "type": "string"
+          },
+          "logical_name": {
+            "description": "Stable workspace-relative logical name reported by local repository discovery.",
+            "type": "string"
+          },
+          "origin_root": {
+            "description": "Canonical absolute origin repository root.",
+            "type": "string"
+          },
+          "relative_path": {
+            "description": "Workspace-relative repository path using `/` separators.",
+            "type": "string"
+          },
+          "worktree_path": {
+            "description": "Planned worktree path under daemon state.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "logical_name",
+          "origin_root",
+          "relative_path",
+          "base_head",
+          "branch",
+          "worktree_path",
+          "exec_cwd"
+        ],
+        "type": "object"
+      },
       "PairAcknowledgement": {
         "properties": {
           "acknowledgedMs": {
@@ -6819,6 +7228,17 @@
           },
           "mainLive": {
             "type": "boolean"
+          },
+          "multiRepoManifest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MultiRepoTaskCheckoutManifest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Active multi-repository aggregate task checkout manifest for non-Git multi-repo\nworkspaces. Omitted for single-repository, provider and legacy snapshot bindings."
           },
           "pendingPermission": {
             "anyOf": [
@@ -8413,6 +8833,10 @@
             "description": "True after successful integration, including a working-tree application.",
             "type": "boolean"
           },
+          "partial": {
+            "description": "True when a multi-repository merge landed some repositories but left others for manual\nintegration. Earlier repositories remain landed; integration is not atomic.",
+            "type": "boolean"
+          },
           "preflight": {
             "anyOf": [
               {
@@ -8431,8 +8855,15 @@
               "null"
             ]
           },
+          "repos": {
+            "description": "Per-repository outcomes for a multi-repository candidate, in logical-name order.\nEmpty for single-repository and provider merges.",
+            "items": {
+              "$ref": "#/components/schemas/MultiRepoMergeOutcome"
+            },
+            "type": "array"
+          },
           "status": {
-            "description": "`\"merged\" | \"applied\" | \"manual_required\" | \"rejected_stale\" | \"done\" (finish without changes)`.",
+            "description": "`\"merged\" | \"applied\" | \"partial_merged\" | \"manual_required\" | \"rejected_stale\" | \"done\" (finish without changes)`.",
             "type": "string"
           },
           "targetBranch": {
@@ -11271,6 +11702,48 @@
         ],
         "type": "object"
       },
+      "RepoCheckpointMeta": {
+        "description": "Per-repository metadata for one turn in a multi-repository workspace.\n\nThis is a sibling of the single-repository [`crate::checkpoint::CheckpointMeta`]:\nthe existing registry format stays untouched and old JSON remains readable.",
+        "properties": {
+          "base_head": {
+            "description": "Repository HEAD when the snapshot baseline was captured.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commit_oid": {
+            "description": "Snapshot commit created for this repository and turn.",
+            "type": "string"
+          },
+          "files": {
+            "description": "File stats relative to this repository root. Equal paths in different\nrepositories stay separate because each owns its own file list.",
+            "items": {
+              "$ref": "#/components/schemas/CheckpointFileStat"
+            },
+            "type": "array"
+          },
+          "logical_name": {
+            "description": "Stable workspace-relative logical repository name.",
+            "type": "string"
+          },
+          "ref_name": {
+            "description": "Hidden per-repository checkpoint ref generated by [`repo_checkpoint_ref`].",
+            "type": "string"
+          },
+          "root": {
+            "description": "Absolute repository root path.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "logical_name",
+          "root",
+          "ref_name",
+          "commit_oid"
+        ],
+        "type": "object"
+      },
       "RepositoryCommit": {
         "description": "The immutable Git objects retained by a workspace provider in one source repository.",
         "properties": {
@@ -13063,6 +13536,120 @@
         ],
         "type": "object"
       },
+      "WorkspaceCommitRepositoryResult": {
+        "description": "Per-repository result for `workspace.commit`.",
+        "properties": {
+          "attempted": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failed": {
+            "type": "boolean"
+          },
+          "logical_name": {
+            "type": "string"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "phase": {
+            "description": "Command phase reached: `dry_run`, `add`, `commit`, or `done`.",
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "succeeded": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "logical_name",
+          "root",
+          "paths",
+          "attempted",
+          "succeeded",
+          "failed",
+          "phase"
+        ],
+        "type": "object"
+      },
+      "WorkspaceCommitResult": {
+        "properties": {
+          "attempted_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "failed_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "repositories": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceCommitRepositoryResult"
+            },
+            "type": "array"
+          },
+          "repository_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "succeeded_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workspace_root": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_root",
+          "dry_run",
+          "message",
+          "repositories",
+          "repository_count",
+          "attempted_count",
+          "succeeded_count",
+          "failed_count"
+        ],
+        "type": "object"
+      },
+      "WorkspaceCommitSelection": {
+        "description": "One repository/path selection for `workspace.commit`.",
+        "properties": {
+          "path": {
+            "description": "Repository-relative path to stage and commit.",
+            "type": "string"
+          },
+          "repo": {
+            "description": "Repository logical name from `workspace.repos`, or its absolute root path.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "path"
+        ],
+        "type": "object"
+      },
       "WorkspaceIsolation": {
         "description": "Three-tier workspace safety assessment for checkpoint file restoration.",
         "oneOf": [
@@ -13124,6 +13711,66 @@
             "type": "object"
           }
         ]
+      },
+      "WorkspaceReposResult": {
+        "properties": {
+          "repositories": {
+            "items": {
+              "$ref": "#/components/schemas/LocalGitRepoStatus"
+            },
+            "type": "array"
+          },
+          "repository_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "workspace_root": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_root",
+          "repositories",
+          "repository_count"
+        ],
+        "type": "object"
+      },
+      "WorkspaceWorktreePlanResult": {
+        "properties": {
+          "repositories": {
+            "description": "Per-repository planned worktrees, sorted by logical name.",
+            "items": {
+              "$ref": "#/components/schemas/MultiRepoWorktreeEntry"
+            },
+            "type": "array"
+          },
+          "repository_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_root": {
+            "description": "Root directory under daemon state mirroring the workspace's repository layout.",
+            "type": "string"
+          },
+          "session_tag": {
+            "description": "Session tag used to namespace branches and daemon-state paths.",
+            "type": "string"
+          },
+          "workspace_root": {
+            "description": "Canonical absolute non-Git workspace root.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_root",
+          "session_tag",
+          "session_root",
+          "repositories",
+          "repository_count"
+        ],
+        "type": "object"
       },
       "WorktreeMergeResult": {
         "description": "`worktree.merge` result.",
@@ -13384,6 +14031,200 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/StatusResult"
+        }
+      }
+    },
+    {
+      "description": "Discover local Git repositories below a workspace directory and return read-only per-repository status.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        }
+      ],
+      "name": "workspace.repos",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Project directory. It may be a non-Git directory containing independent Git repositories. Defaults to the current directory.",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Project directory. It may be a non-Git directory containing independent Git repositories. Defaults to the current directory.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Directory names to skip while scanning (repeatable). The workspace root itself is never excluded.",
+          "name": "exclude",
+          "required": false,
+          "schema": {
+            "description": "Directory names to skip while scanning (repeatable). The workspace root itself is never excluded.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "description": "Maximum subdirectory depth below the workspace root to scan (1 = direct children; default: unlimited).",
+          "name": "max_depth",
+          "required": false,
+          "schema": {
+            "description": "Maximum subdirectory depth below the workspace root to scan (1 = direct children; default: unlimited).",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/WorkspaceReposResult"
+        }
+      }
+    },
+    {
+      "description": "Plan deterministic per-repository session worktrees for a non-Git multi-repository workspace without creating them.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        }
+      ],
+      "name": "workspace.worktree_plan",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Project directory. It may be a non-Git directory containing independent Git repositories. Defaults to the current directory.",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Project directory. It may be a non-Git directory containing independent Git repositories. Defaults to the current directory.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Directory names to skip while scanning (repeatable). The workspace root itself is never excluded.",
+          "name": "exclude",
+          "required": false,
+          "schema": {
+            "description": "Directory names to skip while scanning (repeatable). The workspace root itself is never excluded.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "description": "Maximum subdirectory depth below the workspace root to scan (1 = direct children; default: unlimited).",
+          "name": "max_depth",
+          "required": false,
+          "schema": {
+            "description": "Maximum subdirectory depth below the workspace root to scan (1 = direct children; default: unlimited).",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Session tag used for planned worktree branches and daemon-state paths.",
+          "name": "session_tag",
+          "required": true,
+          "schema": {
+            "description": "Session tag used for planned worktree branches and daemon-state paths.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/WorkspaceWorktreePlanResult"
+        }
+      }
+    },
+    {
+      "description": "Stage and commit explicitly selected repository-relative paths per discovered repository without an unscoped Git command.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        }
+      ],
+      "name": "workspace.commit",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Project directory. It may be a non-Git directory containing independent Git repositories. Defaults to the current directory.",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Project directory. It may be a non-Git directory containing independent Git repositories. Defaults to the current directory.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Validate selections and report the planned per-repository commits without running Git.",
+          "name": "dry_run",
+          "required": false,
+          "schema": {
+            "description": "Validate selections and report the planned per-repository commits without running Git.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Commit message shared by every selected repository.",
+          "name": "message",
+          "required": true,
+          "schema": {
+            "description": "Commit message shared by every selected repository.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Repository/path selection in `REPO:PATH` form (repeatable; REPO is a logical name from `workspace repos`).",
+          "name": "selections",
+          "required": false,
+          "schema": {
+            "default": [],
+            "description": "Repository/path selection in `REPO:PATH` form (repeatable; REPO is a logical name from `workspace repos`).",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceCommitSelection"
+            },
+            "type": "array"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/WorkspaceCommitResult"
         }
       }
     },

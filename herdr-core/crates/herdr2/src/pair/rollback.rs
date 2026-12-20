@@ -22,6 +22,8 @@
 
 use super::patch_file;
 use crate::checkpoint::{self, RepoInfo};
+use crate::rpc::RpcError;
+use crate::worktree::Candidate;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -63,6 +65,42 @@ fn unavailable(message: String, hint: &str) -> RollbackRefusal {
 
 fn conflict(message: String, hint: &str) -> RollbackRefusal {
     RollbackRefusal { kind: "conflict", message, hint: hint.to_string() }
+}
+
+/// Explicit fail-closed refusal for multi-repository Pair rollback. Performs no I/O and never
+/// mutates owner repositories, worktrees, task branches, files, or Pair state.
+pub(crate) fn refuse_multi_repo_rollback(dispatch_id: &str, candidate: &Candidate, landed: bool) -> RpcError {
+    let repos: Vec<String> = candidate
+        .multi_repo
+        .as_ref()
+        .map(|multi| {
+            multi
+                .repos
+                .iter()
+                .map(|repo| format!("{} ({} -> {})", repo.logical_name, repo.commit, repo.target_branch))
+                .collect()
+        })
+        .unwrap_or_default();
+    let repo_list = if repos.is_empty() { String::new() } else { format!(" Repositories: {}.", repos.join(", ")) };
+    let message = if landed {
+        format!(
+            "dispatch {dispatch_id} is a landed multi-repository change; automatic cross-repository rollback is not supported"
+        )
+    } else {
+        format!(
+            "dispatch {dispatch_id} is a multi-repository candidate; `h2 pair rollback` cannot automatically discard or revert it across repositories"
+        )
+    };
+    let hint = if landed {
+        format!(
+            "Nothing was changed. Revert each landed repository commit manually on its target branch (for example `git revert <commit>` in each repository, in order), and update Pair state only after verifying the result; no automatic cross-repository revert or snapshot rollback is provided.{repo_list}"
+        )
+    } else {
+        format!(
+            "Nothing was changed. Inspect `h2 pair diff --id {dispatch_id}` and manually discard or revert the task-branch commits in each isolated repository (or return the task to the worker with `h2 pair reject`); no automatic cross-repository revert or snapshot rollback is provided.{repo_list}"
+        )
+    };
+    RpcError::new("invalid_state", message, hint)
 }
 
 fn git(cwd: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&str>) -> Result<String, String> {
@@ -504,5 +542,47 @@ mod tests {
         assert_eq!(map.get("src/a.rs").map(String::as_str), Some("100644 aa11bb22"));
         assert_eq!(map.get("src/b.rs").map(String::as_str), Some("100755 cc33dd44"));
         assert!(!map.contains_key("garbage-without-tab"), "malformed records are skipped: {map:?}");
+    }
+    #[test]
+    fn multi_repo_rollback_refusal_is_explicit_manual_guidance_without_io() {
+        use crate::worktree::multi_repo::candidate::{MultiRepoCandidate, MultiRepoCandidateRepo};
+        let repo = |name: &str, commit: &str| MultiRepoCandidateRepo {
+            logical_name: name.into(),
+            origin_root: PathBuf::from(format!("/tmp/{name}")),
+            relative_path: name.into(),
+            base_commit: "a".repeat(40),
+            commit: commit.into(),
+            tree: "b".repeat(40),
+            target_branch: "main".into(),
+            branch: format!("herdr2/task/dp_x/{name}"),
+            changed_files: Vec::new(),
+        };
+        let candidate = Candidate {
+            provider_repos: Default::default(),
+            multi_repo: Some(MultiRepoCandidate {
+                workspace_root: PathBuf::from("/tmp/ws"),
+                session_tag: "t1".into(),
+                task_id: "dp_x".into(),
+                repos: vec![repo("A1", &"1".repeat(40)), repo("group/A2", &"2".repeat(40))],
+            }),
+            base_commit: "c".repeat(64),
+            snapshot_parent: None,
+            commit: "d".repeat(64),
+            tree: "e".repeat(64),
+            target_branch: "herdr2/multi-repo".into(),
+            branch: None,
+            changed_files: Vec::new(),
+        };
+        let pending = refuse_multi_repo_rollback("dp_x", &candidate, false);
+        assert_eq!(pending.kind, "invalid_state");
+        assert!(pending.message.contains("multi-repository"), "{}", pending.message);
+        assert!(pending.hint.contains("Nothing was changed"), "{}", pending.hint);
+        assert!(pending.hint.contains("A1") && pending.hint.contains("group/A2"), "{}", pending.hint);
+        let landed = refuse_multi_repo_rollback("dp_x", &candidate, true);
+        assert_eq!(landed.kind, "invalid_state");
+        assert!(landed.message.contains("landed multi-repository"), "{}", landed.message);
+        assert!(landed.hint.contains("manual"), "{}", landed.hint);
+        assert!(landed.hint.contains(&"1".repeat(40)), "{}", landed.hint);
+        assert!(landed.hint.contains("no automatic cross-repository revert"), "{}", landed.hint);
     }
 }

@@ -42,6 +42,13 @@ import {
   renderCommitFilesHeader,
   renderCommitFileRows,
 } from "./commit_ui.js";
+import {
+  buildChangeRowItems,
+  commitMultiRepo,
+  loadMultiRepoStatus,
+  selectedMultiRepoRowCount,
+  singleRepoCommitArgs,
+} from "./multi_repo.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -178,6 +185,10 @@ export default class Changes extends View {
     this.selectedCommitFile = null;
     this.commitDiffSeq = 0;
     this.root = null;
+    this.multiRepo = false;
+    this.multiRepoLoading = false;
+    this.selectedChangeKeys = new Set();
+    this.multiRepoSelectionScope = null;
     this.logicalRoot = null;
     this.cwd = null;
     this.externalFiles = [];
@@ -210,6 +221,10 @@ export default class Changes extends View {
         }
       } catch { this.watched = null; }
     });
+  }
+
+  loadMultiRepoStatus(cwd, on, context, cx) {
+    loadMultiRepoStatus(this, cx, cwd, on, context, { h2, tr });
   }
 
   viewKey() {
@@ -494,6 +509,8 @@ export default class Changes extends View {
         this.watched = null;
         this.closed = false;
         this.limited = false;
+        this.selectedChangeKeys = new Set();
+        this.multiRepoSelectionScope = null;
       }
     }
     if (!cwd) return;
@@ -523,6 +540,8 @@ export default class Changes extends View {
             this.open = null;
           }
           this.error = "Not a git repository";
+          this.multiRepo = false;
+          this.loadMultiRepoStatus(cwd, on, context, cx);
           return;
         }
         const [topRootLine = "", topPrefixLine = ""] = String(top.stdout ?? "").replace(/\r\n/g, "\n").split("\n");
@@ -591,6 +610,9 @@ export default class Changes extends View {
         const files = parsed.files.map((f) => ({ ...f, ...(stats[f.path] ?? { add: 0, del: 0 }) }));
         if (this.viewKey() !== context) return;
         this.root = root;
+        this.multiRepo = false;
+        this.selectedChangeKeys = new Set();
+        this.multiRepoSelectionScope = null;
         this.logicalRoot = logicalRoot;
         this.cwd = cwd;
         this.on = on;
@@ -718,11 +740,13 @@ export default class Changes extends View {
   }
 
   async load(path, context) {
-    const file = this.files.find((f) => f.path === path), root = this.root, on = this.on;
+    const file = this.files.find((f) => f.path === path), root = file?.repoRoot || this.root, on = this.on;
     if (!file) return;
+    const gitPath = file.relPath || path;
+    if (!root) return;
     let lines;
     if (file.fresh || (!this.hasHead && file.status === "A")) {
-      const text = await readTextFile(`${root}/${path}`, { on }).catch(() => null);
+      const text = await readTextFile(`${root}/${gitPath}`, { on }).catch(() => null);
       if (text === null) lines = ["Cannot preview this file (binary, too large, or unreadable)"];
       else if (text.includes("\0")) lines = ["Binary file · no text diff"];
       else {
@@ -730,7 +754,7 @@ export default class Changes extends View {
         lines = [`@@ -0,0 +1,${file.add} @@`, ...text.slice(0, 400000).replace(/\n$/, "").split("\n").slice(0, 1500).map((l) => `+${l}`)];
       }
     } else {
-      const r = await exec("git", [...READ, "diff", ...(this.hasHead ? ["HEAD"] : []), "--no-ext-diff", "--no-textconv", "--no-color", "--", path], { cwd: root, on });
+      const r = await exec("git", [...READ, "diff", ...(this.hasHead ? ["HEAD"] : []), "--no-ext-diff", "--no-textconv", "--no-color", "--", gitPath], { cwd: root, on });
       if (r.code !== 0) throw new Error(r.stderr);
       const all = r.stdout.replace(/\n$/, "").split("\n"), first = all.findIndex((l) => l.startsWith("@@"));
       lines = first < 0 ? [file.binary ? "Binary file changed" : "No text diff available"] : all.slice(first);
@@ -1248,12 +1272,17 @@ export default class Changes extends View {
   }
 
   commit(cx) {
-    if (!this.message.trim() || !this.root || this.busy || this.loading || this.context !== this.viewKey()) return;
+    if (!this.message.trim() || this.busy || this.loading || this.context !== this.viewKey()) return;
+    if (this.multiRepo) {
+      commitMultiRepo(this, cx, { exec, tr });
+      return;
+    }
+    if (!this.root) return;
     const root = this.root, on = this.on, context = this.context, message = this.message.trim();
     this.busy = true; this.note = null;
     cx.spawn(async (cx) => {
       try {
-        for (const args of [["add", "-A"], ["commit", "-m", message]]) {
+        for (const args of singleRepoCommitArgs(message)) {
           const r = await exec("git", args, { cwd: root, on });
           if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
         }
@@ -1265,7 +1294,7 @@ export default class Changes extends View {
   }
 
   suggestCommitMessage(cx) {
-    if (this.aiCommitLoading || !this.root || !this.files.length || this.busy || typeof h2 !== "function") return;
+    if (this.aiCommitLoading || !this.root || this.multiRepo || !this.files.length || this.busy || typeof h2 !== "function") return;
     const root = this.root, on = this.on, context = this.context;
     this.aiCommitLoading = true;
     this.note = null;
@@ -2392,7 +2421,11 @@ export default class Changes extends View {
     this.consumeOpenRequest(cx);
     this.syncLastResult();
     const t = theme(), add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
-    const enabled = Boolean(this.message.trim() && this.root && !this.busy && !this.loading);
+    const selectedMultiRepoCount = selectedMultiRepoRowCount(this);
+    const enabled = Boolean(
+      this.message.trim() && !this.busy && !this.loading &&
+      (this.root || (this.multiRepo && selectedMultiRepoCount > 0)),
+    );
 
     const allDrafts = this.drafts();
     const countByFile = new Map();
@@ -2421,6 +2454,7 @@ export default class Changes extends View {
     const openFileRec = !this.selectedCommit && !this.selectedExternal && this.open ? this.files.find((f) => f.path === this.open) : null;
     const diffListId = diffMode === "split" ? "changes-diff-split" : "changes-diff";
     const externalList = Array.isArray(this.externalFiles) ? this.externalFiles : [];
+    const changeRowItems = buildChangeRowItems(this, t, countByFile, accent, { div, h_flex, withAlpha, tr });
 
     const fileListPane = v_flex()
       .id("changes-sidebar")
@@ -2447,61 +2481,7 @@ export default class Changes extends View {
               .when(Boolean(this.selectedCommit), (e) => e.children(renderCommitFileRows(this, t, tr)))
               .when(!this.selectedCommit, (e) =>
                 e
-                  .children(this.files.map((f) => {
-                    const parts = f.path.split("/"), name = parts.pop();
-                    const cCount = countByFile.get(f.path) ?? 0;
-                    return h_flex()
-                      .id(`change-${f.path}`)
-                      .h(28)
-                      .flex_none()
-                      .px(8)
-                      .gap(6)
-                      .items_center()
-                      .rounded(7)
-                      .cursor_pointer()
-                      .tooltip(f.path)
-                      .when(!this.selectedCommit && !this.selectedExternal && this.open === f.path, (e) => e.bg(t.selected))
-                      .hover((s) => s.bg(t.hover))
-                      .on_click((_e, cx) => this.pick(f.path, cx))
-                      .child(div().w(14).flex_none().text_size(11).text_color(f.status === "A" ? t.ansi2 : f.status === "D" ? t.ansi1 : f.status === "U" ? t.ansi1 : t.blocked).child(f.status))
-                      .child(
-                        h_flex()
-                          .flex_1()
-                          .min_w(0)
-                          .when(parts.length > 0, (e) => e.child(div().min_w(0).truncate().text_color(t.dim).child(parts.join("/") + "/")))
-                          .child(div().min_w(0).truncate().child(name)),
-                      )
-                      .when(Boolean(f.staged), (e) =>
-                        e.child(
-                          div()
-                            .flex_none()
-                            .px(4)
-                            .py(1)
-                            .rounded(4)
-                            .bg(withAlpha(t.ansi2, "1c") ?? t.raised)
-                            .text_size(9.5)
-                            .text_color(t.ansi2)
-                            .tooltip(tr("Staged in index", "已暂存到暂存区"))
-                            .child(tr("staged", "暂存")),
-                        ),
-                      )
-                      .when(cCount > 0, (e) =>
-                        e.child(
-                          div()
-                            .flex_none()
-                            .px(5)
-                            .py(1)
-                            .rounded(4)
-                            .bg(withAlpha(accent, "22") ?? t.raised)
-                            .text_size(10)
-                            .font_semibold()
-                            .text_color(accent)
-                            .child(String(cCount)),
-                        ),
-                      )
-                      .when(f.add > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${f.add}`)))
-                      .when(f.del > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${f.del}`)));
-                  }))
+                  .children(changeRowItems)
                   .when(externalList.length > 0, (e) =>
                     e.child(
                       v_flex()

@@ -262,6 +262,7 @@ fn reset_if_new_cli_session_clears_on_session_change_but_keeps_pending_rollback(
                     label: None,
                     label_source: None,
                     files: vec![],
+                    multi_repo: None,
                     ts_ms: 1,
                 }],
                 ..Default::default()
@@ -293,6 +294,7 @@ fn reset_if_new_cli_session_clears_on_session_change_but_keeps_pending_rollback(
                     label: None,
                     label_source: None,
                     files: vec![],
+                    multi_repo: None,
                     ts_ms: 1,
                 }],
                 ..Default::default()
@@ -745,6 +747,7 @@ fn resolve_rollback_transcript_turn_handles_session_turn_and_offset_turns() {
         label: label.map(str::to_string),
         label_source: label.map(|_| "manual".to_string()),
         files: vec![],
+        multi_repo: None,
         ts_ms: turn,
     };
     // Explicit session_turn wins (e.g. resumed session had 3 turns before checkpointing turn 4 as T1).
@@ -825,6 +828,7 @@ fn codex_internal_title_helper_prompt_is_ignored_by_checkpoint_hook() {
             label: None,
             label_source: None,
             files: vec![],
+            multi_repo: None,
             ts_ms: 1,
         },
         crate::checkpoint::CheckpointMeta {
@@ -837,6 +841,7 @@ fn codex_internal_title_helper_prompt_is_ignored_by_checkpoint_hook() {
             label: None,
             label_source: None,
             files: vec![],
+            multi_repo: None,
             ts_ms: 2,
         },
     ];

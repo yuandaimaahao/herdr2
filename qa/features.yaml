@@ -1057,3 +1057,31 @@ features:
       app_commands: []
       mods: []
       frames: []
+
+  - id: F24
+    subsystem: herdr-core
+    name: 本地多 Git 工作区发现、状态聚合与无副作用 Worktree 规划
+    description: >
+      Non-Git workspace discovery of independent local Git repositories (`workspace_repos.rs`,
+      `workspace.repos`) with stable relative logical names, max_depth/exclude scan options,
+      read-only per-repository status, and deterministic multi-repository session worktree
+      planning (`worktree/multi_repo.rs`, `workspace.worktree_plan`) that validates repository
+      HEADs and security-checked relative paths without creating worktrees. Also covers the
+      CLI `h2 workspace repos`, `h2 workspace worktree-plan`, and explicit scoped
+      `workspace.commit` orchestration (`h2 workspace commit`, dry-run and partial per-repo
+      results) plus the fail-closed Pair isolation preflight for aggregate non-Git roots.
+    tiers: [L1-core-isolated]
+    source_globs:
+      - "herdr-core/crates/herdr2/src/workspace_repos.rs"
+      - "herdr-core/crates/herdr2/src/worktree/multi_repo.rs"
+      - "herdr-core/crates/herdr2/src/api/workspace.rs"
+      - "herdr-core/crates/herdr2/src/api/checkpoint_multi.rs"
+      - "herdr-core/crates/herdr2/src/cli/workspace.rs"
+    covers:
+      rpc:
+        - workspace.repos
+        - workspace.worktree_plan
+        - workspace.commit
+      app_commands: []
+      mods: []
+      frames: []

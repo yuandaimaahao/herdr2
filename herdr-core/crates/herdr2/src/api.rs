@@ -64,11 +64,14 @@ use im::*;
 use pair::*;
 use pty::*;
 pub(crate) use pty::{codex_wayland_display_quirk, prepare_windows_pty_env, pty_child_env, terminal_env};
+mod checkpoint_multi;
 mod waiting;
+mod workspace;
 mod worktree;
 pub(crate) use run::{agent_env, child_env, not_stopping, tail_address};
 pub use types::*;
 use waiting::*;
+use workspace::{workspace_commit, workspace_repos, workspace_worktree_plan};
 
 /// The whole API as an OpenRPC document, generated from the method table.
 pub fn openrpc() -> serde_json::Value {
@@ -101,6 +104,15 @@ methods! { 'a => Ctx<'a>;
     "server.status" => server_status, Empty => StatusResult,
         "This core's identity, version, pid, uptime and agent counts.",
         errors [];
+    "workspace.repos" => workspace_repos, WorkspaceReposParams => WorkspaceReposResult,
+        "Discover local Git repositories below a workspace directory and return read-only per-repository status.",
+        errors ["invalid_params"];
+    "workspace.worktree_plan" => workspace_worktree_plan, WorkspaceWorktreePlanParams => WorkspaceWorktreePlanResult,
+        "Plan deterministic per-repository session worktrees for a non-Git multi-repository workspace without creating them.",
+        errors ["invalid_params"];
+    "workspace.commit" => workspace_commit, WorkspaceCommitParams => WorkspaceCommitResult,
+        "Stage and commit explicitly selected repository-relative paths per discovered repository without an unscoped Git command.",
+        errors ["invalid_params"];
     "server.stop" => server_stop, Empty => StopResult,
         "Stop the core and its ACP agents. Kept agents recover when the core next starts.",
         errors [];
@@ -2400,6 +2412,9 @@ async fn checkpoint_diff(
         .find(|c| c.turn == to_turn)
         .ok_or_else(|| RpcError::invalid_params(format!("no checkpoint at turn {to_turn} for {addr}")))?
         .clone();
+    if let (Some(from_multi), Some(to_multi)) = (from_meta.multi_repo.clone(), to_meta.multi_repo.clone()) {
+        return checkpoint_multi::multi_repo_diff(from_multi, to_multi, from_turn, to_turn).await;
+    }
     let pre_ref = if p.from.is_none() { tc.pre_turn_refs.get(&to_turn).cloned() } else { None };
     let repo_dir = tc.repo_root.clone().unwrap_or_else(|| cwd.clone());
     let repo = {
@@ -2424,7 +2439,11 @@ async fn checkpoint_rollback(
     core: Ctx<'_>,
     p: CheckpointRollbackParams,
 ) -> Result<crate::checkpoint::CheckpointRollbackResult, RpcError> {
-    match resolve_any(core, &p.target)? {
+    let tk = resolve_any(core, &p.target)?;
+    if let Some(multi) = checkpoint_multi::multi_repo_for_turn(core, tk, p.to) {
+        return checkpoint_multi::multi_repo_rollback(core, &p, tk, multi).await;
+    }
+    match tk {
         TargetKey::Agent(id) => crate::acp::rollback_acp_agent(core, id, p.to, p.restore_files, p.confirm).await,
         TargetKey::Terminal(id) => {
             crate::pty_adapters::rollback_pty_terminal(core, id, p.to, p.restore_files, p.confirm).await

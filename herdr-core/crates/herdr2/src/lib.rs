@@ -62,6 +62,7 @@ pub mod verify_quality;
 pub mod viewers;
 pub mod wait;
 pub mod wire;
+pub mod workspace_repos;
 pub mod worktree;
 mod zcode;
 

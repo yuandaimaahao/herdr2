@@ -808,6 +808,7 @@ mod tests {
         assert!(status(&wt).is_empty());
         let rebuilt = crate::worktree::Candidate {
             provider_repos: Default::default(),
+            multi_repo: None,
             base_commit: onto.clone(),
             snapshot_parent: None,
             commit: new_head.clone(),
