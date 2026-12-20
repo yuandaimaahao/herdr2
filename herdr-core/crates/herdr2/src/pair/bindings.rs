@@ -103,7 +103,7 @@ fn check_live_checkout_clean_for_unbind(b: &PairBinding) -> Result<(), RpcError>
         return Ok(());
     };
     let dir = Path::new(active);
-    if !dir.is_dir() || provider::managed(dir) {
+    if !dir.is_dir() || provider::managed(dir) || crate::worktree::retention::is_empty_non_symlink_dir(dir) {
         return Ok(());
     }
     let latest = b.history.iter().rev().find(|r| r.worktree.as_deref() == Some(active));

@@ -221,3 +221,117 @@ export function countUnmergedCherryCommits(cherryStdout) {
   if (lines.length === 0) return null;
   return lines.filter((l) => l.startsWith("+ ")).length;
 }
+
+/** Extracts a readable error message (plus hint) from an `h2 --json` / CLI result. */
+export function parseH2ErrorMessage(res, fallback = "pair unbind failed.") {
+  for (const raw of [res?.stderr, res?.stdout]) {
+    const s = String(raw ?? "").trim();
+    if (!s) continue;
+    try {
+      const parsed = JSON.parse(s);
+      const err = parsed?.error;
+      if (err?.message) {
+        return [err.message, err.hint].filter(Boolean).join(" — ");
+      }
+    } catch {}
+  }
+  return String(res?.stderr || res?.stdout || "").trim() || fallback;
+}
+
+/**
+ * Returns `true` only when `pair unbind` failed because the main agent is already unbound
+ * or no longer exists. Real refusals (`invalid_state`, `busy`, `internal`, etc.) return `false`.
+ */
+export function isNotBoundPairError(res) {
+  let kind = "";
+  let msg = "";
+  for (const raw of [res?.stderr, res?.stdout]) {
+    const s = String(raw ?? "").trim();
+    if (!s) continue;
+    try {
+      const parsed = JSON.parse(s);
+      if (parsed?.error) {
+        kind = String(parsed.error.kind ?? "");
+        msg = String(parsed.error.message ?? "");
+        break;
+      }
+    } catch {}
+    if (!msg) msg = s;
+  }
+  if (kind) return kind === "not_found";
+  return /\b(not bound|already unbound|no paired|no binding|has no paired|no running terminal|not found)\b/i.test(msg);
+}
+
+/** Returns deduplicated sub-agent records including `propSubAgentAddr` if missing from `subAgents`. */
+export function collectTempSubAgents(subAgents, propSubAgentAddr) {
+  const out = [];
+  const seen = new Set();
+  for (const ag of Array.isArray(subAgents) ? subAgents : []) {
+    const addr = String(ag?.address ?? "").trim();
+    if (!addr || seen.has(addr)) continue;
+    seen.add(addr);
+    out.push(ag);
+  }
+  const extra = String(propSubAgentAddr ?? "").trim();
+  if (extra && !seen.has(extra)) {
+    out.push({ address: extra });
+  }
+  return out;
+}
+
+/**
+ * Safely removes a leftover managed Pair/Drove temp worktree directory on local or remote OS.
+ * Refuses any path that does not pass `isManagedFn`, contains `..`, equals `fallbackMain`,
+ * or is a symlink / reparse point.
+ */
+export async function removeManagedWorktreeDir(
+  execFn,
+  folder,
+  machine,
+  fallbackMain,
+  isManagedFn,
+  samePathFn,
+  { emptyOnly = false } = {},
+) {
+  const norm = normalizePath(folder);
+  if (!norm || !isManagedFn(norm)) return false;
+  if (/(^|\/)\.\.(\/|$)/.test(norm)) {
+    throw new Error("Refusing to remove worktree path containing '..'.");
+  }
+  const fb = normalizePath(fallbackMain);
+  if (fb && samePathFn(norm, fb)) return false;
+  const opts = { on: machine || undefined };
+  const isWin = /^[a-zA-Z]:[\\/]/.test(norm);
+
+  if (isWin) {
+    const winPath = norm.replace(/\//g, "\\");
+    if (emptyOnly) {
+      try { await execFn("cmd", ["/c", "rmdir", winPath], opts); } catch {}
+      return true;
+    }
+    const psPath = winPath.replace(/'/g, "''");
+    const cmd = `if (Test-Path -LiteralPath '${psPath}') { $i = Get-Item -LiteralPath '${psPath}' -Force; if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 42 }; Remove-Item -LiteralPath '${psPath}' -Recurse -Force }`;
+    const r = await execFn("powershell", ["-NoProfile", "-NonInteractive", "-Command", cmd], opts);
+    if (r?.code === 42) {
+      throw new Error("Refusing to remove symlinked worktree path.");
+    }
+    if (r && r.code !== 0) {
+      throw new Error(String(r.stderr || r.stdout || "Failed to remove leftover temp worktree directory.").trim());
+    }
+    return true;
+  }
+
+  if (emptyOnly) {
+    try { await execFn("rmdir", ["--", norm], opts); } catch {}
+    return true;
+  }
+  const sym = await execFn("test", ["-L", norm], opts);
+  if (sym?.code === 0) {
+    throw new Error("Refusing to remove symlinked worktree path.");
+  }
+  const rm = await execFn("rm", ["-rf", "--", norm], opts);
+  if (rm && rm.code !== 0) {
+    throw new Error(String(rm.stderr || rm.stdout || "Failed to remove leftover temp worktree directory.").trim());
+  }
+  return true;
+}

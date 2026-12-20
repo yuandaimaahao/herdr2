@@ -20,6 +20,7 @@ import { resolveWorktreeAgents, samePath } from "./merge_model.js";
 import { git, isManagedWorkerWorktreePath, isWorktreeAlreadyRemoved, repoOf, submodules } from "./git_helpers.js";
 import {
   parsePairWorktreeForPath, resolveTempWorktreeContext, countUnmergedCherryCommits,
+  parseH2ErrorMessage, isNotBoundPairError, collectTempSubAgents, removeManagedWorktreeDir,
 } from "./temp_close_helpers.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
@@ -329,8 +330,10 @@ export class WorktreeCloseController {
   canDeleteWorktree() {
     if (!this.worktreeFolder) return false;
     const gitRoot = this.repoMain || this.mainFolder;
-    if (!gitRoot || samePath(this.worktreeFolder, gitRoot)) return false;
     if (this.mainFolder && samePath(this.worktreeFolder, this.mainFolder)) return false;
+    if (gitRoot && samePath(this.worktreeFolder, gitRoot)) return false;
+    if (this.isTempWorktree && isManagedWorkerWorktreePath(this.worktreeFolder)) return true;
+    if (!gitRoot) return false;
     if (this.isTempWorktree) return true;
     return !isManagedWorkerWorktreePath(this.worktreeFolder);
   }
@@ -416,17 +419,19 @@ export class WorktreeCloseController {
   }
 
   async closeTempWorktreeNow() {
-    // 1. Cleanly unbind via Core when a Pair binding/main agent is known.
-    if (this.mainAgentAddr && typeof h2 === "function" && (this.hasActivePairBinding || this.pairEntry?.kind === "active" || this.pairEntry?.kind === "hibernated")) {
+    // 1. Force-unbind via Core when a main agent is known; surface real errors instead of swallowing them.
+    if (this.mainAgentAddr && typeof h2 === "function") {
       const localMain = localAddrPart(this.mainAgentAddr);
-      const args = ["pair", "unbind", "--main", localMain, ...(this.machine ? ["--on", this.machine] : [])];
-      try { await h2(args, { timeout: 15000 }); } catch {}
+      const args = ["pair", "unbind", "--main", localMain, "--force", ...(this.machine ? ["--on", this.machine] : [])];
+      const unbindRes = await h2(args, { timeout: 15000 });
+      if (unbindRes && unbindRes.code !== 0 && !isNotBoundPairError(unbindRes)) {
+        throw new Error(parseH2ErrorMessage(unbindRes, tr("Failed to unbind paired sub-agent.", "解绑副手失败。")));
+      }
     }
 
-    // 2. Stop and purge/rm any remaining associated sub-agent(s).
-    const subs = Array.isArray(this.subAgents) ? this.subAgents : [];
+    // 2. Stop any remaining associated sub-agent(s), including `props.subAgentAddr` even if unlisted.
+    const subs = collectTempSubAgents(this.subAgents, this.props?.subAgentAddr);
     for (const ag of subs) {
-      if (!ag?.address) continue;
       if (typeof h2 === "function") {
         try { await h2(["kill", ag.address], { timeout: 10000 }); } catch {}
       }
@@ -437,21 +442,29 @@ export class WorktreeCloseController {
       let repo = await repoOf(this.worktreeFolder, this.machine);
       let alreadyRemoved = false;
       const fallbackMain = this.repoMain || this.mainFolder;
+      const isManaged = isManagedWorkerWorktreePath(this.worktreeFolder);
       if (!repo || !repo.linked) {
         if (fallbackMain && await isWorktreeAlreadyRemoved(fallbackMain, this.worktreeFolder, this.machine)) {
           alreadyRemoved = true;
           repo = { top: this.worktreeFolder, main: fallbackMain, linked: true };
-        } else {
+        }
+        if (isManaged) {
+          await removeManagedWorktreeDir(exec, this.worktreeFolder, this.machine, fallbackMain, isManagedWorkerWorktreePath, samePath, { emptyOnly: false });
+        } else if (!alreadyRemoved) {
           throw new Error(tr("This folder is not a linked git worktree.", "该文件夹不是链接的 git Worktree。"));
         }
-      }
-      if (!alreadyRemoved) {
-        const r = await git(repo.main, ["worktree", "remove", "--force", repo.top], this.machine, 600_000);
-        if (!r.ok && !(await isWorktreeAlreadyRemoved(repo.main, repo.top, this.machine))) {
-          throw new Error(r.err || tr("git worktree remove failed.", "git worktree remove 执行失败。"));
+      } else {
+        if (!alreadyRemoved) {
+          const r = await git(repo.main, ["worktree", "remove", "--force", repo.top], this.machine, 600_000);
+          if (!r.ok && !(await isWorktreeAlreadyRemoved(repo.main, repo.top, this.machine))) {
+            throw new Error(r.err || tr("git worktree remove failed.", "git worktree remove 执行失败。"));
+          }
+        }
+        if (isManaged) {
+          await removeManagedWorktreeDir(exec, this.worktreeFolder, this.machine, repo.main || fallbackMain, isManagedWorkerWorktreePath, samePath, { emptyOnly: true });
         }
       }
-      if (this.deleteBranch && this.branchDeletable && this.worktreeBranch) {
+      if (repo?.main && this.deleteBranch && this.branchDeletable && this.worktreeBranch) {
         const exists = await git(repo.main, ["show-ref", "--verify", "--quiet", `refs/heads/${this.worktreeBranch}`], this.machine);
         if (exists.ok) {
           let del = await git(repo.main, ["branch", "-d", "--", this.worktreeBranch], this.machine);
@@ -464,7 +477,6 @@ export class WorktreeCloseController {
     }
 
     for (const ag of subs) {
-      if (!ag?.address) continue;
       const present = (typeof agents === "function" ? agents() : []).some((a) => a?.address === ag.address)
         || (typeof terminals === "function" ? terminals() : []).some((t) => t?.address === ag.address);
       if (present) run("agent.purge", { terminal: ag.address, confirmed: true });

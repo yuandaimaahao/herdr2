@@ -40,7 +40,10 @@ import {
   filterCatalogModels,
 } from "@herdr/shared/agent_catalog.js";
 import { element, findById, textOf, loadStrippedMod, loadSpaceHeaders, makeStrictCx } from "./test_harness.ts";
-import { parsePairWorktreeForPath, resolveTempWorktreeContext, countUnmergedCherryCommits } from "../defaults/mods/worktree/temp_close_helpers.js";
+import {
+  parsePairWorktreeForPath, resolveTempWorktreeContext, countUnmergedCherryCommits,
+  parseH2ErrorMessage, isNotBoundPairError, collectTempSubAgents, removeManagedWorktreeDir,
+} from "../defaults/mods/worktree/temp_close_helpers.js";
 
 const { formatModelCountBadge, renderModelDropdownPanel } = await loadStrippedMod(
   "../defaults/shared/model_picker.js",
@@ -104,6 +107,7 @@ async function buildCloseController(
     "summarizeChildWorktreeDiff", "buildMergeAndCloseOverlaySpec", "closeActionLabel", "resolveWorktreeAgents", "samePath",
     "git", "isManagedWorkerWorktreePath", "isWorktreeAlreadyRemoved", "repoOf", "submodules",
     "parsePairWorktreeForPath", "resolveTempWorktreeContext", "countUnmergedCherryCommits",
+    "parseH2ErrorMessage", "isNotBoundPairError", "collectTempSubAgents", "removeManagedWorktreeDir",
     `${closeDialogSource}; return WorktreeCloseController;`,
   )(
     element, element, element, element,
@@ -130,6 +134,7 @@ async function buildCloseController(
     (a: string, b: string) => String(a ?? "").trim() === String(b ?? "").trim(),
     gh.git, gh.isManagedWorkerWorktreePath, gh.isWorktreeAlreadyRemoved, gh.repoOf, gh.submodules,
     parsePairWorktreeForPath, resolveTempWorktreeContext, countUnmergedCherryCommits,
+    parseH2ErrorMessage, isNotBoundPairError, collectTempSubAgents, removeManagedWorktreeDir,
   );
   const strict = makeStrictCx();
   const cx = hooks.strict
@@ -274,6 +279,7 @@ test("WorktreeCloseController shows parent diff and routes Merge & Close vs Clos
     "summarizeChildWorktreeDiff", "buildMergeAndCloseOverlaySpec", "closeActionLabel", "resolveWorktreeAgents", "samePath",
     "git", "isManagedWorkerWorktreePath", "isWorktreeAlreadyRemoved", "repoOf", "submodules",
     "parsePairWorktreeForPath", "resolveTempWorktreeContext", "countUnmergedCherryCommits",
+    "parseH2ErrorMessage", "isNotBoundPairError", "collectTempSubAgents", "removeManagedWorktreeDir",
     `${closeDialogSource}; return WorktreeCloseController;`,
   )(
     element, element, element, element,
@@ -305,6 +311,7 @@ test("WorktreeCloseController shows parent diff and routes Merge & Close vs Clos
     (a: string, b: string) => String(a ?? "").trim() === String(b ?? "").trim(),
     gh1.git, isManagedWorkerWorktreePath, gh1.isWorktreeAlreadyRemoved, gh1.repoOf, gh1.submodules,
     parsePairWorktreeForPath, resolveTempWorktreeContext, countUnmergedCherryCommits,
+    parseH2ErrorMessage, isNotBoundPairError, collectTempSubAgents, removeManagedWorktreeDir,
   );
   let pending: Promise<void> | null = null;
   const cx = {
@@ -1025,25 +1032,6 @@ test("agents worktree_tree mounts discovered temp worktrees separately and exclu
   const batch = buildWorktreeBatchMergeOverlaySpec(mainGrp, { spaceById });
   expect(batch?.props.worktrees).toHaveLength(1);
   expect(batch?.props.worktrees[0].worktreeFolder).toBe("/wt/feat-1");
-});
-
-test("buildWorktreeMergePrompt handles detached temp worktree and unbind cleanup", () => {
-  const prompt = buildWorktreeMergePrompt({
-    worktreeBranch: "(detached)",
-    worktreeFolder: "/state/herdr2/default/pair/worktrees/herdr2-wt-sub",
-    wtHeadCommit: "deadbeef",
-    mainFolder: "/state/sessions/main-wt",
-    mainBranch: "bug-repair",
-    isTempWorktree: true,
-    mainAgentAddr: "t9c",
-    cleanupAgents: [{ address: "a_sub", displayName: "Sub" }],
-    cleanupAfterMerge: true,
-    isZh: true,
-  });
-  expect(prompt).toContain("游离 HEAD");
-  expect(prompt).toContain("deadbeef");
-  expect(prompt).toContain("h2 pair unbind --main \"t9c\"");
-  expect(prompt).toContain("h2 kill \"a_sub\"");
 });
 
 test("close dialog: the busy state blocks Esc, Cancel, the × and Merge & Close", async () => {

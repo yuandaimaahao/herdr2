@@ -200,6 +200,8 @@ impl PairRuntime {
                 .or(b.active_worktree_base.as_ref())
                 .ok_or("missing Provider manifest")?;
             (format!("provider={id}"), None)
+        } else if kept.is_none() && worktree::retention::is_empty_non_symlink_dir(dir) {
+            (worktree::retention::EMPTY_DIR_MARKER.to_string(), None)
         } else {
             let m = marker(dir)?;
             let r = marker_repo(&m);
@@ -563,6 +565,12 @@ impl RetiredCheckout {
         }
         if let Err(e) = validate_path(state, dir) {
             return ReleaseOutcome::NeedsAttention { reason: e };
+        }
+        if self.marker == worktree::retention::EMPTY_DIR_MARKER {
+            return match worktree::retention::remove_empty_dir(dir) {
+                Ok(()) => ReleaseOutcome::Released { recovery_ref: None },
+                Err(e) => ReleaseOutcome::NeedsAttention { reason: e },
+            };
         }
         worktree::retention::Release {
             owner: &self.owner,

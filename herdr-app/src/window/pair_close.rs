@@ -116,6 +116,346 @@ impl AppWindow {
         matches!(status, "dispatching" | "reviewing" | "blocked")
     }
 
+    fn normalize_wt_path(path: &str) -> String {
+        path.trim().replace('\\', "/").trim_end_matches('/').to_owned()
+    }
+
+    fn wt_basename(path: &str) -> String {
+        let norm = Self::normalize_wt_path(path);
+        norm.rsplit('/').next().unwrap_or("").to_owned()
+    }
+
+    fn agent_display_name(rec: Option<&Value>, addr: &str) -> String {
+        let short = addr.rsplit('/').next().unwrap_or(addr);
+        let Some(r) = rec else {
+            return short.to_owned();
+        };
+        for p in [
+            "/custom_name",
+            "/labels/herdr.name",
+            "/semantic_title",
+            "/program/name",
+            "/app",
+            "/agent",
+        ] {
+            if let Some(s) = r.pointer(p).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                return s.to_owned();
+            }
+        }
+        if let Some(title) = r.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && *s != addr) {
+            return title.to_owned();
+        }
+        short.to_owned()
+    }
+
+    fn pair_sub_entry(&self, addr: &str) -> Value {
+        let rec = self.live.get(addr).or_else(|| self.ended_acp.get(addr));
+        let short = addr.rsplit('/').next().unwrap_or(addr);
+        let role = rec
+            .and_then(|r| r.pointer("/labels/pair.role"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("sub");
+        let is_acp = rec
+            .and_then(|r| r.get("acp"))
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| is_acp_addr(addr));
+        let live = rec.is_some_and(|r| r.get("state").and_then(Value::as_str) != Some("finished"));
+        let status = rec
+            .and_then(|r| {
+                r.get("status")
+                    .and_then(|s| s.as_str().or_else(|| s.get("state").and_then(Value::as_str)))
+            })
+            .unwrap_or("idle");
+        json!({
+            "address": addr,
+            "shortId": short,
+            "displayName": Self::agent_display_name(rec, addr),
+            "role": role,
+            "kind": if is_acp { "acp" } else { "cli" },
+            "live": live,
+            "status": status,
+        })
+    }
+
+    fn sub_managed_worktree_root(&self, addr: &str) -> Option<String> {
+        let rec = self.live.get(addr).or_else(|| self.ended_acp.get(addr));
+        if let Some(r) = rec {
+            for ptr in ["/lineage/worktree_path", "/cwd", "/foreground/cwd", "/last_cwd"] {
+                if let Some(p) = r.pointer(ptr).and_then(Value::as_str)
+                    && let Some(root) = space_routing::managed_worker_worktree_root(p)
+                {
+                    return Some(root);
+                }
+            }
+        }
+        if let Some(cwd) = self.cwds.get(addr)
+            && let Some(root) = space_routing::managed_worker_worktree_root(cwd)
+        {
+            return Some(root);
+        }
+        if let Some(pane_id) = self.model.any_pane_of(addr)
+            && let Some(cwd) = self.model.pane_folders.get(&pane_id)
+            && let Some(root) = space_routing::managed_worker_worktree_root(cwd)
+        {
+            return Some(root);
+        }
+        None
+    }
+
+    fn resolve_pair_temp_worktree_spec(
+        &self,
+        addr: &str,
+        main_addr: Option<&str>,
+        doomed: &[String],
+        closed_sub: Option<&str>,
+    ) -> Option<Value> {
+        let mut candidates: Vec<&str> = Vec::new();
+        if let Some(s) = closed_sub {
+            candidates.push(s);
+        }
+        for a in doomed {
+            if !candidates.contains(&a.as_str()) {
+                candidates.push(a.as_str());
+            }
+        }
+        if !addr.starts_with("pair-pending:") && !candidates.contains(&addr) {
+            candidates.push(addr);
+        }
+
+        let record_wt_root = candidates.iter().find_map(|a| self.sub_managed_worktree_root(a));
+
+        let discovered = mods::shared("space.discoveredWorktrees");
+        let mut matched_entry: Option<&Value> = None;
+        let mut fallback_main_match: Option<&Value> = None;
+        if let Some(map) = discovered.as_ref().and_then(Value::as_object) {
+            for arr in map.values().filter_map(Value::as_array) {
+                for entry in arr {
+                    let Some(raw_path) = entry.get("path").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let Some(entry_root) = space_routing::managed_worker_worktree_root(raw_path) else {
+                        continue;
+                    };
+                    let is_temp = entry.get("isTempWorktree").and_then(Value::as_bool).unwrap_or(true);
+                    if !is_temp {
+                        continue;
+                    }
+                    if let Some(ref want) = record_wt_root
+                        && Self::normalize_wt_path(&entry_root) == Self::normalize_wt_path(want)
+                    {
+                        matched_entry = Some(entry);
+                        break;
+                    }
+                    let sub_hit = entry
+                        .get("subAgentAddr")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| candidates.contains(&s))
+                        || entry
+                            .get("subAgents")
+                            .and_then(Value::as_array)
+                            .is_some_and(|subs| {
+                                subs.iter()
+                                    .filter_map(|s| s.get("address").and_then(Value::as_str))
+                                    .any(|s| candidates.contains(&s))
+                            });
+                    if sub_hit {
+                        matched_entry = Some(entry);
+                        continue;
+                    }
+                    if fallback_main_match.is_none()
+                        && let Some(m) = main_addr
+                        && entry.get("mainAgentAddr").and_then(Value::as_str) == Some(m)
+                    {
+                        fallback_main_match = Some(entry);
+                    }
+                }
+                if matched_entry.is_some()
+                    && record_wt_root.as_deref().is_some_and(|want| {
+                        matched_entry
+                            .and_then(|e| e.get("path").and_then(Value::as_str))
+                            .and_then(space_routing::managed_worker_worktree_root)
+                            .is_some_and(|er| Self::normalize_wt_path(&er) == Self::normalize_wt_path(want))
+                    })
+                {
+                    break;
+                }
+            }
+        }
+        let entry = matched_entry.or(fallback_main_match);
+        let wt_path = entry
+            .and_then(|e| e.get("path").and_then(Value::as_str))
+            .and_then(space_routing::managed_worker_worktree_root)
+            .or(record_wt_root)?;
+
+        let machine = entry
+            .and_then(|e| e.get("machine").and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                main_addr
+                    .and_then(|m| m.rsplit_once('/').map(|(mach, _)| mach.to_owned()))
+                    .or_else(|| closed_sub.and_then(|s| s.rsplit_once('/').map(|(mach, _)| mach.to_owned())))
+            });
+
+        let main_rec = main_addr.and_then(|m| self.live.get(m).or_else(|| self.ended_acp.get(m)));
+        let main_folder = entry
+            .and_then(|e| {
+                e.get("mainAgentFolder")
+                    .or_else(|| e.get("mainFolder"))
+                    .and_then(Value::as_str)
+            })
+            .filter(|s| !s.trim().is_empty())
+            .map(Self::normalize_wt_path)
+            .or_else(|| {
+                main_rec.and_then(|r| {
+                    ["/lineage/worktree_path", "/foreground/cwd", "/cwd", "/last_cwd"]
+                        .into_iter()
+                        .filter_map(|ptr| r.pointer(ptr).and_then(Value::as_str))
+                        .find(|p| !p.trim().is_empty() && !space_routing::is_managed_worker_worktree_path(p))
+                        .map(Self::normalize_wt_path)
+                })
+            })
+            .or_else(|| {
+                main_addr
+                    .and_then(|m| self.cwds.get(m))
+                    .filter(|p| !p.trim().is_empty() && !space_routing::is_managed_worker_worktree_path(p))
+                    .map(|p| Self::normalize_wt_path(p))
+            })
+            .unwrap_or_default();
+
+        let main_space = entry
+            .and_then(|e| e.get("mainSpaceId").and_then(Value::as_str))
+            .and_then(|id| self.model.spaces.iter().find(|s| s.id == id))
+            .or_else(|| {
+                (!main_folder.is_empty()).then(|| {
+                    self.model.spaces.iter().find(|s| {
+                        s.machine.as_deref() == machine.as_deref()
+                            && Self::normalize_wt_path(&s.folder) == main_folder
+                    })
+                }).flatten()
+            })
+            .or_else(|| {
+                main_rec
+                    .and_then(|r| r.pointer("/labels/herdr.space").and_then(Value::as_str))
+                    .and_then(|id| self.model.spaces.iter().find(|s| s.id == id))
+            });
+
+        let main_space_id = entry
+            .and_then(|e| e.get("mainSpaceId").and_then(Value::as_str))
+            .map(str::to_owned)
+            .or_else(|| main_space.map(|s| s.id.clone()));
+        let main_space_name = entry
+            .and_then(|e| e.get("mainSpaceName").and_then(Value::as_str))
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| main_space.map(|s| s.name.clone()).filter(|s| !s.trim().is_empty()))
+            .unwrap_or_else(|| Self::wt_basename(&main_folder));
+
+        let mut sub_agents: Vec<Value> = entry
+            .and_then(|e| e.get("subAgents").and_then(Value::as_array))
+            .cloned()
+            .unwrap_or_default();
+        for a in doomed {
+            let exists = sub_agents.iter().any(|s| s.get("address").and_then(Value::as_str) == Some(a.as_str()));
+            if !exists {
+                sub_agents.push(self.pair_sub_entry(a));
+            }
+        }
+        if sub_agents.is_empty()
+            && let Some(s) = closed_sub
+        {
+            sub_agents.push(self.pair_sub_entry(s));
+        }
+
+        let sub_agent_addr = entry
+            .and_then(|e| e.get("subAgentAddr").and_then(Value::as_str))
+            .map(str::to_owned)
+            .or_else(|| closed_sub.map(str::to_owned))
+            .or_else(|| sub_agents.first().and_then(|s| s.get("address").and_then(Value::as_str)).map(str::to_owned));
+        let worktree_name = entry
+            .and_then(|e| e.get("subAgentName").or_else(|| e.get("name")).and_then(Value::as_str))
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                sub_agents.first().and_then(|s| {
+                    let name = s.get("displayName").and_then(Value::as_str).unwrap_or("");
+                    let short = s.get("shortId").and_then(Value::as_str).unwrap_or("");
+                    if !name.is_empty() && !short.is_empty() {
+                        Some(format!("{name} ({short})"))
+                    } else if !name.is_empty() {
+                        Some(name.to_owned())
+                    } else {
+                        None
+                    }
+                })
+            })
+            .unwrap_or_else(|| Self::wt_basename(&wt_path));
+        let worktree_branch = if entry.and_then(|e| e.get("detached").and_then(Value::as_bool)) == Some(true) {
+            String::new()
+        } else {
+            entry
+                .and_then(|e| e.get("branch").and_then(Value::as_str))
+                .filter(|s| !s.trim().is_empty() && *s != "(detached)")
+                .unwrap_or("")
+                .to_owned()
+        };
+        let main_agent_name = entry
+            .and_then(|e| e.get("mainAgentName").and_then(Value::as_str))
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| main_addr.map(|m| Self::agent_display_name(main_rec, m)).unwrap_or_default());
+
+        Some(json!({
+            "mod": "worktree",
+            "kind": "dialog",
+            "key": format!("wt-close-temp-{}-{wt_path}", machine.as_deref().unwrap_or("local")),
+            "width": 580,
+            "height": 580,
+            "props": {
+                "action": "close",
+                "space": Value::Null,
+                "worktreeSpaceId": Value::Null,
+                "worktreeName": worktree_name,
+                "worktreeFolder": wt_path,
+                "worktreeBranch": worktree_branch,
+                "mainSpaceId": main_space_id,
+                "mainSpaceName": main_space_name,
+                "mainFolder": main_folder,
+                "machine": machine,
+                "isSessionWorktree": false,
+                "isTempWorktree": true,
+                "subAgentAddr": sub_agent_addr,
+                "subAgents": sub_agents,
+                "mainAgentAddr": main_addr,
+                "mainAgentName": main_agent_name,
+                "deleteWorktree": true,
+                "deleteBranch": true,
+            }
+        }))
+    }
+
+    fn show_pair_unbind_error_toast(
+        &mut self,
+        main: &str,
+        err: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_zh = self.person.language == settings::Language::ZhCn;
+        let note = json!({
+            "title": if is_zh { "解绑副手失败" } else { "Failed to unbind sub-agent" },
+            "body": format!("{main}: {err}"),
+            "level": "error",
+        });
+        self.open_overlay(
+            mods::new_overlay_id(),
+            json!({ "kind": "toast", "width": 388, "notification": note }),
+            window,
+            cx,
+        );
+    }
+
     /// Terminates a paired sub-agent (`pair.role=sub`) or unbinds a pending placeholder (`pair-pending:<main>`),
     /// removing it from the sidebar list and clearing its main agent's pair binding/labels without placing it in trash.
     pub(super) fn close_pair_sub_agent(
@@ -202,6 +542,18 @@ impl AppWindow {
             return Err("resolve pending candidate, active dispatch, or main takeover before unbinding".into());
         }
 
+        let temp_spec = if window.is_some() {
+            self.resolve_pair_temp_worktree_spec(addr, main_addr.as_deref(), &doomed, closed_sub.as_deref())
+        } else {
+            None
+        };
+        if let Some(spec) = temp_spec
+            && let Some(win) = window
+        {
+            self.open_overlay(mods::new_overlay_id(), spec, win, cx);
+            return Ok(());
+        }
+
         let doomed_targets: Vec<(String, bool)> = doomed
             .iter()
             .map(|a| {
@@ -214,6 +566,7 @@ impl AppWindow {
             })
             .collect();
 
+        let toast_handle = window.as_ref().and_then(|w| w.window_handle().downcast::<Self>());
         self.close_sub_agent_panes_and_peek(&doomed, window, cx);
 
         if !doomed.is_empty() {
@@ -276,6 +629,7 @@ impl AppWindow {
                     Ok(_) => unbind_ok = true,
                     Err(e) => {
                         tracing::warn!("pair.unbind {main}: {e:#}");
+                        let err_text = format!("{e:#}");
                         // Never bypass a Core refusal (e.g. pending candidate / takeover) by
                         // falling through to force-killing the sub-agent (#3).
                         let _ = this.update(cx, |this, cx| {
@@ -292,6 +646,11 @@ impl AppWindow {
                                 this.refresh_snapshot_mods(cx);
                             }
                         });
+                        if let Some(wh) = toast_handle {
+                            let _ = wh.update(cx, |this, window, cx| {
+                                this.show_pair_unbind_error_toast(main, &err_text, window, cx);
+                            });
+                        }
                         return;
                     }
                 }

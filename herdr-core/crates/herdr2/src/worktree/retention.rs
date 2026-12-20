@@ -21,6 +21,32 @@ pub(crate) enum ReleaseOutcome {
     },
 }
 
+pub(crate) const EMPTY_DIR_MARKER: &str = "empty_dir=1";
+
+/// Returns `true` only when `dir` is a real (non-symlink) directory with zero entries.
+pub(crate) fn is_empty_non_symlink_dir(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+        && std::fs::read_dir(dir).is_ok_and(|mut it| it.next().is_none())
+}
+
+/// Removes an empty non-symlink directory (treating already-removed as `Ok(())`).
+pub(crate) fn remove_empty_dir(dir: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("cannot stat empty checkout directory: {e}")),
+        Ok(meta) if !meta.is_dir() => return Err("refusing to remove symlink or non-directory checkout path".into()),
+        Ok(_) => {}
+    }
+    if !std::fs::read_dir(dir).is_ok_and(|mut it| it.next().is_none()) {
+        return Err("checkout directory is no longer empty; preserving for manual inspection".into());
+    }
+    match std::fs::remove_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("cannot remove empty checkout directory: {e}")),
+    }
+}
+
 // Read the private marker without launching Git under either registry lock. The reaper
 // independently verifies Git registration and resolves the marker again before removal.
 pub(crate) fn marker(dir: &Path) -> Result<String, String> {

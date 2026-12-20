@@ -1,34 +1,43 @@
 use super::*;
 
+/// Extracts the managed Pair/Drove isolated worktree root directory from `path` (even when
+/// `path` points to a subdirectory inside it). User-created worktrees return `None`.
+pub(super) fn managed_worker_worktree_root(path: &str) -> Option<String> {
+    let norm = path.trim().replace('\\', "/");
+    if norm.is_empty() {
+        return None;
+    }
+    let prefix = if norm.starts_with("//") {
+        "//"
+    } else if norm.starts_with('/') {
+        "/"
+    } else {
+        ""
+    };
+    let segs: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+    for (i, seg) in segs.iter().enumerate() {
+        let is_root = if seg.starts_with("herdr2-wt-") {
+            seg.starts_with("herdr2-wt-provider-")
+                || seg.starts_with("herdr2-wt-harness-")
+                || (i >= 1
+                    && matches!(segs[i - 1], "worktrees" | "explore" | "verify")
+                    && segs[..i - 1].iter().any(|p| matches!(*p, "pair" | "drove") || p.contains("herdr2")))
+                || (i >= 2 && segs[i - 2] == "worktrees" && segs[..i - 2].contains(&"drove"))
+        } else {
+            seg.starts_with("drove-") && i >= 1 && segs[i - 1].ends_with(".worktrees")
+        };
+        if is_root {
+            return Some(format!("{prefix}{}", segs[..=i].join("/")));
+        }
+    }
+    None
+}
+
 /// Returns `true` for daemon-owned Pair/Drove isolated worktree directories (or paths inside
 /// them) so they never become standalone workspaces or hijack a real workspace's folder.
 /// User-created worktrees (`~/.herdr/worktrees/...`, `.../worktrees/forks/...`) return `false`.
 pub(super) fn is_managed_worker_worktree_path(path: &str) -> bool {
-    let norm = path.trim().replace('\\', "/");
-    if norm.is_empty() {
-        return false;
-    }
-    let segs: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
-    for (i, seg) in segs.iter().enumerate() {
-        if seg.starts_with("herdr2-wt-") {
-            if seg.starts_with("herdr2-wt-provider-") || seg.starts_with("herdr2-wt-harness-") {
-                return true;
-            }
-            if i >= 1
-                && matches!(segs[i - 1], "worktrees" | "explore" | "verify")
-                && segs[..i - 1].iter().any(|p| matches!(*p, "pair" | "drove") || p.contains("herdr2"))
-            {
-                return true;
-            }
-            if i >= 2 && segs[i - 2] == "worktrees" && segs[..i - 2].contains(&"drove") {
-                return true;
-            }
-        }
-        if seg.starts_with("drove-") && i >= 1 && segs[i - 1].ends_with(".worktrees") {
-            return true;
-        }
-    }
-    false
+    managed_worker_worktree_root(path).is_some()
 }
 
 impl AppWindow {

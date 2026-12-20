@@ -10,7 +10,7 @@ import { buildSubBindArgs, renderSubConfigFields } from "./form_ui.js";
 import { renderWorktreeAlerts } from "./worktrees_ui.js";
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState } from "gpui-base";
-import { terminals, focused, run, h2, props, closeOverlay, theme, settings, notify, checking, window as appWindow } from "herdr";
+import { terminals, focused, run, h2, props, openOverlay, closeOverlay, theme, settings, notify, checking, window as appWindow } from "herdr";
 import {
   resolvePairModelCapabilities,
   clampReviewRounds,
@@ -632,6 +632,11 @@ export default class PairDialog extends View {
     this.rollbackConflictId = null;
     this.rollbackErrorHint = null;
     cx.notify();
+  }
+
+  openTempWorktreeClose(spec) {
+    closeOverlay(props()?.overlay);
+    openOverlay(spec);
   }
 
   async doSimpleAction(cx, action, args, successMsg, closeAfter = false) {
