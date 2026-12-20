@@ -528,8 +528,14 @@ impl PairRuntime {
         cwd: String,
         rec: PairDispatchRecord,
     ) -> Result<PairRollbackResult, RpcError> {
-        let candidate = rec.candidate.clone();
         let dispatch_id = rec.id.clone();
+        let multi_candidate = rec.candidate.as_ref().filter(|candidate| candidate.multi_repo.is_some()).or_else(|| {
+            rec.landed.as_ref().and_then(|landed| landed.candidate.as_ref()).filter(|c| c.multi_repo.is_some())
+        });
+        if let Some(multi_candidate) = multi_candidate {
+            return Err(rollback::refuse_multi_repo_rollback(&dispatch_id, multi_candidate, rec.landed.is_some()));
+        }
+        let candidate = rec.candidate.clone();
         let touched: Vec<String> = candidate.iter().flat_map(|c| &c.changed_files).map(|f| f.path.clone()).collect();
         if p.force {
             return Err(RpcError::new(
@@ -798,3 +804,6 @@ impl PairRuntime {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;
