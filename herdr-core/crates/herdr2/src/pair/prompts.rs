@@ -50,7 +50,7 @@ pub(crate) fn build_unbound_pair_notice() -> String {
 // discussion turn may consume the onboarding message, so keep an unmistakable, self-contained
 // delegation directive until an actual dispatch starts.
 pub(crate) fn is_fresh_binding(b: &PairBinding) -> bool {
-    b.status == PairStatus::Ready
+    matches!(b.status, PairStatus::Ready | PairStatus::Starting | PairStatus::AwaitingUser)
         && b.active_dispatch_id.is_none()
         && b.history.is_empty()
         && b.total_dispatches == 0
@@ -242,6 +242,10 @@ pub(crate) fn build_micro_pair_anchor(
 
     let action = if b.status == PairStatus::Blocked {
         "Resolve the pending approval or question before continuing.".into()
+    } else if b.status == PairStatus::AwaitingUser {
+        "Worker is waiting for the user to resolve an interactive startup prompt in its terminal; report the blocker and continue after the user resolves it.".into()
+    } else if b.status == PairStatus::Starting {
+        "Worker is still starting; check pair status before dispatching.".into()
     } else if let Some(id) = &b.active_dispatch_id {
         if let Some(r) = b.history.last().filter(|r| r.id == *id && r.submitted_receipt.is_none())
             && let Some(task) = r.task_id.as_ref().and_then(|tid| b.tasks.get(tid))

@@ -27,13 +27,13 @@ fn multi_repo_read_only_error(root: &Path, repos: &[crate::workspace_repos::Loca
     RpcError::new(
         "cannot_isolate",
         format!(
-            "multi-repository workspace {} contains {} independent Git repositories ({}); read-only exploration, eager bind checkouts and snapshot isolation cannot safely isolate a multi-repository workspace, so no worktrees were created; only formal commit-mode dispatch is supported",
+            "multi-repository workspace {} contains {} independent Git repositories ({}); read-only exploration and snapshot/--from-dirty isolation cannot safely isolate a multi-repository workspace, so no worktrees were created; eager bind prepares a verified aggregate checkout and only formal commit-mode dispatch is supported",
             root.display(),
             repos.len(),
             multi_repo_repo_names(repos)
         ),
         format!(
-            "use a formal commit-mode Pair dispatch from the workspace root (one Core-owned task-branch worktree per repository), bind with --lazy before dispatching, or bind from one repository inside the workspace (for example {example}); do not run `git init` at the workspace root as a workaround"
+            "bind from the workspace root to eagerly prepare a verified aggregate checkout and start the worker (one Core-owned task-branch worktree per repository), use a formal commit-mode Pair dispatch from the workspace root, or bind from one repository inside the workspace (for example {example}); do not run `git init` at the workspace root as a workaround"
         ),
     )
 }
@@ -86,6 +86,16 @@ fn multi_repo_task_notice(manifest: &crate::worktree::multi_repo::task::MultiRep
         manifest.repos.iter().map(|entry| format!("{} ({})", entry.branch, entry.logical_name)).collect();
     format!(
         "New isolated multi-repository aggregate checkout with {} independent Git worktree(s) on Core-owned task branch(es): {}. Work only in your assigned cwd; commit your work round by round on each repository's task branch with clear messages, never rewrite delivered commits, never switch branches, never run destructive Git commands. Read current files before editing.",
+        manifest.repos.len(),
+        branches.join(", ")
+    )
+}
+
+fn multi_repo_bind_notice(manifest: &crate::worktree::multi_repo::task::MultiRepoTaskCheckoutManifest) -> String {
+    let branches: Vec<String> =
+        manifest.repos.iter().map(|entry| format!("{} ({})", entry.branch, entry.logical_name)).collect();
+    format!(
+        "Prepared isolated multi-repository aggregate checkout with {} independent Git worktree(s) on Core-owned task branch(es): {}. Work only in your assigned cwd; the first formal dispatch reuses this verified checkout. Commit your work round by round on each repository's task branch with clear messages, never rewrite delivered commits, never switch branches, never run destructive Git commands. Read current files before editing.",
         manifest.repos.len(),
         branches.join(", ")
     )
@@ -189,6 +199,45 @@ pub(super) fn ensure_multi_repo_dispatch_isolation(
         }
         let newest = newest_record_for(binding, active);
         match newest.map(|record| record.status.as_str()) {
+            None => {
+                // Eager bind created a verified preflight aggregate checkout. Adopt it as the
+                // first formal task checkout instead of recreating worktrees and task branches.
+                let validated = crate::worktree::multi_repo::task::validate_multi_repo_task_checkout(&active_path)
+                    .map_err(|e| {
+                        RpcError::new(
+                            "worktree_protected",
+                            format!(
+                                "prepared multi-repository checkout {active} is dirty or unverified: {e}"
+                            ),
+                            "inspect the aggregate checkout and task branches (commit or discard unexpected work), then retry the dispatch",
+                        )
+                    })?;
+                if validated != manifest {
+                    return Err(RpcError::new(
+                        "cannot_isolate",
+                        format!("prepared multi-repository checkout {active} changed during validation"),
+                        "inspect or unbind the retained checkout before re-dispatching",
+                    ));
+                }
+                for entry in &manifest.repos {
+                    if let Some(reason) = crate::worktree::clean_worktree_reason(&entry.worktree_path) {
+                        return Err(RpcError::new(
+                            "worktree_protected",
+                            format!(
+                                "prepared multi-repository checkout {active} has uncommitted work in {} ({reason})",
+                                entry.logical_name
+                            ),
+                            "commit or remove the dirty paths before dispatching (Core never clears task worktrees)",
+                        ));
+                    }
+                }
+                let notice = multi_repo_task_notice(&manifest);
+                Ok(IsolationDecision {
+                    ctx: multi_repo_isolation_ctx(manifest, notice)?,
+                    freshly_created: false,
+                    continuing: false,
+                })
+            }
             Some("pending") => {
                 return Err(RpcError::new(
                     "pending_candidate",
@@ -237,11 +286,93 @@ pub(super) fn ensure_multi_repo_dispatch_isolation(
                         ));
                     }
                 }
-                create_fresh_multi_repo_checkout(state_dir, binding, dispatch_id, workspace_root)
+                create_fresh_multi_repo_checkout(state_dir, binding, dispatch_id, workspace_root, false)
             }
         }
     } else {
-        create_fresh_multi_repo_checkout(state_dir, binding, dispatch_id, workspace_root)
+        create_fresh_multi_repo_checkout(state_dir, binding, dispatch_id, workspace_root, false)
+    }
+}
+
+/// Eager-bind preflight for a non-Git workspace of independent Git repositories. Requires every
+/// repository to be commit-mode and creates one verified Core-owned task-branch worktree per
+/// repository (or verifies and reuses an existing verified preflight checkout). Dirty or
+/// unverified state fails closed without mutating worktrees.
+pub(super) fn ensure_multi_repo_bind_isolation(
+    state_dir: &Path,
+    binding: &PairBinding,
+    dispatch_id: &str,
+    workspace_root: &Path,
+    repos: &[crate::workspace_repos::LocalGitRepo],
+) -> Result<IsolationDecision, RpcError> {
+    for repo in repos {
+        let mode = crate::worktree::delivery_mode(&repo.root).map_err(|e| {
+            multi_repo_delivery_error(workspace_root, repo, &format!("has invalid delivery config: {e}"))
+        })?;
+        if mode != crate::worktree::DeliveryMode::Commits {
+            return Err(multi_repo_delivery_error(workspace_root, repo, "is configured for snapshot delivery"));
+        }
+    }
+    if let Some(active) = binding.active_worktree.as_deref() {
+        let active_path = PathBuf::from(active);
+        if binding.multi_repo_manifest.is_none() && !is_multi_repo_checkout(&active_path) {
+            return Err(RpcError::new(
+                "cannot_isolate",
+                format!(
+                    "active checkout {active} is not a verified multi-repository aggregate checkout for workspace {}",
+                    workspace_root.display()
+                ),
+                "inspect or unbind the retained checkout before rebinding",
+            ));
+        }
+        let manifest =
+            crate::worktree::multi_repo::task::validate_multi_repo_task_checkout(&active_path).map_err(|e| {
+                RpcError::new(
+                    "worktree_protected",
+                    format!("retained multi-repository checkout {active} is dirty or unverified: {e}"),
+                    "inspect the aggregate checkout and task branches, or unbind with --force to quarantine it",
+                )
+            })?;
+        if manifest.workspace_root != workspace_root {
+            return Err(RpcError::new(
+                "cannot_isolate",
+                format!(
+                    "retained multi-repository checkout {active} belongs to workspace {} instead of {}",
+                    manifest.workspace_root.display(),
+                    workspace_root.display()
+                ),
+                "unbind the previous workspace binding or bind from the matching workspace root",
+            ));
+        }
+        if let Some(persisted) = &binding.multi_repo_manifest
+            && persisted != &manifest
+        {
+            return Err(RpcError::new(
+                "cannot_isolate",
+                format!("persisted multi-repository manifest for {active} does not match the checkout on disk"),
+                "inspect or unbind the retained checkout before rebinding",
+            ));
+        }
+        for entry in &manifest.repos {
+            if let Some(reason) = crate::worktree::clean_worktree_reason(&entry.worktree_path) {
+                return Err(RpcError::new(
+                    "worktree_protected",
+                    format!(
+                        "retained multi-repository checkout {active} has uncommitted work in {} ({reason})",
+                        entry.logical_name
+                    ),
+                    "commit or remove the dirty paths (Core never clears task worktrees), or unbind with --force to quarantine it",
+                ));
+            }
+        }
+        let notice = multi_repo_bind_notice(&manifest);
+        Ok(IsolationDecision {
+            ctx: multi_repo_isolation_ctx(manifest, notice)?,
+            freshly_created: false,
+            continuing: false,
+        })
+    } else {
+        create_fresh_multi_repo_checkout(state_dir, binding, dispatch_id, workspace_root, true)
     }
 }
 
@@ -250,6 +381,7 @@ fn create_fresh_multi_repo_checkout(
     binding: &PairBinding,
     dispatch_id: &str,
     workspace_root: &Path,
+    bind_preflight: bool,
 ) -> Result<IsolationDecision, RpcError> {
     let session_tag = multi_repo_session_tag(&binding.main_addr);
     let manifest = crate::worktree::multi_repo::task::create_multi_repo_task_checkout(
@@ -281,7 +413,7 @@ fn create_fresh_multi_repo_checkout(
                 "inspect the repositories and retry the dispatch",
             )
         })?;
-    let notice = multi_repo_task_notice(&verified);
+    let notice = if bind_preflight { multi_repo_bind_notice(&verified) } else { multi_repo_task_notice(&verified) };
     Ok(IsolationDecision { ctx: multi_repo_isolation_ctx(verified, notice)?, freshly_created: true, continuing: false })
 }
 
@@ -661,5 +793,100 @@ mod tests {
             .collect();
         assert!(new_roots.is_empty(), "dirty retained checkout must not create a new task checkout");
         assert!(old_manifest.session_root.is_dir());
+    }
+
+    #[test]
+    fn eager_bind_prepares_preflight_checkout_reused_by_first_dispatch_and_cleaned() {
+        let (_scratch, workspace, state_dir, binding, _heads) = setup("eager-bind");
+        let pre = ensure_bind_isolation(&state_dir, &binding, "bind_pre").unwrap();
+        assert!(pre.freshly_created);
+        assert!(!pre.continuing);
+        let manifest = pre.ctx.multi_repo_manifest.clone().expect("preflight manifest");
+        assert_eq!(manifest.task_id, "bind_pre");
+        assert_eq!(manifest.workspace_root, workspace);
+        assert_eq!(pre.ctx.worktree_dir, manifest.session_root);
+        assert_eq!(pre.ctx.exec_cwd(), manifest.session_root);
+        assert_eq!(
+            crate::worktree::multi_repo::task::validate_multi_repo_task_checkout(&manifest.session_root).unwrap(),
+            manifest
+        );
+        assert!(pre.ctx.notice.contains("Prepared isolated multi-repository aggregate checkout"));
+        for entry in &manifest.repos {
+            assert_eq!(worktree_count(&entry.origin_root), 2, "one verified worktree per repository");
+            assert_eq!(branch_count_for_task(&entry.origin_root, "bind_pre"), 1);
+            assert_eq!(worktree_count(&entry.origin_root), 2);
+        }
+
+        let session_root = manifest.session_root.to_string_lossy().into_owned();
+        let mut prepared = binding;
+        prepared.active_worktree = Some(session_root.clone());
+        prepared.active_worktree_base = Some(pre.ctx.base_commit.clone());
+        prepared.active_worktree_branch = Some(pre.ctx.target_branch);
+        prepared.active_worktree_subdir = Some(String::new());
+        prepared.multi_repo_manifest = Some(manifest.clone());
+        assert_eq!(
+            crate::pair::isolation::effective_task_id(&prepared, &session_root, false, "dp_first"),
+            "bind_pre",
+            "first dispatch adopts the preflight task branches"
+        );
+
+        // First formal commit-mode dispatch reuses the verified preflight checkout.
+        let dispatch = ensure_dispatch_isolation(&state_dir, &prepared, false, "dp_first", true, false).unwrap();
+        assert!(!dispatch.freshly_created);
+        assert!(!dispatch.continuing);
+        assert_eq!(dispatch.ctx.worktree_dir, manifest.session_root);
+        assert_eq!(dispatch.ctx.multi_repo_manifest.as_ref(), Some(&manifest));
+        for entry in &manifest.repos {
+            assert_eq!(worktree_count(&entry.origin_root), 2, "dispatch must not recreate worktrees");
+            assert_eq!(branch_count_for_task(&entry.origin_root, "bind_pre"), 1);
+            assert_eq!(branch_count_for_task(&entry.origin_root, "dp_first"), 0);
+        }
+
+        // Rebinding/binding reuse also accepts the same verified checkout.
+        let bind_again = ensure_bind_isolation(&state_dir, &prepared, "bind_again").unwrap();
+        assert!(!bind_again.freshly_created);
+        assert_eq!(bind_again.ctx.worktree_dir, manifest.session_root);
+
+        // Clean retirement/cleanup releases every worktree and Core-owned task branch.
+        let released =
+            crate::worktree::multi_repo::task::cleanup_multi_repo_task_checkout(&manifest.session_root).unwrap();
+        assert_eq!(released, vec!["A1".to_string(), "group/A2".to_string()]);
+        for entry in &manifest.repos {
+            assert!(!entry.worktree_path.exists());
+            assert_eq!(worktree_count(&entry.origin_root), 1);
+            assert_eq!(branch_count_for_task(&entry.origin_root, "bind_pre"), 0);
+        }
+        assert!(!manifest.session_root.exists());
+    }
+
+    #[test]
+    fn eager_bind_and_first_dispatch_protect_dirty_preflight_checkout() {
+        let (_scratch, _workspace, state_dir, binding, _heads) = setup("eager-bind-dirty");
+        let pre = ensure_bind_isolation(&state_dir, &binding, "bind_dirty").unwrap();
+        let manifest = pre.ctx.multi_repo_manifest.clone().unwrap();
+        let dirty = manifest.repos[0].worktree_path.join("dirty.txt");
+        fs::write(&dirty, "uncommitted\n").unwrap();
+        let session_root = manifest.session_root.to_string_lossy().into_owned();
+        let mut prepared = binding;
+        prepared.active_worktree = Some(session_root);
+        prepared.active_worktree_base = Some(pre.ctx.base_commit.clone());
+        prepared.active_worktree_branch = Some(pre.ctx.target_branch);
+        prepared.active_worktree_subdir = Some(String::new());
+        prepared.multi_repo_manifest = Some(manifest.clone());
+
+        let error = ensure_dispatch_isolation(&state_dir, &prepared, false, "dp_dirty", true, false).unwrap_err();
+        assert_eq!(error.kind, "worktree_protected");
+        assert!(error.message.contains("dirty.txt") || error.message.contains("uncommitted"), "{}", error.message);
+        for entry in &manifest.repos {
+            assert_eq!(worktree_count(&entry.origin_root), 2, "dirty preflight must not create new worktrees");
+            assert_eq!(branch_count_for_task(&entry.origin_root, "dp_dirty"), 0);
+        }
+        let error = ensure_bind_isolation(&state_dir, &prepared, "bind_again_dirty").unwrap_err();
+        assert_eq!(error.kind, "worktree_protected");
+        assert!(
+            error.message.contains("uncommitted") || error.message.contains("dirty or unverified"),
+            "{}",
+            error.message
+        );
     }
 }

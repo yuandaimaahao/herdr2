@@ -239,7 +239,7 @@ pub(crate) fn pair_tool_definition() -> Value {
         "fast": { "type": "boolean" },
         "permissions": { "type": "string", "enum": ["approve-all", "approve-reads", "ask", "deny-all"] },
         "sandbox": { "type": "boolean" },
-        "lazy": { "type": "boolean" },
+        "lazy": { "type": "boolean", "description": "Deprecated/advanced: defer eager worker startup until first dispatch or explore" },
         "idle_ttl_sec": { "type": "integer", "minimum": 0 },
         "reviewer_agent": { "type": "string", "description": "Enable an independent reviewer, prompt-only by default (ACP preset)" },
         "reviewer_enabled": { "type": "boolean", "description": "Enable/disable the bound reviewer (false removes it)" },

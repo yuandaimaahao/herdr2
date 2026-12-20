@@ -792,8 +792,9 @@ impl AppWindow {
                             Some((m, tail)) => (Some(m.to_owned()), tail.to_owned()),
                             None => (None, main_rpc),
                         };
-                        // Pass `lazy: true` so disabling the reviewer never wakes a lazy worker (#4).
-                        let mut params = json!({ "main": local_main, "reviewerEnabled": false, "lazy": true });
+                        // Reviewer-only updates never start or interrupt the worker (#4); eager
+                        // bind semantics apply only to normal worker binds.
+                        let mut params = json!({ "main": local_main, "reviewerEnabled": false });
                         if let Some(m) = machine
                             && let Some(obj) = params.as_object_mut()
                         {

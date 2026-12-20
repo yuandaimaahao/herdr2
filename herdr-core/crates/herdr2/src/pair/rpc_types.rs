@@ -79,7 +79,9 @@ pub struct PairBindParams {
     /// Optional workspace directory override (defaults to main session's cwd).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// Defer the CLI or ACP worker until the first dispatch or worker-mode explore. An immediate reviewer can still require a checkout at bind time.
+    /// Deprecated/advanced: defer the CLI or ACP worker until the first dispatch or worker-mode
+    /// explore. Default eager bind prepares the checkout and starts the worker immediately; an
+    /// immediate reviewer can still require a checkout at bind time.
     #[serde(default)]
     pub lazy: bool,
     /// Also spawn the configured reviewer session immediately on bind (default false: reviewer spawns lazily on first review or when opened from UI).

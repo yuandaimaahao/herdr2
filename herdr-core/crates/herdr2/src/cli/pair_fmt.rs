@@ -126,7 +126,7 @@ pub(super) fn format_status(r: &Value) -> String {
     let b = &r["binding"];
     let kind = spec_kind(&b["spec"]);
     let model = b["spec"]["model"].as_str().map(|m| format!("/{m}")).unwrap_or_default();
-    let sub = b["subAddr"].as_str().unwrap_or("lazy");
+    let sub = b["subAddr"].as_str().unwrap_or("not started");
     let status = b["status"].as_str().unwrap_or("ready");
     let phase_part = b["activeTask"]["phase"]
         .as_str()
@@ -288,7 +288,7 @@ pub(super) fn format_list(r: &Value) -> String {
         vec![format!("{:<8} {:<16} {:<5} {:<10} {:<12} {}", "MAIN", "SUB SPEC", "KIND", "SUB", "STATUS", "CWD")];
     for b in bindings {
         let main_a = b["mainAddr"].as_str().unwrap_or("-");
-        let sub = b["subAddr"].as_str().unwrap_or("lazy");
+        let sub = b["subAddr"].as_str().unwrap_or("not started");
         let status = b["status"].as_str().unwrap_or("-");
         let cwd = b["cwd"].as_str().unwrap_or("-");
         let reviewer_tag = if b["spec"]["reviewer"].is_object() { " +rev" } else { "" };

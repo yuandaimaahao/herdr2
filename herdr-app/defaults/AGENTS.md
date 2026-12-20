@@ -109,6 +109,8 @@ see the worker. `spaces()` and `herdr2 ls` still include the space.
 
 The Pair task card lists provider repositories with their location, backend, optional profile and commit range. Verify the target and review the new candidate after a provider rebase. Provider conflicts require manual resolution.
 
+Adding a Pair worker starts it immediately: Core prepares the isolated checkout (for a non-Git multi-repository workspace root, a verified preflight aggregate checkout with one worktree and task branch per repository, reused by the first formal commit dispatch and released by clean unbind) and starts the ACP or CLI worker. The worker status distinguishes starting, awaiting your action in the worker terminal (for example a CLI folder-trust or login prompt), ready, and failure (including ACP handshake, authentication, or initialization errors). Retry and open-worker actions stay available; dirty or unverified checkouts are not removed automatically.
+
 The Pair task card displays elapsed time, receipt state, worker-reported checks
 and independent Core checks separately. Model labels show the current request
 and a matching live worker's CLI status bar or ACP configuration. Neither

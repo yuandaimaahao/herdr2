@@ -312,7 +312,7 @@ export function renderSubConfigFields(d, t, caps) {
           d.toggleRow(
             "pair-tg-autobind",
             tr("Auto-Bind New Main Sessions", "新开主会话自动绑定默认副手"),
-            tr("Lazily bind your default sub-agent to new supported ACP & CLI sessions (spawns on first dispatch).", "新启动的受支持主会话自动关联默认副手（首次派发时按需拉起）。"),
+            tr("Bind and immediately start your default sub-agent for new supported ACP & CLI sessions.", "新启动的受支持主会话自动绑定并立即启动默认副手。"),
             d.autoBindNew,
             (_e, cx) => { d.toggleAutoBindNew(cx); },
           ),

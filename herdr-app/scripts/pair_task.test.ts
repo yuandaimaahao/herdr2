@@ -158,6 +158,35 @@ for (const lang of ["en", "zh-CN"]) {
     expect(findById(tree(), "pair-copy-worker-reminder")).toBeNull();
   });
 
+  test(lang + " distinguishes starting, awaiting-user, ready, failure and not-started worker states", async () => {
+    const { ui, tree, d } = await fixture(lang);
+    const label = (binding: any) => ui.worker(binding).label;
+    expect(label({ status: "starting", subAddr: null, subLive: false })).toBe(zh ? "副手启动中" : "Worker starting");
+    expect(label({ status: "awaiting_user", subLive: true, subAddr: "a2" })).toBe(zh ? "副手等待处理" : "Awaiting your action");
+    expect(label({ status: "error", subLive: true, subAddr: "a2" })).toBe(zh ? "副手启动失败" : "Worker failed");
+    expect(label({ status: "ready", subLive: true, subAddr: "a2", subState: "idle" })).toBe(zh ? "副手空闲" : "Worker idle");
+    expect(label({ status: "ready", subLive: false, subAddr: null })).toBe(zh ? "副手未启动" : "Worker not started");
+
+    d.doBind = async () => {};
+    d.openWorker = () => {};
+    d.binding = {
+      status: "awaiting_user",
+      subLive: true,
+      subAddr: "a2",
+      startupMessage: "Resolve the trust prompt in worker terminal",
+      history: [],
+    };
+    const rendered = textOf(tree());
+    expect(rendered).toContain("Resolve the trust prompt in worker terminal");
+    expect(findById(tree(), "pair-open-worker")).toBeTruthy();
+    expect(findById(tree(), "pair-retry-worker")).toBeNull();
+
+    d.binding = { status: "error", subLive: true, subAddr: "a2", lastError: "ACP auth failed", history: [] };
+    expect(textOf(tree())).toContain("ACP auth failed");
+    expect(findById(tree(), "pair-retry-worker")).toBeTruthy();
+    expect(findById(tree(), "pair-open-worker")).toBeTruthy();
+  });
+
   test(lang + " separates idle, waiting, pending and integration outcomes", async () => {
     const { ui, binding, tree, rec, task, click, d } = await fixture(lang);
     expect(ui.worker(binding).label).toBe(zh ? "副手空闲" : "Worker idle");

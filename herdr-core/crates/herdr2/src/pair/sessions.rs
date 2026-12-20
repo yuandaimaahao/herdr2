@@ -58,6 +58,10 @@ impl PairRuntime {
                         b.sub_addr = None;
                         b.context_synced = false;
                         b.last_synced_main_turn = 0;
+                        if matches!(b.status, PairStatus::Starting | PairStatus::AwaitingUser) {
+                            b.status = PairStatus::Ready;
+                            b.startup_message = None;
+                        }
                         changed = true;
                     }
                     // Stale reviewer after a core restart: respawn transparently on next review.

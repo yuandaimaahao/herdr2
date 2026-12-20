@@ -183,7 +183,7 @@ h2 config reviewer --id mode --value dangerously-skip-permissions
 在主 CLI（`claude`、`codex`、`antigravity`、`zcode`、`dsh-tui`）或无头 ACP 会话中绑定专属 ACP 副手（也可点击窗格顶栏 **`+ 副手`** 按钮配置预设、模型与 Fast 模式，实时查看副手 Token/USD 用量）：
 
 ```sh
-# 绑定副手（默认立即拉起并分配 a* 地址；加 --lazy 可延迟至首次 dispatch 启动）
+# 绑定副手（默认立即准备隔离工作区并拉起、分配 a* 地址；弃用高级选项 --lazy 可延迟至首次 dispatch 启动）
 h2 pair bind --agent codex --fast true
 h2 pair status
 

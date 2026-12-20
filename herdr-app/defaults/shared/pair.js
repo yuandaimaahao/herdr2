@@ -1,4 +1,4 @@
-// Used by the Pair dialog, /pair commands, and lazy starts from the Agents sidebar.
+// Used by the Pair dialog, /pair commands, and eager/pending-row starts from the Agents sidebar.
 export function manualPairHint(tr) {
   return tr(
     "This agent was started manually in a shell and cannot add or start a worker. To load Pair hooks, click + (New agent or terminal) in Herdr2, choose an agent, then add a worker in the new session.",

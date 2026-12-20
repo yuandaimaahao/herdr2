@@ -105,6 +105,35 @@ describe("pair pending launch error surfacing", () => {
   });
 });
 
+describe("pair pending launch uses eager bind semantics", () => {
+  test("sub and reviewer pending rows never request --lazy", async () => {
+    const sub = await launchPending("sub", { code: 0, stdout: JSON.stringify({ subAddr: "a2", status: "ready" }) });
+    expect(sub.runs).toContainEqual(["h2", ["pair", "bind", "--main", "t3", "--json"], { timeout: 60000 }]);
+    expect(sub.runs.find((r: any) => r[0] === "h2")?.[1]).not.toContain("--lazy");
+
+    const rev = await launchPending("reviewer", { code: 0, stdout: JSON.stringify({ subAddr: "a2", reviewerAddr: "a3", status: "ready" }) });
+    const call = rev.runs.find((r: any) => r[0] === "h2")?.[1];
+    expect(call).toEqual(["pair", "bind", "--main", "t3", "--spawn-reviewer", "--json"]);
+    expect(call).not.toContain("--lazy");
+  });
+
+  test("starting and awaiting-user main labels synthesize actionable pending reasons", async () => {
+    const { helpers } = await loadPairHelpers("en", { code: 0, stdout: "{}" });
+    const mainRec = {
+      address: "t10",
+      labels: { "pair.agent": "codex", "pair.status": "starting", "pair.kind": "acp" },
+    };
+    const starting = helpers.synthesizePairPendingKids([mainRec], "t10", [])[0];
+    expect(starting.status_reason).toContain("starting");
+    const awaiting = helpers.synthesizePairPendingKids(
+      [{ address: "t10", labels: { ...mainRec.labels, "pair.status": "awaiting_user" } }],
+      "t10",
+      [],
+    )[0];
+    expect(awaiting.status_reason).toContain("needs your action");
+  });
+});
+
 describe("pair pending row synthesis error propagation", () => {
   test("synthesizePairPendingKids propagates pair.error into sub and reviewer rows", async () => {
     const { helpers } = await loadPairHelpers("en", { code: 0, stdout: "{}" });
@@ -283,6 +312,51 @@ describe("Pair dialog bind error surfacing", () => {
         expect(overlays).toEqual([]);
       }
     }
+  });
+
+  test("doBind keeps the dialog open with startup state for awaiting_user and starting workers", async () => {
+    for (const status of ["awaiting_user", "starting"]) {
+      const notices: any[] = [];
+      const overlays: any[] = [];
+      const view = {
+        mainAddr: "t10",
+        subAddr: "a2",
+        subLive: true,
+        status,
+        startupMessage: status === "awaiting_user" ? "Resolve the trust prompt in worker terminal" : "Worker starting",
+        bindingEpoch: 1,
+        fullSpecInjectedEpoch: 0,
+      };
+      const h2Impl = async (args: string[]) =>
+        args[0] === "pair" && args[1] === "bind"
+          ? { code: 0, stdout: JSON.stringify(view) }
+          : { code: 0, stdout: JSON.stringify(view) };
+      const PairDialog = loadPairDialog({ h2Impl, notices, overlays });
+      const dialog = new PairDialog();
+      const cx = makeCx();
+      dialog.init({ overlay: "ov-1", main: "t10" }, cx);
+      dialog.loading = false;
+      await dialog.doBind(cx, "bind");
+      expect(overlays).toEqual([]);
+      expect(dialog.binding?.status).toBe(status);
+      expect(dialog.binding?.subAddr).toBe("a2");
+      expect(String(dialog.notice)).toContain(view.startupMessage);
+      expect(notices).toHaveLength(1);
+      expect(notices[0].level).toBe("info");
+      expect(String(notices[0].body)).toContain("a2");
+    }
+  });
+
+  test("openWorker peeks the real eager worker and closes the dialog", () => {
+    const notices: any[] = [];
+    const overlays: any[] = [];
+    const PairDialog = loadPairDialog({ h2Impl: async () => ({ code: 0, stdout: "{}" }), notices, overlays });
+    const dialog = new PairDialog();
+    const cx = makeCx();
+    dialog.init({ overlay: "ov-1", main: "t10" }, cx);
+    dialog.binding = { subAddr: "a2", subLive: true, status: "awaiting_user" };
+    dialog.openWorker();
+    expect(overlays).toEqual(["ov-1"]);
   });
 
   test("render shows persisted binding lastError banner for error state only", () => {

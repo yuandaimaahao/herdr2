@@ -821,3 +821,356 @@ async fn force_unbind_clears_binding_and_kills_sub_on_broken_non_empty_worktree(
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[cfg(unix)]
+fn write_fake_acp_script(path: &std::path::Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+fn init_pair_test_repo(path: &std::path::Path) -> String {
+    use std::process::Command;
+    std::fs::create_dir_all(path).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(path)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-b", "main"]);
+    std::fs::write(path.join("README.md"), "base\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "base"]);
+    git(&["config", "herdr2.pairDelivery", "commits"]);
+    git(&["rev-parse", "HEAD"])
+}
+
+#[cfg(unix)]
+const FAKE_ACP_OK: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"Fake","version":"1.0"},"agentCapabilities":{}}}'
+      ;;
+    *'"session/new"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-1"}}'
+      ;;
+  esac
+done
+"#;
+
+#[cfg(unix)]
+#[tokio::test]
+async fn eager_bind_starts_acp_worker_in_isolated_checkout() {
+    let root = crate::test_tmp().join(format!("h2-pair-eager-{}", crate::platform::random_hex()));
+    let repo = root.join("repo");
+    init_pair_test_repo(&repo);
+    let script = root.join("fake-acp");
+    write_fake_acp_script(&script, FAKE_ACP_OK);
+    let paths = crate::paths::Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.join("state"),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let (main_id, main_addr) = {
+        let mut st = core.lock();
+        let id = st
+            .reg
+            .create(
+                crate::agents::NewAgent {
+                    argv: vec!["main".into()],
+                    cwd: repo.to_string_lossy().into(),
+                    keep: true,
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        (id, st.reg.agents[&id].address.clone())
+    };
+    let view = core
+        .pair
+        .bind(
+            &core,
+            PairBindParams {
+                main: Some(main_addr.clone()),
+                agent: Some(script.to_string_lossy().into()),
+                sandbox: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("eager bind starts the ACP worker");
+    assert_eq!(view.binding.status, PairStatus::Ready);
+    assert!(view.sub_live, "eager bind must return a live worker");
+    let sub_addr = view.binding.sub_addr.clone().expect("sub address allocated at bind");
+    assert!(sub_addr.starts_with('a'), "{sub_addr}");
+    let worktree = view.binding.active_worktree.clone().expect("isolated checkout prepared at bind");
+    assert!(std::path::Path::new(&worktree).is_dir());
+    assert_ne!(std::path::Path::new(&worktree).canonicalize().unwrap(), repo.canonicalize().unwrap());
+    assert_eq!(view.binding.sub_cwd.as_deref(), Some(worktree.as_str()));
+    {
+        let st = core.lock();
+        let main = &st.reg.agents[&main_id];
+        assert_eq!(main.labels.get("pair.sub").map(String::as_str), Some(sub_addr.as_str()));
+        assert_eq!(main.labels.get("pair.status").map(String::as_str), Some("ready"));
+        let sub_id = st.reg.resolve(&sub_addr).unwrap();
+        let sub = &st.reg.agents[&sub_id];
+        assert_eq!(sub.labels.get("pair.role").map(String::as_str), Some("sub"));
+        assert_eq!(sub.labels.get("pair.main").map(String::as_str), Some(main_addr.as_str()));
+        assert_eq!(sub.cwd, worktree);
+    }
+    let res = core
+        .pair
+        .unbind(&core, PairUnbindParams { main: Some(main_addr), kill_sub: true, ..Default::default() })
+        .await
+        .unwrap();
+    assert!(res.unbound);
+    assert!(res.killed_sub.is_some(), "unbind terminates the eager worker");
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn eager_bind_exposes_acp_startup_failure_on_binding_and_labels() {
+    let root = crate::test_tmp().join(format!("h2-pair-eager-fail-{}", crate::platform::random_hex()));
+    let repo = root.join("repo");
+    init_pair_test_repo(&repo);
+    let script = root.join("fake-acp-fail");
+    write_fake_acp_script(&script, "#!/bin/sh\necho 'Authentication required: please login' >&2\nexit 1\n");
+    let paths = crate::paths::Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.join("state"),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let (main_id, main_addr) = {
+        let mut st = core.lock();
+        let id = st
+            .reg
+            .create(
+                crate::agents::NewAgent {
+                    argv: vec!["main".into()],
+                    cwd: repo.to_string_lossy().into(),
+                    keep: true,
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        (id, st.reg.agents[&id].address.clone())
+    };
+    let err = core
+        .pair
+        .bind(
+            &core,
+            PairBindParams {
+                main: Some(main_addr.clone()),
+                agent: Some(script.to_string_lossy().into()),
+                sandbox: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("ACP startup failure must fail bind");
+    assert!(!err.message.trim().is_empty(), "startup failure needs an actionable message");
+    let view = core.pair.get(&core, PairGetParams { main: Some(main_addr.clone()), ..Default::default() }).unwrap();
+    let binding = view.binding.expect("failed binding is retained for retry/inspection");
+    assert_eq!(binding.binding.status, PairStatus::Error);
+    assert!(binding.binding.sub_addr.is_none());
+    let last_error = binding.binding.last_error.as_deref().unwrap_or_default();
+    assert!(!last_error.trim().is_empty(), "failed eager bind must persist its startup error");
+    {
+        let st = core.lock();
+        let main = &st.reg.agents[&main_id];
+        assert_eq!(main.labels.get("pair.status").map(String::as_str), Some("error"));
+        assert!(main.labels.get("pair.error").is_some_and(|e| !e.is_empty()));
+    }
+    core.pair
+        .unbind(&core, PairUnbindParams { main: Some(main_addr), kill_sub: true, ..Default::default() })
+        .await
+        .unwrap();
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn eager_bind_multi_repo_prepares_checkout_launches_worker_and_releases_on_unbind() {
+    let root = crate::test_tmp().join(format!("h2-pair-eager-multi-{}", crate::platform::random_hex()));
+    let workspace = root.join("workspace");
+    init_pair_test_repo(&workspace.join("A1"));
+    init_pair_test_repo(&workspace.join("A2"));
+    let script = root.join("fake-acp");
+    write_fake_acp_script(&script, FAKE_ACP_OK);
+    let paths = crate::paths::Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.join("state"),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let main_addr = {
+        let mut st = core.lock();
+        let id = st
+            .reg
+            .create(
+                crate::agents::NewAgent {
+                    argv: vec!["main".into()],
+                    cwd: workspace.to_string_lossy().into(),
+                    keep: true,
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        st.reg.agents[&id].address.clone()
+    };
+    let view = core
+        .pair
+        .bind(
+            &core,
+            PairBindParams {
+                main: Some(main_addr.clone()),
+                agent: Some(script.to_string_lossy().into()),
+                sandbox: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("eager bind works on a non-Git multi-repository root");
+    assert_eq!(view.binding.status, PairStatus::Ready);
+    assert!(view.sub_live);
+    assert!(!workspace.join(".git").exists(), "eager bind must never run `git init` at the workspace root");
+    let manifest = view.binding.multi_repo_manifest.clone().expect("preflight aggregate manifest");
+    assert_eq!(manifest.repos.len(), 2);
+    let session_root = manifest.session_root.to_string_lossy().into_owned();
+    assert_eq!(view.binding.active_worktree.as_deref(), Some(session_root.as_str()));
+    assert_eq!(view.binding.sub_cwd.as_deref(), Some(session_root.as_str()));
+    for entry in &manifest.repos {
+        assert!(entry.worktree_path.is_dir());
+        assert_eq!(entry.origin_root, workspace.join(&entry.logical_name).canonicalize().unwrap());
+        let out = std::process::Command::new("git")
+            .args(["worktree", "list", "--porcelain"])
+            .current_dir(&entry.origin_root)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let count = String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.starts_with("worktree ")).count();
+        assert_eq!(count, 2, "one worktree per repository after eager bind");
+    }
+    // Clean unbind releases the preflight checkout and its Core-owned task branches.
+    core.pair
+        .unbind(&core, PairUnbindParams { main: Some(main_addr), kill_sub: true, ..Default::default() })
+        .await
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if !manifest.session_root.exists() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            panic!("preflight aggregate checkout was not released after clean unbind");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    for entry in &manifest.repos {
+        let out = std::process::Command::new("git")
+            .args(["for-each-ref", "--format=%(refname)", "refs/heads/herdr2/task/"])
+            .current_dir(&entry.origin_root)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert!(text.is_empty(), "preflight task branch must be deleted, got {text}");
+    }
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn auto_bind_new_session_starts_worker_eagerly() {
+    let root = crate::test_tmp().join(format!("h2-pair-auto-eager-{}", crate::platform::random_hex()));
+    let repo = root.join("repo");
+    init_pair_test_repo(&repo);
+    let script = root.join("fake-acp");
+    write_fake_acp_script(&script, FAKE_ACP_OK);
+    let paths = crate::paths::Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.join("state"),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let (main_id, main_addr) = {
+        let mut st = core.lock();
+        let id = st
+            .reg
+            .create(
+                crate::agents::NewAgent {
+                    argv: vec!["main".into()],
+                    cwd: repo.to_string_lossy().into(),
+                    keep: true,
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        let addr = st.reg.agents[&id].address.clone();
+        (id, addr)
+    };
+    {
+        let mut inner = core.pair.inner.lock().unwrap();
+        inner.config.auto_bind_new_sessions = true;
+        let mut spec = PairSubSpec::with_agent(script.to_string_lossy().into_owned());
+        spec.sandbox = false;
+        inner.config.default_sub = Some(spec);
+    }
+    core.pair.maybe_auto_bind_new_session(&core, &main_addr, &repo.to_string_lossy());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let view = loop {
+        let v = core.pair.get(&core, PairGetParams { main: Some(main_addr.clone()), ..Default::default() }).unwrap();
+        if let Some(b) = v.binding
+            && b.binding.status == PairStatus::Ready
+            && b.binding.sub_addr.is_some()
+        {
+            break b;
+        }
+        if std::time::Instant::now() >= deadline {
+            let cur =
+                core.pair.get(&core, PairGetParams { main: Some(main_addr.clone()), ..Default::default() }).unwrap();
+            panic!("auto-bind did not eagerly start worker: {cur:?}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    assert!(view.sub_live, "automatic binding starts a live worker");
+    assert!(view.binding.active_worktree.is_some(), "automatic binding prepares its checkout");
+    {
+        let st = core.lock();
+        assert_eq!(st.reg.agents[&main_id].labels.get("pair.status").map(String::as_str), Some("ready"));
+    }
+    core.pair
+        .unbind(&core, PairUnbindParams { main: Some(main_addr), kill_sub: true, ..Default::default() })
+        .await
+        .unwrap();
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}

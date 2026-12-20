@@ -1569,8 +1569,8 @@ export default class Peek extends View {
     if (pairCmd) {
       if (pairCmd.action === "invalid") {
         const usage = tr(
-          "Usage: /pair [codex|claude|agy|status|ls|config|diff [--external-repo NAME] [--path <file>]|rollback [<id>] [--force]|reset|unbind [--keep-sub]] [--model <m>] [--effort <e>] [--fast] [--lazy] [--reviewer <p>] [--reviewer-access prompt|restricted] [--review-rounds <n>] [--no-reviewer]",
-          "用法：/pair [codex|claude|agy|status|ls|config|diff [--external-repo NAME] [--path <文件>]|rollback [<id>] [--force]|reset|unbind [--keep-sub]] [--model <模型>] [--effort <强度>] [--fast] [--lazy] [--reviewer <预设>] [--reviewer-access prompt|restricted] [--review-rounds <轮数>] [--no-reviewer]",
+          "Usage: /pair [codex|claude|agy|status|ls|config|diff [--external-repo NAME] [--path <file>]|rollback [<id>] [--force]|reset|unbind [--keep-sub]] [--model <m>] [--effort <e>] [--fast] [--reviewer <p>] [--reviewer-access prompt|restricted] [--review-rounds <n>] [--no-reviewer]",
+          "用法：/pair [codex|claude|agy|status|ls|config|diff [--external-repo NAME] [--path <文件>]|rollback [<id>] [--force]|reset|unbind [--keep-sub]] [--model <模型>] [--effort <强度>] [--fast] [--reviewer <预设>] [--reviewer-access prompt|restricted] [--review-rounds <轮数>] [--no-reviewer]",
         );
         this.error = pairCmd.help ? usage : `${pairCmd.reason}. ${usage}`;
         this.cx?.notify?.();

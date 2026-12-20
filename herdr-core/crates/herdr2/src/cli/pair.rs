@@ -488,9 +488,25 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             let model_str = r["spec"]["model"].as_str().map(|m| format!(" ({m})")).unwrap_or_default();
             let sub_tag = match r["subAddr"].as_str() {
                 Some(sub) => format!(" [{sub}]"),
-                None => " (lazy)".into(),
+                None => " (not started)".into(),
             };
-            let mut human = format!("Bound {main_a} -> {kind_upper} sub-agent {sub_agent}{model_str}{sub_tag}");
+            let status = r["status"].as_str().unwrap_or("ready");
+            let state_tag = match status {
+                "awaiting_user" => " [awaiting user action]",
+                "starting" => " [starting]",
+                "error" => " [failed]",
+                _ => "",
+            };
+            let mut human =
+                format!("Bound {main_a} -> {kind_upper} sub-agent {sub_agent}{model_str}{sub_tag}{state_tag}");
+            if let Some(msg) = r["startupMessage"].as_str().filter(|s| !s.trim().is_empty()) {
+                human.push('\n');
+                human.push_str(msg);
+            }
+            if let Some(err) = r["lastError"].as_str().filter(|s| !s.trim().is_empty()) {
+                human.push('\n');
+                human.push_str(err);
+            }
             if let Some(rev) = r["spec"].get("reviewer").filter(|v| v.is_object()) {
                 let rev_kind = rev["kind"].as_str().unwrap_or("acp");
                 human.push_str(&format!(
