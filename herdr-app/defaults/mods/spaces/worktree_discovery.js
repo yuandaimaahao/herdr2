@@ -122,6 +122,12 @@ export function mergeWorktreeRows(list, mainByRepo, extraByRepo, ps) {
   const out = [];
   const consumed = new Set();
   const placed = new Set();
+  const pushParent = (r, children) => {
+    const childCount = children.filter((c) => !c.categoryHeader).length;
+    const hasActiveChild = children.some((c) => !c.categoryHeader && Boolean(c.w?.active));
+    out.push({ ...r, tree: null, childCount, hasActiveChild });
+    if (children.length) out.push(...children.map((c) => ({ ...c, parentSpaceId: r.w.id })));
+  };
   for (const r of list) {
     if (consumed.has(r) || nested(r)) continue;
     const repo = r.g?.repo ?? null;
@@ -129,26 +135,24 @@ export function mergeWorktreeRows(list, mainByRepo, extraByRepo, ps) {
     const placeKey = `${rowMachine ?? ""}|${repo}`;
     if (r.g && !r.g.linked && repo && !placed.has(placeKey)) {
       placed.add(placeKey);
-      out.push({ ...r, tree: null });
       const kids = list.filter((k) => nested(k) && k.g?.repo === repo && (k.w.machine ?? null) === rowMachine);
       kids.forEach((k) => consumed.add(k));
       const virtuals = (virtualByRepo.get(repo) ?? []).filter((v) => (v.w.machine ?? null) === rowMachine);
-      out.push(...groupDiscoveredWorktreesByCategory(repo, [...kids, ...virtuals], { machine: rowMachine }));
+      pushParent(r, groupDiscoveredWorktreesByCategory(repo, [...kids, ...virtuals], { machine: rowMachine }));
       continue;
     }
     if (r.g?.linked && repo && !mains.has(repo)) {
       const extra = (virtualByRepo.get(repo) ?? []).filter((v) => (v.w.machine ?? null) === rowMachine);
       if (!extra.length) {
-        out.push({ ...r, tree: null });
+        pushParent(r, []);
         continue;
       }
       const later = list.filter((k) => k !== r && !consumed.has(k) && k.g?.linked && k.g.repo === repo && (k.w.machine ?? null) === rowMachine);
       later.forEach((k) => consumed.add(k));
-      out.push({ ...r, tree: null });
-      out.push(...groupDiscoveredWorktreesByCategory(repo, [...later, ...extra], { machine: rowMachine }));
+      pushParent(r, groupDiscoveredWorktreesByCategory(repo, [...later, ...extra], { machine: rowMachine }));
       continue;
     }
-    out.push({ ...r, tree: null });
+    pushParent(r, []);
   }
   return out;
 }
