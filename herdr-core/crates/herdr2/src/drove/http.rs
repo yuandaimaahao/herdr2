@@ -460,8 +460,7 @@ async fn dispatch_http_inner(
         // machine exists (e.g. Windows desktop app connected to WSL), proxy global Drove status/settings
         // queries when `?on=` was not explicitly supplied.
         let global_ai_endpoint = (method == "GET" && segs.as_slice() == ["api", "ai", "status"])
-            || (method == "POST" && segs.as_slice() == ["api", "ai", "test"])
-            || (method == "PUT" && segs.as_slice() == ["api", "ai", "language"]);
+            || (method == "POST" && segs.as_slice() == ["api", "ai", "test"]);
         let global_drove_endpoint = (method == "GET" && segs.as_slice() == ["api", "agents"])
             || (method == "GET"
                 && segs.as_slice() == ["api", "daemon", "events"]
@@ -519,12 +518,8 @@ async fn dispatch_http_inner(
                 .ok_or_else(|| ApiErr::new(400, "bad_request", "language must be a string"))?
                 .to_string();
             let patch = crate::ai::AiSettingsSetParams { language: Some(lang), ..Default::default() };
-            core.ai.update_settings(patch.clone()).await.map_err(rpc_to_api)?;
+            core.ai.update_settings(patch).await.map_err(rpc_to_api)?;
             core.drove.sync_ai_from_core();
-            if !internal_admin {
-                let repl = core.ai.sync_params_after_update(&patch);
-                crate::remote::broadcast_ai_settings(core, repl).await;
-            }
             Ok(json!(core.drove.ai_status()))
         }
         ("POST", ["api", "ai", "test"]) => {

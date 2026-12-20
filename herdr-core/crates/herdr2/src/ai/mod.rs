@@ -1012,65 +1012,6 @@ impl AiRuntime {
         Ok(self.status_refresh_models().await)
     }
 
-    fn full_replication_params(&self, reset_detection: Option<bool>) -> AiSettingsSetParams {
-        let cfg = self.config_snapshot();
-        let (key, _) = read_ai_key(&self.paths);
-        let eff_lang = cfg
-            .language
-            .clone()
-            .or_else(|| read_app_settings_language(&self.paths.app_settings_file))
-            .unwrap_or_default();
-        AiSettingsSetParams {
-            on: None,
-            enabled: Some(cfg.enabled),
-            base_url: Some(cfg.base_url.clone()),
-            model: Some(cfg.model.clone()),
-            effort: Some(cfg.effort.clone()),
-            context_window: Some(cfg.context_window.clone().unwrap_or_default()),
-            max_tokens: Some(cfg.max_tokens.unwrap_or(0)),
-            language: Some(eff_lang),
-            api_key: key.clone(),
-            clear_key: if key.is_none() { Some(true) } else { None },
-            pty_status_arbitration: Some(cfg.pty_status_arbitration),
-            notes_digest: Some(cfg.notes_digest),
-            prompt_cache_enabled: Some(cfg.prompt_cache_enabled),
-            prompt_mode: Some(cfg.resolved_prompt_mode().to_string()),
-            reset_prompt_cache_detection: reset_detection,
-            handoff_distill: Some(cfg.handoff_distill),
-            checkpoint_labeling: Some(cfg.checkpoint_labeling),
-            semantic_summary: Some(cfg.semantic_summary),
-            redact_secrets: Some(cfg.redact_secrets),
-        }
-    }
-
-    /// Builds the replication payload to push when a remote machine connects so all machines
-    /// share this core's single AI configuration. Never overwrites a legacy remote config when
-    /// local has neither a base URL nor an API key yet.
-    pub fn sync_params_for_connect(&self) -> Option<AiSettingsSetParams> {
-        let cfg = self.config_snapshot();
-        let (key, _) = read_ai_key(&self.paths);
-        if !cfg.base_url.trim().is_empty() || key.is_some() {
-            return Some(self.full_replication_params(None));
-        }
-        let lang = cfg.language.or_else(|| read_app_settings_language(&self.paths.app_settings_file));
-        lang.map(|language| AiSettingsSetParams { language: Some(language), ..Default::default() })
-    }
-
-    /// Builds the replication payload to broadcast to connected remote machines after a local edit.
-    pub fn sync_params_after_update(&self, patch: &AiSettingsSetParams) -> AiSettingsSetParams {
-        let cfg = self.config_snapshot();
-        let (key, _) = read_ai_key(&self.paths);
-        if !cfg.base_url.trim().is_empty() || key.is_some() {
-            return self.full_replication_params(patch.reset_prompt_cache_detection);
-        }
-        if patch.base_url.is_some() || patch.clear_key == Some(true) {
-            return self.full_replication_params(patch.reset_prompt_cache_detection);
-        }
-        let mut forwarded = patch.clone();
-        forwarded.on = None;
-        forwarded
-    }
-
     pub async fn list_models(
         &self,
         url_override: Option<String>,
@@ -2754,8 +2695,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replication_params_and_idempotent_update_preserve_caches() {
-        let tmp = crate::test_tmp().join(format!("ai-repl-{}", crate::platform::random_hex()));
+    async fn idempotent_update_preserves_models_cache_and_clears_key() {
+        let tmp = crate::test_tmp().join(format!("ai-idempotent-{}", crate::platform::random_hex()));
         let paths = Paths {
             socket: tmp.join("core.sock"),
             holder_socket: tmp.join("holder.sock"),
@@ -2764,22 +2705,6 @@ mod tests {
         };
         let rt = AiRuntime::open(&paths).unwrap();
 
-        // 1. Fresh unconfigured runtime emits no connect sync payload (does not wipe legacy remote).
-        assert!(rt.sync_params_for_connect().is_none());
-
-        // 2. Language-only update on unconfigured local only replicates language, not empty endpoint/clearKey.
-        let lang_patch = AiSettingsSetParams { language: Some("zh-CN".into()), ..Default::default() };
-        rt.update_settings(lang_patch.clone()).await.unwrap();
-        let after_lang = rt.sync_params_after_update(&lang_patch);
-        assert_eq!(after_lang.language.as_deref(), Some("zh-CN"));
-        assert!(after_lang.base_url.is_none());
-        assert!(after_lang.clear_key.is_none());
-        let connect_lang = rt.sync_params_for_connect().expect("language-only connect sync");
-        assert_eq!(connect_lang.language.as_deref(), Some("zh-CN"));
-        assert!(connect_lang.base_url.is_none());
-        assert!(connect_lang.clear_key.is_none());
-
-        // 3. Full configuration replicates every field including API key.
         let full_patch = AiSettingsSetParams {
             enabled: Some(true),
             base_url: Some("https://api.example.com/v1".into()),
@@ -2787,7 +2712,8 @@ mod tests {
             effort: Some("medium".into()),
             context_window: Some("64k".into()),
             max_tokens: Some(2048),
-            api_key: Some("sk-shared-secret-1234".into()),
+            language: Some("zh-CN".into()),
+            api_key: Some("sk-local-secret-1234".into()),
             pty_status_arbitration: Some(false),
             prompt_mode: Some("compact".into()),
             ..Default::default()
@@ -2795,28 +2721,16 @@ mod tests {
         rt.update_settings(full_patch.clone()).await.unwrap();
         rt.update_models("https://api.example.com/v1", vec!["deepseek-chat".into(), "deepseek-reasoner".into()]);
 
-        let repl = rt.sync_params_for_connect().expect("full connect sync");
-        assert_eq!(repl.base_url.as_deref(), Some("https://api.example.com/v1"));
-        assert_eq!(repl.model.as_deref(), Some("deepseek-chat"));
-        assert_eq!(repl.effort.as_deref(), Some("medium"));
-        assert_eq!(repl.context_window.as_deref(), Some("64k"));
-        assert_eq!(repl.max_tokens, Some(2048));
-        assert_eq!(repl.language.as_deref(), Some("zh-CN"));
-        assert_eq!(repl.api_key.as_deref(), Some("sk-shared-secret-1234"));
-        assert_eq!(repl.clear_key, None);
-        assert_eq!(repl.pty_status_arbitration, Some(false));
-        assert_eq!(repl.prompt_mode.as_deref(), Some("compact"));
-
-        // 4. Applying the exact same replication payload again is idempotent (preserves cached models).
-        rt.update_settings(repl).await.unwrap();
+        // Applying the exact same settings again is idempotent (preserves cached models).
+        let st = rt.update_settings(full_patch).await.unwrap();
+        assert_eq!(st.model, "deepseek-chat");
         assert_eq!(rt.cached_models(), vec!["deepseek-chat".to_string(), "deepseek-reasoner".to_string()]);
 
-        // 5. Clearing key propagates clearKey=true.
-        let clear_patch = AiSettingsSetParams { clear_key: Some(true), ..Default::default() };
-        rt.update_settings(clear_patch.clone()).await.unwrap();
-        let repl_after_clear = rt.sync_params_after_update(&clear_patch);
-        assert_eq!(repl_after_clear.api_key, None);
-        assert_eq!(repl_after_clear.clear_key, Some(true));
+        // Clearing key removes the secret and keeps other local fields intact.
+        let cleared =
+            rt.update_settings(AiSettingsSetParams { clear_key: Some(true), ..Default::default() }).await.unwrap();
+        assert_eq!(cleared.key_masked, None);
+        assert_eq!(cleared.model, "deepseek-chat");
 
         let _ = std::fs::remove_dir_all(tmp);
     }

@@ -144,10 +144,19 @@ test("ai_view renders Fetch Models button in both locales and loading state", ()
   expect(collectText(enBtn)).toContain("Fetch Models");
   expect(typeof enBtn?.onClick).toBe("function");
 
+  enView.machineList = [{ name: "ubuntu", temporary: false }];
+  const enAiText = collectText(enView.ai(theme, cx));
+  expect(enAiText).toContain("Saved locally on this machine — independent from remote SSH machines");
+  expect(enAiText).not.toContain("Shared across");
+
   enView.aiModelsLoading = true;
   expect(collectText(findById(enView.ai(theme, cx), "st-ai-fetch-models"))).toContain("Fetching…");
 
   const zhView = makeView(Settings, { lang: "zh-CN" });
+  zhView.machineList = [{ name: "ubuntu", temporary: false }];
+  const zhAiText = collectText(zhView.ai(theme, cx));
+  expect(zhAiText).toContain("仅保存在本机，与 SSH 远程主机相互独立");
+  expect(zhAiText).not.toContain("自动同步");
   expect(collectText(findById(zhView.ai(theme, cx), "st-ai-fetch-models"))).toContain("获取模型列表");
 
   zhView.aiModelsLoading = true;

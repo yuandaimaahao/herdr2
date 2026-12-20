@@ -1367,8 +1367,8 @@ impl AppWindow {
         });
     }
 
-    /// Pushes the user's configured interface language to the local core, which automatically
-    /// replicates the shared AI configuration to every connected remote machine.
+    /// Pushes the user's configured interface language to the local core only (does not sync
+    /// AI configuration to connected remote SSH machines).
     fn sync_ai_language(&mut self) {
         let lang = self.person.language;
         if self.synced_ai_language.get("").copied() == Some(lang) {

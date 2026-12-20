@@ -429,6 +429,46 @@ fn drove_ssh_federation_proxies_runs_and_streams_events() {
     assert_eq!(ev_data["runId"], expected_id);
 }
 
+#[test]
+fn drove_http_ai_language_does_not_proxy_or_sync_to_remote() {
+    let rohan = drove_session();
+    let rohan_patch = rohan.root.join("rohan-ai.json");
+    std::fs::write(
+        &rohan_patch,
+        serde_json::to_vec(&json!({
+            "enabled": true,
+            "baseUrl": "https://rohan.example.com/v1",
+            "model": "rohan-model",
+            "language": "en",
+            "apiKey": "sk-rohan-1234567890"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    rohan.json(&["ai", "settings-set", "--file", rohan_patch.to_str().unwrap(), "--consume"]);
+
+    let mut local = drove_session();
+    local.env.push(fake_ssh(&local, &[("rohan", &rohan)]));
+    local.json(&["machine", "add", "rohan"]);
+    wait_until("rohan connected", || local.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
+    let (local_port, _) = wait_web_port(&local);
+    let web_tok = read_web_token(local_port);
+
+    // Local Core is unconfigured and has no drove.json yet: PUT /api/ai/language without ?on=
+    // must update only local Core and must NOT proxy to or overwrite rohan.
+    let resp = http_req(
+        local_port,
+        "PUT",
+        "/api/ai/language",
+        &[("x-drove-token", web_tok.as_str())],
+        Some(&json!({ "language": "zh-CN" })),
+    );
+    assert_eq!(resp.status, 200, "PUT /api/ai/language failed: {}", resp.body);
+    assert_eq!(local.json(&["ai", "status"])["language"], "zh-CN");
+    assert_eq!(rohan.json(&["ai", "status"])["language"], "en");
+    assert_eq!(rohan.json(&["ai", "status"])["model"], "rohan-model");
+}
+
 fn configure_fake_coder(s: &Session) {
     let req_file = s.root.join("fake-coder-cfg.json");
     let spec = fake_acp_spec();
