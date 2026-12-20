@@ -20,9 +20,20 @@ pub(crate) fn probe_dirty_commit_owner(cwd: &str, is_acp: bool) -> Option<String
     ))
 }
 
+fn main_target_live(core: &Core, local: &str) -> bool {
+    let st = core.lock();
+    match TargetKey::parse(local) {
+        Some(TargetKey::Agent(id)) => st.reg.agents.get(&id).is_some_and(|a| a.is_live()),
+        Some(TargetKey::Terminal(id)) => st.pty_reg.terminals.get(&id).is_some_and(|t| t.is_live()),
+        None => false,
+    }
+}
+
 impl PairRuntime {
-    /// Lazily auto-binds a newly spawned top-level main session (`a*` or Pair-capable `t*`)
-    /// when `auto_bind_new_sessions` is enabled in `pair.json`.
+    /// Eagerly auto-binds a newly spawned top-level main session (`a*` or Pair-capable `t*`)
+    /// when `auto_bind_new_sessions` is enabled in `pair.json`. The binding is recorded
+    /// immediately as `starting`, then an async task prepares its checkout and launches the
+    /// worker (publishing any startup failure on the binding).
     pub fn maybe_auto_bind_new_session(&self, core: &Core, main_addr: &str, cwd: &str) {
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
         let spec = {
@@ -81,7 +92,7 @@ impl PairRuntime {
             multi_repo_manifest: None,
             sub_cwd: None,
             spec,
-            status: PairStatus::Ready,
+            status: PairStatus::Starting,
             context_synced: false,
             last_synced_main_turn: 0,
             binding_epoch: 1,
@@ -89,6 +100,7 @@ impl PairRuntime {
             injected_session_id: None,
             active_dispatch_id: None,
             last_error: None,
+            startup_message: None,
             consecutive_failures: 0,
             total_dispatches: 0,
             reviewer_addr: None,
@@ -120,6 +132,57 @@ impl PairRuntime {
         }
         sync_main_labels(core, local, Some(&binding));
         self.notify_change(core);
+        let bound_ms = binding.bound_ms;
+        if let Some(core_arc) = core.arc() {
+            let pair = self.clone_runtime(core);
+            let local_main = local.to_string();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let deadline = Instant::now() + Duration::from_secs(60);
+                    loop {
+                        let state = {
+                            let inner = pair.inner.lock().unwrap_or_else(|p| p.into_inner());
+                            inner.state.bindings.get(&local_main).map(|b| (b.bound_ms, b.status, b.sub_addr.clone()))
+                        };
+                        let Some((current_bound, status, sub_addr)) = state else { return };
+                        if current_bound != bound_ms || status == PairStatus::Error {
+                            return;
+                        }
+                        if sub_addr.is_some() && status != PairStatus::Starting {
+                            return;
+                        }
+                        if main_target_live(&core_arc, &local_main) {
+                            break;
+                        }
+                        if Instant::now() >= deadline {
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    // Confirm the placeholder still owns this eager launch before binding.
+                    let still_ours = {
+                        let inner = pair.inner.lock().unwrap_or_else(|p| p.into_inner());
+                        inner.state.bindings.get(&local_main).is_some_and(|b| {
+                            b.bound_ms == bound_ms && b.status == PairStatus::Starting && b.sub_addr.is_none()
+                        })
+                    };
+                    if !still_ours {
+                        return;
+                    }
+                    let _ = pair
+                        .bind_existing(
+                            &core_arc,
+                            crate::pair::types::PairBindParams { main: Some(local_main), ..Default::default() },
+                            bound_ms,
+                        )
+                        .await;
+                });
+            }
+        }
+    }
+
+    fn clone_runtime(&self, core: &Core) -> Arc<PairRuntime> {
+        core.pair.clone()
     }
 
     /// Compose the Pair protocol and the per-owner worktree view independently. A Drove

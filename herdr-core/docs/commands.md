@@ -3381,7 +3381,7 @@ Commands:
   bypass       Allow the bound main session to edit the paired repository directly for the current turn only
   config       Read global and per-workspace default Pair Mode configuration
   config-set   Update global Pair Mode default sub-agent configuration (`pair.json`)
-  bind         Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an ID immediately unless `--lazy`)
+  bind         Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session. Prepares the isolated checkout and starts the worker immediately; failures and interactive startup prompts are reported on the binding
   unbind       Unbind the paired sub-agent from a main session (optionally keeping its process alive)
   status       Show the paired sub-agent status, config, and recent dispatch history for a main session [alias: get]
   plan         Compatibility alias for status --compact. Legacy planning options are ignored
@@ -3437,7 +3437,7 @@ Options:
 ## h2 pair bind
 
 ```text
-Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an ID immediately unless `--lazy`)
+Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session. Prepares the isolated checkout and starts the worker immediately; failures and interactive startup prompts are reported on the binding
 
 Usage: h2 pair bind [OPTIONS]
 
@@ -3561,7 +3561,7 @@ Options:
           Optional working directory override
 
       --lazy
-          Start the worker on the first dispatch or worker-mode explore. An immediate reviewer can still require a checkout at bind time
+          Deprecated/advanced: defer worker startup until the first dispatch or worker-mode explore instead of starting it eagerly at bind
 
       --spawn-reviewer
           Also spawn the configured reviewer session immediately instead of waiting for the first review turn

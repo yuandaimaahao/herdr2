@@ -1,5 +1,5 @@
 // Pair Mode sidebar helpers: pair-child classification (sub + reviewer), lineage badges,
-// pending-row synthesis for both the sub-agent and the independent reviewer, the lazy
+// pending-row synthesis for both the sub-agent and the independent reviewer, the eager
 // pair sub-agent launcher, and the Pair dialog opener.
 
 import { run, h2, exec, notify, openOverlay, settings } from "herdr";
@@ -99,13 +99,20 @@ export function synthesizePairPendingKids(all, addr, kids = []) {
       };
       if (parentPairStatus) labels["pair.status"] = parentPairStatus;
       if (parentPairError) labels["pair.error"] = parentPairError;
+      const pendingReason = parentPairStatus === "starting"
+        ? tr("Preparing and starting paired sub-agent…", "正在准备并启动副手…")
+        : parentPairStatus === "awaiting_user"
+          ? tr("Paired sub-agent needs your action in its terminal", "副手等待你在终端中处理启动确认")
+          : parentPairStatus === "error"
+            ? tr("Paired sub-agent failed to start", "副手启动失败")
+            : null;
       out.push({
         address: `pair-pending:${addr}`,
         parent: addr,
         acp: pairKind !== "cli",
         state: "live",
         status: "idle",
-        status_reason: parentPairError || (parentPairStatus === "error" ? tr("Paired sub-agent failed to start", "副手启动失败") : null),
+        status_reason: parentPairError || pendingReason,
         program: programForPreset(all, pairAgent),
         labels,
       });
@@ -170,7 +177,7 @@ function launchPendingPairChild(k, ctx, cx, isReviewer) {
   cx.spawn(async (scx) => {
     try {
       const args = ["pair", "bind", "--main", localMain];
-      if (isReviewer) args.push("--lazy", "--spawn-reviewer");
+      if (isReviewer) args.push("--spawn-reviewer");
       if (machine) args.push("--on", machine);
       args.push("--json");
       let res = await h2(args, { timeout: 60000 });
@@ -256,12 +263,12 @@ function launchPendingPairChild(k, ctx, cx, isReviewer) {
   });
 }
 
-/** Lazily launches a configured-but-not-live pair sub-agent (bind re-run) and mounts it into a tab. */
+/** Eagerly starts a configured-but-not-live pair sub-agent (bind re-run) and mounts it into a tab. */
 export function launchPendingPairSub(k, ctx, cx) {
   launchPendingPairChild(k, ctx, cx, false);
 }
 
-/** Lazily launches a configured-but-not-live independent reviewer agent and mounts its conversation view into a tab. */
+/** Starts a configured-but-not-live independent reviewer agent (reusing an eager worker bind) and mounts its conversation view into a tab. */
 export function launchPendingPairReviewer(k, ctx, cx) {
   launchPendingPairChild(k, ctx, cx, true);
 }

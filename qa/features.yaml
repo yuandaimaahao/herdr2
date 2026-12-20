@@ -830,7 +830,7 @@ features:
       Codex PostCompact queues the full instructions once for the next matching user prompt while preserving the worker and task.
       Mid-turn bind/rebind sends one automatic non-authorizing notice at the next safe hook/turn boundary
       (Codex trusted PostToolUse additionalContext, Claude/ZCode PreToolUse, Antigravity PreInvocation,
-      or one queued prompt for a working ACP main; lazy bindings included, no PTY typing). PostCompact,
+      or one queued prompt for a working ACP main; eager and legacy lazy bindings included, no PTY typing). PostCompact,
       /clear and session changes keep the full protocol for the next real prompt; tool callbacks and stale
       session IDs cannot consume it, and unbind cancels an undelivered notice.
       CLI status and PairDialog distinguish waiting for a prompt hook from waiting for dispatch.
@@ -853,7 +853,7 @@ features:
       CLI and MCP offer compact dispatch and status views plus ID-scoped result sections from retained history.
       Main delegates a verifiable outcome with constraints, acceptance criteria and optional check hints.
       The worker locates implementation and tests. File hints are optional unless strict scope is enabled.
-      Explore reuses the idle CLI or ACP worker, starting a lazy worker on demand. Only the current final report is accepted. Drift errors preserve files and identify the checkout and available changed paths.
+      Explore reuses the idle CLI or ACP worker (starting a legacy lazy worker on demand). Only the current final report is accepted. Drift errors preserve files and identify the checkout and available changed paths.
       A reporting CLI can finish an investigation without a working pulse when a fresh root done report accompanies new output followed by quiet. The final reply still requires validation.
       Restricted mode uses a fresh ACP process with read-only mounts. Read receipts retain candidate and evidence identity.
       Main decides risk, delegation and review. The legacy plan alias ignores planning hints and returns compact status with task actions, reviewer configuration and takeover identity.
@@ -872,7 +872,7 @@ features:
       Landed rollback preview leaves the index untouched even after an mtime-only change.
       Pair reads pinned Git diffs without local patch files. Workspace provider v1 requires trust and capability negotiation before preparing isolated checkouts.
       PairDialog separates worker state from activeTask, shows cumulative and per-attempt diffs, and pins steering and Main integration to dispatch IDs.
-      Main and worker sessions support CLI and ACP. Workers and reviewers reuse one isolated Git checkout with refreshed workspace snapshots.
+      Main and worker sessions support CLI and ACP. Normal and automatic binds are eager: the isolated checkout is prepared and the worker started immediately, with explicit starting/awaiting_user/ready/error states, startupMessage for visible CLI trust/login prompts, and ACP handshake/auth/init failures persisted as error with retry. Non-Git multi-repository roots eager-bind by creating and verifying a preflight aggregate checkout (one Core-owned task-branch worktree per repository) that starts the worker in the stable root, is reused by the first formal commit dispatch, is released by clean unbind, and fails closed when dirty or unverified; --lazy remains only a deprecated advanced option. Workers and reviewers reuse one isolated Git checkout with refreshed workspace snapshots.
       Reuse checks live context usage and reports changed baseline paths. Failed dispatches retain eligible edits.
       Rework preserves taskId and limits strict cleanup to each attempt. Review handoff survives new turns.
       Background and synchronous failures retire the active dispatch and retain diagnostics.

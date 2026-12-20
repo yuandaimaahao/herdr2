@@ -385,6 +385,11 @@ pub struct PairConfig {
 pub enum PairStatus {
     #[default]
     Ready,
+    /// The binding is eagerly preparing its isolated checkout or starting its worker.
+    Starting,
+    /// The worker is live but needs the user to resolve an interactive startup prompt
+    /// (for example a CLI folder-trust, login, or permission confirmation).
+    AwaitingUser,
     Dispatching,
     Reviewing,
     Blocked,
@@ -395,6 +400,8 @@ impl PairStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ready => "ready",
+            Self::Starting => "starting",
+            Self::AwaitingUser => "awaiting_user",
             Self::Dispatching => "dispatching",
             Self::Reviewing => "reviewing",
             Self::Blocked => "blocked",
@@ -714,6 +721,10 @@ pub struct PairBinding {
     pub active_dispatch_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Actionable startup guidance while `status` is `starting` or `awaiting_user`
+    /// (for example a visible CLI trust/login prompt that the user must resolve).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_message: Option<String>,
     /// Consecutive non-passing dispatches (`verify_failed` / `timeout` / `error`) for the 2-round rework circuit-breaker.
     #[serde(default)]
     pub consecutive_failures: u32,

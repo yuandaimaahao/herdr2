@@ -221,7 +221,7 @@ pub(crate) fn targets_bound_repo(
 
 fn guard_eligible(core: &Core, local: &str, b: &PairBinding) -> bool {
     eligibility::check_worker_access(core, local).is_ok()
-        && b.status == PairStatus::Ready
+        && matches!(b.status, PairStatus::Ready | PairStatus::Starting | PairStatus::AwaitingUser)
         && b.active_dispatch_id.is_none()
         && b.takeover.is_none()
         && b.review_handoff_turn.is_none()
@@ -247,7 +247,7 @@ pub(crate) fn build_edit_guard_message(b: &PairBinding, mode: PairGuardMode) -> 
     };
     format!(
         "<h2-pair event=\"{header_event}\" sub=\"{sub}\">\n\
-         The user configured paired worker `{sub}` for this repository and it is ready ({dispatches} dispatch(es) so far). Trust the configured worker — do not bypass it because of its model tier or task size. Delegate repo changes with `{dispatch_hint}` (pass `--from-dirty` if the main worktree is dirty, or use `h2 pair explore` for read-only investigation). {escape}\n\
+         The user configured paired worker `{sub}` for this repository ({dispatches} dispatch(es) so far). Trust the configured worker — do not bypass it because of its model tier or task size. Delegate repo changes with `{dispatch_hint}` (pass `--from-dirty` if the main worktree is dirty, or use `h2 pair explore` for read-only investigation). {escape}\n\
          </h2-pair>",
         dispatches = b.total_dispatches,
     )

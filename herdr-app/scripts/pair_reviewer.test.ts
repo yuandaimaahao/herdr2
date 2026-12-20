@@ -409,7 +409,7 @@ test("agents tree nests live reviewer under main and launches reviewer conversat
   expect(pendingRow).toBeTruthy();
   await pendingRow.click({}, cx);
   expect(overlays).toEqual([]);
-  expect(pairCalls).toContainEqual(["h2", ["pair", "bind", "--main", "t10", "--lazy", "--spawn-reviewer", "--json"], { timeout: 60000 }]);
+  expect(pairCalls).toContainEqual(["h2", ["pair", "bind", "--main", "t10", "--spawn-reviewer", "--json"], { timeout: 60000 }]);
   expect(pairCalls).toContainEqual(["run", "terminal.keep", { terminal: "a9", place: "tab" }]);
 
   pendingRow.mouseDown[1]({}, cx); // right-click still opens Pair settings

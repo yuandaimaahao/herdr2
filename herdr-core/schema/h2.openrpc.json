@@ -7347,6 +7347,13 @@
           "spec": {
             "$ref": "#/components/schemas/PairSubSpec"
           },
+          "startupMessage": {
+            "description": "Actionable startup guidance while `status` is `starting` or `awaiting_user`\n(for example a visible CLI trust/login prompt that the user must resolve).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "status": {
             "$ref": "#/components/schemas/PairStatus",
             "default": "ready"
@@ -10016,14 +10023,28 @@
       },
       "PairStatus": {
         "description": "Lifecycle state of a 1-to-1 pair binding.",
-        "enum": [
-          "ready",
-          "dispatching",
-          "reviewing",
-          "blocked",
-          "error"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "ready",
+              "dispatching",
+              "reviewing",
+              "blocked",
+              "error"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "starting",
+            "description": "The binding is eagerly preparing its isolated checkout or starting its worker.",
+            "type": "string"
+          },
+          {
+            "const": "awaiting_user",
+            "description": "The worker is live but needs the user to resolve an interactive startup prompt\n(for example a CLI folder-trust, login, or permission confirmation).",
+            "type": "string"
+          }
+        ]
       },
       "PairSteerResult": {
         "properties": {
@@ -26367,12 +26388,12 @@
           }
         },
         {
-          "description": "Defer the CLI or ACP worker until the first dispatch or worker-mode explore. An immediate reviewer can still require a checkout at bind time.",
+          "description": "Deprecated/advanced: defer the CLI or ACP worker until the first dispatch or worker-mode\nexplore. Default eager bind prepares the checkout and starts the worker immediately; an\nimmediate reviewer can still require a checkout at bind time.",
           "name": "lazy",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Defer the CLI or ACP worker until the first dispatch or worker-mode explore. An immediate reviewer can still require a checkout at bind time.",
+            "description": "Deprecated/advanced: defer the CLI or ACP worker until the first dispatch or worker-mode\nexplore. Default eager bind prepares the checkout and starts the worker immediately; an\nimmediate reviewer can still require a checkout at bind time.",
             "type": "boolean"
           }
         },
@@ -26900,12 +26921,12 @@
           }
         },
         {
-          "description": "Defer the CLI or ACP worker until the first dispatch or worker-mode explore. An immediate reviewer can still require a checkout at bind time.",
+          "description": "Deprecated/advanced: defer the CLI or ACP worker until the first dispatch or worker-mode\nexplore. Default eager bind prepares the checkout and starts the worker immediately; an\nimmediate reviewer can still require a checkout at bind time.",
           "name": "lazy",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Defer the CLI or ACP worker until the first dispatch or worker-mode explore. An immediate reviewer can still require a checkout at bind time.",
+            "description": "Deprecated/advanced: defer the CLI or ACP worker until the first dispatch or worker-mode\nexplore. Default eager bind prepares the checkout and starts the worker immediately; an\nimmediate reviewer can still require a checkout at bind time.",
             "type": "boolean"
           }
         },

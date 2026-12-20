@@ -15,12 +15,63 @@ const current = (b) => {
 
 function worker(b) {
   if (b?.takeover) return { label: tr("Main in control", "主会话已接管"), color: "#06b6d4" };
-  if (b && !b.subAddr && !b.subLive && b.status === "ready") return { label: tr("Worker on demand", "副手按需启动"), color: "#94a3b8" };
+  const status = String(b?.status || "").toLowerCase();
+  if (status === "starting") return { label: tr("Worker starting", "副手启动中"), color: "#3b82f6" };
+  if (status === "awaiting_user") return { label: tr("Awaiting your action", "副手等待处理"), color: "#f59e0b" };
+  if (status === "error") return { label: tr("Worker failed", "副手启动失败"), color: "#ef4444" };
+  if (b && !b.subAddr && !b.subLive && status === "ready") return { label: tr("Worker not started", "副手未启动"), color: "#94a3b8" };
   if (!b?.subLive) return { label: tr("Worker offline", "副手未运行"), color: "#94a3b8" };
   if (b.pendingPermission || b.pendingQuestion) return { label: tr("Worker waiting", "副手等待回复"), color: "#f59e0b" };
   if (b.subState === "working") return { label: tr("Worker busy", "副手执行中"), color: "#3b82f6" };
-  if (b.subState === "idle" || b.status === "ready") return { label: tr("Worker idle", "副手空闲"), color: "#22c55e" };
+  if (b.subState === "idle" || status === "ready") return { label: tr("Worker idle", "副手空闲"), color: "#22c55e" };
   return { label: tr("Worker online", "副手在线"), color: "#06b6d4" };
+}
+
+function startupInfo(b) {
+  const status = String(b?.status || "").toLowerCase();
+  const startupMessage = String(b?.startupMessage || "").trim();
+  if (status === "starting") {
+    return [startupMessage || tr("Worker is starting…", "副手正在启动…"), "#3b82f6"];
+  }
+  if (status === "awaiting_user") {
+    return [
+      startupMessage || tr("Worker needs your action in its terminal.", "副手正在等待你在终端中处理启动提示。"),
+      "#f59e0b",
+    ];
+  }
+  if (status === "error") {
+    return [String(b?.lastError || "").trim() || tr("Paired sub-agent failed to start.", "副手启动失败。"), "#ef4444"];
+  }
+  return null;
+}
+
+function workerStartupCard(d, t) {
+  const info = startupInfo(d.binding);
+  if (!info) return null;
+  const b = d.binding;
+  const status = String(b?.status || "").toLowerCase();
+  const canRetry = status === "error" && typeof d.doBind === "function";
+  const canOpen = Boolean(b?.subLive) && typeof d.openWorker === "function";
+  const card = v_flex()
+    .id("pair-worker-startup")
+    .gap(6)
+    .p(10)
+    .rounded(8)
+    .bg(t.raised ?? "#1a1a1a")
+    .border_1()
+    .border_color(`${info[1]}66`)
+    .child(div().text_size(12).text_color(info[1]).child(info[0]));
+  if (canRetry || canOpen) {
+    const row = h_flex().gap(6);
+    if (canRetry) {
+      row.child(d.pill("pair-retry-worker", tr("Retry worker start", "重试启动副手"), true, (_e, cx) => d.doBind(cx, "bind")));
+    }
+    if (canOpen) {
+      row.child(d.pill("pair-open-worker", tr("Open worker terminal", "打开副手终端"), false, (_e, cx) => d.openWorker(cx)));
+    }
+    card.child(row);
+  }
+  return card;
 }
 
 function install(d, data) {
@@ -380,7 +431,13 @@ function firstDispatchCard(d, t) {
 
 function render(d, t) {
   const b = d.binding, rec = latest(b);
-  if (!rec?.id) return d.manualCliMain ? null : firstDispatchCard(d, t);
+  if (!rec?.id) {
+    if (d.manualCliMain) return null;
+    const startup = workerStartupCard(d, t);
+    const first = firstDispatchCard(d, t);
+    if (!startup) return first;
+    return v_flex().id("pair-startup-wrap").gap(6).child(startup).when(Boolean(first), (el) => el.child(first));
+  }
   const task = current(b);
   const phase = task?.phase || (rec.status === "merged" && rec.landed?.worktreeApplied ? "applied" : rec.status);
   const meta = statusMeta(phase);
@@ -391,6 +448,11 @@ function render(d, t) {
   const button = (id, label, action, primary = false) => d.pill(id, label, primary, (_e, cx) => act(d, cx, rec, action));
   const card = v_flex().id("pair-task").gap(6).p(10).min_w(0).rounded(8).border_1().border_color(t.border).bg(t.raised);
   if (!d.manualCliMain && b.awareness) card.child(awarenessCard(b, t, d, !unavailable(b)));
+  const startup = startupInfo(b);
+  if (startup) card.child(line(startup[0], startup[1]));
+  if (startup && String(b.status || "").toLowerCase() === "error" && typeof d.doBind === "function") {
+    card.child(h_flex().gap(6).child(d.pill("pair-retry-worker", tr("Retry worker start", "重试启动副手"), true, (_e, cx) => d.doBind(cx, "bind"))));
+  }
   const title = rec.taskTitle || rec.id;
   card.child(h_flex().items_center().gap(7)
     .child(div().text_size(13).font_semibold().text_color(meta.color).child(meta.label))

@@ -1,7 +1,7 @@
 //! Pair Mode runtime: 1-to-1 Master (`t*` or `a*`) <-> Sub-Agent (headless ACP `a*` by default,
 //! or background PTY CLI `t*` when `spec.kind` is `cli`) collaboration.
 //!
-//! Provides lazy-spawned, warm-reused sub-agents with automatic Git Ref checkpoints,
+//! Provides eagerly started (with deprecated lazy compatibility), warm-reused sub-agents with automatic Git Ref checkpoints,
 //! optional first-turn distilled context sync, incremental diff
 //! extraction, one-click rollback, and reactive label mirroring onto the parent session.
 //! An optional independent Reviewer agent (`spec.reviewer`) audits completed
@@ -13,6 +13,7 @@ mod async_notice;
 mod attempt;
 mod cli_startup;
 use cli_startup::*;
+mod binding_ops;
 mod bindings;
 pub(crate) mod cli_telemetry;
 mod context;

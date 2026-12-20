@@ -78,7 +78,7 @@
 ### 2.6 Pair Mode 主从 1v1 协同与混合父子编排链路（`pair.rs`, `mcp.rs`, `notes.rs`）
 
 - **Pair Mode 主从 1v1 引擎（`pair.rs` / `h2 pair` / `h2_pair`）**：
-  - 允许主会话（`claude`、`codex`、`antigravity`、`zcode`、`dsh-tui` 等 PTY 终端 `t*` 或无头 ACP `a*`）绑定一个专属无头 ACP 副手 `a*`（默认立即从 `WarmPool` 或新进程拉起，`--lazy` 延迟至首次 `dispatch`）。
+  - 允许主会话（`claude`、`codex`、`antigravity`、`zcode`、`dsh-tui` 等 PTY 终端 `t*` 或无头 ACP `a*`）绑定一个专属无头 ACP 副手 `a*`（默认立即准备隔离工作区并从 `WarmPool` 或新进程拉起；弃用高级选项 `--lazy` 延迟至首次 `dispatch`）。
   - 主会话通过 `<h2-pair>` 获取状态和派单指引。副手探索代码、实现并自行验证，Core 保存 `workerCheck` 和候选快照。明确失败标为 `verify_failed`，连续两轮失败提示主 Agent 接管。副手交付可启用独立审查。主 Agent 接管后在原隔离目录修改，通过 `pair finish` 直接合入。Core 负责工作区保护、回滚、会话回收与用量统计。
 - **混合父子树与通知投递（`notes.rs`）**：
   - `h2 mcp` 与 `h2` CLI 通过 `client::agent_id().or_else(client::terminal_id)` 自动识别调用方是 `a*` 还是 `t*`；

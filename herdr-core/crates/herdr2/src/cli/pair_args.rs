@@ -131,7 +131,7 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session (spawns and allocates an ID immediately unless `--lazy`).
+    /// Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session. Prepares the isolated checkout and starts the worker immediately; failures and interactive startup prompts are reported on the binding.
     Bind {
         /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current `$H2_AGENT_ID` / `$H2_TERMINAL_ID`.
         #[arg(long)]
@@ -220,7 +220,7 @@ pub enum PairSub {
         /// Optional working directory override.
         #[arg(long)]
         cwd: Option<String>,
-        /// Start the worker on the first dispatch or worker-mode explore. An immediate reviewer can still require a checkout at bind time.
+        /// Deprecated/advanced: defer worker startup until the first dispatch or worker-mode explore instead of starting it eagerly at bind.
         #[arg(long)]
         lazy: bool,
         /// Also spawn the configured reviewer session immediately instead of waiting for the first review turn.

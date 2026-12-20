@@ -191,8 +191,11 @@ export default class PairDialog extends View {
       // Keep refreshing while an active dispatch, pending permission/question, pending candidate,
       // or Main takeover exists so external CLI/MCP state transitions reflect promptly (#14).
       const last = taskUi.latest(this.binding);
+      const bindStatus = String(this.binding.status || "").toLowerCase();
       const hasLiveWork = Boolean(
         this.binding.activeDispatchId
+        || bindStatus === "starting"
+        || bindStatus === "awaiting_user"
         || (!this.manualCliMain && taskUi.awaitingFirstDispatch(this.mainLocal, this.binding))
         || (!this.manualCliMain && !taskUi.unavailable(this.binding) && (
           this.binding.awareness?.hookIssue
@@ -475,6 +478,29 @@ export default class PairDialog extends View {
           return;
         }
         const subTag = res?.subAddr ? ` [${res.subAddr}]` : "";
+        const bindStatus = String(res?.status || "").toLowerCase();
+        if (bindStatus === "awaiting_user" || bindStatus === "starting") {
+          this.bound = true;
+          this.binding = res;
+          this.taskStale = false;
+          taskUi.install?.(this, { bound: true, binding: res, manualCliMain: false });
+          this.bound = true;
+          this.binding = res;
+          this.notice = String(res?.startupMessage || "").trim() || (bindStatus === "awaiting_user"
+            ? tr("Worker started but needs your action in its terminal.", "副手已启动，但需要在终端中处理启动确认。")
+            : tr("Worker is starting…", "副手正在启动…"));
+          if (typeof notify === "function") {
+            notify({
+              title: bindStatus === "awaiting_user"
+                ? tr("Worker Awaiting Action", "副手等待处理")
+                : tr("Worker Starting", "副手启动中"),
+              body: `${this.mainFull} → ${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}${revTag}${subTag} · ${this.notice}`,
+              level: "info",
+            });
+          }
+          cx.notify();
+          return;
+        }
         const hookHint = taskUi.awaitingFirstDispatch(this.mainLocal, res) && res.fullSpecInjectedEpoch < res.bindingEpoch
           ? tr(" · If the next message misses Pair, check the Pair panel for hook status.", " · 若下一轮未收到协作提示，可在 Pair 面板查看钩子状态。")
           : "";
@@ -684,6 +710,13 @@ export default class PairDialog extends View {
       this.busy = null;
       cx.notify();
     }
+  }
+
+  openWorker() {
+    const addr = this.binding?.subAddr ? qualifyAddress(this.binding.subAddr, this.machine) : null;
+    if (!addr) return;
+    closeOverlay(props()?.overlay);
+    run("terminal.peek", { terminal: addr });
   }
 
   pill(id, label, active, onClick, accentColor = null) {
@@ -1095,7 +1128,11 @@ export default class PairDialog extends View {
                     this.loading ? tr("Checking Pair…", "正在检查 Pair…") : this.busy === "bind"
                       ? tr("Binding…", "绑定中…")
                       : this.bound
-                        ? tr("Update Pair", "更新副手")
+                        ? (String(this.binding?.status || "").toLowerCase() === "error"
+                          ? tr("Retry Sub-Agent", "重试启动副手")
+                          : String(this.binding?.status || "").toLowerCase() === "starting"
+                            ? tr("Restart Sub-Agent", "重新启动副手")
+                            : tr("Update Pair", "更新副手"))
                         : tr("Bind Sub-Agent", "绑定副手"),
                     true,
                     (_e, cx) => {

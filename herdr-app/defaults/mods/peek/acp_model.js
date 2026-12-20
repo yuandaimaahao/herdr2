@@ -3286,7 +3286,7 @@ export function supportsPairMain(term, paneInfo = null) {
  * - `/pair reset`                    -> `{ action: "reset" }`
  * - `/pair rollback [id] [--force]`  -> `{ action: "rollback", dispatchId?, force? }`
  * - `/pair diff [id] [--path <p>]`   -> `{ action: "diff", dispatchId?, path? }`
- * - `/pair [bind] <preset> [--cli|--acp|--kind <acp|cli>] [--model m] [--effort e] [--fast|--no-fast] [--lazy] [--permissions p]`
+ * - `/pair [bind] <preset> [--cli|--acp|--kind <acp|cli>] [--model m] [--effort e] [--fast|--no-fast] [--permissions p]` (deprecated advanced `--lazy` remains accepted)
  *   `[--reviewer <preset>] [--reviewer-access <prompt|restricted>] [--review-rounds <1..5>] [--no-reviewer]`
  */
 export function parsePairSlashCommand(raw) {

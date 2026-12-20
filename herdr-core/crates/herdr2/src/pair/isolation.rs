@@ -40,6 +40,14 @@ pub(crate) struct IsolationCtx {
 /// worktree, otherwise the fresh dispatch id. Shared by isolation (task-branch naming) and
 /// dispatch (task records) so both always agree.
 pub(super) fn effective_task_id(binding: &PairBinding, iso_dir: &str, continuing: bool, dispatch_id: &str) -> String {
+    if let Some(manifest) = &binding.multi_repo_manifest
+        && binding.active_worktree.as_deref() == Some(iso_dir)
+        && binding.history.iter().all(|r| r.worktree.as_deref() != Some(iso_dir))
+    {
+        // Eager bind prepared this verified aggregate checkout before any dispatch existed.
+        // The first formal dispatch adopts its Core-owned task branches and uses that task id.
+        return manifest.task_id.clone();
+    }
     binding
         .history
         .last()
@@ -158,10 +166,37 @@ impl super::PairRuntime {
         })
         .await
         .map_err(|e| RpcError::internal(format!("worktree preparation failed: {e}")))??;
+        self.apply_prepared_checkout(&main, bound, decision)
+    }
+
+    /// Eager bind preparation: single-repository bindings keep the legacy detached checkout,
+    /// while a non-Git multi-repository root gets a verified preflight aggregate checkout that
+    /// the worker starts in and the first formal dispatch reuses.
+    pub(super) async fn prepare_bind_checkout(
+        &self,
+        binding: PairBinding,
+        dispatch_id: &str,
+    ) -> Result<(PairBinding, IsolationDecision), RpcError> {
+        let state = self.state_dir();
+        let main = binding.main_addr.clone();
+        let bound = binding.bound_ms;
+        let dispatch_id = dispatch_id.to_owned();
+        let decision = tokio::task::spawn_blocking(move || ensure_bind_isolation(&state, &binding, &dispatch_id))
+            .await
+            .map_err(|e| RpcError::internal(format!("worktree preparation failed: {e}")))??;
+        self.apply_prepared_checkout(&main, bound, decision)
+    }
+
+    fn apply_prepared_checkout(
+        &self,
+        main: &str,
+        bound: u64,
+        decision: IsolationDecision,
+    ) -> Result<(PairBinding, IsolationDecision), RpcError> {
         let ctx = &decision.ctx;
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let old_binding =
-            inner.state.bindings.get(&main).filter(|b| b.bound_ms == bound && b.active_worktree.is_some()).cloned();
+            inner.state.bindings.get(main).filter(|b| b.bound_ms == bound && b.active_worktree.is_some()).cloned();
         let new_checkout = ctx.worktree_dir.to_string_lossy();
         let retire_old = decision.freshly_created
             && (super::provider::managed(&ctx.worktree_dir)
@@ -173,7 +208,7 @@ impl super::PairRuntime {
         if retire_old && let Some(old) = old_binding {
             self.retire_checkout(&mut inner.state, &old);
         }
-        let Some(b) = inner.state.bindings.get_mut(&main).filter(|b| b.bound_ms == bound) else {
+        let Some(b) = inner.state.bindings.get_mut(main).filter(|b| b.bound_ms == bound) else {
             drop(inner);
             if decision.freshly_created {
                 let _ = ctx.cleanup_fresh_checkout();
@@ -336,6 +371,8 @@ fn ensure_explore_isolation(state_dir: &Path, binding: &PairBinding) -> Result<E
     Ok(ExploreDecision { ctx: decision.ctx, preserved: false })
 }
 
+mod bind;
+pub(crate) use bind::ensure_bind_isolation;
 mod multi_repo;
 
 /// Precise fail-closed error when a Pair binding starts at a non-Git workspace containing
