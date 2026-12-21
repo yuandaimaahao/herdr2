@@ -1129,6 +1129,11 @@ All of it is in `herdr.d.ts`. In short:
   Terminal copy/paste and implicit right-click routing follow the focused block.
 - Floating: `placement()` (null unless this copy floats).
 - Act: `run(command, args)`.
+- Render: `renderMermaid(source, { theme, scale })` renders a Mermaid definition
+  synchronously with the native Merman renderer to `{ ok, kind, label, width, height,
+  baseWidth, baseHeight, svg, dataUrl }` (or `{ ok: false, error, ... }`). `theme`
+  accepts flat colors (`dark`, `background`, `surface`, `foreground`, `muted`,
+  `border`, `accent`) or a nested `textView` theme; `scale` is clamped to 0.5..2.5.
 - Overlays: `openOverlay({ mod, props, kind: "dialog" | "popup" | "window", width, height, at, frame })`
   returns an id; the mod gets `props().overlay` and closes itself with
   `closeOverlay(id)`; Esc closes the top dialog or popup. `frame: "none"`

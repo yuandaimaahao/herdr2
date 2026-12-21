@@ -19,7 +19,6 @@ mod links;
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_check;
-#[allow(dead_code)]
 mod mermaid;
 mod mirror;
 mod mirror_sync;

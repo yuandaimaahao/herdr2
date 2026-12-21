@@ -387,6 +387,50 @@ export function themes(): { name: string; light: boolean; colors: Record<string,
 /** The font families on this machine, by name. */
 export function fonts(): string[];
 
+
+/** Colors and appearance for a rendered Mermaid diagram. Flat theme colors or a
+ *  nested `textView` theme may be supplied; valid CSS colors override the Studio defaults. */
+export interface MermaidTheme {
+  dark?: boolean;
+  background?: string;
+  surface?: string;
+  foreground?: string;
+  muted?: string;
+  border?: string;
+  accent?: string;
+  textView?: {
+    dark?: boolean;
+    background?: string;
+    foreground?: string;
+    muted?: string;
+    border?: string;
+    link?: string;
+  };
+}
+
+export interface MermaidRenderOptions {
+  theme?: MermaidTheme;
+  /** Rendered output scale, clamped to 0.5..2.5 (default 1). */
+  scale?: number;
+}
+
+export interface MermaidRenderResult {
+  ok: boolean;
+  kind: string | null;
+  label: string;
+  error?: string;
+  width: number;
+  height: number;
+  baseWidth?: number;
+  baseHeight?: number;
+  svg: string;
+  dataUrl: string;
+}
+
+/** Renders a Mermaid definition to standalone SVG using the native Merman renderer.
+ *  Returns `{ ok: false, error, ... }` for empty, unsupported or invalid diagrams. */
+export function renderMermaid(source: string, options?: MermaidRenderOptions): MermaidRenderResult;
+
 /** Herdr's and herdr-core's versions and what's waiting. `app.updates`: false for a build from
  *  source (it never updates). `core.managed`: the package manager that owns the core (homebrew,
  *  nix, mise), which the app never updates. `checked`: unix seconds of the last successful

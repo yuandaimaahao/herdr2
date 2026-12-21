@@ -28,6 +28,11 @@ pub(super) fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Call
             .insert(a.string(0)?.into(), from_host(a.value(1)?));
         Ok(HostValue::Null)
     });
+    module = module.function("renderMermaid", |a| {
+        let source = a.get(0).and_then(HostValue::as_str).unwrap_or("");
+        let options = a.get(1).map(from_host).unwrap_or(Value::Null);
+        Ok(to_host(&crate::mermaid::render_mermaid_value(source, &options)))
+    });
     for name in [
         "run",
         "playSound",
