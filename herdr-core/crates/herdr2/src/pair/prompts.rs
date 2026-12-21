@@ -280,7 +280,7 @@ pub(crate) fn build_micro_pair_anchor(
         };
         let review_note = micro_reviewer_note(b);
         format!(
-            "{first}Trust bound worker `{sub_label}` — never bypass for model tier or size. Delegate 1 small, bounded, verifiable slice (split multi-module plans; state out-of-scope boundaries) via {call_hint}; use {explore_hint} for seams/boundaries. {guidance} File hints are optional. Send goals, never full implementation code.{review_note}"
+            "{first}Prefer h2_pair MCP (wait=false). Trust bound worker `{sub_label}` — never bypass for model tier or size. Delegate 1 small, bounded, verifiable slice (split multi-module plans; state out-of-scope boundaries) via {call_hint}; use {explore_hint} for seams/boundaries. {guidance} File hints are optional. Send goals, never full implementation code.{review_note}"
         )
     };
     let idle_attr = if turns_since_worker_activity >= 2 {
