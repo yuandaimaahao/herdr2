@@ -257,7 +257,7 @@ pub(crate) fn build_explore_nudge_message(b: &PairBinding, reads: u32) -> String
     let sub = b.sub_addr.as_deref().unwrap_or("lazy");
     format!(
         "<h2-pair event=\"explore-reminder\" sub=\"{sub}\">\n\
-         You have run {reads} local read calls in this bound repository during this turn while paired worker `{sub}` is idle. Prefer `h2 pair explore \"<question>\"` for repo investigation (reuses the worker's context and isolated checkout), or split and dispatch the repo implementation via `h2 pair dispatch --stdin --compact`.\n\
+         You have run {reads} local read calls in this bound repository during this turn while paired worker `{sub}` is idle. Prefer `h2 pair explore \"<question>\"` to map module seams and slice boundaries (reuses the worker's context and isolated checkout), then dispatch one focused, bounded implementation slice via `h2 pair dispatch --stdin --compact` with explicit out-of-scope boundaries instead of dumping an unsliced plan.\n\
          </h2-pair>"
     )
 }

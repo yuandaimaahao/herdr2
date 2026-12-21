@@ -28,6 +28,19 @@ latest-round Diff, worker receipt, verification output, branch and worktree
 before merge. A merge is allowed only after the current task version passes
 acceptance.
 
+### Slice-first delegation
+
+Do not dump an entire multi-module plan into one dispatch. For multi-step or
+multi-module work, dispatch the first small, independently verifiable slice
+(about 1-6 files or one cohesive concern that compiles and passes targeted
+checks) before editing locally. Use `h2 pair explore` to map module seams and
+slice boundaries, then split sequentially (for example types/schema -> core
+logic -> CLI/API/UI wiring -> integration tests/docs) and merge each verified
+slice before dispatching the next. State interface contracts, invariants and
+explicit out-of-scope boundaries (what NOT to touch in this slice) so the worker
+stays focused. Keep coupled changes together only as needed for the current
+slice to compile and pass tests.
+
 ## Worker workflow
 
 A worker acknowledges a task, reports progress, asks questions by question ID,

@@ -97,12 +97,13 @@ fn dispatch_prompt_is_minimal_contract_without_process_micromanagement() {
     .unwrap();
     let full_ctx = build_full_pair_context(&binding, true, None);
     let micro_ctx = build_micro_pair_anchor(&binding, false, None, 0);
-    assert!(full_ctx.contains("independently verifiable outcome") && !full_ctx.contains("1-3 cohesive files"));
-    assert!(micro_ctx.contains("1 complete verifiable repo outcome") && !micro_ctx.contains("1-3 cohesive files"));
+    assert!(full_ctx.contains("independently verifiable slice") && !full_ctx.contains("1-3 cohesive files"));
+    assert!(micro_ctx.contains("1 small, bounded, verifiable slice") && !micro_ctx.contains("1-3 cohesive files"));
     assert!(full_ctx.contains("compact: true") && full_ctx.contains("cumulative diff"), "{full_ctx}");
     assert!(micro_ctx.contains("--compact") && micro_ctx.contains("prior decisions"), "{micro_ctx}");
-    assert!(full_ctx.contains("dispatch the agreed plan before local edits"));
-    assert!(micro_ctx.contains("dispatch the agreed plan before local edits"));
+    let slice_hint = "For multi-step or multi-module plans, dispatch the first small, independently verifiable slice (not the entire plan at once) before local edits";
+    assert!(full_ctx.contains(slice_hint), "{full_ctx}");
+    assert!(micro_ctx.contains(slice_hint), "{micro_ctx}");
     assert!(full_ctx.contains("Planning alone authorizes no edits"), "{full_ctx}");
     assert!(micro_ctx.contains("Planning alone authorizes no edits"), "{micro_ctx}");
     assert!(full_ctx.contains("Never silently substitute"));
@@ -252,4 +253,47 @@ fn worker_context_guidance_appears_when_usage_is_high() {
     }))
     .unwrap();
     assert!(!build_micro_pair_anchor(&quiet, false, None, 0).contains("70% full"));
+}
+
+#[test]
+fn delegation_prompts_require_small_bounded_slices_without_weakening_anti_bypass() {
+    let fresh: PairBinding = serde_json::from_value(json!({
+        "mainAddr": "t1",
+        "cwd": "/tmp",
+        "spec": { "agent": "claude" },
+        "boundMs": 0,
+        "updatedMs": 0
+    }))
+    .unwrap();
+    let full = build_full_pair_context(&fresh, false, None);
+    let micro = build_micro_pair_anchor(&fresh, false, None, 0);
+    // Anti-bypass rules remain intact alongside slicing guidance.
+    assert!(
+        full.contains("never skip or substitute it because of its model tier, task complexity, or file count"),
+        "{full}"
+    );
+    assert!(micro.contains("never bypass for model tier or size"), "{micro}");
+    // Trust does not justify dumping a whole multi-module plan into one dispatch.
+    assert!(full.contains("Trust does NOT mean dumping an entire multi-module feature into one dispatch"), "{full}");
+    assert!(
+        full.contains(
+            "one focused, bounded slice (~1-6 files or one cohesive concern that compiles and passes targeted checks)"
+        ),
+        "{full}"
+    );
+    assert!(
+        full.contains("explore seams first")
+            && full.contains("split sequentially")
+            && full.contains("types/schema -> core logic -> CLI/API/UI wiring -> integration tests/docs"),
+        "{full}"
+    );
+    assert!(full.contains("out-of-scope boundaries"), "{full}");
+    assert!(full.contains("Keep coupled changes together only as needed for the current slice"), "{full}");
+    assert!(
+        micro.contains(
+            "Delegate 1 small, bounded, verifiable slice (split multi-module plans; state out-of-scope boundaries)"
+        ),
+        "{micro}"
+    );
+    assert!(micro.contains("for seams/boundaries"), "{micro}");
 }

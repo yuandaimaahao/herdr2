@@ -43,7 +43,13 @@ potentially destructive retry.
 ## Pair tasks
 
 Pair workers are CLI workers. Dispatch includes an objective, acceptance
-criteria, constraints, file scope and verification commands.
+criteria, constraints, file scope and verification commands. For multi-step or
+multi-module work, dispatch the first small, independently verifiable slice
+(~1-6 files or one cohesive concern that compiles and passes targeted checks),
+not the entire plan at once. Use `h2 pair explore` to map seams and slice
+boundaries, split sequentially, and merge each verified slice before dispatching
+the next. State explicit out-of-scope boundaries (what NOT to touch in this
+slice); keep coupled changes together only as needed for the current slice.
 
 ```sh
 h2 task dispatch --worker t2 --objective "fix the parser" \

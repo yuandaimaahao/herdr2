@@ -476,3 +476,20 @@ fn codex_post_tool_use_nudges_on_direct_bound_repo_edits_and_repeated_reads() {
 
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn explore_nudge_asks_for_slice_boundaries_before_bounded_dispatch() {
+    let binding: PairBinding = serde_json::from_value(json!({
+        "mainAddr": "t1",
+        "cwd": "/tmp",
+        "spec": { "agent": "claude" },
+        "boundMs": 0,
+        "updatedMs": 0
+    }))
+    .unwrap();
+    let msg = build_explore_nudge_message(&binding, 4);
+    assert!(msg.contains("explore-reminder") && msg.contains("h2 pair explore"), "{msg}");
+    assert!(msg.contains("map module seams and slice boundaries"), "{msg}");
+    assert!(msg.contains("one focused, bounded implementation slice"), "{msg}");
+    assert!(msg.contains("out-of-scope boundaries") && msg.contains("unsliced plan"), "{msg}");
+}
