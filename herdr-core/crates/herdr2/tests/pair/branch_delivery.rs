@@ -378,7 +378,7 @@ fn from_dirty_dispatches_snapshot_baseline_preserves_owner_edits_and_returns_to_
     let ctx = hook["hookSpecificOutput"]["additionalContext"].as_str().expect("additionalContext");
     assert!(ctx.contains("<h2-pair event=\"bound\""), "{ctx}");
     assert!(ctx.contains("uncommitted"), "dirty-owner warning expected: {ctx}");
-    assert!(ctx.contains("--from-dirty") && ctx.contains("from_dirty=true"), "{ctx}");
+    assert!(ctx.contains("--from-dirty") && !ctx.contains("from_dirty=true"), "{ctx}");
     assert!(ctx.contains("Never silently bypass"), "{ctx}");
     assert!(!ctx.contains("Do simple edits directly when cheaper"), "{ctx}");
 

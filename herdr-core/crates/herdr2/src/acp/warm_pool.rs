@@ -1,9 +1,9 @@
 //! Warm standby process pool for slow-booting ACP adapters (`agy`, `cursor-agent`, or any
 //! adapter whose observed cold handshake exceeds `SLOW_ADAPTER_THRESHOLD`).
 //!
-//! Pre-warms at most 1 idle standby session per `(argv, cwd, inject_mcp, dangerously_skip_permissions)`
+//! Pre-warms at most 1 idle standby session per `(argv, cwd, dangerously_skip_permissions)`
 //! key (bounded globally by `MAX_WARM_SESSIONS` with LRU eviction and idle TTL). Standby sessions
-//! use `H2_AGENT_ID_FILE` so `herdr2 mcp` and `h2` CLI pick up the real claimed agent address (`aX`)
+//! use `H2_AGENT_ID_FILE` so the `h2` CLI picks up the real claimed agent address (`aX`)
 //! without burning agent IDs if a standby is never claimed.
 
 use crate::acp::proto::{ParsedUpdate, parse_session_update};
@@ -35,8 +35,6 @@ fn effective_warm_limits(min_available_mb: Option<u64>) -> (usize, Duration) {
 pub struct WarmKey {
     pub argv: Vec<String>,
     pub cwd: String,
-    pub inject_mcp: bool,
-    pub mcp_profile: Option<String>,
     pub dangerously_skip_permissions: bool,
 }
 
@@ -45,7 +43,6 @@ impl WarmKey {
         if has_custom_env
             || spec.resume_session_id.is_some()
             || spec.system_prompt.as_deref().is_some_and(|s| !s.trim().is_empty())
-            || spec.mcp_profile.as_deref() == Some("drove-worker")
             || spec.argv.is_empty()
             || spec.cwd.is_empty()
         {
@@ -54,8 +51,6 @@ impl WarmKey {
         Some(Self {
             argv: spec.argv.clone(),
             cwd: spec.cwd.clone(),
-            inject_mcp: spec.inject_mcp,
-            mcp_profile: spec.mcp_profile.clone(),
             dangerously_skip_permissions: spec.dangerously_skip_permissions,
         })
     }
@@ -240,14 +235,7 @@ impl WarmPool {
     }
 
     /// Schedules background pre-warming of one standby session for `key` if not already warm or in-flight.
-    pub fn schedule_warm(
-        self: &Arc<Self>,
-        core: &Arc<Core>,
-        preset: Option<String>,
-        key: WarmKey,
-        socket: String,
-        mcp_exe: String,
-    ) {
+    pub fn schedule_warm(self: &Arc<Self>, core: &Arc<Core>, preset: Option<String>, key: WarmKey, socket: String) {
         if !self.should_warm(preset.as_deref(), &key.argv) {
             return;
         }
@@ -265,7 +253,7 @@ impl WarmPool {
         let pool = Arc::clone(self);
         let core = Arc::clone(core);
         tokio::spawn(async move {
-            let res = pool.warm_one(&core, &key, &socket, &mcp_exe).await;
+            let res = pool.warm_one(&core, &key, &socket).await;
             let mut st = pool.inner.lock().unwrap_or_else(|p| p.into_inner());
             st.in_flight.remove(&key);
             match res {
@@ -297,7 +285,7 @@ impl WarmPool {
         });
     }
 
-    async fn warm_one(&self, core: &Core, key: &WarmKey, socket: &str, mcp_exe: &str) -> Result<WarmEntry, RpcError> {
+    async fn warm_one(&self, core: &Core, key: &WarmKey, socket: &str) -> Result<WarmEntry, RpcError> {
         let base_env = crate::platform::program_env_fast().await;
         let mut env = crate::api::child_env(base_env, BTreeMap::new());
         let scope = crate::sweep::token();
@@ -324,9 +312,6 @@ impl WarmPool {
             mode: None,
             dangerously_skip_permissions: key.dangerously_skip_permissions,
             config_overrides: BTreeMap::new(),
-            inject_mcp: key.inject_mcp,
-            mcp_profile: key.mcp_profile.clone(),
-            mcp_exe: mcp_exe.to_string(),
             socket: socket.to_string(),
             handshake_timeout: Some(Duration::from_secs(60)),
         };
@@ -410,7 +395,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn warm_key_rejects_custom_env_resume_system_prompt_and_drove_profile() {
+    fn warm_key_rejects_custom_env_resume_and_system_prompt() {
         let base = SpawnSpec {
             address: "a1".into(),
             argv: vec!["agy".into(), "acp".into()],
@@ -424,9 +409,6 @@ mod tests {
             mode: None,
             dangerously_skip_permissions: true,
             config_overrides: BTreeMap::new(),
-            inject_mcp: true,
-            mcp_profile: None,
-            mcp_exe: "herdr2".into(),
             socket: "/tmp/h2.sock".into(),
             handshake_timeout: None,
         };
@@ -439,8 +421,6 @@ mod tests {
         with_resume.system_prompt = Some("be concise".into());
         assert!(WarmKey::from_spec(&with_resume, false).is_none());
         with_resume.system_prompt = None;
-        with_resume.mcp_profile = Some("drove-worker".into());
-        assert!(WarmKey::from_spec(&with_resume, false).is_none());
     }
 
     #[test]

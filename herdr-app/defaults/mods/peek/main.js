@@ -4,44 +4,28 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, TextareaState, Textarea, InputState, Input, TextView, ScrollHandle } from "gpui-base";
-import { agents, terminals, panes, spaces, focused, run, theme, settings, home, props, closeOverlay, openOverlay, checking, h2, exec, notify, shared, setShared, nextCommand, keys, window as appWindow, readImageDataUrl, pasteClipboardAttachments, prepareAttachments, pickAttachments } from "herdr";
+import { agents, terminals, panes, spaces, focused, run, theme, settings, home, props, closeOverlay, openOverlay, checking, h2, exec, notify, shared, setShared, nextCommand, keys, window as appWindow, readImageDataUrl, pasteClipboardAttachments, prepareAttachments, pickAttachments, renderMermaid } from "herdr";
 import { buildConversationItems, buildPtySessionBadges, detectPtySessionReset, summarizeActivityGroup, toolIconPath, isQuestionTool, formatTime, shortenPath, normalizeConfigOptions, filterConfigChoices, normalizeInboxItems, parseToolDetail, resolveEffortVisual, resolvePeerAddress, isImageAttachment, formatAttachmentBytes, attachmentDisplayName, extractTurnFilePatch, resolveChangedFilePath, isAbsoluteFilePath, extractTranscriptPromptHistory, mergePromptHistory, stepPromptHistory, isCodexAgentRecord, normalizeAvailableCommands, detectComposerTrigger, buildCompletionItems, applyComposerCompletion, parseTaskSlashCommand, parsePairSlashCommand, supportsPairMain, resolveAcpAuthErrorAction, normalizePendingQuestion, createQuestionDraft, getQuestionFocusIndex, stepQuestionFocus, buildQuestionSubmission, linkifyFilePaths, resolveLinkPaths, parseClickableFileLink } from "./acp_model.js";
 import { renderMermaidSvg } from "@herdr/shared/mermaid_svg.js";
 import { manualPairHint } from "@herdr/shared/pair.js";
-import { renderMathSvg, rewriteInlineMathInMarkdown } from "@herdr/shared/math_svg.js";
+import { renderMathSvg } from "@herdr/shared/math_svg.js";
 import { escapeXml } from "@herdr/shared/svg_utils.js";
 import { renderAcpPredictBanner } from "./predict_banner.js";
 import { renderAcpQuestionCard } from "./question_card.js";
 import { createPtyEchoStore } from "./pty_echo.js";
+import { fastTextDigest, fenceFor, isMathLang, isMermaidLang, prepareMarkdownWithMath, preserveIndentForWrap, withAlpha } from "./markdown_helpers.js";
+import { cancelCoreMessage, interruptCoreMessage, readCoreArtifact, readEventStream, sendCoreMessage } from "./event_projection.js";
+import { renderEventDegradedBanner, renderEventStreamPanel } from "./event_cards.js";
+import { renderPtyBlockedBanner } from "./pty_banner.js";
+import { shortcutFor, withShortcut } from "./shortcut_helpers.js";
+import { renderTerminalSnapshot } from "./terminal_snapshot.js";
 
 const MAX_MERMAID_SVG_CACHE = 64;
 const MAX_MATH_SVG_CACHE = 128;
-const PREPARED_MD_CACHE_MAX = 128;
-const PREPARED_MD_CACHE = new Map();
 const MAX_ATTACHMENT_IMAGES_CACHE = 24;
 const MAX_WORKSPACE_FILES_CACHE = 4;
 const MAX_CHECKPOINT_DIFFS_CACHE = 12;
 
-function fastTextDigest(str) {
-  const s = String(str ?? "");
-  const len = s.length;
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
-  const step = len > 16384 ? Math.max(1, Math.floor(len / 8192)) : 1;
-  for (let i = 0; i < len; i += step) {
-    const c = s.charCodeAt(i);
-    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
-  }
-  if (step > 1 && len > 0) {
-    const tailStart = Math.max(0, len - 2048);
-    for (let i = tailStart; i < len; i++) {
-      const c = s.charCodeAt(i);
-      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
-    }
-  }
-  return `${len}:${h1.toString(36)}:${h2.toString(36)}`;
-}
 let _supportsLinkTooltipHint = null;
 function supportsLinkTooltipHint() {
   if (_supportsLinkTooltipHint !== null) return _supportsLinkTooltipHint;
@@ -67,56 +51,6 @@ function supportsCodeBlockCopy() {
 function withoutCodeBlockCopy(mdOpts) {
   return supportsCodeBlockCopy() ? { ...mdOpts, code_block_copy: false } : mdOpts;
 }
-const isMermaidLang = (lang) => String(lang ?? "").trim().toLowerCase() === "mermaid";
-const MATH_LANGS = new Set(["math", "latex", "tex"]);
-const isMathLang = (lang) => MATH_LANGS.has(String(lang ?? "").trim().toLowerCase());
-
-function prepareMarkdownWithMath(text, color, fontSize = 14) {
-  const src = String(text ?? "");
-  if (!src) return "";
-  const fg = String(color || "#e4e4e7");
-  const key = `${fg}|${fontSize}|${fastTextDigest(src)}`;
-  const cached = PREPARED_MD_CACHE.get(key);
-  if (cached !== undefined) return cached;
-  const linked = linkifyFilePaths(src);
-  const out = rewriteInlineMathInMarkdown(linked, {
-    color: fg,
-    fontSize,
-    displayFontSize: Math.max(fontSize + 1.5, 15.5),
-  });
-  if (PREPARED_MD_CACHE.size >= PREPARED_MD_CACHE_MAX) {
-    const oldest = PREPARED_MD_CACHE.keys().next().value;
-    if (oldest !== undefined) PREPARED_MD_CACHE.delete(oldest);
-  }
-  PREPARED_MD_CACHE.set(key, out);
-  return out;
-}
-
-function shortcutFor(action) {
-  if (typeof keys !== "function" || !action) return "";
-  const list = keys();
-  if (!Array.isArray(list)) return "";
-  const k = list.find((b) => b.section === "global" && b.action === action);
-  if (!k?.keys?.trim()) return "";
-  const mac = typeof appWindow === "function" && appWindow()?.platform === "macos";
-  const names = mac ? { ctrl: "⌃", alt: "⌥", shift: "⇧", cmd: "⌘", fn: "fn" } : { ctrl: "Ctrl", alt: "Alt", shift: "Shift", cmd: "Super", fn: "Fn" };
-  const alias = { secondary: mac ? "cmd" : "ctrl", super: "cmd", win: "cmd" };
-  return k.keys.trim().split(/\s+/).map((stroke) => {
-    const parts = stroke.split("-");
-    let key = parts.pop();
-    if (key === "") { key = "-"; parts.pop(); }
-    const held = new Set(parts.map((m) => alias[m.toLowerCase()] ?? m.toLowerCase()));
-    if (/^[A-Z]$/.test(key)) held.add("shift");
-    const label = key.length === 1 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1).toLowerCase();
-    return [...Object.keys(names).filter((m) => held.has(m)).map((m) => names[m]), label].join(mac ? "" : "+");
-  }).join(" ");
-}
-
-function withShortcut(text, action) {
-  const sc = shortcutFor(action);
-  return sc ? `${text} (${sc})` : text;
-}
-
 const LANE_MAX_W = 736; // 46rem editorial content column (--chat-content-max-width)
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const DEFAULT_VISIBLE_ITEMS = 30;
@@ -181,13 +115,6 @@ function icon(p, size, color) {
   return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
 }
 
-function withAlpha(color, alphaHex) {
-  if (typeof color !== "string") return color;
-  if (/^#[0-9a-fA-F]{6}$/.test(color)) return `${color}${alphaHex}`;
-  if (/^#[0-9a-fA-F]{8}$/.test(color)) return `${color.slice(0, 7)}${alphaHex}`;
-  return color;
-}
-
 function stopMouse(_e, cx) {
   cx.stop_propagation();
 }
@@ -196,28 +123,19 @@ function stopScroll(_e, cx) {
   cx.stop_propagation();
 }
 
-function preserveIndentForWrap(line) {
-  if (!line) return " ";
-  return String(line).replace(/\t/g, "  ").replace(/^( +)/, (m) => "\u00a0".repeat(m.length));
-}
-
-function fenceFor(code) {
-  let max = 2;
-  const re = /`+/g;
-  const src = String(code ?? "");
-  let m;
-  while ((m = re.exec(src)) !== null) {
-    if (m[0].length > max) max = m[0].length;
-  }
-  return "`".repeat(max + 1);
-}
-
 export default class Peek extends View {
   init(_props, cx) {
     this.cx = cx;
     this.boundProps = props() ?? _props ?? {};
     if (!this.boundProps?.acp && !this.boundProps?.sidePanel) return;
     this.loadedTerminal = this.activeTerminal();
+    this.eventState = null;
+    this.eventArtifact = null;
+    this.eventBusy = null;
+    this.eventReadThrough = (() => {
+      const saved = typeof shared === "function" ? shared("peek.event_read") : null;
+      return saved && typeof saved === "object" && !Array.isArray(saved) ? { ...saved } : {};
+    })();
     this.entries = [];
     this.ptyEcho = createPtyEchoStore();
     this.fallbackText = "";
@@ -597,6 +515,8 @@ export default class Peek extends View {
       lastPtyView: this.lastPtyView,
       lastObservedTurn: this.lastObservedTurn,
       lastObservedFgPid: this.lastObservedFgPid,
+      eventState: this.eventState,
+      eventArtifact: this.eventArtifact,
     });
     while (this.terminalViewCache.size > 8) {
       const oldest = this.terminalViewCache.keys().next().value;
@@ -630,6 +550,8 @@ export default class Peek extends View {
     this.lastPtyView = cached.lastPtyView ?? "";
     this.lastObservedTurn = cached.lastObservedTurn ?? null;
     this.lastObservedFgPid = cached.lastObservedFgPid ?? null;
+    this.eventState = cached.eventState ?? null;
+    this.eventArtifact = cached.eventArtifact ?? null;
     this._itemsCache = null;
     this._lastObservedScrollY = cached.scrollY;
     if (cached.autoFollow) {
@@ -907,12 +829,14 @@ export default class Peek extends View {
         || (liveTerm?.pending_question?.request_id ?? null) !== (this.agentDetail?.pending_question?.request_id ?? null)
         || (!Array.isArray(liveTerm?.inbox) && curInboxLen !== this.lastDetailInboxLen)
       );
+      const isPty = this.isPtyMode();
       const req = Promise.all([
         h2(["read", "--json", terminal]),
         needDetail ? h2(["get", "--json", terminal]) : Promise.resolve(null),
+        isPty ? readEventStream(h2, terminal, 0, this.eventReadSeq(terminal)) : Promise.resolve(null),
       ]);
       yielded = true;
-      const [res, detailRes] = await req;
+      const [res, detailRes, projection] = await req;
       if (this.activeTerminal() !== terminal || myEpoch !== this.reloadEpoch) {
         this.reloadQueued = true;
         if (forceDetail) this.reloadForceDetail = true;
@@ -931,6 +855,13 @@ export default class Peek extends View {
           }
         } catch {}
       }
+      let eventChanged = false;
+      if (projection) {
+        const prev = this.eventState?.terminal === terminal ? this.eventState.projection : null;
+        const sigOf = (p) => p ? `${p.degraded}:${p.reason}:${p.cards?.length}:${p.nextSeq}:${p.unreadCount}:${p.hasGap}` : "";
+        eventChanged = sigOf(prev) !== sigOf(projection);
+        this.eventState = { terminal, projection, afterSeq: projection.nextSeq || 0, loading: false };
+      }
       if (res.code !== 0) {
         this.lastReadStdout = "";
         this.readError = (res.stderr || res.stdout || "Failed to read transcript").trim();
@@ -938,7 +869,7 @@ export default class Peek extends View {
         const rawStdout = res.stdout || "{}";
         const digest = fastTextDigest(rawStdout);
         if (digest === this.lastReadStdout && this.loadedOnce && !this.readError && !detailUpdated) {
-          changed = false;
+          changed = eventChanged;
         } else {
           this.lastReadStdout = digest;
           const parsed = JSON.parse(rawStdout);
@@ -957,6 +888,7 @@ export default class Peek extends View {
           this.warmTailLinkify(built.visibleItems);
         }
       }
+      if (eventChanged) changed = true;
     } catch (e) {
       if (myEpoch === this.reloadEpoch) {
         this.readError = e?.message ?? String(e);
@@ -974,6 +906,110 @@ export default class Peek extends View {
         this.reloadForceDetail = false;
         this.scheduleReload(notifyCx ?? this.cx, { forceDetail: nextForceDetail });
       }
+    }
+  }
+
+  eventReadSeq(terminal) {
+    return Number(this.eventReadThrough?.[terminal] ?? 0) || 0;
+  }
+
+  async refreshEventStream(cx) {
+    this.scheduleReload(cx ?? this.cx, { forceDetail: true });
+  }
+
+  reloadEventHistory(cx) {
+    this.eventState = null;
+    this.eventArtifact = null;
+    this.scheduleReload(cx ?? this.cx, { forceDetail: true });
+  }
+
+  markEventsRead(terminal, cx) {
+    const p = this.eventState?.terminal === terminal ? this.eventState.projection : null;
+    if (!p) return;
+    const seq = Number(p.nextSeq || 0) || 0;
+    this.eventReadThrough = { ...(this.eventReadThrough || {}), [terminal]: seq };
+    try {
+      if (typeof setShared === "function") setShared("peek.event_read", this.eventReadThrough);
+    } catch {}
+    const cards = (p.cards || []).map((c) => ({ ...c, unread: c.seq > seq, isUnread: c.seq > seq }));
+    this.eventState = { ...this.eventState, projection: { ...p, readThroughSeq: seq, unreadCount: 0, cards } };
+    (cx ?? this.cx)?.notify?.();
+  }
+
+  closeEventArtifact(cx) {
+    this.eventArtifact = null;
+    (cx ?? this.cx)?.notify?.();
+  }
+
+  async sendViaCoreQueue(terminal, text, opts = {}) {
+    this._eventSendSeq = (this._eventSendSeq || 0) + 1;
+    return sendCoreMessage(h2, terminal, text, { ...opts, seq: this._eventSendSeq });
+  }
+
+  activeEventMessageCard(terminal) {
+    const p = this.eventState?.terminal === terminal ? this.eventState.projection : null;
+    const cards = p?.cards || [];
+    for (let i = cards.length - 1; i >= 0; i--) {
+      const c = cards[i];
+      if (c.messageId && ["started", "delivered", "unknown", "recovery_required"].includes(String(c.status))) return c;
+    }
+    return null;
+  }
+
+  async eventCardAction(card, action, cx) {
+    const terminal = this.activeTerminal();
+    if (checking()) return;
+    if (action === "reload_events") {
+      this.reloadEventHistory(cx);
+      return;
+    }
+    if (action === "view_artifact") {
+      const artifactId = card?.artifactId || card?.artifactIds?.[0];
+      if (!artifactId) return;
+      this.eventArtifact = { artifactId, loading: true };
+      this.eventBusy = `artifact:${artifactId}`;
+      (cx ?? this.cx)?.notify?.();
+      const res = await readCoreArtifact(h2, artifactId);
+      this.eventArtifact = res.ok
+        ? { artifactId, ...(res.data || {}), loading: false }
+        : { artifactId, loading: false, error: res.error || tr("Artifact read failed", "Artifact 读取失败") };
+      this.eventBusy = null;
+      (cx ?? this.cx)?.notify?.();
+      return;
+    }
+    if (!terminal || !card) return;
+    if (action === "cancel" || action === "interrupt") {
+      if (!card.messageId) return;
+      this.eventBusy = `${action}:${card.messageId}`;
+      this.error = null;
+      (cx ?? this.cx)?.notify?.();
+      const res = action === "cancel"
+        ? await cancelCoreMessage(h2, terminal, card.messageId)
+        : await interruptCoreMessage(h2, terminal, card.messageId);
+      this.eventBusy = null;
+      if (!res.ok) this.error = res.error || tr(`${action} failed`, `${action === "cancel" ? "取消失败" : "中断失败"}`);
+      (cx ?? this.cx)?.notify?.();
+      if (res.ok) this.scheduleReload(cx ?? this.cx);
+      return;
+    }
+    if (action === "retry") {
+      const text = String(card.bodyText || "").trim();
+      if (!text) {
+        this.error = tr("This event has no message body to retry.", "该事件没有可重试的消息内容。");
+        (cx ?? this.cx)?.notify?.();
+        return;
+      }
+      this.eventBusy = `retry:${card.eventId}`;
+      this.error = null;
+      (cx ?? this.cx)?.notify?.();
+      const res = await this.sendViaCoreQueue(terminal, text, {
+        kind: card.payload?.message_kind || "message.send",
+        replyTo: card.replyTo || null,
+      });
+      this.eventBusy = null;
+      if (!res.ok) this.error = res.error || tr("Retry failed", "重试失败");
+      (cx ?? this.cx)?.notify?.();
+      if (res.ok) this.scheduleReload(cx ?? this.cx);
     }
   }
 
@@ -1135,14 +1171,18 @@ export default class Peek extends View {
     this.error = null;
     (cx ?? this.cx)?.notify?.();
     try {
-      const res = await h2(["interrupt", "--json", terminal]);
-      if (res.code !== 0) {
-        let msg = (res.stderr || res.stdout || "Interrupt failed").trim();
-        try {
-          const parsed = JSON.parse(res.stdout || res.stderr || "{}");
-          if (parsed?.error?.message) msg = parsed.error.message;
-        } catch {}
-        this.error = msg;
+      const card = this.isPtyMode() ? this.activeEventMessageCard(terminal) : null;
+      const queued = card?.messageId ? await interruptCoreMessage(h2, terminal, card.messageId) : null;
+      if (!queued?.ok) {
+        const res = await h2(["interrupt", "--json", terminal]);
+        if (res.code !== 0) {
+          let msg = (res.stderr || res.stdout || "Interrupt failed").trim();
+          try {
+            const parsed = JSON.parse(res.stdout || res.stderr || "{}");
+            if (parsed?.error?.message) msg = parsed.error.message;
+          } catch {}
+          this.error = msg;
+        }
       }
     } catch (e) {
       this.error = e?.message ?? String(e);
@@ -1822,7 +1862,21 @@ export default class Peek extends View {
           turn: Math.max(1, (Number(this.term()?.turn) || 0) + (st === "working" ? 0 : 1)),
         })
       : null;
-    const ok = await this.runH2(args, { skipReload: isPtyResetCmd });
+    let ok = false;
+    let queuedViaCore = false;
+    if (isPty && !isPtyResetCmd && attachments.length === 0 && finalText.trim() && !checking()) {
+      this.busyAction = true;
+      this.error = null;
+      this.cx?.notify?.();
+      const q = await this.sendViaCoreQueue(terminal, finalText, { kind: "message.send" });
+      this.busyAction = null;
+      if (q.ok) {
+        ok = true;
+        queuedViaCore = true;
+      }
+    }
+    if (!queuedViaCore) ok = await this.runH2(args, { skipReload: isPtyResetCmd });
+    else if (ok) this.scheduleReload(this.cx);
     if (ok && isPtyResetCmd) {
       this.ptyEcho?.clear(terminal);
       if (this.activeTerminal() === terminal) {
@@ -4693,7 +4747,16 @@ export default class Peek extends View {
       this.mermaidSvgCache.set(cacheKey, hit);
       return hit;
     }
-    const val = renderMermaidSvg(source, { theme: mt, scale });
+    const options = { theme: mt, scale };
+    let val;
+    if (typeof renderMermaid === "function") {
+      try {
+        val = renderMermaid(source, options);
+      } catch {
+        val = undefined;
+      }
+    }
+    if (val == null) val = renderMermaidSvg(source, options);
     while (this.mermaidSvgCache.size >= MAX_MERMAID_SVG_CACHE) {
       const oldest = this.mermaidSvgCache.keys().next().value;
       if (oldest === undefined) break;
@@ -5421,136 +5484,7 @@ export default class Peek extends View {
       });
   }
 
-  renderTerminalSnapshot(t, item, terminal, mono) {
-    const src = item.text || "";
-    const fence = fenceFor(src);
-    const fenced = `${fence}\n${src}\n${fence}`;
-    const lineLabel = tr(`${item.lineCount ?? 0} lines`, `${item.lineCount ?? 0} 行`);
-    const shellBlocks = Array.isArray(item.shellBlocks) ? item.shellBlocks : [];
 
-    return v_flex()
-      .id(`acp-row-${item.id}`)
-      .w_full()
-      .max_w(LANE_MAX_W)
-      .min_w(0)
-      .flex_none()
-      .rounded(12)
-      .border_1()
-      .border_color(t.border)
-      .bg(t.popover ?? t.surface)
-      .overflow_hidden()
-      .child(
-        h_flex()
-          .h(32)
-          .px(12)
-          .items_center()
-          .justify_between()
-          .border_b(1)
-          .border_color(t.border)
-          .child(
-            h_flex()
-              .gap(7)
-              .items_center()
-              .child(svg(ICONS.terminal).size(12).text_color(t.dim))
-              .child(div().text_size(12).font_medium().text_color(t.muted).child(tr("Terminal snapshot", "终端画面快照")))
-              .child(div().text_size(11).text_color(t.dim).child(lineLabel)),
-          )
-          .child(
-            h_flex()
-              .gap(6)
-              .items_center()
-              .child(this.copyPill(t, `ts-${item.id}`, src, tr("Copy", "复制")))
-              .when(Boolean(terminal), (el) =>
-                el.child(
-                  this.pillButton(
-                    t,
-                    "pty-snap-open-terminal",
-                    tr("Open terminal", "打开终端"),
-                    () => run("terminal.view", { terminal, view: "terminal" }),
-                    { outlined: true, h: 22, px: 8 },
-                  ),
-                ),
-              ),
-          ),
-      )
-      .when(shellBlocks.length > 0, (el) =>
-        el.child(
-          v_flex()
-            .w_full()
-            .min_w(0)
-            .p(10)
-            .gap(8)
-            .children(
-              shellBlocks.map((sb, idx) => {
-                if (sb.type === "output") {
-                  const outFence = fenceFor(sb.text);
-                  return div()
-                    .min_w(0)
-                    .font_family(mono)
-                    .text_size(12)
-                    .child(TextView.markdown(`acp-tso-${item.id}-${idx}`, `${outFence}\n${sb.text}\n${outFence}`).w_full().min_w(0).selectable(true).scrollable(false));
-                }
-                return v_flex()
-                  .w_full()
-                  .min_w(0)
-                  .gap(6)
-                  .child(
-                    h_flex()
-                      .w_full()
-                      .min_h(34)
-                      .px(10)
-                      .py(6)
-                      .gap(8)
-                      .items_center()
-                      .justify_between()
-                      .rounded(8)
-                      .border_1()
-                      .border_color(t.border)
-                      .bg(t.raised)
-                      .child(
-                        h_flex()
-                          .flex_1()
-                          .min_w(0)
-                          .gap(6)
-                          .items_center()
-                          .child(div().flex_none().font_family(mono).text_size(12).text_color(t.dim).child("$"))
-                          .child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(12).text_color(t.foreground).child(sb.command)),
-                      )
-                      .child(this.copyPill(t, `cmd-${item.id}-${idx}`, sb.command, tr("Copy command", "复制命令"), true)),
-                  )
-                  .when(Boolean(sb.output), (outEl) => {
-                    const outFence = fenceFor(sb.output);
-                    return outEl.child(
-                      div()
-                        .min_w(0)
-                        .font_family(mono)
-                        .text_size(11.5)
-                        .child(TextView.markdown(`acp-tsc-${item.id}-${idx}`, `${outFence}\n${sb.output}\n${outFence}`).w_full().min_w(0).selectable(true).scrollable(false)),
-                    );
-                  });
-              }),
-            ),
-        ),
-      )
-      .when(shellBlocks.length === 0, (el) =>
-        el.child(
-          v_flex()
-            .w_full()
-            .min_w(0)
-            .px(2)
-            .pb(2)
-            .overflow_hidden()
-            .child(
-              div()
-                .min_w(0)
-                .m(-1)
-                .font_family(mono)
-                .text_size(12)
-                .child(TextView.markdown(`acp-ts-${item.id}`, fenced).w_full().min_w(0).selectable(true).scrollable(false)),
-            ),
-        ),
-      );
-  }
 
   renderErrorItem(t, item) {
     const rec = this.term();
@@ -7564,54 +7498,6 @@ export default class Peek extends View {
       .child(this.renderContextStrip(t, k, shortCwd));
   }
 
-  renderPtyBlockedBanner(t, terminal, isTab = false) {
-    const padX = isTab ? 20 : 28;
-    const isDark = Boolean(readSettings()?.dark ?? true);
-    const warnColor = t.blocked ?? "#f59e0b";
-    return v_flex()
-      .id("pty-blocked-banner")
-      .w_full()
-      .px(padX)
-      .mb(6)
-      .flex_none()
-      .items_center()
-      .child(
-        h_flex()
-          .w_full()
-          .max_w(LANE_MAX_W)
-          .px(14)
-          .py(10)
-          .gap(10)
-          .items_center()
-          .rounded(14)
-          .bg(t.glass ?? withAlpha(t.popover ?? t.surface, isDark ? "e4" : "f2"))
-          .border_1()
-          .border_color(withAlpha(warnColor, "77"))
-          .shadow_lg()
-          .on_mouse_down("left", stopMouse)
-          .on_scroll_wheel(stopScroll)
-          .child(svg(ICONS.shield).size(15).flex_none().text_color(warnColor))
-          .child(
-            div()
-              .flex_1()
-              .min_w(0)
-              .text_size(12.5)
-              .font_medium()
-              .text_color(t.foreground)
-              .child(tr("Terminal is waiting for interactive confirmation", "终端正在等待交互确认")),
-          )
-          .child(
-            this.pillButton(
-              t,
-              "pty-open-terminal",
-              h_flex().gap(5).items_center().child(svg(ICONS.terminal).size(12)).child(tr("Open terminal", "打开终端")),
-              () => run("terminal.view", { terminal, view: "terminal" }),
-              { outlined: true, h: 26, px: 10 },
-            ),
-          ),
-      );
-  }
-
   renderAcp(t, k, st, pic, parent, cx) {
     const p = this.ownProps();
     const { overlay, tab, pane } = p;
@@ -7663,6 +7549,9 @@ export default class Peek extends View {
         this.lastObservedTurn = null;
         this.lastObservedFgPid = null;
         this._lastObservedScrollY = null;
+        this.eventState = null;
+        this.eventArtifact = null;
+        this.eventBusy = null;
         this.followBottom();
       }
     }
@@ -7767,51 +7656,60 @@ export default class Peek extends View {
       threadChildren.push(this.renderSubagentDivider(t, parent));
     }
     const visibleItems = conv.visibleItems;
-    if (visibleItems.length === 0) {
-      threadChildren.push(this.renderEmptyState(t, k, program, agentName, shortCwd, st));
+    const eventProjection = isPty && this.eventState?.terminal === terminal ? this.eventState.projection : null;
+    const eventCardsActive = Boolean(eventProjection?.ok && !eventProjection.degraded && eventProjection.cards?.length);
+    if (eventCardsActive) {
+      threadChildren.push(renderEventStreamPanel(this, { t, terminal, mono, ICONS, tr, withAlpha, stopMouse, LANE_MAX_W, projection: eventProjection }));
     } else {
-      const limit = Math.max(DEFAULT_VISIBLE_ITEMS, this.visibleItemLimit || DEFAULT_VISIBLE_ITEMS);
-      const hiddenCount = visibleItems.length > limit ? visibleItems.length - limit : 0;
-      const renderedItems = hiddenCount > 0 ? visibleItems.slice(hiddenCount) : visibleItems;
-      if (hiddenCount > 0) {
-        threadChildren.push(
-          h_flex()
-            .id("acp-load-earlier")
-            .w_full()
-            .max_w(LANE_MAX_W)
-            .justify_center()
-            .py(4)
-            .child(
-              h_flex()
-                .h(26)
-                .px(12)
-                .gap(6)
-                .items_center()
-                .rounded(999)
-                .bg(t.raised)
-                .border_1()
-                .border_color(t.border)
-                .text_size(11.5)
-                .text_color(t.muted)
-                .cursor_pointer()
-                .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                .on_mouse_down("left", stopMouse)
-                .on_click((_e, c) => {
-                  this.visibleItemLimit = limit + VISIBLE_ITEMS_STEP;
-                  c.notify();
-                })
-                .child(tr(`Show earlier messages (${hiddenCount} hidden)`, `加载更早的对话（已折叠 ${hiddenCount} 条）`)),
-            ),
-        );
+      if (isPty && eventProjection?.degraded) {
+        threadChildren.push(renderEventDegradedBanner(this, { t, terminal, reason: eventProjection.reason, message: eventProjection.error, tr, ICONS, withAlpha, stopMouse, LANE_MAX_W }));
       }
-      for (const item of renderedItems) {
-        if (item.kind === "user") threadChildren.push(this.renderUserItem(t, item, terminal));
-        else if (item.kind === "activity_group") threadChildren.push(this.renderActivityGroup(t, item, mono));
-        else if (item.kind === "assistant") threadChildren.push(this.renderAssistantItem(t, item, mono));
-        else if (item.kind === "handoff") threadChildren.push(this.renderHandoffBanner(t, item));
-        else if (item.kind === "rewind") threadChildren.push(this.renderRewindDivider(t, item));
-        else if (item.kind === "terminal_snapshot") threadChildren.push(this.renderTerminalSnapshot(t, item, terminal, mono));
-        else if (item.kind === "error") threadChildren.push(this.renderErrorItem(t, item));
+      if (visibleItems.length === 0) {
+        threadChildren.push(this.renderEmptyState(t, k, program, agentName, shortCwd, st));
+      } else {
+        const limit = Math.max(DEFAULT_VISIBLE_ITEMS, this.visibleItemLimit || DEFAULT_VISIBLE_ITEMS);
+        const hiddenCount = visibleItems.length > limit ? visibleItems.length - limit : 0;
+        const renderedItems = hiddenCount > 0 ? visibleItems.slice(hiddenCount) : visibleItems;
+        if (hiddenCount > 0) {
+          threadChildren.push(
+            h_flex()
+              .id("acp-load-earlier")
+              .w_full()
+              .max_w(LANE_MAX_W)
+              .justify_center()
+              .py(4)
+              .child(
+                h_flex()
+                  .h(26)
+                  .px(12)
+                  .gap(6)
+                  .items_center()
+                  .rounded(999)
+                  .bg(t.raised)
+                  .border_1()
+                  .border_color(t.border)
+                  .text_size(11.5)
+                  .text_color(t.muted)
+                  .cursor_pointer()
+                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                  .on_mouse_down("left", stopMouse)
+                  .on_click((_e, c) => {
+                    this.visibleItemLimit = limit + VISIBLE_ITEMS_STEP;
+                    c.notify();
+                  })
+                  .child(tr(`Show earlier messages (${hiddenCount} hidden)`, `加载更早的对话（已折叠 ${hiddenCount} 条）`)),
+              ),
+          );
+        }
+        for (const item of renderedItems) {
+          if (item.kind === "user") threadChildren.push(this.renderUserItem(t, item, terminal));
+          else if (item.kind === "activity_group") threadChildren.push(this.renderActivityGroup(t, item, mono));
+          else if (item.kind === "assistant") threadChildren.push(this.renderAssistantItem(t, item, mono));
+          else if (item.kind === "handoff") threadChildren.push(this.renderHandoffBanner(t, item));
+          else if (item.kind === "rewind") threadChildren.push(this.renderRewindDivider(t, item));
+          else if (item.kind === "terminal_snapshot") threadChildren.push(renderTerminalSnapshot(this, { t, item, terminal, mono, ICONS, tr, LANE_MAX_W }));
+          else if (item.kind === "error") threadChildren.push(this.renderErrorItem(t, item));
+        }
       }
     }
 
@@ -8218,7 +8116,7 @@ export default class Peek extends View {
         ),
       )
       .when(Boolean(perm), (el) => el.child(this.renderApprovalBanner(t, perm, terminal, k, isTab)))
-      .when(isPty && st === "blocked" && !perm, (el) => el.child(this.renderPtyBlockedBanner(t, terminal, isTab)))
+      .when(isPty && st === "blocked" && !perm, (el) => el.child(renderPtyBlockedBanner(this, { t, terminal, isTab, tr, ICONS, withAlpha, stopMouse, stopScroll, LANE_MAX_W, readSettings })))
       .child(
         v_flex()
           .w_full()

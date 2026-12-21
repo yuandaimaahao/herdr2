@@ -136,6 +136,11 @@ pub(crate) fn folded_paste_chip(tail: &str) -> bool {
 }
 
 impl Core {
+    /// Whether agent input is currently being written into terminal `id`.
+    pub(crate) fn pty_input_busy(&self, id: u32) -> bool {
+        self.lock().gates.get(&id).is_some_and(|gate| gate.busy)
+    }
+
     /// Types `steps` (built by `prepare` from the live state) into terminal `id`.
     /// `quiet`: how long a person must have stopped typing first.
     /// `submits`: also wait for their unfinished draft, releasing immediately on send/clear.

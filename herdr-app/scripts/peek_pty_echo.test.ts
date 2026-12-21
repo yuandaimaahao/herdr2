@@ -9,6 +9,8 @@ import {
   reconcilePtyEchoes,
 } from "../defaults/mods/peek/pty_echo.js";
 import { manualPairHint } from "../defaults/shared/pair.js";
+import * as eventProjection from "../defaults/mods/peek/event_projection.js";
+import * as markdownHelpers from "../defaults/mods/peek/markdown_helpers.js";
 
 function deferred<T = any>() {
   let resolveFn!: (v: T) => void;
@@ -172,6 +174,14 @@ async function loadPeekHarness(overrides: Record<string, any> = {}) {
     renderAcpPredictBanner: () => makeEl(),
     renderAcpQuestionCard: () => makeEl(),
     createPtyEchoStore,
+    ...eventProjection,
+    ...markdownHelpers,
+    withShortcut: (text: string) => text,
+    shortcutFor: () => "",
+    renderEventStreamPanel: () => makeEl(),
+    renderEventDegradedBanner: () => makeEl(),
+    renderPtyBlockedBanner: () => makeEl(),
+    renderTerminalSnapshot: () => makeEl(),
     ...overrides.env,
   };
 

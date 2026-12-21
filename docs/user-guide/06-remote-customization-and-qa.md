@@ -9,7 +9,7 @@
 如果你平时在笔记本上写前端、在 Linux 编译服务器跑重型编译、或在 WSL 里跑容器，传统做法要维护一堆容易断线的 SSH 窗口。
 
 Herdr2 支持把任意能通过 SSH 访问的主机直接接入本机桌面窗口：
-- 远端同样运行独立的 `h2` 守护进程，**本机休眠、断网或重启窗口后，远端终端与 ACP 智能体依然在服务器后台持续运行**。
+- 远端同样运行独立的 `h2` 守护进程，**本机休眠、断网或重启窗口后，远端终端与 CLI 会话依然在服务器后台持续运行**。
 - 重连后工作区、分栏、历史滚动和正在跑的 Agent 状态自动同步恢复。
 
 按 `Ctrl+,` 进入 **「设置 → 主机」**（或点击左侧边栏最底部的 `+ 添加主机`）：
@@ -25,8 +25,8 @@ h2 machine add buildbox user@192.168.1.50
 # 查看所有已配置主机的在线状态与版本
 h2 machine ls
 
-# 直接在远程主机上派生无头 ACP 智能体
-h2 run --on buildbox --bg --cwd /data/aosp --agent claude --prompt "分析编译失败日志"
+# 直接在远程主机上启动原生 CLI 会话并发送任务
+h2 run --on buildbox --cwd /data/aosp --agent claude --prompt "分析编译失败日志"
 
 # 查看并操作远端会话（使用 <主机名>/<地址> 统一寻址）
 h2 ls --on buildbox
@@ -56,7 +56,7 @@ h2 attach buildbox/t1
 - **官方 WS 长连接，免公网 IP / 免内网穿透**：基于飞书官方 WebSocket 长连接主动建连，公司内网开发机、家庭 NAS 或合盖前的笔记本无需任何公网端口、域名或 Webhook 隧道即可双向通信。
 - **Card 2.0 交互卡片审批与作答**：
   - 当后台 Agent 触发工具权限阻塞时，飞书直接收到带按钮的审批卡片，手机点一下即可放行或拒绝；
-  - 当 ACP 会话弹出交互式提问（`elicitation.form`）时，手机端直接收到可交互问题卡片；
+  - 当 CLI 会话进入待确认/待审批状态时，手机端收到对应通知与审批/答复卡片；
   - 支持流式消息实时刷新、Agent 输出中的行内 `data:` 图片自动解码上传显示，以及**首位私聊发信人自动加入白名单**（后续可通过界面或 `h2 im allowlist` 增删白名单成员）。
 
 ### 2.2 手机飞书高频控场指令
@@ -65,10 +65,10 @@ h2 attach buildbox/t1
 
 | 飞书消息指令 | 作用 |
 | --- | --- |
-| `/sessions` | 列出当前活跃的终端（`t*`）与无头 ACP 智能体（`a*`）及其状态 |
+| `/sessions` | 列出当前活跃的 CLI 会话终端（`t*`）及其状态 |
 | `/use <id>` | 将当前聊天默认绑定到指定会话（如 `/use a1`），后续直接发文字即发给它 |
 | `@a1 <消息>` 或 `/send <id> <消息>` | 不切换默认绑定，直接向指定会话定向发送一条指令 |
-| `/new <提示词> [@工作区\|/路径] [#预设]` | 从手机端直接在指定工作区新建一个无头 ACP 智能体开始干活（如 `/new 排查单测回归 @order-service #codex`） |
+| `/new <提示词> [@工作区\|/路径] [#预设]` | 从手机端直接在指定工作区新建一个 CLI 会话开始干活（如 `/new 排查单测回归 @order-service #codex`） |
 | `/diff` | 查看当前绑定会话所在仓库的实时 Git 变更统计与补丁摘要 |
 | `/stop` | 立即中断当前绑定会话正在执行的轮次 |
 
@@ -168,7 +168,7 @@ python3 scripts/qa/sync_check.py --drift
 cd herdr-app && bun test scripts/*.test.ts
 
 # 3. 一键跑完整分层自动化测试：
-#    L0（静态检查与单测）+ L1（Core 无头 ACP/Pair/Cron/权限/快照/MCP/Drove）
+#    L0（静态检查与单测）+ L1（Core CLI 会话/通信协议/Pair/Cron/权限/快照/迁移/Drove）
 #    + L2（无头 GPUI 桌面端实跑与截图）+ L3（无头 Chrome 探针验证 Drove Web）
 python3 scripts/qa/runner.py --tier L0,L1,L2,L3
 
@@ -185,7 +185,7 @@ HERDR2_QA_SANDBOX=my-repro bash scripts/qa/sandbox.sh clean
 
 ## 结语
 
-至此，你已经完整掌握了 Herdr2 从基础终端工作区、右侧五大研发面板、无头 ACP 智能体与 `/pair` 副手协同、提示词润色与预测、上下文接力与 Git 快照回滚，到 Drove 多智能体编排、SSH 多机合一、飞书 IM 扫码桥接与深度定制的全套能力。
+至此，你已经完整掌握了 Herdr2 从基础终端工作区、右侧五大研发面板、CLI 会话双视图与 `/pair` 副手协同、提示词润色与预测、上下文接力与 Git 快照回滚，到 Drove 多智能体编排、SSH 多机合一、飞书 IM 扫码桥接与深度定制的全套能力。
 
 遇到任何不确定的快捷键或命令时，记得随时按下 **`Ctrl+Shift+P`** 搜索命令面板，或在终端中运行 **`h2 --help`** 与 **`herdr2 commands`**。祝开发愉快！
 

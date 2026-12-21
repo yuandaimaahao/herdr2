@@ -9,7 +9,6 @@ mod hooks;
 #[cfg(test)]
 mod hooks_tests;
 mod launch;
-pub(crate) mod pair_mcp;
 mod rollback;
 mod session_sync;
 #[cfg(test)]

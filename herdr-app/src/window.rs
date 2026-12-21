@@ -5886,13 +5886,13 @@ impl AppWindow {
                 };
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let acp = a.get("acp").and_then(Value::as_bool) == Some(true);
+                // New tabs always open in the terminal view; legacy `conversation` and
+                // `processing` values normalize to `terminal`, never setting `herdr.view`.
                 let requested_view = Self::arg(a, "view").map(|v| v.trim().to_ascii_lowercase());
-                let requested_view = match requested_view.as_deref() {
-                    None => None,
-                    Some("terminal" | "processing") => Some("terminal".to_owned()),
-                    Some("conversation") => Some("conversation".to_owned()),
-                    Some(_) => return self.fail("tab.new view is \"terminal\" or \"conversation\""),
-                };
+                match requested_view.as_deref() {
+                    None | Some("terminal" | "conversation" | "processing") => {}
+                    Some(_) => return self.fail("tab.new view is \"terminal\" or legacy \"conversation\"/\"processing\" (all open the terminal view)"),
+                }
                 let shell = Self::owned(a, "shell");
                 let model = Self::arg(a, "model");
                 let effort = Self::arg(a, "effort");
@@ -5920,15 +5920,6 @@ impl AppWindow {
                 };
                 if !images.is_empty() && let Ok(ref created) = r && let Some(addr) = created["terminal"].as_str() {
                     Self::spawn_initial_send_with_images(addr.to_owned(), Self::owned(a, "task"), images);
-                }
-                if requested_view.as_deref() == Some("conversation")
-                    && let Ok(ref created) = r
-                    && let Some(addr) = created["terminal"].as_str()
-                {
-                    if let Some(obj) = self.live.get_mut(addr).and_then(Value::as_object_mut) {
-                        obj.entry("labels").or_insert_with(|| json!({}))["herdr.view"] = json!("peek");
-                    }
-                    Self::write_core_label(self.core.clone(), addr.to_owned(), "herdr.view", "peek".to_owned(), cx);
                 }
                 self.answer(r);
             }

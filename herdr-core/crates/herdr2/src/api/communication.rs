@@ -1,15 +1,45 @@
 use super::*;
 
+async fn finish_delivery(
+    core: Ctx<'_>,
+    message: &MessageEnvelope,
+    allow_queue: bool,
+) -> Result<MessageResult, RpcError> {
+    crate::communication::delivery::deliver_message_now(core.core, message, "core", allow_queue).await?;
+    core.communication.message_result(&message.message_id)
+}
+
 pub(super) async fn message_send(core: Ctx<'_>, p: MessageSendParams) -> Result<MessageResult, RpcError> {
-    core.communication.send(p)
+    let allow_queue = p.allow_queue;
+    let result = core.communication.send(p)?;
+    if result.duplicate {
+        return Ok(result);
+    }
+    finish_delivery(core, &result.message, allow_queue).await
 }
 
 pub(super) async fn message_read(core: Ctx<'_>, p: MessageReadParams) -> Result<MessageReadResult, RpcError> {
+    let _ = crate::communication::drain_inbox(core.core, &p.session_id).await;
     core.communication.read(p)
 }
 
 pub(super) async fn message_wait(core: Ctx<'_>, p: MessageWaitParams) -> Result<MessageReadResult, RpcError> {
-    core.communication.wait(p).await
+    let core_arc = core.core.clone();
+    let session_id = p.session_id.clone();
+    let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+    let drain = tokio::spawn(async move {
+        loop {
+            let _ = crate::communication::drain_inbox(&core_arc, &session_id).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                _ = stop_rx.changed() => break,
+            }
+        }
+    });
+    let result = core.communication.wait(p).await;
+    let _ = stop_tx.send(true);
+    let _ = drain.await;
+    result
 }
 
 pub(super) async fn communication_snapshot(
@@ -23,21 +53,23 @@ pub(super) async fn message_delivered(core: Ctx<'_>, p: MessageAcknowledgeParams
     core.communication.acknowledge(&p.session_id, &p.message_id, &p.status, &p.source)
 }
 
-pub(super) async fn message_cancel(core: Ctx<'_>, mut p: MessageAcknowledgeParams) -> Result<MessageResult, RpcError> {
-    p.status = "cancelled".into();
-    core.communication.acknowledge(&p.session_id, &p.message_id, &p.status, &p.source)
+pub(super) async fn message_cancel(core: Ctx<'_>, p: MessageAcknowledgeParams) -> Result<MessageResult, RpcError> {
+    crate::communication::delivery::cancel_or_interrupt(core.core, "cancel", &p.session_id, &p.message_id, &p.source)
+        .await
 }
 
-pub(super) async fn message_interrupt(
-    core: Ctx<'_>,
-    mut p: MessageAcknowledgeParams,
-) -> Result<MessageResult, RpcError> {
-    p.status = "unknown".into();
-    core.communication.acknowledge(&p.session_id, &p.message_id, &p.status, &p.source)
+pub(super) async fn message_interrupt(core: Ctx<'_>, p: MessageAcknowledgeParams) -> Result<MessageResult, RpcError> {
+    crate::communication::delivery::cancel_or_interrupt(core.core, "interrupt", &p.session_id, &p.message_id, &p.source)
+        .await
 }
 
 pub(super) async fn task_dispatch(core: Ctx<'_>, p: TaskDispatchParams) -> Result<TaskDispatchResult, RpcError> {
+    let allow_queue = p.allow_queue;
     let (task, message) = core.communication.dispatch(p)?;
+    if message.duplicate {
+        return Ok(TaskDispatchResult { task, message });
+    }
+    let message = finish_delivery(core, &message.message, allow_queue).await?;
     Ok(TaskDispatchResult { task, message })
 }
 
@@ -87,6 +119,7 @@ pub(super) async fn artifact_create(
 pub struct MessageAcknowledgeParams {
     pub session_id: String,
     pub message_id: String,
+    #[serde(default)]
     pub status: String,
     #[serde(default)]
     pub source: String,

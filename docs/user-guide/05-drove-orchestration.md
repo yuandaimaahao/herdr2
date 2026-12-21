@@ -15,7 +15,7 @@
 
 ### 最省事的配置姿势
 - **AI 一键配置（强烈推荐）**：只要已配置全局 Core AI，先点顶部 **「刷新 Agent」** 扫描本机已安装的编码 CLI，再点 **「AI 一键配置」**，Herdr2 会自动为各个角色匹配最合适的 Agent、模型、思考强度与擅长标签。
-- **多候选顺位与 429 原地保会话切模型**：如图所示，你可以给 `coder` 配上 `#1 默认 → #2 → #3` 多个候选；未命中擅长标签或备注时按顺位派单。遇到 429 速率限制或配额耗尽时，若下一候选同属一个 ACP 适配器且当前会话上下文水位健康（`< 75%`），Drove 会直接**原地热切模型并保留未提交 Worktree 进度续跑**，跨适配器时则携带已执行轨迹无缝降级重试。
+- **多候选顺位与 429 原地保会话切模型**：如图所示，你可以给 `coder` 配上 `#1 默认 → #2 → #3` 多个候选；未命中擅长标签或备注时按顺位派单。遇到 429 速率限制或配额耗尽时，若下一候选同属一个 CLI 预设且当前会话上下文水位健康（`< 75%`），Drove 会直接**原地热切模型并保留未提交 Worktree 进度续跑**，跨预设时则携带已执行轨迹无缝降级重试。
 - **擅长标签与路由备注**：给候选模型打上擅长标签（如「后端架构」「前端 UI」「快速修复」），或在备注里写上使用偏好（例如高峰时段避开高倍率模型），Drove 调度时会自动按任务类型和时段择优派单（排在 `#2`、`#3` 的候选同样会被优先选用）。
 - **内置角色与写权限护栏**：
 
@@ -36,7 +36,7 @@
 
 ### 第一步：先和主 Agent 做好方案规划（Plan）
 
-在 Herdr2 里打开你最顺手的主力 Agent（Claude Code CLI / ACP、Codex、Antigravity 等），像平时一样先讨论需求、做 Plan：
+在 Herdr2 里打开你最顺手的主力 CLI Agent（Claude Code、Codex、Antigravity 等），像平时一样先讨论需求、做 Plan：
 - 明确要改哪些模块、接口怎么定、有哪些边界条件；
 - 敲定验收命令（例如 `cargo test`、`pytest`、`npm run build`）以及是否需要文档或异构代码审查；
 - **等方案在对话里达成一致后再开工**——单人对话里对齐方向成本最低，方案清晰后交给多 Agent 并行施工才不会互相跑偏返工。
@@ -51,7 +51,7 @@
 
 发出这句话后，**主 Agent 会自动接管整个编排流程，你无需手动写 `plan.yaml` 或敲任何调度命令**：
 1. 主 Agent 自动将方案拆成带依赖关系的任务有向无环图（DAG），并按需通过 **`forkFrom`** 将刚才主会话探索出的热上下文直接继承给下游 Worker，避免冷启动重复读仓；
-2. Drove 为每个 Worker 自动注入极简强 Schema 的 **3 工具 `drove-worker` MCP**（`drove_finish`、`drove_ask`、`drove_context`），消除 Shell 转义错误与漏交单问题；
+2. Drove 通过 **CLI + Skill** 为每个 Worker 下发任务协议（`h2 drove worker context`、`ask`、`note`、`read`、`patch-export`、`done` 等命令）并收集结构化回执；运行时不再向任何会话注入 MCP 服务；
 3. 所有可写角色、按路径授权的角色和 `exec` 任务都会进入独立 worktree。普通 Git 任务沿用 [Pair 的工作区基线设置](03-headless-acp-agents.md#62-pair-模式的五大工程机制)。同一批并行任务共用一份不可变基线，下游任务启动时重新捕获已验收的上游改动。任务有改动时，`h2 drove wait` 返回 `awaiting_approval`，依赖它的任务继续等待。
 4. 遇到子 Worker 提问卡点时，控制面默认按 `questionMode: "draft"` 先拟定答复草案并由主 Agent 优先代答推进；遇到真正需要你拍板的业务取舍，主 Agent 会在当前对话里汇总上下文直接问你。
 
@@ -60,7 +60,7 @@
 
 #### 只读调研
 
-要并行查清几个问题，可以直接用 `explore`。每个带引号的主题默认分给一个新启动的 restricted ACP `researcher`，在强只读 bwrap 沙箱中运行；一次接受 1 至 8 个主题，默认最多 4 个并行。
+要并行查清几个问题，可以直接用 `explore`。每个带引号的主题默认分给一个新启动的 restricted 只读 `researcher` 会话，在强只读 bwrap 沙箱中运行；一次接受 1 至 8 个主题，默认最多 4 个并行。
 
 ```bash
 h2 drove explore "找出审批入口" "追踪候选补丁的生成过程" --max-concurrency 2 --wait --json
@@ -124,7 +124,7 @@ h2 drove plan --file plan.yaml
 | `worker` | Worker 报告自测通过并提供非空摘要。不能同时指定验证命令。 | 自测依赖特定设备或环境 |
 | `both` | Worker 报告自测通过，Core 也通过了必填的 `spec.verify` 命令。 | 需要两份验证记录的改动 |
 
-Worker 可以通过 `drove_finish` 提交 `worker_check: {status: "passed", summary: "运行的命令与结果"}`，也可以给 `h2 drove worker done` 加上 `--check-status passed --check-summary "..."`。接管任务的协调者在 `h2 drove verify` 中使用相同参数。
+Worker 通过 `h2 drove worker done --check-status passed --check-summary "运行的命令与结果"` 提交 `worker_check`。接管任务的协调者在 `h2 drove verify` 中使用相同参数。
 
 需要自测的任务不能用缺失、跳过或空摘要的报告通过验证。任何模式下，报告失败都会阻止本次交付。在同一轮重新提交时省略报告，之前的失败记录仍然有效。新一轮重试需要重新提供证据。
 
@@ -322,7 +322,7 @@ Drove 会把新任务热追加到当前 Run 中，并**直接复用刚才保持�
 ### 第四步：可视化监工——桌面侧栏树 + Drove Web 画布
 
 整个执行过程中，你有两处零门槛的实时观测入口：
-- **Herdr2 桌面左下角「智能体」树**：所有由 Drove 派生的 Worker（`a*`）都会自动折叠挂在主 Agent 下方，实时显示状态与耗时；点击任意子 Worker 即可「速览（Peek）」它正在看哪些文件、改了哪几行代码。
+- **Herdr2 桌面左下角「智能体」树**：所有由 Drove 派生的 Worker 会话都会自动折叠挂在主 Agent 下方，实时显示状态与耗时；点击任意子 Worker 即可「速览（Peek）」它正在看哪些文件、改了哪几行代码。
 - **Drove Web 可视化编排画布**：点击「设置 → Drove」右上角 **「打开 Drove 网页」**（或浏览器直达 `http://127.0.0.1:7799`），俯瞰全局 DAG 进度。
 
 ---
@@ -427,7 +427,7 @@ Drove 内置了一套轻量、零侵入的 Web 编排工作台（默认监听 `h
 
 ![Drove Web 审查专页](./images/19-drove-web-reviews.png)
 
-默认的 `goal.reviewerAccess: prompt` 通过提示词约束审查员只读。要让操作系统强制限制本地写入，请在目标 Linux 主机启用 bwrap，并设置 `goal.reviewerAccess: restricted`。内联静态审查和独立 `reviewer` 任务每次都会启动新的 ACP 会话，只读挂载原仓库、被审查的检出和审查材料。缺少可用沙盒或选择需要写测试的 `breaker`、`hybrid` 时，Core 会拒绝计划。远端工具仍需单独配置只读凭据。
+默认的 `goal.reviewerAccess: prompt` 通过提示词约束审查员只读。要让操作系统强制限制本地写入，请在目标 Linux 主机启用 bwrap，并设置 `goal.reviewerAccess: restricted`。内联静态审查和独立 `reviewer` 任务每次都会启动新的只读审查会话，只读挂载原仓库、被审查的检出和审查材料。缺少可用沙盒或选择需要写测试的 `breaker`、`hybrid` 时，Core 会拒绝计划。远端工具仍需单独配置只读凭据。
 
 - **三种异构审查模式**：
   - **`static`（静态审查）** 由独立模型审阅候选代码差异与架构边界。
@@ -464,8 +464,8 @@ Drove 内置了一套轻量、零侵入的 Web 编排工作台（默认监听 `h
 ![Drove 多智能体 DAG 编排与门禁闭环](./images/diagram-drove-dag-workflow.svg)
 
 六大核心保障：
-1. **极简 3 工具 `drove-worker` MCP**：为每个专项 Worker 动态注入内联任务 `outputSchema` 的 `drove_finish`、`drove_ask` 与 `drove_context`，彻底消除复杂 JSON 转义报错与忘记交单空转。
-2. **双层事前权限守卫 + OS 级进程沙盒**：`readonly` 与 `scoped_write` 角色在 ACP 权限层与 CLI `PreToolUse` 钩子中毫秒级拦截越界写路径，叠加 OS 沙盒（Linux `bwrap` / macOS `sandbox-exec` / Windows Restricted Token）与交单基线树校验形成纵深防御。
+1. **CLI Worker 协议与 `#ref` 指针**：每个专项 Worker 通过 `h2 drove worker` 子命令读取上下文、提问、汇报进展、读取 `@task:<key>#data` / `#contract:<seq>` 指针并用 `h2 drove worker done` 提交带 `outputSchema` 的结构化回执；不依赖 MCP 注入，减少 Shell 转义错误与漏交单空转。
+2. **双层事前权限守卫 + OS 级进程沙盒**：`readonly` 与 `scoped_write` 角色在 CLI 权限/钩子层（`h2 drove worker guard-hook` / `PreToolUse`）毫秒级拦截越界写路径，叠加 OS 沙盒（Linux `bwrap` / macOS `sandbox-exec` / Windows Restricted Token）与交单基线树校验形成纵深防御。
 3. **`forkFrom` 热上下文继承与原地切模型兜底**：支持从主控或上游任务克隆会话上下文并自动改写 Worktree 路径；遇到 429 限流时支持同适配器 `h2 drove route --in-place` 原地切模型保进度续跑，跨适配器自动携带前序轨迹降级重试。
 4. **`#ref` 指针优先上下文与 `#contract` 共享契约槽**：大体积上游结果自动折叠为 `@task:<key>#data` 指针按 `jsonPath` 切片读取，并发任务通过有序 `#contract:<seq>` 契约槽实时对齐接口定义。
 5. **架构师确认合入**。架构师会话每轮可看到工作区路径、任务状态和少量改动文件。多个 Worker 或架构师与 Worker 修改同一路径时会提示可能重叠，实际冲突由架构师判断。大仓库扫描超时会标注摘要不完整。只有明确查询时才调用 AOSP Harness。
@@ -491,11 +491,11 @@ Drove 的隔离检出不会在异步请求线程里直接递归删除，也不�
 
 - 失败 Worker 的普通改动会保存为真实不可变 ref `refs/herdr2/recovery/att_*`，同一基线、同一分支的重试按该尝试实际记录的 ref 恢复（不会把前缀/尝试 ID 重新拼成另一个快照）；自动重试与后续清理复用同一个快照时不会生成冗余 ref。若失败现场同时含 ignored、敏感文件、暂存与工作区分离或其他未覆盖内容，快照只能部分保存：任务会停在 `rework` 并保留原检出，自动重试与清理都不会清空它，需人工处理后再 `h2 drove retry`。
 - `h2 drove worktrees [--run RUN]` 只读列出 Worker、保留/待审批/返工/接管任务占用的检出、已登记的退役检出、隔离/未核实路径和磁盘孤儿；Core 启动时也会对所有受管根目录做一次只读孤儿清点并记录，但**绝不自动删除孤儿**。
-- `h2 drove gc` 默认只预览；`h2 drove gc --apply [--run RUN]` 才按安全条件重试已登记的退役检出。只有路径位于受管目录且无符号链接/穿越、owner 与 ownership marker 匹配、没有活动 Worker/Reviewer、没有运行中/待审批/返工/审查/集成/接管任务占用、没有活动 ACP/终端进程占用，并通过覆盖与指纹校验的检出才会被释放；Provider 检出按 v2 `inspect-release` / `save-recovery` / `release-if-unchanged` 或结论后校验保护，缺失或失败的远程释放会保持可重试。
+- `h2 drove gc` 默认只预览；`h2 drove gc --apply [--run RUN]` 才按安全条件重试已登记的退役检出。只有路径位于受管目录且无符号链接/穿越、owner 与 ownership marker 匹配、没有活动 Worker/Reviewer、没有运行中/待审批/返工/审查/集成/接管任务占用、没有活动 CLI/终端进程占用，并通过覆盖与指纹校验的检出才会被释放；Provider 检出按 v2 `inspect-release` / `save-recovery` / `release-if-unchanged` 或结论后校验保护，缺失或失败的远程释放会保持可重试。
 - 无法安全释放时记录为 `quarantined`（保留 uncovered 路径、指纹、原因）或 `unverified`，文件、refs 与重试退避信息都会持久化。`gc --apply` 永远不会删除 `quarantined` 中未覆盖的文件、未核实目录或孤儿目录。取消任务、删除/移入回收站 Run 也走同一套安全退役流程，不再盲删目录。
 - `h2 drove recovery list|inspect|restore --repo REPO` 只显示 Drove 的 `att_*`/`drove_*` 恢复点，`inspect` 查看受限补丁，`restore --to DIR` 只允许恢复到仓库之外的新建或空目录，绝不改动 owner 检出。恢复点的 ID 来自实际保存结果，重复保存同一内容复用原 ref，内容变化时才分配后缀 ref。
 - 维护命令仅允许本机内部 Core 代理执行：Worker 环境中的 `H2_DROVE_WORKER_ID` / `H2_DROVE_WORKER_TOKEN` / `H2_DROVE_WORKER_TICKET` 会被 CLI 拒绝，HTTP 端点的 worker/web token 请求返回 `403`。
-- 热复用空闲 Worker 的检出前会重新校验：目录必须位于当前 Run 的受管目录、路径与各级目录非符号链接，且只豁免本次正在复用的那个存活空闲 Worker 自身及其 ACP 进程；若存在活跃终端、其它 Agent/正在执行 Review 的 Reviewer、任务占用，或路径/归属范围不明，一律新建检出，不重置原目录。
+- 热复用空闲 Worker 的检出前会重新校验：目录必须位于当前 Run 的受管目录、路径与各级目录非符号链接，且只豁免本次正在复用的那个存活空闲 Worker 自身及其 CLI 进程；若存在活跃终端、其它 Agent/正在执行 Review 的 Reviewer、任务占用，或路径/归属范围不明，一律新建检出，不重置原目录。
 
 ---
 

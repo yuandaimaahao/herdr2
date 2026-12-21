@@ -431,4 +431,52 @@ mod skill_cli {
         assert_eq!(remote["targets"].as_array().unwrap().len(), 0);
         assert!(!rohan.root.join(".gemini/skills").exists());
     }
+
+    #[test]
+    fn skill_status_reports_outdated_and_missing_version_skills_with_recovery_hints() {
+        let mut s = Session::new();
+        s.env.push(isolated_path_env());
+        std::fs::create_dir_all(s.root.join(".claude")).unwrap();
+        s.json(&["skill", "install", "--all", "--detected-only"]);
+
+        let ok = s.json(&["skill", "status"]);
+        assert_eq!(ok["skillCompatibility"]["compatible"], true, "{ok}");
+        assert_eq!(ok["skillCompatibility"]["expectedVersion"], "2.1.0");
+        assert_eq!(ok["bundledSkills"][0]["version"], "2.1.0");
+
+        let path = s.root.join(".claude/skills/herdr2/SKILL.md");
+        let current = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, current.replace("skill_version: \"2.1.0\"", "skill_version: \"2.0.0\"")).unwrap();
+        let outdated = s.json(&["skill", "status"]);
+        let compat = &outdated["skillCompatibility"];
+        assert_eq!(compat["compatible"], false, "{outdated}");
+        let warning = compat["compatibilityWarning"].as_str().unwrap();
+        assert!(warning.contains("2.1.0") && warning.contains("outdated"), "{outdated}");
+        let entry = compat["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["skillId"] == "herdr2" && entry["agent"] == "claude")
+            .unwrap();
+        assert_eq!(entry["installedVersion"], "2.0.0");
+        assert_eq!(entry["expectedVersion"], "2.1.0");
+        assert_eq!(entry["status"], "outdated");
+        assert!(entry["compatibilityWarning"].as_str().unwrap().contains("older"));
+        assert!(entry["upgradeHint"].as_str().unwrap().contains("h2 skill sync"));
+        assert!(entry["usableCommands"].as_array().unwrap().iter().any(|cmd| cmd == "h2 message read"));
+        assert_eq!(outdated["summary"]["skillUpdateRecommended"], true);
+
+        let stripped = current.replace("skill_version: \"2.1.0\"\n", "");
+        std::fs::write(&path, stripped).unwrap();
+        let missing_version = s.json(&["skill", "status"]);
+        let entry = missing_version["skillCompatibility"]["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["skillId"] == "herdr2" && entry["agent"] == "claude")
+            .unwrap();
+        assert_eq!(entry["status"], "missing_version");
+        assert!(entry["installedVersion"].is_null());
+        assert!(entry["upgradeHint"].as_str().unwrap().contains("h2 skill sync"));
+    }
 }

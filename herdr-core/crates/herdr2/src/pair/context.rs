@@ -3,7 +3,7 @@ use super::*;
 
 /// Concise dirty-owner warning for a newly bound main session in a commit-mode repository.
 /// Returns `None` when the checkout is clean, not Git, a provider workspace or snapshots mode.
-pub(crate) fn probe_dirty_commit_owner(cwd: &str, is_acp: bool) -> Option<String> {
+pub(crate) fn probe_dirty_commit_owner(cwd: &str, _is_acp: bool) -> Option<String> {
     let cwd = cwd.trim();
     if cwd.is_empty() || super::provider::bound(Path::new(cwd)) {
         return None;
@@ -14,7 +14,7 @@ pub(crate) fn probe_dirty_commit_owner(cwd: &str, is_acp: bool) -> Option<String
         return None;
     }
     let reason = crate::worktree::owner_dirty_reason(&norm.repo_root)?;
-    let from_dirty_hint = if is_acp { "`from_dirty=true`" } else { "`--from-dirty`" };
+    let from_dirty_hint = "`--from-dirty`";
     Some(format!(
         "The main worktree has uncommitted edits ({reason}); default commit-mode dispatch requires a clean branch. Pause and ask the user whether to stage/commit a checkpoint first or dispatch with {from_dirty_hint} to start from a temporary working-tree snapshot without touching `HEAD`. Never silently bypass the newly bound worker."
     ))

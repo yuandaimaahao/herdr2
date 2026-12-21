@@ -27,3 +27,30 @@ cases:
       - "Events have increasing per-session sequence numbers and sequence gaps are reported."
       - "Stale task versions return stale_version and unknown interruption outcomes remain inspectable."
       - "Artifact reads enforce the configured size and expiry limits."
+
+  - id: TC-CORE-COMM-002
+    feature: F26
+    title: 旧 ACP 会话只读归档导出、一次性迁移提示与 Herdr2 MCP 条目受控清理
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P1
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: [migration.status, migration.export, migration.clean_mcp, migration.dismiss]
+      cli: ["h2 migration status", "h2 migration export", "h2 migration clean-mcp", "h2 migration dismiss"]
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Run in a fresh QA sandbox with an isolated Core state directory."
+      - "Seed a legacy agents.json with an ACP session and transcript, a config.toml with inject_mcp, and an MCP config containing both Herdr2-generated and third-party entries."
+    steps:
+      - "Run `h2 migration status --json` and inspect archived sessions, legacy config keys, MCP candidates, and the one-time notice."
+      - "Export the session as markdown and JSON, including `--out <PATH>`."
+      - "Run `h2 migration dismiss` and re-read status."
+      - "Run `h2 migration clean-mcp` without --confirm, then run `h2 migration clean-mcp --confirm`."
+    oracles:
+      - "Legacy ACP sessions are reported with read_only and archived true, and migration.json persists the archive marks."
+      - "Markdown and JSON exports contain the transcript; unknown IDs return not_found."
+      - "The notice appears once and is absent after dismiss."
+      - "Dry-run leaves files untouched; confirm removes only Herdr2-generated entries, writes a backup_path, and preserves third-party MCP entries."

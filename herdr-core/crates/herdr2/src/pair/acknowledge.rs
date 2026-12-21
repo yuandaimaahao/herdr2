@@ -182,14 +182,10 @@ impl PairNoticeState {
     }
 }
 
-pub(super) fn remind(mut text: String, current: &PairAwareness, is_acp: bool) -> String {
+pub(super) fn remind(mut text: String, current: &PairAwareness, _is_acp: bool) -> String {
     if current.acknowledged_ms.is_none() {
         let id = &current.notice_id;
-        let cmd = if is_acp {
-            format!("h2_pair(action=acknowledge, notice_id={id})")
-        } else {
-            format!("h2 pair acknowledge --notice-id {id}")
-        };
+        let cmd = format!("h2 pair acknowledge --notice-id {id}");
         let at = text.rfind("</h2-pair>").unwrap_or(text.len());
         let reminder = format!(
             "After checking the main workspace, worker and task status, confirm once via {cmd}. This does not authorize work.\n"

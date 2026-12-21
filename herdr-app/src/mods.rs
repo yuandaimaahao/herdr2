@@ -1519,6 +1519,11 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             crate::sound::play(a.string(0)?);
             Ok(HostValue::Null)
         })
+        .function("renderMermaid", |a| {
+            let source = a.get(0).and_then(HostValue::as_str).unwrap_or("");
+            let options = a.get(1).map(from_host).unwrap_or(Value::Null);
+            Ok(to_host(&crate::mermaid::render_mermaid_value(source, &options)))
+        })
         .function("run", |a| {
             let name = a.string(0)?.to_owned();
             let args = a.get(1).map(from_host).unwrap_or(Value::Null);

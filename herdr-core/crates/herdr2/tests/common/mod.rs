@@ -58,7 +58,7 @@ impl Session {
         for dir in ["run", "state", "config"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
-        Session { root, env: Vec::new(), bin: BIN.into() }
+        Session { root, env: vec![("H2_BIN".into(), BIN.into())], bin: BIN.into() }
     }
 
     pub fn cmd(&self) -> Command {

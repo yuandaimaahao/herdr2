@@ -20,6 +20,7 @@ mod file;
 mod gateway;
 mod im;
 mod machine;
+mod migration;
 mod output;
 mod pair;
 mod pair_fmt;
@@ -27,6 +28,7 @@ mod run;
 mod server;
 mod session;
 pub(crate) mod skill;
+mod skill_version;
 mod update;
 mod workspace;
 mod worktree;
@@ -305,6 +307,8 @@ enum Cmd {
     /// Inspect, install, or update managed ACP adapters (`status`, `install`, `update`).
     #[command(hide = true)]
     Adapter(adapter::AdapterCli),
+    /// Inspect/export legacy ACP sessions and clean Herdr2-generated MCP config (`status`, `export`, `clean-mcp`, `dismiss`).
+    Migration(migration::MigrationCli),
     /// Inspect or configure the shared Core AI assistant (`ai status`, `ai settings-set`, `ai test`).
     Ai {
         #[command(subcommand)]
@@ -666,6 +670,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             Out { json, human }
         }
         Cmd::Skill(p) => skill::run(&paths, p)?,
+        Cmd::Migration(p) => migration::execute(&paths, p.action)?,
         Cmd::Adapter(p) => adapter::run(&paths, p)?,
         Cmd::Ai { action } => match action {
             AiCmd::Status { on } => {

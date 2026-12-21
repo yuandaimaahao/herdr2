@@ -4,11 +4,11 @@
 
 ## Summary
 
-- **Features**: 25
-- **Test Cases**: 131
-- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 92, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
-- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 104
-- **By Priority**: `P0`: 74, `P1`: 49, `P2`: 8
+- **Features**: 26
+- **Test Cases**: 132
+- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 93, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
+- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 105
+- **By Priority**: `P0`: 74, `P1`: 50, `P2`: 8
 
 ## Feature Coverage
 
@@ -39,6 +39,7 @@
 | `F23` | `herdr-core` | 远程 HTTP/WebSocket 移动网关与设备配对授权 | L1-core-isolated | 1 | 5 / 0 / 0 / 0 |
 | `F24` | `herdr-core` | 本地多 Git 工作区发现、状态聚合与无副作用 Worktree 规划 | L1-core-isolated | 3 | 3 / 0 / 0 / 0 |
 | `F25` | `herdr-core` | CLI 持久通信协议、Pair 任务版本与 Artifact 引用 | L1-core-isolated | 1 | 16 / 0 / 0 / 0 |
+| `F26` | `herdr-core` | 2.1.0 ACP/MCP 迁移引擎、只读归档导出与受控清理 | L1-core-isolated | 1 | 4 / 0 / 0 / 0 |
 
 ## Cases by Feature
 
@@ -392,8 +393,18 @@ Non-Git workspace discovery of independent local Git repositories (`workspace_re
 
 Durable CLI-to-Core communication with persisted message envelopes and ordered events, idempotent receipts, sequence-gap replay, wait, cancellation and interruption results, version-checked Pair task dispatch/update/steer, bounded Artifact create/read, and a communication snapshot for conversation views and Core AI context.
 
-**Source globs**: `herdr-core/crates/herdr2/src/communication.rs`, `herdr-core/crates/herdr2/src/api/communication.rs`, `herdr-core/crates/herdr2/src/cli/communication.rs`
+**Source globs**: `herdr-core/crates/herdr2/src/communication.rs`, `herdr-core/crates/herdr2/src/communication/**`, `herdr-core/crates/herdr2/src/api/communication.rs`, `herdr-core/crates/herdr2/src/cli/communication.rs`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
 | `TC-CORE-COMM-001` | CLI 持久消息、任务版本和 Artifact 协议 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:16 |
+
+### F26: 2.1.0 ACP/MCP 迁移引擎、只读归档导出与受控清理
+
+Scans legacy ACP session records and transcripts, archives them read-only with md/json export, detects legacy `inject_mcp` config keys with a persisted one-time dismissible notice, and previews or removes only Herdr2-generated MCP config entries after explicit confirmation with backups, preserving third-party MCP configuration.
+
+**Source globs**: `herdr-core/crates/herdr2/src/migration.rs`, `herdr-core/crates/herdr2/src/api/migration.rs`, `herdr-core/crates/herdr2/src/cli/migration.rs`
+
+| ID | Title | Tier | Mode | Priority | Platforms | Covers |
+| --- | --- | --- | --- | --- | --- | --- |
+| `TC-CORE-COMM-002` | 旧 ACP 会话只读归档导出、一次性迁移提示与 Herdr2 MCP 条目受控清理 | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:4 |

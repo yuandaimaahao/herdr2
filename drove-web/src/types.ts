@@ -671,7 +671,7 @@ export interface Worker {
   id: string; runId: string; agent: string; model?: string; contextWindow?: string; effort?: Effort; fast?: boolean;
   sessionKey: string; h2Agent?: string; cwd: string; worktree?: string;
   state: WorkerState; currentAttemptId?: string;
-  /** Host PID of the detached ACP supervisor (outside the sandbox PID namespace). */
+  /** Host PID of the detached CLI worker supervisor (outside the sandbox PID namespace). */
   pid?: number;
   fingerprint: Fingerprint;
   context: { used: number; size: number };

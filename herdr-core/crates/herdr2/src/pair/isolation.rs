@@ -562,7 +562,7 @@ fn ensure_branch_isolation(
         return Err(RpcError::new(
             "dirty_owner",
             reason,
-            "review git status and .gitignore, notify the user and commit only identified work and ignore rules for known build outputs. Resolve unknown or sensitive changes separately, or pass --from-dirty (MCP from_dirty=true) to dispatch from a temporary working-tree snapshot without touching HEAD",
+            "review git status and .gitignore, notify the user and commit only identified work and ignore rules for known build outputs. Resolve unknown or sensitive changes separately, or pass --from-dirty to dispatch from a temporary working-tree snapshot without touching HEAD",
         ));
     }
     if let Some(active) = binding.active_worktree.clone() {

@@ -65,6 +65,8 @@ Non-agent and files
   pair ...                    coordinate a CLI worker with Pair
   worktree ...                inspect or merge a session worktree
   skill status|install|sync   install or update Herdr2-managed CLI Skills
+  migration status|export     inspect and export archived legacy ACP sessions
+  migration clean-mcp|dismiss preview/clean Herdr2-generated MCP entries and dismiss notice
   server start|stop|status    manage the background Core
   update [--version X|--from FILE]
                               update h2 and refresh installed Skills
@@ -360,6 +362,7 @@ Options:
       --sha256 <SHA256>            
       --expires-at <EXPIRES_AT>    
       --id <ID>                    
+      --compact                    Bounded one-line summary output
   -h, --help                       Print help
 ```
 
@@ -374,8 +377,9 @@ Arguments:
   <ID>  
 
 Options:
-      --json  JSON output even in a terminal
-  -h, --help  Print help
+      --compact  Bounded one-line summary output
+      --json     JSON output even in a terminal
+  -h, --help     Print help
 ```
 
 ## h2 attach
@@ -2098,6 +2102,7 @@ Commands:
   ack        Record a delivery or final receipt
   cancel     Cancel a message before or during delivery
   interrupt  Request an interrupt and preserve an unknown receipt when execution cannot be confirmed
+  recover    Resolve a recovery_required receipt explicitly without repeating the command
   help       Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2118,6 +2123,7 @@ Options:
       --id <ID>            
       --status <STATUS>    
       --source <SOURCE>    [default: cli]
+      --compact            Bounded one-line summary output
   -h, --help               Print help
 ```
 
@@ -2133,6 +2139,7 @@ Options:
       --session <SESSION>  
       --id <ID>            
       --source <SOURCE>    [default: cli]
+      --compact            Bounded one-line summary output
   -h, --help               Print help
 ```
 
@@ -2148,6 +2155,7 @@ Options:
       --session <SESSION>  
       --id <ID>            
       --source <SOURCE>    [default: cli]
+      --compact            Bounded one-line summary output
   -h, --help               Print help
 ```
 
@@ -2164,6 +2172,24 @@ Options:
       --after <AFTER>      
       --id <ID>            
       --limit <LIMIT>      [default: 200]
+      --compact            Bounded one-line summary output
+  -h, --help               Print help
+```
+
+## h2 message recover
+
+```text
+Resolve a recovery_required receipt explicitly without repeating the command
+
+Usage: h2 message recover [OPTIONS] --session <SESSION> --id <ID>
+
+Options:
+      --json               JSON output even in a terminal
+      --session <SESSION>  
+      --id <ID>            
+      --action <ACTION>    Recovery decision: `requeue`, `confirm` or `discard` [default: confirm]
+      --source <SOURCE>    [default: cli]
+      --compact            Bounded one-line summary output
   -h, --help               Print help
 ```
 
@@ -2178,17 +2204,32 @@ Arguments:
   [TEXT]...  
 
 Options:
-      --json                               JSON output even in a terminal
-      --session <SESSION>                  
-      --sender <SENDER>                    
-      --recipient <RECIPIENT>              
-      --kind <KIND>                        [default: message.send]
-      --task <TASK>                        
-      --version <VERSION>                  
-      --reply-to <REPLY_TO>                
-      --idempotency-key <IDEMPOTENCY_KEY>  
-      --body <BODY>                        JSON body. Plain text is wrapped as {"text": ...}
-  -h, --help                               Print help
+      --json
+          JSON output even in a terminal
+      --session <SESSION>
+          
+      --sender <SENDER>
+          
+      --recipient <RECIPIENT>
+          
+      --kind <KIND>
+          [default: message.send]
+      --task <TASK>
+          
+      --version <VERSION>
+          
+      --reply-to <REPLY_TO>
+          
+      --idempotency-key <IDEMPOTENCY_KEY>
+          
+      --body <BODY>
+          JSON body. Plain text is wrapped as {"text": ...}
+      --allow-queue
+          Keep the message queued when the recipient session is unavailable
+      --compact
+          Bounded one-line summary output
+  -h, --help
+          Print help
 ```
 
 ## h2 message wait
@@ -2205,7 +2246,81 @@ Options:
       --task <TASK>        
       --after <AFTER>      
       --timeout <TIMEOUT>  
+      --compact            Bounded one-line summary output
   -h, --help               Print help
+```
+
+## h2 migration
+
+```text
+Inspect/export legacy ACP sessions and clean Herdr2-generated MCP config (`status`, `export`, `clean-mcp`, `dismiss`)
+
+Usage: h2 migration [OPTIONS] <COMMAND>
+
+Commands:
+  status     Scan archived ACP sessions, legacy config keys, and Herdr2-generated MCP entries
+  export     Export one archived ACP session as markdown or JSON
+  clean-mcp  Preview or remove Herdr2-generated legacy MCP configuration entries
+  dismiss    Dismiss the one-time Herdr2 2.1.0 ACP/MCP migration notice
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 migration clean-mcp
+
+```text
+Preview or remove Herdr2-generated legacy MCP configuration entries
+
+Usage: h2 migration clean-mcp [OPTIONS]
+
+Options:
+      --confirm  Apply the cleanup (writes backups and removes only Herdr2-generated entries)
+      --json     JSON output even in a terminal
+      --compact  Bounded one-line summary output
+  -h, --help     Print help
+```
+
+## h2 migration dismiss
+
+```text
+Dismiss the one-time Herdr2 2.1.0 ACP/MCP migration notice
+
+Usage: h2 migration dismiss [OPTIONS]
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 migration export
+
+```text
+Export one archived ACP session as markdown or JSON
+
+Usage: h2 migration export [OPTIONS] --id <ID>
+
+Options:
+      --id <ID>          ACP session id, agent address (`a1`), or agent name
+      --json             JSON output even in a terminal
+      --format <FORMAT>  Export format: `md` (default) or `json` [default: md]
+      --out <PATH>       Write the export to this file instead of stdout
+  -h, --help             Print help
+```
+
+## h2 migration status
+
+```text
+Scan archived ACP sessions, legacy config keys, and Herdr2-generated MCP entries
+
+Usage: h2 migration status [OPTIONS]
+
+Options:
+      --compact  Bounded one-line summary output
+      --json     JSON output even in a terminal
+  -h, --help     Print help
 ```
 
 ## h2 pair
@@ -3702,18 +3817,34 @@ Dispatch a versioned task to a CLI worker
 Usage: h2 task dispatch [OPTIONS] --worker <WORKER> --objective <OBJECTIVE>
 
 Options:
-      --json                               JSON output even in a terminal
-      --session <SESSION>                  
-      --owner <OWNER>                      
-      --worker <WORKER>                    
-      --objective <OBJECTIVE>              
-      --accept <ACCEPTANCE>                
-      --constraint <CONSTRAINTS>           
-      --file <FILES>                       
-      --verify <VERIFY>                    
-      --id <ID>                            
-      --idempotency-key <IDEMPOTENCY_KEY>  
-  -h, --help                               Print help
+      --json
+          JSON output even in a terminal
+      --session <SESSION>
+          
+      --owner <OWNER>
+          
+      --worker <WORKER>
+          
+      --objective <OBJECTIVE>
+          
+      --accept <ACCEPTANCE>
+          
+      --constraint <CONSTRAINTS>
+          
+      --file <FILES>
+          
+      --verify <VERIFY>
+          
+      --id <ID>
+          
+      --idempotency-key <IDEMPOTENCY_KEY>
+          
+      --allow-queue
+          Keep the dispatch queued when the worker session is unavailable
+      --compact
+          Bounded one-line summary output
+  -h, --help
+          Print help
 ```
 
 ## h2 task steer
@@ -3735,6 +3866,7 @@ Options:
       --file <FILES>                       
       --verify <VERIFY>                    
       --idempotency-key <IDEMPOTENCY_KEY>  
+      --compact                            Bounded one-line summary output
   -h, --help                               Print help
 ```
 
@@ -3753,6 +3885,7 @@ Options:
       --actor <ACTOR>      
       --status <STATUS>    
       --body <BODY>        
+      --compact            Bounded one-line summary output
   -h, --help               Print help
 ```
 

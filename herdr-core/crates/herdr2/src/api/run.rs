@@ -15,7 +15,7 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
         None => None,
     };
 
-    let (mut resolved, initial_prompt, model, mode, explicit_permissions, inject_mcp, system_prompt) = match &template {
+    let (mut resolved, initial_prompt, model, mode, explicit_permissions, system_prompt) = match &template {
         Some(t) => {
             if p.prompt.is_some() && p.argv.len() > 1 {
                 return Err(RpcError::invalid_params(
@@ -34,24 +34,14 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
             let model = p.model.clone().or_else(|| t.model.clone());
             let mode = p.mode.clone().or_else(|| t.mode.clone());
             let explicit_permissions = p.permissions.or(t.permissions).or(settings.default_permissions);
-            let inject_mcp = if p.no_mcp { false } else { t.inject_mcp.unwrap_or_else(|| settings.inject_mcp()) };
             let system_prompt = p.system_prompt.clone().or_else(|| t.system_prompt.clone());
-            (resolved, prompt, model, mode, explicit_permissions, inject_mcp, system_prompt)
+            (resolved, prompt, model, mode, explicit_permissions, system_prompt)
         }
         None => {
             let resolved = presets::resolve(p.agent.as_deref(), &p.argv, p.prompt.take(), &settings.agents)?;
             let prompt = resolved.prompt.clone().filter(|s| !s.trim().is_empty());
             let explicit_permissions = p.permissions.or(settings.default_permissions);
-            let inject_mcp = !p.no_mcp && settings.inject_mcp();
-            (
-                resolved,
-                prompt,
-                p.model.clone(),
-                p.mode.clone(),
-                explicit_permissions,
-                inject_mcp,
-                p.system_prompt.clone(),
-            )
+            (resolved, prompt, p.model.clone(), p.mode.clone(), explicit_permissions, p.system_prompt.clone())
         }
     };
 
@@ -138,7 +128,7 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
             system_prompt: system_prompt.clone(),
             model: model.clone(),
             mode: mode.clone(),
-            inject_mcp,
+            inject_mcp: false,
             permission_mode: permissions,
             lineage: p.lineage.clone(),
         };
@@ -170,7 +160,6 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
     }
 
     let spec_skip = (p.dangerously_skip_permissions || default_claude_skip) && explicit_mode.is_none();
-    let mcp_exe = crate::client::exe_path().map(|exe| exe.display().to_string()).unwrap_or_else(|| "herdr2".into());
     let mut config_overrides = BTreeMap::new();
     let is_agy = presets::is_agy_agent(resolved.preset.as_deref(), &resolved.argv);
     let is_cursor = matches!(resolved.preset.as_deref(), Some("cursor" | "cursor-agent"));
@@ -194,9 +183,6 @@ pub(crate) async fn agent_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResu
         mode: explicit_mode,
         dangerously_skip_permissions: spec_skip,
         config_overrides,
-        inject_mcp,
-        mcp_profile: None,
-        mcp_exe,
         socket: core.paths.socket.display().to_string(),
         handshake_timeout: None,
     };
@@ -560,14 +546,13 @@ pub(crate) async fn spawn_or_claim_session(
 ) -> Result<(acp::StartedSession, Option<String>), RpcError> {
     let warm_key = acp::warm_pool::WarmKey::from_spec(&spec, has_custom_env);
     let socket = spec.socket.clone();
-    let mcp_exe = spec.mcp_exe.clone();
     let argv_for_stats = spec.argv.clone();
 
     if let Some(ref key) = warm_key
         && let Some((started, warm_scope)) =
             core.warm_pool.claim(key, &spec, core.settings().idle_park_below_available_mb).await
     {
-        core.warm_pool.schedule_warm(core, preset.map(String::from), key.clone(), socket, mcp_exe);
+        core.warm_pool.schedule_warm(core, preset.map(String::from), key.clone(), socket);
         return Ok((started, Some(warm_scope)));
     }
 
@@ -575,7 +560,7 @@ pub(crate) async fn spawn_or_claim_session(
     let started = acp::spawn_session(spec).await?;
     core.warm_pool.record_cold_spawn(&argv_for_stats, t0.elapsed());
     if let Some(key) = warm_key {
-        core.warm_pool.schedule_warm(core, preset.map(String::from), key, socket, mcp_exe);
+        core.warm_pool.schedule_warm(core, preset.map(String::from), key, socket);
     }
     Ok((started, None))
 }
@@ -799,11 +784,6 @@ pub(crate) async fn spawn_drove_agent(core: &Arc<Core>, req: DroveSpawnSpec) -> 
         (id, addr, env)
     };
 
-    let mcp_profile = env.contains_key("H2_DROVE_WORKER_TOKEN").then(|| "drove-worker".to_string());
-    let mcp_exe = crate::client::exe_path()
-        .or_else(|| std::env::current_exe().ok())
-        .map(|exe| exe.display().to_string())
-        .unwrap_or_else(|| "herdr2".into());
     let can_load_fork = req.resume_session_id.is_some();
     let spec = SpawnSpec {
         address: address.clone(),
@@ -818,9 +798,6 @@ pub(crate) async fn spawn_drove_agent(core: &Arc<Core>, req: DroveSpawnSpec) -> 
         mode: None,
         dangerously_skip_permissions: skip_permissions,
         config_overrides: overrides,
-        inject_mcp: false,
-        mcp_profile,
-        mcp_exe,
         socket: core.paths.socket.display().to_string(),
         handshake_timeout: None,
     };

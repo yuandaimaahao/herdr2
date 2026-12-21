@@ -286,31 +286,38 @@ fn compact_mcp_background_failure_can_be_inspected_without_redispatch() {
     let main = run_fake(&s, &["--cwd", repo.to_str().unwrap(), "--prompt", "ready"]);
     wait_until("main ready", || get(&s, &main)["turn"].as_u64().is_some_and(|t| t >= 1));
     s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
-    let mcp = |args: Value| {
-        let msg = format!("MCP_CALL:h2_pair:{args}");
-        s.json(&["send", "--wait", &main, &msg]);
-        let last = s.json(&["read", "--last", &main]);
-        let text = last["text"].as_str().unwrap();
-        let (_, body) = text.split_once("MCP_RESULT:").unwrap_or_else(|| panic!("missing MCP response: {text}"));
-        serde_json::Deserializer::from_str(body).into_iter::<Value>().next().unwrap().unwrap()
+    let pair_cli = |args: &[&str]| -> Value {
+        let out = s.cmd().env("H2_AGENT_ID", &main).args(["--json", "pair"]).args(args).output().unwrap();
+        assert!(out.status.success(), "h2 pair {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
     };
-    let start = mcp(serde_json::json!({
-        "action":"dispatch", "compact":true, "wait":false, "sync_context":false,
-        "task":reported("SH:echo change >> hello.txt","failed"),"verify_cmd":"echo diagnostic && exit 1"
-    }));
+    let task = reported("SH:echo change >> hello.txt", "failed");
+    let start = pair_cli(&[
+        "dispatch",
+        "--main",
+        &main,
+        "--compact",
+        "--no-wait",
+        "--sync-context",
+        "false",
+        "--verify",
+        "echo diagnostic && exit 1",
+        "--",
+        &task,
+    ]);
     assert_eq!(start["status"], "dispatching");
     assert!(start.get("subReply").is_none());
     let id = start["dispatchId"].as_str().unwrap();
     wait_until("background verify failed", || {
         s.json(&["pair", "status", "--compact", "--main", &main])["binding"]["latest"]["status"] == "verify_failed"
     });
-    let state = mcp(serde_json::json!({"action":"status","compact":true}));
+    let state = pair_cli(&["status", "--compact", "--main", &main]);
     assert!(state["binding"].get("history").is_none());
     let latest = &state["binding"]["latest"];
     assert_eq!(latest["dispatchId"], id);
     assert_eq!(latest["workerCheck"]["status"], "failed");
     assert!(latest["verify"].get("output").is_none());
-    let detail = mcp(serde_json::json!({"action":"result","dispatch_id":id,"section":"verify"}));
+    let detail = pair_cli(&["result", "--main", &main, "--id", id, "--section", "verify"]);
     assert_eq!(detail["dispatchId"], id);
     assert_eq!(detail["workerCheck"]["summary"], "diagnostic");
     assert_eq!(s.json(&["pair", "status", "--main", &main])["binding"]["totalDispatches"], 1);

@@ -226,6 +226,70 @@ fn tab_new_without_focus(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn tab_new_view_is_always_terminal() {
+    in_own_process("layouts_and_overlays::tab_new_view_terminal");
+}
+
+/// `tab.new` accepts `terminal` plus legacy `conversation`/`processing`, always
+/// creates the tab in terminal view, never sets `herdr.view=peek`, and rejects
+/// unknown view values.
+#[gpui::test]
+fn tab_new_view_terminal(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("tab_new_view_terminal") {
+        return;
+    }
+    let (core, requests) = answering_requests();
+    let (view, cx) = open_window_on(cx, core, "unused", "", json!({
+        "id": "context", "type": "block", "content": { "tab": "active" }
+    }));
+    cx.update(|window, cx| view.update(cx, |this, cx| {
+        this.documents.entry(String::new()).or_default().available = true;
+        this.model.spaces.clear();
+        this.model.add_space("sp1", "", "/repo/app", crate::window::Tab::new("tb1", "", "p1", "t1"));
+        this.model.select_tab("tb1");
+        for view_arg in ["terminal", "conversation", "processing", " CONVERSATION "] {
+            let r = this.run_as(
+                "tab.new",
+                json!({ "space": "sp1", "name": "Claude", "argv": ["claude"], "view": view_arg }),
+                false,
+                window,
+                cx,
+            );
+            assert!(r.get("error").is_none(), "view {view_arg:?} should open terminal view: {r}");
+            let addr = r["terminal"].as_str().expect("created terminal").to_owned();
+            assert!(
+                this.live.get(&addr).and_then(|rec| rec.pointer("/labels/herdr.view")).is_none(),
+                "tab.new with view {view_arg:?} must not set herdr.view: {:?}",
+                this.live.get(&addr)
+            );
+        }
+        let bad = this.run_as(
+            "tab.new",
+            json!({ "space": "sp1", "name": "Claude", "argv": ["claude"], "view": "peek" }),
+            false,
+            window,
+            cx,
+        );
+        assert!(
+            bad["error"].as_str().is_some_and(|e| e.contains("tab.new view")),
+            "unknown view must fail clearly: {bad}"
+        );
+    }));
+    cx.run_until_parked();
+    let reqs: Vec<_> = requests.try_iter().collect();
+    assert!(
+        reqs.iter().any(|(method, _)| method == "terminal.run"),
+        "tab.new should launch terminals: {reqs:?}"
+    );
+    assert!(
+        !reqs.iter().any(|(method, params)| method == "terminal.label"
+            && params.pointer("/labels/herdr.view").is_some()),
+        "tab.new must never write herdr.view label: {reqs:?}"
+    );
+}
+
+#[test]
 fn find_focus_survives_tab_and_space_switches() {
     in_own_process("layouts_and_overlays::find_focus_switches");
 }

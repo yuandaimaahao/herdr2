@@ -301,7 +301,7 @@ impl Default for NewAgent {
             system_prompt: None,
             model: None,
             mode: None,
-            inject_mcp: true,
+            inject_mcp: false,
             permission_mode: PermissionMode::default(),
             lineage: None,
         }

@@ -51,9 +51,10 @@ default names. Use IDs from `ls` rather than guessing or acting on the wrong
 focused pane. `tab.new --worktree auto|always|off` isolates an agent session in
 a Core-owned Git worktree (`auto` only when the origin checkout is busy or
 dirty); merge it back from the pane header or with `h2 worktree merge <target>`.
-`tab.new --view terminal|conversation` selects the initial view: `terminal`
-(default, full terminal) or `conversation` (structured conversation view).
-`processing` is accepted as a legacy alias for `terminal`.
+`tab.new --view terminal|conversation|processing` is accepted for compatibility,
+but new tabs always open in the terminal view (`conversation` and `processing`
+normalize to `terminal`). Switch to the structured conversation view inside an
+existing terminal with `terminal.view`.
 
 ```sh
 herdr2 do space.new --name api --folder /path/to/api

@@ -89,7 +89,7 @@ python3 scripts/qa/runner.py --tier L0,L1,L2,L3
 
 **分层说明（L0–L3）**：
 - **L0（静态契约与冒烟）**：Schema 校验、`h2 --version` / `h2 schema` / `herdr2 commands` / `herdr2 check` Mod 静态渲染预检；
-- **L1（Core 与协议集成）**：沙盒内 `h2` 守护进程、PTY 终端（`t*`）、无头 ACP 会话（`a*`）、串行 Inbox / `--steer`、权限状态机、文件与 `checkpoint` 操作；
+- **L1（Core 与协议集成）**：沙盒内 `h2` 守护进程、PTY/CLI 会话（`t*`）、持久通信协议（`h2 message`/`task`/`artifact`）、终端/对话双视图事件投影、Pair CLI Worker、`h2 migration` 迁移工具、权限状态机、文件与 `checkpoint` 操作；
 - **L2（Desktop UI 与窗口编排）**：沙盒离屏窗口启动、`space/tab/pane` 布局控制、Mod 加载状态（`status` 零报错）、中英文切换与渲染帧截图（`shot`）；
 - **L3（端到端复合流与韧性）**：`server restart` 会话恢复（`--keep`）、父子联动清理（`die_with_parent`）、Drove DAG 编排与 `drove-web` 接口验证。
 
@@ -118,8 +118,8 @@ scripts/qa/sandbox.sh app shot "qa/reports/<run_id>/evidence/probe-zh-space.png"
 **五大必测攻击维度**（按受影响模块挑选组合）：
 1. **非法参数与类型边界**：未知参数名、非字符串 Target ID（如给 `pane` / `terminal` 传数字 `123` 或布尔值）、缺失必填字段、空串/超长字符串、非法枚举值（验证返回清晰结构化报错且进程不崩溃、不弹窗卡死）；
 2. **特殊路径与字符集**：包含**中文、空格、括号、引号或 Emoji** 的工作区目录（如 `测试 目录 (v1)`）、多字节 UTF-8 终端输出流与长行折行；
-3. **并发竞争与高频连击**：快速连续执行 `space.new` → `pane.split` → `pane.swap` → `pane.detach` → `space.close`，或对同一无头 Agent 连续 `h2 send` 叠加 `--steer` / `interrupt` / `kill`；
-4. **守护进程重启与断连恢复**：启动带 `--keep` 的终端或 ACP 会话后执行 `scripts/qa/sandbox.sh h2 server restart`，验证会话恢复、状态不丢失、无孤儿残留进程，以及桌面端 `status` 自动重连恢复；
+3. **并发竞争与高频连击**：快速连续执行 `space.new` → `pane.split` → `pane.swap` → `pane.detach` → `space.close`，或对同一 CLI 会话连续执行 `h2 message send` / `h2 send` 叠加 `--steer` / `interrupt` / `kill`；
+4. **守护进程重启与断连恢复**：启动带 `--keep` 的 CLI 会话/终端后执行 `scripts/qa/sandbox.sh h2 server restart`，验证会话恢复、消息/任务事件不丢失、无孤儿残留进程，以及桌面端 `status` 自动重连恢复；
 5. **Mod 静态健康与运行态一致性**：对涉及改动的内置/自定义 Mod 执行 `scripts/qa/sandbox.sh app check <mod_path>`，并在窗口操作后检查 `scripts/qa/sandbox.sh app status` 中不存在隐藏的 JS / 文件加载错误。
 
 ### Step 4：AI 多模态视觉审查（Multimodal Visual Inspection）
@@ -131,7 +131,7 @@ scripts/qa/sandbox.sh app shot "qa/reports/<run_id>/evidence/probe-zh-space.png"
 1. **黑屏 / 空白 / 未完成首帧渲染**：整窗纯黑、纯白、终端区域空白无提示符、组件骨架未加载完成；
 2. **文字重叠 / 截断异常 / 溢出越界**：窄分屏、高缩放（`app.zoom_in`）或多标签页挤压下，标题栏、侧栏 `Agents` 树、底部状态栏或按钮文字互相重叠、缺少省略号直接硬切或超出容器边界；
 3. **中英文翻译遗漏（i18n 漏翻与混排）**：切换 `zh-CN` 后界面仍残留未翻译英文词条或原始 i18n key，或切换 `en` 后残留硬编码中文；
-4. **暗亮主题对比度与状态辨识度**：前景文字与背景色对比度过低难以阅读、选中/聚焦边框不可见、`working` / `blocked` / `done` / `ACP` 状态徽标颜色失真；
+4. **暗亮主题对比度与状态辨识度**：前景文字与背景色对比度过低难以阅读、选中/聚焦边框不可见、`working` / `blocked` / `done` / `CLI` 与对话视图状态徽标颜色失真；
 5. **弹窗遮挡与图层残留**：`terminal.peek`、`app.palette`、`app.settings`、`new-menu`、`toast` 打开时遮挡关键交互控件或超出窗口可视区，关闭后遮罩/残影未清除。
 
 ### Step 5：独立复现与结构化汇报（Minimal Reproduction & Structured Reporting）
@@ -141,7 +141,7 @@ scripts/qa/sandbox.sh app shot "qa/reports/<run_id>/evidence/probe-zh-space.png"
    - 无法稳定复现的偶发异常，需至少补充 3 次重试观察，若确属竞态条件（Race Condition），在报告中注明复现概率与触发条件，不得凭猜测臆造缺陷；
    - 若确认是测试用例断言过时而非产品缺陷，直接修复对应 `qa/cases/*.yaml` 并重跑验证，不记为产品 Bug。
 2. **严重度分级标准（P0–P3）**：
-   - **`P0`（致命 / 阻断发布）**：Core 或 App 崩溃（panic / segfault / 闪退）、用户数据或状态文件损坏、沙盒/权限护栏失效越界、主流程（守护进程启动、PTY 终端读写、ACP 会话运行、主窗口渲染）完全不可用；
+   - **`P0`（致命 / 阻断发布）**：Core 或 App 崩溃（panic / segfault / 闪退）、用户数据或状态文件损坏、沙盒/权限护栏失效越界、主流程（守护进程启动、PTY 终端读写、CLI 会话与双视图运行、主窗口渲染）完全不可用；
    - **`P1`（严重 / 核心受损）**：核心功能失效或死锁挂起（如 `server restart` 丢失 `--keep` 会话、Drove 调度卡死、权限审批无法放行/拒绝、核心面板黑屏或无法交互），且无合理绕过手段；
    - **`P2`（一般 / 局部缺陷）**：边界输入报错模糊或未拦截、特殊字符/空格路径下功能异常、局部 UI 文字重叠/截断/弹窗遮挡、非核心子命令行为与预期不符；
    - **`P3`（轻微 / 体验瑕疵）**：中英文漏翻或术语不统一、细微像素对齐/间距/对比度瑕疵、文案与日志可读性问题。
@@ -288,7 +288,7 @@ tasks:
 Herdr2 采用**代码与活测试清单同仓演进**机制。任何开发者或编码 Agent 在完成功能开发或架构变更时，提交前必须同步维护 QA 资产：
 
 1. **何时必须同步更新 QA 清单**：
-   - 在 `herdr-core` 新增/修改 JSON-RPC 方法、`h2` CLI 子命令/参数、ACP/PTY 状态流转或 Drove 协议；
+   - 在 `herdr-core` 新增/修改 JSON-RPC 方法、`h2` CLI 子命令/参数、CLI/PTY 会话、通信协议、双视图事件投影、`h2 migration` 或 Drove 协议；
    - 在 `herdr-app` 新增/修改内置窗口控制命令（`herdr2 commands`）、快捷键或 `herdr-app/defaults/{mods,frame,layouts,themes}/*`；
    - 在 `drove-web` 新增/修改页面视图、API 消费逻辑或 SSE 事件处理。
 2. **四步同步动作**：

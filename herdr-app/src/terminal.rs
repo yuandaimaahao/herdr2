@@ -1,7 +1,9 @@
 //! A pane showing one core terminal: bytes in from the core, frames drawn
 //! with GPUI, keys and mouse encoded by libghostty-vt and sent back.
 
+mod clipboard;
 mod drag_paths;
+mod scroll;
 mod status_infer;
 
 pub(crate) use status_infer::{
@@ -2584,214 +2586,16 @@ impl TerminalView {
     }
 }
 
-#[derive(Debug, PartialEq)]
-pub enum ScrollTarget {
-    Lines(isize),
-    Pages(f64),
-    Top,
-    Bottom,
-}
+pub use scroll::{ScrollTarget, scroll_target};
+use scroll::{
+    pages_to_lines, scrollbar_grab_at, scrollbar_lane, scrollbar_row_at, scrollbar_thumb,
+    selection_scroll_lines,
+};
+use clipboard::{
+    copied_files, image_file, is_temporary_screenshot, paste_image_bytes, put_answer, refusal_notice,
+    stage_temporary_screenshot,
+};
 
-pub fn scroll_target(args: &Value) -> Result<ScrollTarget, String> {
-    let given: Vec<&str> = ["lines", "pages", "to"].into_iter().filter(|key| is_given(args, key)).collect();
-    match given.as_slice() {
-        [] => Err("terminal.scroll needs one of lines, pages, to".into()),
-        ["lines"] => whole_lines_arg(args).map(ScrollTarget::Lines),
-        ["pages"] => pages_arg(args).map(ScrollTarget::Pages),
-        ["to"] => edge_arg(args),
-        _ => Err(format!("terminal.scroll takes one of lines, pages, to, not {}", given.join(" and "))),
-    }
-}
-
-fn is_given(args: &Value, key: &str) -> bool {
-    args.get(key).is_some_and(|value| !value.is_null())
-}
-
-fn whole_lines_arg(args: &Value) -> Result<isize, String> {
-    let value = &args["lines"];
-    value.as_i64().and_then(|lines| isize::try_from(lines).ok()).ok_or_else(|| format!("terminal.scroll lines is not a whole number: {value}"))
-}
-
-fn pages_arg(args: &Value) -> Result<f64, String> {
-    let value = &args["pages"];
-    value.as_f64().filter(|pages| pages.is_finite()).ok_or_else(|| format!("terminal.scroll pages is not a finite number: {value}"))
-}
-
-fn edge_arg(args: &Value) -> Result<ScrollTarget, String> {
-    let value = &args["to"];
-    match value.as_str() {
-        Some("top") => Ok(ScrollTarget::Top),
-        Some("bottom") => Ok(ScrollTarget::Bottom),
-        _ => Err(format!("terminal.scroll to is \"top\" or \"bottom\", not {value}")),
-    }
-}
-
-fn pages_to_lines(pages: f64, rows: u16) -> isize {
-    (pages * f64::from(rows)).round() as isize
-}
-
-fn selection_scroll_lines(y: f32, cell_height: f32, rows: u16) -> isize {
-    let height = cell_height * rows as f32;
-    let outside = if y < 0.0 { y } else if y >= height { y - height + 1.0 } else { return 0 };
-    (outside / cell_height).abs().ceil().clamp(1.0, 5.0) as isize * if outside < 0.0 { -1 } else { 1 }
-}
-
-/// A scroll thumb's top and length in px inside a `track` px lane: the
-/// scrollable area is `total` rows, the `len`-row viewport sits `offset` rows
-/// from its top. None when nothing scrolls; `min` keeps a huge scrollback
-/// grabbable. The proportions are Herdr's scrollbar's.
-fn scrollbar_thumb(total: u64, offset: u64, len: u64, track: f32, min: f32) -> Option<(f32, f32)> {
-    if total <= len || len == 0 || track <= 0.0 {
-        return None;
-    }
-    let thumb = (track * len as f32 / total as f32).clamp(min.min(track), track);
-    let travel = track - thumb;
-    let top = if travel <= 0.0 { 0.0 } else { offset.min(total - len) as f32 / (total - len) as f32 * travel };
-    Some((top, thumb))
-}
-
-// Use existing padding when possible, otherwise overlay the last few pixels.
-// Scrollback appearing must not resize the terminal or reflow its output.
-fn scrollbar_lane(bounds: Bounds<Pixels>, origin: Point<Pixels>, text_width: Pixels, height: Pixels) -> Bounds<Pixels> {
-    let edge = bounds.origin.x + bounds.size.width;
-    let left = (origin.x + text_width).min(edge - px(8.0)).max(bounds.origin.x);
-    Bounds::new(point(left, origin.y), size(edge - left, height))
-}
-
-fn scrollbar_grab_at(top: f32, len: f32, y: f32) -> f32 {
-    if y >= top && y < top + len { y - top } else { len / 2.0 }
-}
-
-/// The scroll position a thumb dragged to `top` px lands on, as a row offset
-/// from the scrollback's top (`Vt::scroll_to_row`'s).
-fn scrollbar_row_at(total: u64, len: u64, track: f32, min: f32, top: f32) -> usize {
-    let Some((_, thumb)) = scrollbar_thumb(total, 0, len, track, min) else { return 0 };
-    let travel = track - thumb;
-    if travel <= 0.0 {
-        return 0;
-    }
-    (top.clamp(0.0, travel) / travel * (total - len) as f32).round() as usize
-}
-
-/// A live macOS screenshot thumbnail, dropped before it saved.
-///
-/// macOS writes such an image into a private `NSIRD_*` directory under
-/// `TemporaryItems` and grants read access to it only to the app that received
-/// the drop, and only until the thumbnail saves.
-fn is_temporary_screenshot(path: &Path) -> bool {
-    if !path.is_absolute() {
-        return false;
-    }
-    path.ancestors().skip(1).any(|directory| {
-        directory
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("NSIRD_"))
-            && directory
-                .parent()
-                .and_then(Path::file_name)
-                .is_some_and(|name| name == "TemporaryItems")
-    })
-}
-
-/// Whether these bytes are an image the pane can open.
-fn is_image_bytes(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.starts_with(&[0xff, 0xd8, 0xff])
-}
-
-/// Copies a live screenshot thumbnail somewhere a pane can read, and pastes
-/// that path instead.
-///
-/// macOS gives read access to the thumbnail's temporary file only to the app
-/// that received the drop; a pane's processes are children of the Herdr
-/// daemon, not of this app, so they cannot open it, and the file is gone
-/// within seconds. This app can read it now, so it copies the bytes into the
-/// temp directory and the pane gets a path that stays readable.
-fn stage_temporary_screenshot(paths: &[PathBuf]) -> Option<Vec<PathBuf>> {
-    let [path] = paths else {
-        return None;
-    };
-    if !is_temporary_screenshot(path) {
-        return None;
-    }
-    let bytes = std::fs::read(path).ok()?;
-    if !is_image_bytes(&bytes) {
-        return None;
-    }
-    let directory = std::env::temp_dir().join("herdr-drops");
-    std::fs::create_dir_all(&directory).ok()?;
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
-    let name = path.file_name()?.to_str()?;
-    let staged = directory.join(format!("{stamp}-{name}"));
-    std::fs::write(&staged, &bytes).ok()?;
-    Some(vec![staged])
-}
-
-/// Files on the clipboard: their text is only the bare path, which an agent
-/// reads as words, not as an image to attach.
-fn copied_files(item: &ClipboardItem) -> Option<Vec<std::path::PathBuf>> {
-    item.entries().iter().find_map(|e| match e {
-        ClipboardEntry::ExternalPaths(p) if !p.paths().is_empty() => Some(p.paths().to_vec()),
-        _ => None,
-    })
-}
-
-/// The clipboard's image saved to a file of its own, for its path to be pasted.
-/// `h2 put --json`'s answer: the path there, or why it refused (on stderr).
-fn put_answer(stdout: &[u8], stderr: &[u8]) -> Result<String, String> {
-    let json = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).unwrap_or_default();
-    if let Some(path) = json(stdout)["path"].as_str() {
-        return Ok(path.to_owned());
-    }
-    if let Some(why) = json(stderr)["error"]["message"].as_str() {
-        return Err(why.to_owned());
-    }
-    let text = String::from_utf8_lossy(stderr).trim().to_owned();
-    Err(if text.is_empty() { "h2 put gave no path".to_owned() } else { text })
-}
-
-fn refusal_notice(refused: &[(String, String)]) -> Option<(String, String)> {
-    match refused {
-        [] => None,
-        [(name, why)] => Some((format!("Couldn't send {name}"), why.clone())),
-        many => {
-            let mut why: Vec<&str> = many.iter().map(|(_, w)| w.as_str()).collect();
-            why.dedup();
-            Some((format!("Couldn't send {} files", many.len()), why.join("; ")))
-        }
-    }
-}
-
-fn image_file(item: &ClipboardItem) -> Option<std::path::PathBuf> {
-    let image = item.entries().iter().find_map(|e| match e {
-        ClipboardEntry::Image(i) => Some(i),
-        _ => None,
-    })?;
-    let (format, bytes) = paste_image_bytes(image.format, &image.bytes)?;
-    let ext = match format {
-        ImageFormat::Jpeg => "jpg",
-        ImageFormat::Gif => "gif",
-        ImageFormat::Webp => "webp",
-        ImageFormat::Svg => "svg",
-        _ => "png",
-    };
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    let path = std::env::temp_dir().join(format!("herdr-paste-{stamp}.{ext}"));
-    std::fs::write(&path, bytes).ok()?;
-    Some(path)
-}
-
-fn paste_image_bytes(format: ImageFormat, bytes: &[u8]) -> Option<(ImageFormat, std::borrow::Cow<'_, [u8]>)> {
-    let source = match format {
-        ImageFormat::Tiff => image::ImageFormat::Tiff,
-        ImageFormat::Bmp => image::ImageFormat::Bmp,
-        _ => return Some((format, std::borrow::Cow::Borrowed(bytes))),
-    };
-    let image = image::load_from_memory_with_format(bytes, source).ok()?;
-    let mut png = std::io::Cursor::new(Vec::new());
-    image.write_to(&mut png, image::ImageFormat::Png).ok()?;
-    Some((ImageFormat::Png, std::borrow::Cow::Owned(png.into_inner())))
-}
 
 fn mouse_mods(m: Modifiers) -> GhosttyMods {
     let mut mods = 0;

@@ -711,7 +711,6 @@ impl Core {
                 a.mode.clone(),
                 skip_perms,
                 a.config_overrides.clone(),
-                a.inject_mcp,
                 a.restart_env.clone(),
                 preset,
             );
@@ -742,7 +741,6 @@ impl Core {
                 mode,
                 dangerously_skip_permissions,
                 config_overrides,
-                inject_mcp,
                 restart_env,
                 preset_hint,
             ),
@@ -752,7 +750,6 @@ impl Core {
         tokio::spawn(async move {
             let has_custom_env = !restart_env.is_empty();
             let base_env = crate::platform::program_env_fast().await;
-            let mcp_exe = crate::client::exe_path().map(|p| p.display().to_string()).unwrap_or_else(|| "herdr2".into());
             let env = crate::api::child_env(base_env, restart_env);
             let cwd = if std::path::Path::new(&orig_cwd).is_dir() {
                 orig_cwd
@@ -760,20 +757,14 @@ impl Core {
                 env.get("HOME").or_else(|| env.get("USERPROFILE")).cloned().unwrap_or_else(|| "/".into())
             };
             let (env, scope) = crate::api::agent_env(&self, id, &cwd, env);
-            let mcp_profile = {
+            {
                 let mut st = self.lock();
-                let prof = st
-                    .reg
-                    .agents
-                    .get(&id)
-                    .and_then(|a| a.labels.contains_key("drove.worker").then(|| "drove-worker".to_string()));
                 if let Some(a) = st.reg.agents.get_mut(&id) {
                     a.scope = Some(scope);
                     a.cwd = cwd.clone();
                 }
                 self.save(&st);
-                prof
-            };
+            }
             let socket_str = self.paths.socket.display().to_string();
             let has_prior_session = resume_session_id.is_some();
             let mut spec = SpawnSpec {
@@ -789,9 +780,6 @@ impl Core {
                 mode,
                 dangerously_skip_permissions,
                 config_overrides,
-                inject_mcp,
-                mcp_profile,
-                mcp_exe: mcp_exe.clone(),
                 socket: socket_str.clone(),
                 handshake_timeout: None,
             };
@@ -823,7 +811,7 @@ impl Core {
                         && let Some((started, warm_scope)) =
                             self.warm_pool.claim(key, &spec, self.settings().idle_park_below_available_mb).await
                     {
-                        self.warm_pool.schedule_warm(&self, preset_hint.clone(), key.clone(), socket_str, mcp_exe);
+                        self.warm_pool.schedule_warm(&self, preset_hint.clone(), key.clone(), socket_str);
                         return Ok::<_, crate::rpc::RpcError>((started, Some(warm_scope)));
                     }
                     let lazy_fb: Option<Box<dyn FnOnce() -> Option<String> + Send>> =
@@ -842,7 +830,7 @@ impl Core {
                     let started = acp::spawn_session_with_fallback_loader(spec, lazy_fb).await?;
                     self.warm_pool.record_cold_spawn(&argv_for_stats, t0.elapsed());
                     if let Some(key) = warm_key {
-                        self.warm_pool.schedule_warm(&self, preset_hint.clone(), key, socket_str, mcp_exe);
+                        self.warm_pool.schedule_warm(&self, preset_hint.clone(), key, socket_str);
                     }
                     Ok((started, None))
                 } => match res {
@@ -1132,7 +1120,6 @@ impl Core {
                     a.mode.clone(),
                     skip_perms,
                     a.config_overrides.clone(),
-                    a.inject_mcp,
                     a.restart_env.clone(),
                 ));
             }
@@ -1156,7 +1143,6 @@ impl Core {
 
         if !candidates.is_empty() {
             let base_env = crate::platform::program_env().await;
-            let mcp_exe = crate::client::exe_path().map(|p| p.display().to_string()).unwrap_or_else(|| "herdr2".into());
 
             for (
                 id,
@@ -1171,13 +1157,11 @@ impl Core {
                 mode,
                 dangerously_skip_permissions,
                 config_overrides,
-                inject_mcp,
                 restart_env,
             ) in candidates
             {
                 let core = Arc::clone(&self);
                 let base_env = base_env.clone();
-                let mcp_exe = mcp_exe.clone();
                 let sem = acp_recovery_semaphore(&argv);
                 tokio::spawn(async move {
                     let Ok(_permit) = sem.acquire_owned().await else {
@@ -1196,19 +1180,14 @@ impl Core {
                         env.get("HOME").or_else(|| env.get("USERPROFILE")).cloned().unwrap_or_else(|| "/".into())
                     };
                     let (env, scope) = crate::api::agent_env(&core, id, &cwd, env);
-                    let mcp_profile = {
+                    {
                         let mut st = core.lock();
-                        let prof =
-                            st.reg.agents.get(&id).and_then(|a| {
-                                a.labels.contains_key("drove.worker").then(|| "drove-worker".to_string())
-                            });
                         if let Some(a) = st.reg.agents.get_mut(&id) {
                             a.scope = Some(scope);
                             a.cwd = cwd.clone();
                         }
                         core.save(&st);
-                        prof
-                    };
+                    }
 
                     let spec = SpawnSpec {
                         address: address.clone(),
@@ -1223,9 +1202,6 @@ impl Core {
                         mode,
                         dangerously_skip_permissions,
                         config_overrides,
-                        inject_mcp,
-                        mcp_profile,
-                        mcp_exe,
                         socket: core.paths.socket.display().to_string(),
                         handshake_timeout: None,
                     };

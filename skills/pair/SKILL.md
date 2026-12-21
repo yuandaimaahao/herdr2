@@ -3,6 +3,12 @@ name: pair
 description: "Use Herdr2 Pair for versioned CLI worker tasks with durable receipts, review and delivery."
 ---
 
+<!-- skill-meta
+skill_version: "2.1.0"
+min_core_version: "2.1.0"
+core_capabilities: ["message", "task", "artifact", "pair", "communication", "conversation_view", "terminal_view"]
+-->
+
 # Pair CLI Skill
 
 Pair has one Main CLI session and one Worker CLI session. Both use `h2 pair` and

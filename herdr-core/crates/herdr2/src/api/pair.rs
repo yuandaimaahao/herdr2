@@ -28,6 +28,18 @@ pub(super) async fn forward_if_remote<T: serde::de::DeserializeOwned>(
     Ok(Some(parsed))
 }
 
+fn bridge_pair(
+    core: Ctx<'_>,
+    kind: &str,
+    main: &str,
+    sub: Option<&str>,
+    dispatch_id: Option<&str>,
+    task_id: Option<&str>,
+    payload: serde_json::Value,
+) {
+    let _ = core.communication.bridge_pair_event(kind, main, sub, dispatch_id, task_id, payload);
+}
+
 pub(super) async fn pair_config_get(core: Ctx<'_>, p: PairConfigGetParams) -> Result<PairConfig, RpcError> {
     if let Some(r) = forward_if_remote(core, p.on.as_deref(), "pair.config.get", json!({})).await? {
         return Ok(r);
@@ -109,7 +121,19 @@ pub(super) async fn pair_unbind(core: Ctx<'_>, p: PairUnbindParams) -> Result<Pa
 }
 
 pub(super) async fn pair_acknowledge(core: Ctx<'_>, p: PairAcknowledgeParams) -> Result<PairAcknowledgement, RpcError> {
-    core.pair.acknowledge(core.core, p)
+    let caller = p.caller.clone();
+    let notice_id = p.notice_id.clone();
+    let result = core.pair.acknowledge(core.core, p)?;
+    bridge_pair(
+        core,
+        "acknowledged",
+        &caller,
+        None,
+        None,
+        None,
+        json!({"notice_id": notice_id, "acknowledged_ms": result.acknowledged_ms}),
+    );
+    Ok(result)
 }
 
 pub(super) async fn pair_bypass(core: Ctx<'_>, p: PairBypassParams) -> Result<PairBypassResult, RpcError> {
@@ -154,7 +178,18 @@ pub(super) async fn pair_dispatch(core: Ctx<'_>, p: PairDispatchParams) -> Resul
     {
         return Ok(r);
     }
-    core.pair.dispatch(core.core, p).await
+    let objective = p.task.clone();
+    let result = core.pair.dispatch(core.core, p).await?;
+    let _ = core.communication.bridge_pair_dispatch(
+        &result.main_addr,
+        &result.sub_addr,
+        &result.dispatch_id,
+        result.task_id.as_deref(),
+        &objective,
+        &result.status,
+        &result.summary,
+    );
+    Ok(result)
 }
 
 use crate::pair::mailbox::{PairMailboxParams, PairMailboxResult, PairWorkerParams};
@@ -163,19 +198,122 @@ pub(super) async fn pair_resume(
     core: Ctx<'_>,
     p: crate::pair::dialogue::PairResumeParams,
 ) -> Result<PairDispatchResult, RpcError> {
-    core.pair.resume_dialogue(core.core, p).await
+    let result = core.pair.resume_dialogue(core.core, p).await?;
+    let _ = core.communication.bridge_pair_dispatch(
+        &result.main_addr,
+        &result.sub_addr,
+        &result.dispatch_id,
+        result.task_id.as_deref(),
+        "",
+        &result.status,
+        &result.summary,
+    );
+    Ok(result)
 }
 
 pub(super) async fn pair_worker(core: Ctx<'_>, p: PairWorkerParams) -> Result<PairMailboxResult, RpcError> {
-    core.pair.worker_message(core.core, p).await
+    use crate::pair::mailbox::WorkerAction;
+    let action = match &p.action {
+        WorkerAction::Task => "task",
+        WorkerAction::Progress => "progress",
+        WorkerAction::Ask => "ask",
+        WorkerAction::Propose => "propose",
+        WorkerAction::Blocked => "blocked",
+        WorkerAction::Ack => "ack",
+        WorkerAction::Inbox => "inbox",
+    };
+    let main = p.main.clone();
+    let sub = p.caller.clone();
+    let dispatch_id = p.dispatch_id.clone();
+    let task_id = p.task_id.clone();
+    let result = core.pair.worker_message(core.core, p).await?;
+    let kind = match action {
+        "ask" | "propose" => "waiting_reply",
+        "blocked" => "blocked",
+        "progress" => "progress",
+        "ack" => "acknowledged",
+        "task" => "task",
+        _ => "",
+    };
+    if !kind.is_empty() {
+        bridge_pair(
+            core,
+            kind,
+            &main,
+            Some(&sub),
+            Some(&dispatch_id),
+            Some(&task_id),
+            json!({"action": action, "status": result.status, "cursor": result.cursor}),
+        );
+    }
+    Ok(result)
 }
 
 pub(super) async fn pair_mailbox(core: Ctx<'_>, p: PairMailboxParams) -> Result<PairMailboxResult, RpcError> {
-    core.pair.mailbox(core.core, p).await
+    use crate::pair::mailbox::MainAction;
+    let action = match &p.action {
+        MainAction::Inbox => "inbox",
+        MainAction::Wait => "wait",
+        MainAction::Reply => "reply",
+    };
+    let main = p.caller.clone();
+    let dispatch_id = p.dispatch_id.clone();
+    let reply_to = p.reply_to.clone();
+    let text = p.text.clone();
+    let result = core.pair.mailbox(core.core, p).await?;
+    if action == "reply" {
+        bridge_pair(
+            core,
+            "reply",
+            &main,
+            None,
+            Some(&dispatch_id),
+            Some(&result.task_id),
+            json!({"reply_to": reply_to, "text": text, "cursor": result.cursor, "status": result.status}),
+        );
+    } else {
+        let waiting: Vec<&str> = result
+            .messages
+            .iter()
+            .filter(|message| {
+                matches!(
+                    message.kind,
+                    crate::pair::mailbox::MessageKind::Question
+                        | crate::pair::mailbox::MessageKind::Proposal
+                        | crate::pair::mailbox::MessageKind::Blocked
+                )
+            })
+            .map(|message| message.message_id.as_str())
+            .collect();
+        if !waiting.is_empty() {
+            bridge_pair(
+                core,
+                "waiting_reply",
+                &main,
+                None,
+                Some(&dispatch_id),
+                Some(&result.task_id),
+                json!({"pending": result.pending, "message_ids": waiting, "status": result.status}),
+            );
+        }
+    }
+    Ok(result)
 }
 
 pub(super) async fn pair_receipt(core: Ctx<'_>, p: PairReceiptParams) -> Result<PairReceiptAck, RpcError> {
-    core.pair.record_receipt(core.core, p)
+    let main = p.main.clone();
+    let sub = p.caller.clone();
+    let result = core.pair.record_receipt(core.core, p)?;
+    bridge_pair(
+        core,
+        "finished",
+        &main,
+        Some(&sub),
+        Some(&result.dispatch_id),
+        None,
+        json!({"task_rev": result.task_rev, "digest": result.digest}),
+    );
+    Ok(result)
 }
 
 pub(super) async fn pair_steer_active(core: Ctx<'_>, p: PairSteerParams) -> Result<PairSteerResult, RpcError> {
@@ -187,12 +325,24 @@ pub(super) async fn pair_steer_active(core: Ctx<'_>, p: PairSteerParams) -> Resu
 
 pub(super) async fn pair_steer(core: Ctx<'_>, p: PairSteerParams) -> Result<PairSteerResult, RpcError> {
     let method = if p.dispatch_id.is_some() { "pair.steer.active" } else { "pair.steer" };
+    let dispatch_id = p.dispatch_id.clone();
+    let task_id = p.revision.as_ref().and_then(|revision| revision.task_id.clone());
     if let Some(r) =
         forward_if_remote(core, p.on.as_deref(), method, serde_json::to_value(&p).unwrap_or_default()).await?
     {
         return Ok(r);
     }
-    core.pair.steer(core.core, p).await
+    let result = core.pair.steer(core.core, p).await?;
+    bridge_pair(
+        core,
+        "steered",
+        &result.main_addr,
+        Some(&result.sub_addr),
+        dispatch_id.as_deref(),
+        task_id.as_deref(),
+        json!({"delivered": result.delivered, "status": result.status, "task_version": result.task_version}),
+    );
+    Ok(result)
 }
 
 pub(super) async fn pair_inspect(core: Ctx<'_>, p: PairInspectParams) -> Result<PairInspectResult, RpcError> {
@@ -232,7 +382,18 @@ pub(super) async fn pair_merge(core: Ctx<'_>, p: PairMergeParams) -> Result<Pair
     {
         return Ok(r);
     }
-    core.pair.merge(core.core, p).await
+    let result = core.pair.merge(core.core, p).await?;
+    let kind = if result.merged { "merged" } else { "merge_failed" };
+    bridge_pair(
+        core,
+        kind,
+        &result.main_addr,
+        None,
+        Some(&result.dispatch_id),
+        None,
+        json!({"status": result.status, "merged": result.merged, "landed_commit": result.landed_commit, "target_branch": result.target_branch, "reason": result.reason}),
+    );
+    Ok(result)
 }
 
 pub(super) async fn pair_merged(core: Ctx<'_>, p: PairMergedParams) -> Result<PairMergedResult, RpcError> {
@@ -250,7 +411,17 @@ pub(super) async fn pair_reject(core: Ctx<'_>, p: PairRejectParams) -> Result<Pa
     {
         return Ok(r);
     }
-    core.pair.reject(core.core, p).await
+    let result = core.pair.reject(core.core, p).await?;
+    bridge_pair(
+        core,
+        "rejected",
+        &result.main_addr,
+        None,
+        Some(&result.dispatch_id),
+        None,
+        json!({"status": result.status, "patch_file": result.patch_file}),
+    );
+    Ok(result)
 }
 
 pub(super) async fn pair_rebase(
@@ -288,7 +459,17 @@ pub(super) async fn pair_rollback(core: Ctx<'_>, p: PairRollbackParams) -> Resul
     {
         return Ok(r);
     }
-    core.pair.rollback(core.core, p).await
+    let result = core.pair.rollback(core.core, p).await?;
+    bridge_pair(
+        core,
+        "rollback",
+        &result.main_addr,
+        None,
+        Some(&result.dispatch_id),
+        None,
+        json!({"status": result.status, "mode": result.mode, "restored_files": result.restored_files, "restored_ref": result.restored_ref}),
+    );
+    Ok(result)
 }
 
 /// Preview-only variant of `pair.rollback`: forces `dry_run` and reports
@@ -341,22 +522,44 @@ pub(super) async fn pair_reset(core: Ctx<'_>, p: PairResetParams) -> Result<Pair
 }
 
 pub(super) async fn pair_takeover(core: Ctx<'_>, p: PairTakeoverParams) -> Result<PairTakeoverResult, RpcError> {
+    let dispatch_id = p.dispatch_id.clone();
     if let Some(r) =
         forward_if_remote(core, p.on.as_deref(), "pair.takeover", serde_json::to_value(&p).unwrap_or_default()).await?
     {
         return Ok(r);
     }
-    core.pair.takeover(core.core, p).await
+    let result = core.pair.takeover(core.core, p).await?;
+    bridge_pair(
+        core,
+        "takeover",
+        &result.main_addr,
+        None,
+        dispatch_id.as_deref(),
+        None,
+        json!({"worktree": result.worktree, "base_commit": result.base_commit, "files": result.files.len()}),
+    );
+    Ok(result)
 }
 
 pub(super) async fn pair_finish(core: Ctx<'_>, p: PairFinishParams) -> Result<PairMergeResult, RpcError> {
     let method = "pair.finish";
+    let task_id = p.task_id.clone();
     if let Some(r) =
         forward_if_remote(core, p.on.as_deref(), method, serde_json::to_value(&p).unwrap_or_default()).await?
     {
         return Ok(r);
     }
-    core.pair.finish_takeover(core.core, p).await
+    let result = core.pair.finish_takeover(core.core, p).await?;
+    bridge_pair(
+        core,
+        "finished",
+        &result.main_addr,
+        None,
+        Some(&result.dispatch_id),
+        task_id.as_deref(),
+        json!({"status": result.status, "merged": result.merged, "landed_commit": result.landed_commit}),
+    );
+    Ok(result)
 }
 
 pub(super) async fn pair_worktrees(core: Ctx<'_>, p: PairWorktreesParams) -> Result<PairWorktreesResult, RpcError> {

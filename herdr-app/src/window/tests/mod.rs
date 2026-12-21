@@ -33,6 +33,41 @@ pub(super) fn in_own_process(name: &str) {
     assert!(out.status.success() && log.contains("1 passed"), "{log}");
 }
 
+/// A core that answers every call at once and records each `(method, params)`
+/// request for assertions that inspect labels as well as launches.
+pub(super) fn answering_requests() -> (std::sync::Arc<crate::hc::Core>, std::sync::mpsc::Receiver<(String, serde_json::Value)>) {
+    use serde_json::{Value, json};
+    use std::process::Stdio;
+    use std::sync::atomic::AtomicU64;
+    use std::sync::{Arc, Mutex, mpsc};
+    let (writer, frames) = mpsc::channel::<Vec<u8>>();
+    let (requests_tx, requests) = mpsc::channel();
+    let (lost_tx, lost) = async_channel::bounded(1);
+    std::mem::forget(lost_tx);
+    let routes = Arc::new(Mutex::new(crate::hc::Routes::default()));
+    let replies = routes.clone();
+    std::thread::spawn(move || {
+        for (n, frame) in frames.into_iter().enumerate() {
+            let Some(Ok(req)) = frame.get(herdr_proto::wire::HEADER..).map(serde_json::from_slice::<Value>) else { continue };
+            let method = req["method"].as_str().unwrap_or_default().to_owned();
+            let params = req["params"].clone();
+            let _ = requests_tx.send((method.clone(), params.clone()));
+            let result = if method == "terminal.run" {
+                json!({ "address": format!("t{}", 100 + n) })
+            } else {
+                json!({})
+            };
+            let id = req["id"].as_u64().unwrap_or_default();
+            if let Some(tx) = replies.lock().unwrap().replies.remove(&id) {
+                let _ = tx.send(Ok(result));
+            }
+        }
+    });
+    let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let core = Arc::new(crate::hc::Core { hello: Value::Null, writer, routes, next_id: AtomicU64::new(1), child: Mutex::new(Some(child)), lost, mux: None });
+    (core, requests)
+}
+
 /// In the process `in_own_process` started for `name`: whether to go on.
 pub(super) fn running_alone(name: &str) -> bool {
     std::env::var("HERDR2_TEST_WINDOW").as_deref() == Ok(name)

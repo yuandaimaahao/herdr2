@@ -1,21 +1,12 @@
 use super::*;
 
 #[gpui::test]
-fn settings_drove_renders_policies_codex_fast_and_english_drove_label(cx: &mut TestAppContext) {
+fn settings_renders_cli_agents_migration_card_and_ai_controls(cx: &mut TestAppContext) {
     cx.update(gpui_shell::init);
     let staged = Staged::new();
 
-    let en_tree = describe(
-        cx,
-        &staged,
-        "frame/settings",
-        true,
-        json!({ "section": "drove" }),
-        updates("current", "current"),
-        Some("this.droveSectionEnabled = true; this.section = 'drove'; this.droveData = { config: { roles: { reviewer: { label: 'Reviewer', access: 'readonly', primary: { agent: 'codex', model: 'gpt-6.1-sol', effort: 'high', fast: true }, fallbacks: [] } }, ai: { enabled: true, verifyDigest: true, handoverCompact: false, autoTitle: true, taskEnrich: true, conflictPolicy: 'warn', questionMode: 'draft', loopDetect: 'steer_once' } }, aiStatus: { switches: { verifyDigest: true, handoverCompact: false, autoTitle: true, taskEnrich: true, conflictPolicy: 'warn', questionMode: 'draft', loopDetect: 'steer_once' } }, agents: { fullProbe: true, agents: [{ id: 'codex', installed: true, models: ['gpt-6.1-sol'] }] } };"),
-    )
-    .unwrap();
-    let default_drove_tree = describe(
+    // The Drove settings section was removed in 2.1.0; an old "drove" request falls back to Look.
+    let default_tree = describe(
         cx,
         &staged,
         "frame/settings",
@@ -26,27 +17,47 @@ fn settings_drove_renders_policies_codex_fast_and_english_drove_label(cx: &mut T
     )
     .unwrap();
     assert!(
-        !default_drove_tree.contains("st-s-drove"),
-        "Drove settings nav should stay hidden by default: {default_drove_tree}"
+        !default_tree.contains("st-s-drove"),
+        "Drove settings nav should stay removed in 2.1.0: {default_tree}"
     );
+    assert!(
+        default_tree.contains("st-body-look"),
+        "Unknown drove section should fall back to Look: {default_tree}"
+    );
+
+    // CLI Agents page renders detected CLIs, bundled Skills, and the migration card.
+    let agents_en_tree = describe(
+        cx,
+        &staged,
+        "frame/settings",
+        true,
+        json!({ "section": "agents" }),
+        updates("current", "current"),
+        Some("this.droveData = { config: { roles: {} }, ai: { enabled: true }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'codex', installed: true, models: ['gpt-6.1-sol'] }] } }; this.migrationStatus = { acp_sessions: [], session_summary: { total: 0, archived: 0, read_only: 0, transcript_entries: 0 }, legacy_config_keys: [], inject_mcp_configured: false, mcp_candidates: [], third_party_mcp_count: 0, dismissed: false, notice: null, state_path: '/fixture/migration.json' };"),
+    )
+    .unwrap();
     for expected in [
-        "CONTROL-PLANE AI POLICIES",
-        "Verify Digest",
-        "Handover Compact",
-        "Conflict Policy",
-        "Loop Detect",
-        "⚡ Fast",
-        "Open AI Settings →",
-        "st-dr-open-ai",
+        "st-agents-page",
+        "CLI AGENTS",
+        "DETECTED CLI AGENTS",
+        "st-agents-list",
+        "st-ag-cli-codex",
+        "HERDR2 SKILLS",
+        "st-agents-skills",
+        "st-migration-card",
+        "ACP / MCP MIGRATION",
+        "st-migration-sessions-empty",
+        "No archived ACP sessions found.",
+        "No legacy ACP or MCP items remain.",
     ] {
         assert!(
-            en_tree.contains(expected),
-            "EN drove settings missing {expected}: {en_tree}"
+            agents_en_tree.contains(expected),
+            "EN CLI agents settings missing {expected}: {agents_en_tree}"
         );
     }
     assert!(
-        !en_tree.contains("Send feedback"),
-        "Send feedback should be suppressed: {en_tree}"
+        !agents_en_tree.contains("Send feedback"),
+        "Send feedback should be suppressed: {agents_en_tree}"
     );
 
     // Dedicated top-level Settings -> AI tab renders model params, core semantic switches, and cache stats.
@@ -95,7 +106,7 @@ fn settings_drove_renders_policies_codex_fast_and_english_drove_label(cx: &mut T
 
     let mut zh_values = fixture(
         true,
-        json!({ "section": "drove" }),
+        json!({ "section": "agents" }),
         updates("current", "current"),
     );
     zh_values.get_mut("settings").unwrap()["language"] = json!("zh-CN");
@@ -104,25 +115,25 @@ fn settings_drove_renders_policies_codex_fast_and_english_drove_label(cx: &mut T
         &staged,
         "frame/settings",
         zh_values,
-        Some("this.droveSectionEnabled = true; this.section = 'drove'; this.droveData = { config: { roles: { reviewer: { label: 'Reviewer', access: 'readonly', primary: { agent: 'codex', model: null, effort: 'high', fast: false }, fallbacks: [] } }, ai: { enabled: true } }, aiStatus: { switches: { verifyDigest: true, handoverCompact: true, autoTitle: true, taskEnrich: true, conflictPolicy: 'warn', questionMode: 'draft', loopDetect: 'off' } }, agents: { fullProbe: true, agents: [{ id: 'codex', installed: true, models: ['gpt-6.1-sol'] }] } };"),
+        Some("this.droveData = { config: { roles: {} }, ai: { enabled: true }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'codex', installed: true, models: ['gpt-6.1-sol'] }] } }; this.migrationStatus = { acp_sessions: [], session_summary: { total: 0, archived: 0, read_only: 0, transcript_entries: 0 }, legacy_config_keys: [], inject_mcp_configured: false, mcp_candidates: [], third_party_mcp_count: 0, dismissed: false, notice: null, state_path: '/fixture/migration.json' };"),
     )
     .unwrap();
     for expected in [
-        "Drove",
-        "控制面 AI 策略开关",
-        "Verify 失败摘要",
-        "交接上下文压缩",
-        "死循环检测",
-        "前往 AI 设置 →",
+        "CLI 智能体",
+        "已检测的 CLI 智能体",
+        "HERDR2 SKILLS",
+        "ACP / MCP 迁移",
+        "未发现已归档的旧 ACP 会话。",
+        "未发现需要迁移的旧 ACP/MCP 项目。",
     ] {
         assert!(
             zh_tree.contains(expected),
-            "zh-CN drove settings missing {expected}: {zh_tree}"
+            "zh-CN CLI agents settings missing {expected}: {zh_tree}"
         );
     }
     assert!(
         !zh_tree.contains("编队"),
-        "Settings should show English Drove in zh-CN: {zh_tree}"
+        "Settings should not render removed Drove labels: {zh_tree}"
     );
     assert!(
         !zh_tree.contains("发送反馈"),
@@ -163,7 +174,6 @@ fn settings_drove_renders_policies_codex_fast_and_english_drove_label(cx: &mut T
         );
     }
 }
-
 
 #[gpui::test]
 fn text_view_markdown_renders_local_data_and_http_images(cx: &mut TestAppContext) {
@@ -413,240 +423,43 @@ fn text_view_markdown_renders_local_data_and_http_images(cx: &mut TestAppContext
 
 
 #[gpui::test]
-fn drove_strength_picker_popup_and_trigger_stay_stationary_across_multi_select(
-    cx: &mut TestAppContext,
-) {
-    use gpui::{Modifiers, VisualTestContext, point, px};
-    use std::ops::Deref;
-
+fn settings_agents_migration_card_renders_legacy_items_and_archived_sessions(cx: &mut TestAppContext) {
     cx.update(gpui_shell::init);
     let staged = Staged::new();
-    let calls = Rc::new(RefCell::new(Calls::default()));
 
-    let mut values = fixture(
+    let tree = describe(
+        cx,
+        &staged,
+        "frame/settings",
         true,
-        json!({ "section": "drove" }),
+        json!({ "section": "agents" }),
         updates("current", "current"),
-    );
-    values.insert(
-        "settings".into(),
-        json!({ "language": "zh-CN" }),
-    );
-    let mut host = module(values, calls.clone());
-    // Stub async hc calls so init/saveDrovePatch resolve cleanly without touching real daemon.
-    host = host.async_function("hc", |_| {
-        Ok(async { Ok(to_host(&json!({ "code": 0, "stdout": "{}", "stderr": "" }))) })
-    });
-
-    gpui_shell::policy::set_default(
-        Policy::new()
-            .with_storage_path(staged.0.join("store-drove-str-pos.json"))
-            .with_capabilities(
-                Capabilities::new()
-                    .storage(true)
-                    .read_roots([staged.0.clone()]),
-            )
-            .with_host_module(host)
-            .unwrap(),
-    );
-
-    let runtime = staged.runtime();
-    let dir = staged.0.clone();
-    std::fs::write(
-        dir.join("main.js"),
-        r#"import { div } from "gpui-kit";
-import { setShared } from "herdr";
-import Real from "./frame/settings/main.js";
-export default class Scenario extends Real {
-  async loadDrove() {}
-  maybeAutoProbeDrove() {}
-  init(props, cx) {
-    super.init(props, cx);
-    this.droveSectionEnabled = true;
-    this.section = 'drove';
-    this.droveData = {
-      config: {
-        roles: {
-          coder: {
-            label: "程序员",
-            access: "writable",
-            primary: { agent: "claude", model: "claude-opus-4-6", effort: "high", strengths: [] },
-            fallbacks: [],
-          },
-        },
-        ai: { enabled: true, baseUrl: "https://api.example.com/v1", model: "m1" },
-      },
-      aiStatus: { configured: true, switches: {} },
-      agents: {
-        fullProbe: true,
-        agents: [{ id: "claude", installed: true, models: ["claude-opus-4-6"] }],
-      },
-    };
-    this.droveCallWithJsonFile = async (_args, patch) => ({
-      ...this.droveData,
-      config: { ...this.droveData.config, ...patch },
-    });
-  }
-  droveStrengthPicker(t, id, roleId, idx, currentStrengths, onChange, cx) {
-    setShared("test.strengths", currentStrengths);
-    return div()
-      .id(`test-str-wrap-${id}`)
-      .flex()
-      .flex_none()
-      .on_mouse_move((e) => setShared("test.trigger_bounds", e.bounds))
-      .child(super.droveStrengthPicker(t, id, roleId, idx, currentStrengths, onChange, cx));
-  }
-}
-"#,
+        Some("this.migrationStatus = { acp_sessions: [{ session_id: 'sess-legacy-1', address: 'a1', agent: 'pi', archived: true, read_only: true, cwd: '/fixture/project', transcript_entries: 2, summary: 'Legacy ACP turn' }], session_summary: { total: 1, archived: 1, read_only: 1, transcript_entries: 2 }, legacy_config_keys: ['inject_mcp'], inject_mcp_configured: true, mcp_candidates: [{ file: '~/.codex/config.toml', server_name: 'herdr2', format: 'toml', reason: 'generated' }], third_party_mcp_count: 2, dismissed: false, notice: null, state_path: '/fixture/migration.json' };"),
     )
     .unwrap();
-
-    let win = cx.add_window(|window, cx| RootedView(runtime.try_load(&dir, window, cx).unwrap()));
-    let view: gpui::Entity<gpui_shell::ScriptView> = win
-        .read_with(cx, |root, cx| {
-            root.0.read(cx).content().clone().downcast().unwrap()
-        })
-        .unwrap();
-    let mut visual = VisualTestContext::from_window(*win.deref(), cx);
-    let draw_twice = |visual: &mut VisualTestContext| {
-        visual.run_until_parked();
-        visual.update(|window, cx| window.draw(cx).clear(cx));
-        visual.update(|window, cx| window.draw(cx).clear(cx));
-    };
-    visual.update(|window, _| window.activate_window());
-    draw_twice(&mut visual);
-
-    // 1. Locate the strength trigger button (`st-dr-str-add-coder-c0`) via pointer hover.
-    let mut found_trigger: Option<Value> = None;
-    'scan: for y in (180..480).step_by(8) {
-        for x in (260..520).step_by(16) {
-            visual.simulate_mouse_move(point(px(x as f32), px(y as f32)), None, Modifiers::default());
-            if let Some(b) = calls.borrow().shared.get("test.trigger_bounds").cloned() {
-                found_trigger = Some(b);
-                break 'scan;
-            }
-        }
+    for expected in [
+        "st-migration-card",
+        "st-migration-legacy",
+        "st-migration-legacy-keys",
+        "inject_mcp=true",
+        "legacy_keys=inject_mcp",
+        "st-migration-preview",
+        "st-migration-clean-confirm",
+        "st-migration-mcp-list",
+        "st-migration-mcp-0",
+        "~/.codex/config.toml:herdr2",
+        "st-migration-sessions",
+        "st-migration-session-sess-legacy-1",
+        "st-migration-export-md-sess-legacy-1",
+        "st-migration-export-json-sess-legacy-1",
+        "Third-party MCP configuration (2 entries) is preserved and never modified.",
+    ] {
+        assert!(
+            tree.contains(expected),
+            "migration card missing {expected}: {tree}"
+        );
     }
-    let initial_bounds = found_trigger.expect("should hit st-dr-strpp-coder-c0 trigger");
-    let trig_x = initial_bounds["x"].as_f64().unwrap() as f32;
-    let trig_y = initial_bounds["y"].as_f64().unwrap() as f32;
-    let trig_w = initial_bounds["width"].as_f64().unwrap() as f32;
-    let trig_h = initial_bounds["height"].as_f64().unwrap() as f32;
-    let trig_center = point(px(trig_x + trig_w * 0.5), px(trig_y + trig_h * 0.5));
-
-    // 2. Click trigger to open the floating popup directly below the trigger.
-    visual.simulate_click(trig_center, Modifiers::default());
-    draw_twice(&mut visual);
-    let open_tree = visual.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(gpui_shell::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        open_tree.contains("st-dr-str-menu-coder-c0"),
-        "clicking trigger should open strength popup: {open_tree}"
-    );
-
-    // 3. Click 5 distinct task pills inside the open popup (below trigger.bottom) to force multi-line chip wrapping in strengthsRow.
-    let popup_left = trig_x;
-    let popup_top = trig_y + trig_h;
-    let mut first_preset_pt: Option<gpui::Point<gpui::Pixels>> = None;
-    let mut first_preset_name: Option<String> = None;
-
-    for row_dy in [126.0_f32, 156.0, 186.0] {
-        for col_dx in [36.0_f32, 130.0, 225.0, 305.0] {
-            let cur_len = calls
-                .borrow()
-                .shared
-                .get("test.strengths")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            if cur_len >= 5 {
-                break;
-            }
-            let pt = point(px(popup_left + col_dx), px(popup_top + row_dy));
-            visual.simulate_click(pt, Modifiers::default());
-            draw_twice(&mut visual);
-            let next_list = calls
-                .borrow()
-                .shared
-                .get("test.strengths")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            if next_list.len() > cur_len && first_preset_pt.is_none() {
-                first_preset_pt = Some(pt);
-                first_preset_name = next_list[0].as_str().map(str::to_owned);
-            }
-        }
-    }
-
-    let selected_after_five = calls
-        .borrow()
-        .shared
-        .get("test.strengths")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        selected_after_five.len() >= 4,
-        "clicking inside popup below trigger must select multiple task strengths without popup drifting away, got: {selected_after_five:?}"
-    );
-
-    // 4. Re-click the EXACT same window coordinate of the 1st preset: if neither the popup nor the task pill inside it moved,
-    //    the popup stays open and toggles that exact 1st preset off!
-    let first_pt = first_preset_pt.expect("first preset click point");
-    let first_name = first_preset_name.expect("first preset name");
-    visual.simulate_click(first_pt, Modifiers::default());
-    draw_twice(&mut visual);
-
-    let after_toggle_tree = visual.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(gpui_shell::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        after_toggle_tree.contains("st-dr-str-menu-coder-c0"),
-        "popup must stay open at the exact same position on subsequent clicks: {after_toggle_tree}"
-    );
-    let selected_after_toggle: Vec<String> = calls
-        .borrow()
-        .shared
-        .get("test.strengths")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|v| v.as_str().map(str::to_owned))
-        .collect();
-    assert!(
-        !selected_after_toggle.contains(&first_name),
-        "clicking original preset #0 coordinate after multi-line chip wrap must still hit preset #0 ({first_name}), got: {selected_after_toggle:?}"
-    );
-
-    // 5. Dismiss popup and verify trigger bounds itself stayed pixel-identical (`0px` shift).
-    calls.borrow_mut().shared.remove("test.trigger_bounds");
-    visual.simulate_click(point(px(20.), px(20.)), Modifiers::default());
-    draw_twice(&mut visual);
-    visual.simulate_mouse_move(trig_center, None, Modifiers::default());
-    let final_bounds = calls
-        .borrow()
-        .shared
-        .get("test.trigger_bounds")
-        .cloned()
-        .expect("trigger must still be at its original center coordinate");
-    assert_eq!(
-        final_bounds, initial_bounds,
-        "trigger bounds must remain 100% identical after adding wrapped strength chips"
-    );
-
-    visual.update(|window, _| window.remove_window());
-    gpui_shell::policy::set_default(Policy::new());
-    cx.run_until_parked();
 }
-
 
 #[gpui::test]
 fn markdown_cjk_punctuation_bold_and_emphasis_render_cleanly(cx: &mut TestAppContext) {

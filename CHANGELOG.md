@@ -4,19 +4,23 @@
 
 ### 中文
 
-- 统一使用原生 CLI Agent 和 Herdr2 Skills，新增处理视图与对话视图入口，并让两种视图共享同一会话队列。
-- 新增 Core 持久通信协议，提供消息、事件、Session、版本化 Task、Artifact、幂等回执、序列补读、取消/中断和恢复语义。
-- `h2 message`、`h2 task`、`h2 artifact` 提供 JSON 与人类可读通信操作，Pair 派单改为结构化 CLI Worker 流程。
-- 设置页支持一键安装或更新 `herdr2` 与 `pair` Skills，软件更新会同步已安装 Skills。
-- MCP 入口返回移除提示，旧 ACP/Drove 入口不再出现在新的产品路径中。
+- 统一使用原生 CLI Agent 和 Herdr2 Skills，新增终端视图与对话视图入口，并让两种视图共享同一会话输入队列与持久历史。
+- 完成 Core 持久通信闭环：消息、事件、Session、版本化 Task、Artifact、幂等去重、序列补读与缺口检测、取消/中断、未知回执、重启恢复与显式恢复（requeue/confirm/discard）；`h2 message`、`h2 task`、`h2 artifact` 提供 JSON 与人类可读通信操作，Pair 派单迁移为结构化 CLI Worker 流程。
+- 固定 11 类稳定错误码与 CLI 退出码：`invalid_params`、`not_found`、`permission_denied`、`session_unavailable`、`stale_version`、`duplicate_request`、`delivery_unknown`、`task_blocked`、`verification_failed`、`merge_conflict`、`recovery_required`。
+- 对话视图从 `h2 message read --session <addr> --after <seq> --json` 事件流投影消息、任务、问题、回执与 Artifact 卡片（展示 `event_id`、`seq`、来源/目标、任务/回合、状态、时间与未读标记，支持取消、中断、重试、查看 Artifact 与缺口重载），经 `h2 message send/cancel/interrupt` 使用共享 Core 队列；事件流为空或解析失败时自动降级显示原有 transcript/原始输出并提供终端视图跳转。
+- Skill 文件声明 `skill_version` 与 `min_core_version`，`h2 skill status` 报告缺失或过旧版本并给出升级提示，同时保持基础 CLI 命令可用；设置页支持一键安装或更新 `herdr2` 与 `pair` Skills，软件更新会同步已安装 Skills。
+- 新增 `h2 migration` 迁移工具：只读归档旧 ACP 会话并导出 Markdown/JSON，展示旧 `inject_mcp` 一次性提示，确认后仅清理 Herdr2 自生成的旧 MCP 条目并保留备份，绝不修改第三方 MCP 配置；设置页同步提供 ACP/MCP 迁移卡片。
+- 运行时不再向任何 ACP 会话或 CLI 终端自动注入 `h2 mcp`；`h2 mcp` 稳定返回 `removed` 错误，旧 ACP/Drove 入口不再出现在新的产品路径中。
 
 ### English
 
-- Standardize on native CLI agents and Herdr2 Skills, with processing and conversation views sharing one session queue.
-- Add a durable Core communication protocol for messages, events, sessions, versioned tasks, artifacts, idempotent receipts, sequence replay, cancellation, interruption and recovery.
-- Add JSON and human-readable `h2 message`, `h2 task` and `h2 artifact` operations for structured CLI Worker Pair flows.
-- Add one-click installation and updates for the `herdr2` and `pair` Skills, including synchronization after software updates.
-- Return an explicit removal message for the MCP entry and remove legacy ACP/Drove paths from the new product surface.
+- Standardize on native CLI agents and Herdr2 Skills, with terminal and conversation views sharing one session input queue and durable history.
+- Complete the durable Core communication loop: messages, events, sessions, versioned tasks, artifacts, idempotent deduplication, incremental reads with sequence-gap detection, cancellation/interruption, unknown receipts, restart recovery and explicit recovery (`requeue`/`confirm`/`discard`); `h2 message`, `h2 task` and `h2 artifact` expose JSON and human-readable operations, and Pair dispatch moves to structured CLI Worker flows.
+- Pin 11 stable error kinds and CLI exit codes: `invalid_params`, `not_found`, `permission_denied`, `session_unavailable`, `stale_version`, `duplicate_request`, `delivery_unknown`, `task_blocked`, `verification_failed`, `merge_conflict` and `recovery_required`.
+- Project the Core event stream (`h2 message read --session <addr> --after <seq> --json`) into message, task, question, receipt and artifact cards showing `event_id`, `seq`, source/target, task/turn, status, time and unread state, with cancel, interrupt, retry, view-artifact and gap-reload actions; send/cancel/interrupt use the shared Core queue via `h2 message send/cancel/interrupt`. Empty or unparseable streams fall back to the original transcript/raw output with a Terminal view jump.
+- Skill files declare `skill_version` and `min_core_version`; `h2 skill status` reports outdated or missing versions with upgrade hints while base CLI commands remain usable. Settings adds one-click installation/updates for the `herdr2` and `pair` Skills, and software updates sync installed Skills.
+- Add the `h2 migration` tool: archive legacy ACP sessions read-only and export Markdown/JSON, show the one-time legacy `inject_mcp` notice, clean only Herdr2-generated legacy MCP entries after confirmation with backups, and never modify third-party MCP configuration; Settings exposes the matching ACP/MCP migration card.
+- Stop auto-injecting `h2 mcp` into ACP sessions or CLI terminals; `h2 mcp` returns the stable `removed` error and legacy ACP/Drove entry points leave the new product surface.
 
 ## v2.0.59
 

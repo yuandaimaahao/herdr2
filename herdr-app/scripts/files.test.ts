@@ -716,6 +716,51 @@ test("Files Mermaid SVG renderer supports all major diagram types across light a
   expect(renderMermaidSvg("unknownDiagram\n  A --> B", { theme: darkTheme }).ok).toBe(false);
 });
 
+test("Files getCachedMermaid prefers native renderMermaid and falls back to JS when absent or throwing", () => {
+  const start = source.indexOf("  getCachedMermaid(source, mdTheme, scale = 1) {");
+  const end = source.indexOf("\n  getCachedDisplayMath(", start);
+  expect(start).toBeGreaterThanOrEqual(0);
+  expect(end).toBeGreaterThan(start);
+  const method = source.slice(start, end).trimEnd();
+  const host = { svgCacheGetOrCompute: (_key: string, fn: any) => fn() };
+  const mdTheme = { id: "dark", background: "#0f1115", surface: "#171a21", textView: { foreground: "#e6edf3", link: "#58a6ff", dark: true } };
+  const build = (native: any, js: any) =>
+    new Function("renderMermaid", "renderMermaidSvg", `return ({ ${method} }).getCachedMermaid;`)(native, js);
+
+  const nativeCalls: any[] = [];
+  let jsCalls = 0;
+  const native = { ok: true, kind: "flowchart", label: "Native", width: 200, height: 100, svg: "<svg >", dataUrl: "data:image/svg+xml,native" };
+  const getNative = build(
+    (src: string, options: any) => { nativeCalls.push([src, options]); return native; },
+    () => { jsCalls += 1; return { ok: true, kind: "js" }; },
+  );
+  expect(getNative.call(host, "flowchart LR\n  A --> B", mdTheme, 1.25)).toBe(native);
+  expect(nativeCalls).toEqual([["flowchart LR\n  A --> B", { theme: mdTheme, scale: 1.25 }]]);
+  expect(jsCalls).toBe(0);
+
+  let failureJsCalls = 0;
+  const failure = { ok: false, kind: "flowchart", label: "Flowchart", error: "bad", width: 0, height: 0, svg: "", dataUrl: "" };
+  const getFailure = build(() => failure, () => { failureJsCalls += 1; return { ok: true }; });
+  expect(getFailure.call(host, "bad", mdTheme, 1)).toBe(failure);
+  expect(failureJsCalls).toBe(0);
+
+  let absentJsCalls = 0;
+  const jsResult = { ok: true, kind: "js" };
+  const getAbsent = build(undefined, (_src: string, options: any) => {
+    absentJsCalls += 1;
+    expect(options).toEqual({ theme: mdTheme, scale: 1 });
+    return jsResult;
+  });
+  expect(getAbsent.call(host, "flowchart LR\n  A --> B", mdTheme, 1)).toBe(jsResult);
+  expect(absentJsCalls).toBe(1);
+
+  let throwJsCalls = 0;
+  const thrownResult = { ok: true, kind: "js-throw" };
+  const getThrow = build(() => { throw new Error("boom"); }, () => { throwJsCalls += 1; return thrownResult; });
+  expect(getThrow.call(host, "flowchart LR\n  A --> B", mdTheme, 1)).toBe(thrownResult);
+  expect(throwJsCalls).toBe(1);
+});
+
 test("Files unifies code editing with gutter annotations and provides left-code/right-preview Markdown split", async () => {
   const { shiftCommentsForTextEdit } = await import("@herdr/shared/review_model.js");
 
