@@ -692,6 +692,38 @@ pub(super) fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Call
                         "stderr": ""
                     }))
                 }
+                "hc" | "h2" if first.as_array().is_some_and(|arr| arr.first().and_then(Value::as_str) == Some("message") && arr.get(1).and_then(Value::as_str) == Some("read")) => {
+                    Some(json!({
+                        "code": 0,
+                        "stdout": serde_json::to_string(&json!({
+                            "session_id": "t1",
+                            "events": [],
+                            "next_seq": 0,
+                            "has_gap": false
+                        })).unwrap(),
+                        "stderr": ""
+                    }))
+                }
+                "hc" | "h2" if first.as_array().is_some_and(|arr| arr.first().and_then(Value::as_str) == Some("message") && arr.get(1).and_then(Value::as_str) == Some("send")) => {
+                    Some(json!({"code":13,"stdout":"","stderr":"{\"error\":{\"kind\":\"session_unavailable\",\"message\":\"fixture message queue unavailable\"}}"}))
+                }
+                "hc" | "h2" if first.as_array().is_some_and(|arr| arr.first().and_then(Value::as_str) == Some("migration") && arr.get(1).and_then(Value::as_str) == Some("status")) => {
+                    Some(json!({
+                        "code": 0,
+                        "stdout": serde_json::to_string(&json!({
+                            "acp_sessions": [],
+                            "session_summary": {"total": 0, "archived": 0, "read_only": 0, "transcript_entries": 0},
+                            "legacy_config_keys": [],
+                            "inject_mcp_configured": false,
+                            "mcp_candidates": [],
+                            "third_party_mcp_count": 0,
+                            "dismissed": false,
+                            "notice": null,
+                            "state_path": "/fixture/migration.json"
+                        })).unwrap(),
+                        "stderr": ""
+                    }))
+                }
                 // The files panel lists a folder with sh: kind and name pairs.
                 "exec" if first == "sh" && a.get(1).map(from_host).and_then(|v| v.get(2).cloned()) == Some(json!("files")) => {
                     Some(json!({"code":0,"stdout":"d\u{0}src\u{0}f\u{0}README.md\u{0}","stderr":""}))

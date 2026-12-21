@@ -21,6 +21,7 @@ import { droveViewMethods } from "./sections/drove_view.js";
 import { skillsAlertsMethods } from "./sections/skills_alerts.js";
 import { updatesActionsMethods } from "./sections/updates_actions.js";
 import { updatesViewMethods } from "./sections/updates_view.js";
+import { migrationCardMethods } from "./sections/migration_card.js";
 
 export default class Settings extends View {
   lang() {
@@ -222,6 +223,13 @@ export default class Settings extends View {
     this.skillInstalling = null; // null | "all" | "ai" | "custom" | agentId
     this.skillError = null;
     this.skillResult = null;
+    this.migrationStatus = null;
+    this.migrationLoading = false;
+    this.migrationBusy = null;
+    this.migrationError = null;
+    this.migrationCleanResult = null;
+    this.migrationDismissResult = null;
+    this.migrationExportResult = null;
     this.skillAgentFilter = "detected"; // "detected" only: uninstalled agents are never listed
     this.skillCustomDirInput = InputState.new({ placeholder: this.tr("~/.claude/skills or /custom/skills/dir", "~/.claude/skills 或自定义技能目录") });
     this.skillAiHintInput = InputState.new({ placeholder: this.tr("Optional: specify an agent or custom directory (leave blank to auto-detect all)…", "可选：输入想适配的 Agent 名称或特殊路径（留空则自动全面识别）…") });
@@ -262,7 +270,7 @@ export default class Settings extends View {
           await Promise.all([this.loadMachines(), this.loadAi()]);
         }
         if (this.section === "agents") {
-          await Promise.all([this.loadMachines(), this.loadDrove()]);
+          await Promise.all([this.loadMachines(), this.loadDrove(), this.loadMigrationStatus()]);
           this.loadDroveFixKnownAgents(cx);
           this.maybeAutoProbeDrove(cx);
         }
@@ -467,7 +475,7 @@ export default class Settings extends View {
               });
               if (s.id === "agents") cx.spawn(async (cx) => {
                 if (this.machineList === null) await this.loadMachines();
-                await this.loadDrove();
+                await Promise.all([this.loadDrove(), this.loadMigrationStatus()]);
                 this.loadDroveFixKnownAgents(cx);
                 this.maybeAutoProbeDrove(cx);
                 cx.notify();
@@ -601,4 +609,5 @@ Object.assign(
   skillsAlertsMethods,
   updatesActionsMethods,
   updatesViewMethods,
+  migrationCardMethods,
 );
