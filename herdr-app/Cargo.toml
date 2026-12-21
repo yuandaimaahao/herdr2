@@ -30,6 +30,7 @@ anyhow = "1"
 async-channel = "2"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "tiff", "bmp"] }
+merman = { version = "0.13.1", features = ["system-fonts", "parity-svg"] }
 png = "0.17"
 ttf-parser = "0.25"
 smallvec = "1"
