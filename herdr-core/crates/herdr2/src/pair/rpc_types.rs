@@ -25,6 +25,8 @@ pub struct PairConfigSetParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard_mode: Option<PairGuardMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_guard_mode: Option<PairSplitGuardMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspaces: Option<BTreeMap<String, PairSubSpec>>,
     /// Single workspace directory (`cwd`) key to upsert into `workspaces` alongside `workspace_sub`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -202,6 +204,15 @@ pub struct PairDispatchParams {
     /// Explicit guardrails or out-of-scope constraints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub constraints: Option<String>,
+    /// Explicit boundaries this slice must NOT touch (capped and persisted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_scope: Option<String>,
+    /// Optional slice metadata for multi-slice plans (`1/3`, label, overall plan summary).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice: Option<PairSliceSpec>,
+    /// Opt out of size advisories for an intentionally large dispatch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_large: bool,
     /// Optional lightweight syntax/type-check command the sub-agent may run before final `verify_cmd`.
     #[serde(default, alias = "check_cmd", skip_serializing_if = "Option::is_none")]
     pub check_cmd: Option<String>,
@@ -248,6 +259,15 @@ pub struct PairDispatchResult {
     /// First dispatch of the current task. Stable across rework, absent on older cores.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
+    /// Slice metadata when this dispatch was part of a multi-slice plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice: Option<PairSliceSpec>,
+    /// Pre-dispatch split advisory when the task scored large/oversized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_advisory: Option<crate::pair::sizing::PairSplitAdvisory>,
+    /// Post-dispatch delivery size metrics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_metrics: Option<crate::pair::sizing::PairDeliverySizeMetrics>,
     pub main_addr: String,
     pub sub_addr: String,
     /// `"done" | "pending" | "workspace_changed" | "verify_failed" | "changes_requested" | "dispatching" | "blocked" | "error" | "timeout"`.

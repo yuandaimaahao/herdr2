@@ -97,12 +97,13 @@ fn dispatch_prompt_is_minimal_contract_without_process_micromanagement() {
     .unwrap();
     let full_ctx = build_full_pair_context(&binding, true, None);
     let micro_ctx = build_micro_pair_anchor(&binding, false, None, 0);
-    assert!(full_ctx.contains("independently verifiable outcome") && !full_ctx.contains("1-3 cohesive files"));
-    assert!(micro_ctx.contains("1 complete verifiable repo outcome") && !micro_ctx.contains("1-3 cohesive files"));
+    assert!(full_ctx.contains("independently verifiable slice") && !full_ctx.contains("1-3 cohesive files"));
+    assert!(micro_ctx.contains("1 small, bounded, verifiable slice") && !micro_ctx.contains("1-3 cohesive files"));
     assert!(full_ctx.contains("compact: true") && full_ctx.contains("cumulative diff"), "{full_ctx}");
     assert!(micro_ctx.contains("--compact") && micro_ctx.contains("prior decisions"), "{micro_ctx}");
-    assert!(full_ctx.contains("dispatch the agreed plan before local edits"));
-    assert!(micro_ctx.contains("dispatch the agreed plan before local edits"));
+    let slice_hint = "For multi-step or multi-module plans, dispatch the first small, independently verifiable slice (not the entire plan at once) before local edits";
+    assert!(full_ctx.contains(slice_hint), "{full_ctx}");
+    assert!(micro_ctx.contains(slice_hint), "{micro_ctx}");
     assert!(full_ctx.contains("Planning alone authorizes no edits"), "{full_ctx}");
     assert!(micro_ctx.contains("Planning alone authorizes no edits"), "{micro_ctx}");
     assert!(full_ctx.contains("Never silently substitute"));
@@ -252,4 +253,95 @@ fn worker_context_guidance_appears_when_usage_is_high() {
     }))
     .unwrap();
     assert!(!build_micro_pair_anchor(&quiet, false, None, 0).contains("70% full"));
+}
+
+#[test]
+fn delegation_prompts_require_small_bounded_slices_without_weakening_anti_bypass() {
+    let fresh: PairBinding = serde_json::from_value(json!({
+        "mainAddr": "t1",
+        "cwd": "/tmp",
+        "spec": { "agent": "claude" },
+        "boundMs": 0,
+        "updatedMs": 0
+    }))
+    .unwrap();
+    let full = build_full_pair_context(&fresh, false, None);
+    let micro = build_micro_pair_anchor(&fresh, false, None, 0);
+    // Anti-bypass rules remain intact alongside slicing guidance.
+    assert!(
+        full.contains("never skip or substitute it because of its model tier, task complexity, or file count"),
+        "{full}"
+    );
+    assert!(micro.contains("never bypass for model tier or size"), "{micro}");
+    assert!(micro.contains("Prefer h2_pair MCP (wait=false)."), "{micro}");
+    // Trust does not justify dumping a whole multi-module plan into one dispatch.
+    assert!(full.contains("Trust does NOT mean dumping an entire multi-module feature into one dispatch"), "{full}");
+    assert!(
+        full.contains(
+            "one focused, bounded slice (~1-6 files or one cohesive concern that compiles and passes targeted checks)"
+        ),
+        "{full}"
+    );
+    assert!(
+        full.contains("explore seams first")
+            && full.contains("split sequentially")
+            && full.contains("types/schema -> core logic -> CLI/API/UI wiring -> integration tests/docs"),
+        "{full}"
+    );
+    assert!(full.contains("out-of-scope boundaries"), "{full}");
+    assert!(full.contains("Keep coupled changes together only as needed for the current slice"), "{full}");
+    assert!(
+        micro.contains(
+            "Delegate 1 small, bounded, verifiable slice (split multi-module plans; state out-of-scope boundaries)"
+        ),
+        "{micro}"
+    );
+    assert!(micro.contains("for seams/boundaries"), "{micro}");
+}
+
+#[test]
+fn dispatch_prompt_renders_slice_context_and_out_of_scope() {
+    let params = PairDispatchParams {
+        task: "Add PairSliceSpec".into(),
+        out_of_scope: Some("Do not edit sizing.rs or insights.rs".into()),
+        slice: Some(PairSliceSpec {
+            index: 1,
+            total: Some(3),
+            label: Some("types".into()),
+            plan_summary: Some("add slice metadata end to end".into()),
+        }),
+        ..Default::default()
+    };
+    let prompt = build_dispatch_prompt("dp_1", "", &params, None, InferredHints::default(), WorkspaceMode::Git, None);
+    assert!(prompt.contains("[Slice Plan Context]"), "{prompt}");
+    assert!(prompt.contains("Slice 1/3 (types) — Overall plan: add slice metadata end to end"), "{prompt}");
+    assert!(
+        prompt.contains("Implement ONLY this slice. Leave subsequent slices for follow-up dispatches."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Out of scope (DO NOT touch in this slice):\nDo not edit sizing.rs or insights.rs"),
+        "{prompt}"
+    );
+
+    // Optional slice parts are omitted cleanly.
+    let minimal = PairDispatchParams {
+        task: "t".into(),
+        slice: Some(PairSliceSpec { index: 2, ..Default::default() }),
+        ..Default::default()
+    };
+    let prompt = build_dispatch_prompt("dp_2", "", &minimal, None, InferredHints::default(), WorkspaceMode::Git, None);
+    assert!(prompt.contains("Slice 2\nImplement ONLY this slice."), "{prompt}");
+    assert!(!prompt.contains("Overall plan:"), "{prompt}");
+    assert!(!prompt.contains("Out of scope"), "{prompt}");
+
+    // Out-of-scope text is capped at MAX_SPEC_FIELD_BYTES.
+    let huge = PairDispatchParams {
+        task: "t".into(),
+        out_of_scope: Some("z".repeat(MAX_SPEC_FIELD_BYTES + 512)),
+        ..Default::default()
+    };
+    let prompt = build_dispatch_prompt("dp_3", "", &huge, None, InferredHints::default(), WorkspaceMode::Git, None);
+    assert!(prompt.contains("…(truncated)"), "{prompt}");
+    assert!(prompt.len() < MAX_SPEC_FIELD_BYTES + 4096, "{}", prompt.len());
 }

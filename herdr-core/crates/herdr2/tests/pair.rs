@@ -309,7 +309,10 @@ fn pair_acp_main_calls_h2_pair_mcp_and_blocks_recursion() {
         s.json(&["send", "--wait", &main_a, prompt]);
         let response = s.json(&["read", "--last", &main_a]);
         let text = response["text"].as_str().unwrap();
-        assert!(text.contains("dispatch the agreed plan before local edits") && text.contains("h2_pair"), "{text}");
+        assert!(
+            text.contains("dispatch the first small, independently verifiable slice") && text.contains("h2_pair"),
+            "{text}"
+        );
         assert!(!s.json(&["pair", "status", "--main", &main_a])["binding"]["activeDispatchId"].is_string());
     }
 
@@ -870,7 +873,8 @@ fn pair_cli_hooks_inject_invisible_context_across_claude_codex_agy_and_support_s
     let ctx2 = h2["hookSpecificOutput"]["additionalContext"].as_str().expect("codex additionalContext");
     assert!(ctx2.contains(&format!("<h2-pair sub=\"{sub_a}\"")), "{ctx2}");
     assert!(
-        ctx2.contains("dispatch the agreed plan before local edits") && ctx2.contains("h2 pair dispatch --stdin"),
+        ctx2.contains("dispatch the first small, independently verifiable slice")
+            && ctx2.contains("h2 pair dispatch --stdin"),
         "{ctx2}"
     );
     assert!(!ctx2.contains("event=\"bound\""), "Turn 2 should emit compact micro-anchor: {ctx2}");

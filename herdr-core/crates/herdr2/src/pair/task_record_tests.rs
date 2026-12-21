@@ -1,13 +1,17 @@
 use super::*;
+use crate::pair::types::PairSliceSpec;
 
 fn rec() -> PairTaskRecord {
     PairTaskRecord::refresh_from_dispatch(
         "dp_t1",
-        Some("title"),
         "Implement the persistent task record.",
-        Some("tests pass"),
-        Some("no protocol changes"),
-        &["src/a.rs".to_string()],
+        DispatchTaskFields {
+            title: Some("title"),
+            acceptance: Some("tests pass"),
+            constraints: Some("no protocol changes"),
+            scope_files: &["src/a.rs".to_string()],
+            ..Default::default()
+        },
         1_000,
     )
 }
@@ -16,11 +20,8 @@ fn rec() -> PairTaskRecord {
 fn refresh_seeds_goal_and_caps_fields() {
     let r = PairTaskRecord::refresh_from_dispatch(
         "dp_t1",
-        None,
         &format!("goal\n{}", "x".repeat(8 * 1024)),
-        None,
-        None,
-        &[],
+        DispatchTaskFields::default(),
         5,
     );
     assert_eq!(r.version, 0);
@@ -127,7 +128,7 @@ fn worker_anchor_is_bounded_and_versions_the_receipt() {
 fn prune_keeps_newest_and_never_the_active_task() {
     let mut tasks = std::collections::BTreeMap::new();
     for (i, id) in ["dp_a", "dp_b", "dp_c", "dp_d", "dp_e"].iter().enumerate() {
-        let mut r = PairTaskRecord::refresh_from_dispatch(id, None, "g", None, None, &[], i as u64);
+        let mut r = PairTaskRecord::refresh_from_dispatch(id, "g", DispatchTaskFields::default(), i as u64);
         r.updated_ms = i as u64;
         tasks.insert(id.to_string(), r);
     }
@@ -204,11 +205,13 @@ fn superseded_revisions_are_not_effective_requirements() {
 fn persisted_text_is_secret_redacted_not_just_truncated() {
     let mut r = PairTaskRecord::refresh_from_dispatch(
         "dp_t1",
-        Some("deploy API_KEY=sk-1234567890abcdef"),
         "goal with https://user:supersecretpw@host/repo and inline token abcdefghijklmnopqrstuvwxyz",
-        Some("acceptance without secrets"),
-        Some("send Authorization: Bearer qwertyuiopasdfgh"),
-        &[],
+        DispatchTaskFields {
+            title: Some("deploy API_KEY=sk-1234567890abcdef"),
+            acceptance: Some("acceptance without secrets"),
+            constraints: Some("send Authorization: Bearer qwertyuiopasdfgh"),
+            ..Default::default()
+        },
         1,
     );
     let raw = serde_json::to_string(&r).unwrap();
@@ -218,4 +221,44 @@ fn persisted_text_is_secret_redacted_not_just_truncated() {
     assert!(raw.contains("<REDACTED>"), "redaction marker present: {raw}");
     r.push_revision("append", "also read password=topsecretpw123", None, None, 2).unwrap();
     assert!(!serde_json::to_string(&r).unwrap().contains("topsecretpw123"));
+}
+
+#[test]
+fn slice_and_out_of_scope_persist_redact_and_enter_worker_anchor() {
+    let slice = PairSliceSpec {
+        index: 1,
+        total: Some(3),
+        label: Some("types".into()),
+        plan_summary: Some("add slice metadata".into()),
+    };
+    let long_oos = format!("do not touch scripts/ Authorization: Bearer qwertyuiopasdfgh {}", "z".repeat(6 * 1024));
+    let mut r = PairTaskRecord::refresh_from_dispatch(
+        "dp_t1",
+        "goal",
+        DispatchTaskFields { out_of_scope: Some(&long_oos), slice: Some(&slice), ..Default::default() },
+        1,
+    );
+    assert_eq!(r.slice.as_ref().unwrap().index, 1);
+    assert_eq!(r.slice.as_ref().unwrap().total, Some(3));
+    let oos = r.out_of_scope.as_deref().unwrap();
+    assert!(oos.len() <= MAX_FIELD_BYTES + 32, "{}", oos.len());
+    assert!(!oos.contains("qwertyuiopasdfgh") && oos.contains("<REDACTED>"), "{oos}");
+    let anchor = r.worker_anchor();
+    assert!(anchor.contains("Slice 1/3 (types) — Overall plan: add slice metadata"), "{anchor}");
+    assert!(anchor.contains("Out of scope: do not touch scripts/"), "{anchor}");
+    // Legacy state.json without the new fields still deserializes.
+    let legacy: PairTaskRecord = serde_json::from_str(
+        "{\"taskId\":\"dp_t1\",\"createdMs\":1,\"updatedMs\":1,\"version\":0,\"originalGoal\":\"g\"}",
+    )
+    .unwrap();
+    assert!(legacy.slice.is_none() && legacy.out_of_scope.is_none());
+    // update_from_dispatch refreshes slice and out_of_scope.
+    let next = PairSliceSpec { index: 2, total: Some(3), label: None, plan_summary: None };
+    r.update_from_dispatch(
+        DispatchTaskFields { out_of_scope: Some("later boundary"), slice: Some(&next), ..Default::default() },
+        2,
+    );
+    assert_eq!(r.slice.as_ref().unwrap().index, 2);
+    assert!(r.out_of_scope.as_deref().unwrap().contains("later boundary"));
+    assert!(r.worker_anchor().contains("Slice 2/3"), "{}", r.worker_anchor());
 }

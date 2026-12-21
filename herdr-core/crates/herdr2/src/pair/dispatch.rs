@@ -1,5 +1,5 @@
 //! Dispatch setup and delivery for both ACP and CLI workers.
-use super::task_record::PairTaskRecord;
+use super::task_record::{DispatchTaskFields, PairTaskRecord};
 use super::*;
 
 impl PairRuntime {
@@ -19,9 +19,11 @@ impl PairRuntime {
     async fn start_dispatch(
         &self,
         core: &Arc<Core>,
-        p: PairDispatchParams,
+        mut p: PairDispatchParams,
         resume: Option<dialogue::PairResumeParams>,
     ) -> Result<PairDispatchResult, RpcError> {
+        p.slice =
+            p.slice.as_ref().map(PairSliceSpec::validate_and_sanitize).transpose().map_err(RpcError::invalid_params)?;
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
         if resume.is_none() && p.task.trim().is_empty() {
             return Err(RpcError::invalid_params("dispatch task cannot be empty"));
@@ -100,6 +102,9 @@ impl PairRuntime {
             }
             (p, None)
         };
+        let is_rework = resume.is_some()
+            || (!p.new_task && binding.history.last().is_some_and(|r| isolation::repairable_status(&r.status)));
+        let split_advisory = sizing::evaluate_dispatch(self.config_get().split_guard_mode, &p, &binding, is_rework)?;
         // A persisted reviewer policy must still be enforceable after a restart.
         reviewer_access::validate(&binding.spec)?;
         scope::validate_hints(&p.files_hint, p.strict_files)?;
@@ -198,6 +203,9 @@ impl PairRuntime {
             task_id: Some(task_id.clone()),
             task_title: task_title.clone(),
             task: p.task.clone(),
+            out_of_scope: p.out_of_scope.clone(),
+            slice: p.slice.clone(),
+            split_advisory: split_advisory.clone(),
             sub_addr: None,
             worktree: Some(iso_dir.clone()),
             status: "dispatching".into(),
@@ -206,13 +214,22 @@ impl PairRuntime {
             ..Default::default()
         };
         let mut task = binding.tasks.get(&task_id).cloned().unwrap_or_else(|| {
-            PairTaskRecord::refresh_from_dispatch(&task_id, Some(&task_title), &p.task, None, None, &[], created_ms)
+            PairTaskRecord::refresh_from_dispatch(
+                &task_id,
+                &p.task,
+                DispatchTaskFields { title: Some(&task_title), ..Default::default() },
+                created_ms,
+            )
         });
         task.update_from_dispatch(
-            Some(&task_title),
-            p.acceptance.as_deref(),
-            p.constraints.as_deref(),
-            &p.files_hint,
+            DispatchTaskFields {
+                title: Some(&task_title),
+                acceptance: p.acceptance.as_deref(),
+                constraints: p.constraints.as_deref(),
+                out_of_scope: p.out_of_scope.as_deref(),
+                slice: p.slice.as_ref(),
+                scope_files: &p.files_hint,
+            },
             created_ms,
         );
         if effective_verification.is_some() {
@@ -465,6 +482,9 @@ impl PairRuntime {
                             let (sub_reply, _) = truncate_utf8(dialog_tail.trim(), MAX_SUB_REPLY_BYTES);
                             let _ = blocked.send(PairDispatchResult {
                                 task_id: Some(task_id.clone()),
+                                slice: p.slice.clone(),
+                                split_advisory: split_advisory.clone(),
+                                size_metrics: None,
                                 dispatch_id: dispatch_id.clone(),
                                 main_addr: main_addr.clone(),
                                 sub_addr: sub_addr.clone(),
@@ -614,6 +634,9 @@ impl PairRuntime {
             strict_files: p.strict_files,
             acceptance: p.acceptance.clone(),
             constraints: p.constraints.clone(),
+            out_of_scope: p.out_of_scope.clone(),
+            slice: p.slice.clone(),
+            split_advisory: split_advisory.clone(),
             pre_ref: pre_ref.clone(),
             checkpoint_skipped,
             pre_context_used,
@@ -639,6 +662,9 @@ impl PairRuntime {
             let async_elapsed_ms = dispatch_elapsed_ms(created_ms, started_at, now_ms());
             return Ok(PairDispatchResult {
                 task_id: Some(task_id),
+                slice: p.slice.clone(),
+                split_advisory: split_advisory.clone(),
+                size_metrics: None,
                 dispatch_id,
                 main_addr,
                 sub_addr,

@@ -115,6 +115,10 @@ pub(crate) fn route_with_role(
         ("system_prompt", "systemPrompt"),
         ("new_task", "newTask"),
         ("from_dirty", "fromDirty"),
+        ("out_of_scope", "outOfScope"),
+        ("allow_large", "allowLarge"),
+        ("split_guard_mode", "splitGuardMode"),
+        ("split_guard", "splitGuardMode"),
         ("review_mode", "reviewMode"),
         ("reviewer_enabled", "reviewerEnabled"),
         ("reviewer_access", "reviewerAccess"),
@@ -270,6 +274,25 @@ pub(crate) fn pair_tool_definition() -> Value {
         "dry_run": { "type": "boolean", "description": "Preview rollback mode/affectedFiles/conflicts/warnings without side effects" },
         "kill_sub": { "type": "boolean" }
     });
+    props["out_of_scope"] = json!({
+        "type": "string",
+        "description": "Explicit boundaries this slice must NOT touch."
+    });
+    props["slice"] = json!({
+        "type": "object",
+        "description": "Optional slice metadata for a multi-slice plan (1-based index, total, label, overall plan summary).",
+        "properties": {
+            "index": { "type": "integer", "minimum": 1 },
+            "total": { "type": "integer", "minimum": 1 },
+            "label": { "type": "string" },
+            "plan_summary": { "type": "string" }
+        },
+        "required": ["index"]
+    });
+    props["allow_large"] = json!({
+        "type": "boolean",
+        "description": "Allow an intentionally large dispatch without size advisories."
+    });
     props["after"] =
         json!({"type":"integer","minimum":0,"description":"inbox/wait: cursor returned by this dispatch, initially 0"});
     props["selected"] = json!({"type":"string","description":"reply to proposal: exact option text"});
@@ -419,6 +442,35 @@ mod tests {
     }
 
     #[test]
+    fn slice_out_of_scope_and_allow_large_are_aliased_and_advertised() {
+        let (method, params) = route_with_role(
+            Some("a7"),
+            &json!({
+                "action": "dispatch",
+                "task": "slice 1",
+                "out_of_scope": "no docs",
+                "allow_large": true,
+                "slice": {"index": 1, "total": 3, "label": "types", "plan_summary": "plan"}
+            }),
+            None,
+        )
+        .unwrap();
+        assert_eq!(method, "pair.dispatch");
+        assert_eq!(params["outOfScope"], "no docs");
+        assert_eq!(params["allowLarge"], true);
+        assert_eq!(params["slice"]["index"], 1);
+        assert_eq!(params["slice"]["plan_summary"], "plan");
+        let def = pair_tool_definition();
+        let props = &def["inputSchema"]["properties"];
+        assert_eq!(props["out_of_scope"]["type"], "string");
+        assert_eq!(props["allow_large"]["type"], "boolean");
+        assert_eq!(props["slice"]["type"], "object");
+        assert_eq!(props["slice"]["properties"]["index"]["type"], "integer");
+        assert_eq!(props["slice"]["properties"]["plan_summary"]["type"], "string");
+        assert_eq!(props["slice"]["required"], json!(["index"]));
+    }
+
+    #[test]
     fn reviewer_and_sub_roles_reject_mutations_but_allow_read_actions() {
         let dispatch_args = json!({ "action": "dispatch", "task": "re-enter", "new_task": true });
         for role in ["sub", "reviewer"] {
@@ -494,5 +546,15 @@ mod tests {
         })
         .unwrap();
         assert!(sent.get("compact").is_none());
+    }
+    #[test]
+    fn split_guard_aliases_route_to_split_guard_mode() {
+        for key in ["split_guard_mode", "split_guard"] {
+            let (method, params) =
+                route_with_role(Some("a1"), &json!({"action": "config", key: "warn"}), None).unwrap();
+            assert_eq!(method, "pair.config.get");
+            assert_eq!(params["splitGuardMode"], "warn");
+            assert!(params.get(key).is_none());
+        }
     }
 }

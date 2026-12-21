@@ -78,6 +78,9 @@ pub(crate) fn summary(r: &Value) -> Value {
             "mainAddr",
             "subAddr",
             "taskId",
+            "slice",
+            "splitAdvisory",
+            "sizeMetrics",
             "status",
             "elapsedMs",
             "byMain",
@@ -100,9 +103,31 @@ pub(crate) fn summary(r: &Value) -> Value {
         out["landed"] = select(&r["landed"], &["worktreeApplied", "landedCommit", "manual"]);
     }
     let files = r["files"].as_array().map_or(&[][..], Vec::as_slice);
-    out["filesChanged"] = json!(files.len());
-    for key in ["added", "deleted"] {
-        out[key] = json!(files.iter().filter_map(|f| f[key].as_u64()).fold(0u64, u64::saturating_add));
+    let files_changed = files.len() as u64;
+    let added = files.iter().filter_map(|f| f["added"].as_u64()).fold(0u64, u64::saturating_add);
+    let deleted = files.iter().filter_map(|f| f["deleted"].as_u64()).fold(0u64, u64::saturating_add);
+    out["filesChanged"] = json!(files_changed);
+    out["added"] = json!(added);
+    out["deleted"] = json!(deleted);
+    let metrics = &r["sizeMetrics"];
+    let (large, m_files, m_lines) = if metrics.is_object() {
+        (
+            metrics["bucket"].as_str() == Some("large"),
+            metrics["filesChanged"].as_u64().unwrap_or(files_changed),
+            metrics["linesAdded"].as_u64().unwrap_or(0).saturating_add(metrics["linesDeleted"].as_u64().unwrap_or(0)),
+        )
+    } else {
+        let lines = added.saturating_add(deleted);
+        (files_changed >= 10 || lines > 450, files_changed, lines)
+    };
+    if large {
+        let failed = matches!(r["status"].as_str(), Some("verify_failed" | "changes_requested" | "error" | "timeout"));
+        let hint = if failed {
+            "Large broken diff: evaluate `h2 pair rollback` and re-dispatch in smaller slices with `--slice` / `--out-of-scope` rather than patching it."
+        } else {
+            "Large diff: inspect by path with `h2 pair diff --path <path>` before merge and prefer smaller slices with `--slice` / `--out-of-scope` next round."
+        };
+        out["sizeAdvisory"] = json!({"bucket":"large","files":m_files,"lines":m_lines,"hint":hint});
     }
     if r["candidate"].is_object() {
         out["candidate"] = select(&r["candidate"], &["commit", "targetBranch", "snapshotParent"]);
@@ -768,5 +793,62 @@ mod tests {
         assert_eq!(summary_view["acceptance"]["checks"]["selfReport"]["kind"], "self_report");
         assert_eq!(summary_view["acceptance"]["checks"]["providerVerification"]["kind"], "provider_verified");
         assert_eq!(summary_view["acceptance"]["checks"]["providerVerification"]["ok"], false);
+    }
+    #[test]
+    fn summary_exposes_slice_metadata_when_present() {
+        let record = json!({
+            "id": "dp_s",
+            "status": "pending",
+            "taskId": "dp_s",
+            "slice": {"index": 1, "total": 3, "label": "types", "planSummary": "plan"}
+        });
+        let compact = summary(&record);
+        assert_eq!(compact["slice"]["index"], 1);
+        assert_eq!(compact["slice"]["total"], 3);
+        assert_eq!(compact["slice"]["label"], "types");
+        assert_eq!(compact["slice"]["planSummary"], "plan");
+        let plain = summary(&json!({"id": "dp_p", "status": "done", "taskId": "dp_p"}));
+        assert!(plain.get("slice").is_none());
+    }
+    #[test]
+    fn summary_exposes_split_advisory_size_metrics_and_large_size_advisory() {
+        let record = json!({
+            "id": "dp_large",
+            "status": "verify_failed",
+            "taskId": "dp_large",
+            "splitAdvisory": {"level": "large", "score": 5, "reasons": ["task is long"], "hint": "split"},
+            "sizeMetrics": {"taskBytes": 100, "filesChanged": 11, "linesAdded": 300, "linesDeleted": 200, "bucket": "large"}
+        });
+        let compact = summary(&record);
+        assert_eq!(compact["splitAdvisory"]["level"], "large");
+        assert_eq!(compact["sizeMetrics"]["bucket"], "large");
+        let advisory = &compact["sizeAdvisory"];
+        assert_eq!(advisory["bucket"], "large");
+        assert_eq!(advisory["files"], 11);
+        assert_eq!(advisory["lines"], 500);
+        assert!(advisory["hint"].as_str().unwrap().contains("h2 pair rollback"), "{advisory}");
+
+        let merged = json!({
+            "id": "dp_large_ok",
+            "status": "pending",
+            "taskId": "dp_large_ok",
+            "sizeMetrics": {"taskBytes": 10, "filesChanged": 10, "linesAdded": 10, "linesDeleted": 0, "bucket": "large"}
+        });
+        let hint = summary(&merged)["sizeAdvisory"]["hint"].as_str().unwrap().to_string();
+        assert!(hint.contains("--path") && hint.contains("--slice"), "{hint}");
+
+        // Legacy record without sizeMetrics infers large from file counts / lines.
+        let legacy = json!({
+            "id": "dp_legacy",
+            "status": "done",
+            "taskId": "dp_legacy",
+            "files": (0..10).map(|i| json!({"path": format!("f{i}"), "added": 1, "deleted": 0})).collect::<Vec<_>>()
+        });
+        let legacy_summary = summary(&legacy);
+        assert_eq!(legacy_summary["sizeAdvisory"]["bucket"], "large");
+        assert_eq!(legacy_summary["sizeAdvisory"]["files"], 10);
+        let small = json!({"id": "dp_small", "status": "done", "taskId": "dp_small",
+            "sizeMetrics": {"taskBytes": 10, "filesChanged": 1, "linesAdded": 2, "linesDeleted": 1, "bucket": "small"}});
+        assert!(summary(&small).get("sizeAdvisory").is_none());
     }
 }

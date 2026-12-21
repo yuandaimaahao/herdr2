@@ -2551,6 +2551,14 @@ Options:
           - strict:       Always block direct local edits to the bound repo until `h2 pair bypass` or `h2 pair takeover`
           - nudge:        Never block; inject a non-blocking delegation reminder on direct local edits
 
+      --split-guard <SPLIT_GUARD>
+          Pre-dispatch split guard for oversized dispatches (`off`, `warn`, `confirm-once`)
+
+          Possible values:
+          - off:          Never assess or block oversized dispatches
+          - warn:         Attach an advisory to large/oversized dispatches without blocking
+          - confirm-once: Block oversized fresh dispatches once unless sliced or explicitly allowed (default)
+
       --reviewer-access <REVIEWER_ACCESS>
           Legacy reviewer access policy (`prompt` is the only supported mode)
 
@@ -2671,6 +2679,21 @@ Options:
 
       --constraints <CONSTRAINTS>
           Guardrails or out-of-scope constraints
+
+      --out-of-scope <OUT_OF_SCOPE>
+          Explicit out-of-scope boundaries (what NOT to touch in this slice)
+
+      --slice <SLICE>
+          Slice metadata for multi-slice plans: `<K/N|K>` (e.g. `1/3` or `2`)
+
+      --slice-label <SLICE_LABEL>
+          Short label for this slice (requires `--slice`)
+
+      --plan-summary <PLAN_SUMMARY>
+          Overall plan summary for this slice (requires `--slice`)
+
+      --allow-large
+          Allow an intentionally large dispatch without size advisories
 
       --check <CHECK>
           Optional lightweight syntax/type-check command the sub-agent may run before final `--verify`

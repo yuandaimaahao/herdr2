@@ -682,9 +682,9 @@ fn claude_guard_and_agy_invocation_zero_reinforce_mid_conversation_pair_delegati
         &json!({ "conversationId": "conv-1", "invocationNum": 0, "lastUserInput": "开始落地实施" }),
     ));
     assert!(
-        inv0_a["injectSteps"][0]["systemMessage"]["systemMessage"]
-            .as_str()
-            .is_some_and(|s| s.contains("<h2-pair") && s.contains("dispatch the agreed plan before local edits")),
+        inv0_a["injectSteps"][0]["systemMessage"]["systemMessage"].as_str().is_some_and(
+            |s| s.contains("<h2-pair") && s.contains("dispatch the first small, independently verifiable slice")
+        ),
         "onboarding was already delivered mid-turn; next real turn uses the compact anchor: {inv0_a}"
     );
 
@@ -707,9 +707,9 @@ fn claude_guard_and_agy_invocation_zero_reinforce_mid_conversation_pair_delegati
         &json!({ "conversationId": "conv-1", "invocationNum": 0, "lastUserInput": "开始落地实施" }),
     ));
     assert!(
-        inv0_b["injectSteps"][0]["systemMessage"]["systemMessage"]
-            .as_str()
-            .is_some_and(|s| s.contains("<h2-pair") && s.contains("dispatch the agreed plan before local edits")),
+        inv0_b["injectSteps"][0]["systemMessage"]["systemMessage"].as_str().is_some_and(
+            |s| s.contains("<h2-pair") && s.contains("dispatch the first small, independently verifiable slice")
+        ),
         "new turn (invocationNum=0) must re-inject micro-anchor even on identical prompt: {inv0_b}"
     );
 

@@ -67,7 +67,12 @@ impl PairRuntime {
                 {
                     b.tasks.insert(
                         tid.to_string(),
-                        task_record::PairTaskRecord::refresh_from_dispatch(tid, None, &goal, None, None, &[], now),
+                        task_record::PairTaskRecord::refresh_from_dispatch(
+                            tid,
+                            &goal,
+                            task_record::DispatchTaskFields::default(),
+                            now,
+                        ),
                     );
                 }
                 match b.tasks.get_mut(tid).map(|tr| {

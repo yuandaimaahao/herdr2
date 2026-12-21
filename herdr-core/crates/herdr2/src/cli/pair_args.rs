@@ -33,203 +33,9 @@ pub enum PairSub {
         on: Option<String>,
     },
     /// Update global Pair Mode default sub-agent configuration (`pair.json`).
-    ConfigSet {
-        /// Default CLI sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...).
-        #[arg(long)]
-        agent: Option<String>,
-        /// Sub-agent execution plane: `cli` (default, background PTY CLI `t*`) or legacy `acp` (headless ACP `a*`).
-        #[arg(long, value_enum)]
-        kind: Option<PairSubKind>,
-        /// Shorthand for `--kind cli` (background PTY CLI sub-agent).
-        #[arg(long)]
-        cli: bool,
-        /// Custom CLI command/argument (repeatable) used when `kind` is `cli`.
-        #[arg(long = "arg")]
-        argv: Vec<String>,
-        /// Clear the configured custom CLI command/arguments.
-        #[arg(long)]
-        clear_args: bool,
-        /// Default model override.
-        #[arg(long)]
-        model: Option<String>,
-        /// Default reasoning effort (`low`, `medium`, `high`, `xhigh`).
-        #[arg(long)]
-        effort: Option<String>,
-        /// Enable or disable fast execution mode for adapters supporting it (e.g. Codex).
-        #[arg(long)]
-        fast: Option<bool>,
-        /// Default permission policy (`approve-all`, `ask`, or legacy `approve-reads`/`deny-all`).
-        #[arg(long, value_enum)]
-        permissions: Option<PermissionMode>,
-        /// Enable or disable OS process sandboxing for paired sub-agents.
-        #[arg(long)]
-        sandbox: Option<bool>,
-        /// Legacy checkpoint preference. Worktree isolation is always enabled.
-        #[arg(long)]
-        auto_checkpoint: Option<bool>,
-        /// Enable or disable first-turn distilled context sync from main -> sub.
-        #[arg(long)]
-        auto_sync_context: Option<bool>,
-        /// Default wait timeout in seconds per dispatch.
-        #[arg(long)]
-        timeout: Option<u64>,
-        /// Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation).
-        #[arg(long)]
-        idle_ttl: Option<u64>,
-        /// Auto-bind newly opened main sessions with the default sub-agent.
-        #[arg(long)]
-        auto_bind: Option<bool>,
-        /// Delegation guardrail for direct local edits inside the bound repo (`confirm-once`, `strict`, `nudge`).
-        #[arg(long, value_enum)]
-        guard_mode: Option<crate::pair::types::PairGuardMode>,
-        /// Legacy reviewer access policy (`prompt` is the only supported mode).
-        #[arg(long, value_enum)]
-        reviewer_access: Option<crate::pair::types::PairReviewerAccess>,
-        /// Enable an independent reviewer agent (`<AGENT>` CLI preset).
-        #[arg(long, value_name = "AGENT")]
-        reviewer: Option<String>,
-        /// Enable/disable the reviewer (`--no-reviewer` removes it entirely).
-        #[arg(long)]
-        reviewer_enabled: Option<bool>,
-        /// Shorthand for `--reviewer-no-reviewer`: disable and remove the bound reviewer.
-        #[arg(long)]
-        no_reviewer: bool,
-        /// Reviewer execution plane: `cli` (default) or legacy `acp`.
-        #[arg(long, value_enum)]
-        reviewer_kind: Option<PairSubKind>,
-        /// Shorthand for `--reviewer-kind cli`.
-        #[arg(long)]
-        reviewer_cli: bool,
-        /// Reviewer custom CLI command/argument (repeatable).
-        #[arg(long = "reviewer-arg", value_name = "ARG")]
-        reviewer_argv: Vec<String>,
-        /// Clear the reviewer's custom CLI command/arguments.
-        #[arg(long)]
-        clear_reviewer_args: bool,
-        /// Reviewer model override.
-        #[arg(long)]
-        reviewer_model: Option<String>,
-        /// Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`).
-        #[arg(long)]
-        reviewer_effort: Option<String>,
-        /// Reviewer fast execution mode.
-        #[arg(long)]
-        reviewer_fast: Option<bool>,
-        /// Review rounds per subtask (`1..=5`, default 2).
-        #[arg(long, visible_alias = "reviewer-max-rounds", value_name = "N")]
-        review_rounds: Option<u32>,
-        /// Save the sub-agent spec as a per-workspace override for `<DIR>` instead of global default.
-        #[arg(long, value_name = "DIR")]
-        workspace: Option<String>,
-        /// Remove the per-workspace default override for `<DIR>`.
-        #[arg(long, value_name = "DIR")]
-        clear_workspace: Option<String>,
-        /// Clear the configured default sub-agent.
-        #[arg(long)]
-        clear_default: bool,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
-    /// Bind a background PTY CLI sub-agent to a main CLI (`t*`) session (legacy `--kind acp` still parses). Prepares the isolated checkout and starts the worker immediately; failures and interactive startup prompts are reported on the binding.
-    Bind {
-        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current `$H2_AGENT_ID` / `$H2_TERMINAL_ID`.
-        #[arg(long)]
-        main: Option<String>,
-        /// CLI sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...) or custom command spec. Omit to use default.
-        #[arg(long)]
-        agent: Option<String>,
-        /// Sub-agent execution plane: `cli` (default, background PTY CLI `t*`) or legacy `acp` (headless ACP `a*`).
-        #[arg(long, value_enum)]
-        kind: Option<PairSubKind>,
-        /// Shorthand for `--kind cli` (background PTY CLI sub-agent).
-        #[arg(long)]
-        cli: bool,
-        /// Custom CLI command/argument (repeatable) used when `kind` is `cli`.
-        #[arg(long = "arg")]
-        argv: Vec<String>,
-        /// Clear the bound custom CLI command/arguments.
-        #[arg(long)]
-        clear_args: bool,
-        /// Optional model override.
-        #[arg(long)]
-        model: Option<String>,
-        /// Optional reasoning effort (`low`, `medium`, `high`, `xhigh`).
-        #[arg(long)]
-        effort: Option<String>,
-        /// Enable or disable fast execution mode for adapters supporting it (e.g. Codex).
-        #[arg(long)]
-        fast: Option<bool>,
-        /// Permission policy (`approve-all` by default).
-        #[arg(long, value_enum)]
-        permissions: Option<PermissionMode>,
-        /// Run the sub-agent under Herdr2's OS sandbox (default true).
-        #[arg(long)]
-        sandbox: Option<bool>,
-        /// Legacy checkpoint preference. Worktree isolation is always enabled.
-        #[arg(long)]
-        auto_checkpoint: Option<bool>,
-        /// Sync recent main-session context to the sub-agent on first dispatch (default true).
-        #[arg(long)]
-        auto_sync_context: Option<bool>,
-        /// Default wait timeout in seconds per dispatch.
-        #[arg(long)]
-        timeout: Option<u64>,
-        /// Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation).
-        #[arg(long)]
-        idle_ttl: Option<u64>,
-        /// Optional system prompt appended to the sub-agent.
-        #[arg(long)]
-        system_prompt: Option<String>,
-        /// Legacy reviewer access policy (`prompt` is the only supported mode).
-        #[arg(long, value_enum)]
-        reviewer_access: Option<crate::pair::types::PairReviewerAccess>,
-        /// Enable an independent reviewer agent (`<AGENT>` CLI preset).
-        #[arg(long, value_name = "AGENT")]
-        reviewer: Option<String>,
-        /// Enable/disable the reviewer (`--no-reviewer` removes it entirely).
-        #[arg(long)]
-        reviewer_enabled: Option<bool>,
-        /// Disable and remove the bound reviewer.
-        #[arg(long)]
-        no_reviewer: bool,
-        /// Reviewer execution plane: `cli` (default) or legacy `acp`.
-        #[arg(long, value_enum)]
-        reviewer_kind: Option<PairSubKind>,
-        /// Shorthand for `--reviewer-kind cli`.
-        #[arg(long)]
-        reviewer_cli: bool,
-        /// Reviewer custom CLI command/argument (repeatable).
-        #[arg(long = "reviewer-arg", value_name = "ARG")]
-        reviewer_argv: Vec<String>,
-        /// Clear the reviewer's custom CLI command/arguments.
-        #[arg(long)]
-        clear_reviewer_args: bool,
-        /// Reviewer model override.
-        #[arg(long)]
-        reviewer_model: Option<String>,
-        /// Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`).
-        #[arg(long)]
-        reviewer_effort: Option<String>,
-        /// Reviewer fast execution mode.
-        #[arg(long)]
-        reviewer_fast: Option<bool>,
-        /// Review rounds per subtask (`1..=5`, default 2).
-        #[arg(long, visible_alias = "reviewer-max-rounds", value_name = "N")]
-        review_rounds: Option<u32>,
-        /// Optional working directory override.
-        #[arg(long)]
-        cwd: Option<String>,
-        /// Deprecated/advanced: defer worker startup until the first dispatch or worker-mode explore instead of starting it eagerly at bind.
-        #[arg(long)]
-        lazy: bool,
-        /// Also spawn the configured reviewer session immediately instead of waiting for the first review turn.
-        #[arg(long)]
-        spawn_reviewer: bool,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
+    ConfigSet(Box<PairConfigSetArgs>),
+    /// Bind a sub-agent (background PTY CLI by default, or legacy headless ACP via `--kind acp`) to a main CLI (`t*`) or ACP (`a*`) session. Prepares the isolated checkout and starts the worker immediately; failures and interactive startup prompts are reported on the binding.
+    Bind(Box<PairBindArgs>),
     /// Unbind the paired sub-agent from a main session (optionally keeping its process alive).
     Unbind {
         /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
@@ -379,64 +185,7 @@ pub enum PairSub {
     /// Explicitly continue the latest paused task asynchronously after all answers.
     Resume(PairResumeArgs),
     /// Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and reported checks.
-    Dispatch {
-        /// Return a summary without worker reply, patch or logs. Inspect pair diff and pair result by ID.
-        #[arg(long)]
-        compact: bool,
-        /// Concrete task specification for the sub-agent (omit or pass `-` with `--stdin` to read from stdin).
-        task: Option<String>,
-        /// Read the task specification from standard input (ideal for multi-line heredocs `<<'EOF'`).
-        #[arg(long)]
-        stdin: bool,
-        /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
-        #[arg(long)]
-        main: Option<String>,
-        /// Optional concise title for history/UI display.
-        #[arg(long)]
-        title: Option<String>,
-        /// Focus file paths (comma-separated or repeatable).
-        #[arg(long = "files", value_delimiter = ',')]
-        files: Vec<String>,
-        /// Acceptance criteria for the delegated task.
-        #[arg(long)]
-        acceptance: Option<String>,
-        /// Guardrails or out-of-scope constraints.
-        #[arg(long)]
-        constraints: Option<String>,
-        /// Optional lightweight syntax/type-check command the sub-agent may run before final `--verify`.
-        #[arg(long)]
-        check: Option<String>,
-        /// Optional check for the worker to run and report. Core never runs it.
-        #[arg(long)]
-        verify: Option<String>,
-        /// Force or skip first-turn main->sub context sync.
-        #[arg(long)]
-        sync_context: Option<bool>,
-        /// Require relative `--files` paths. Restore only this round’s out-of-scope edits before publication.
-        #[arg(long)]
-        strict_files: bool,
-        /// Return immediately without waiting for the sub-agent turn to settle.
-        #[arg(long)]
-        no_wait: bool,
-        /// Allow one automatic ACP Main turn on completion. Never types into a terminal.
-        #[arg(long, requires = "no_wait")]
-        wake_main: bool,
-        /// Save unfinished edits and refresh the checkout for an unrelated task. Resolve pending candidates first.
-        #[arg(long)]
-        new_task: bool,
-        /// Dispatch from a temporary working-tree snapshot when the main worktree has uncommitted edits, without touching HEAD.
-        #[arg(long)]
-        from_dirty: bool,
-        /// Independent review policy for this dispatch: `auto` (default), `force` (even without local file changes), or `skip`.
-        #[arg(long, value_enum, value_name = "auto|force|skip")]
-        review: Option<PairReviewMode>,
-        /// Timeout in seconds for waiting on this dispatch.
-        #[arg(long)]
-        timeout: Option<f64>,
-        /// Target remote machine (`h2 machine ls`).
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
+    Dispatch(Box<PairDispatchArgs>),
     /// Send mid-turn steering guidance to the paired sub-agent.
     Steer {
         /// Only act on this dispatch ID.
@@ -797,4 +546,282 @@ pub struct PairInboxArgs {
     /// Last read sequence number.
     #[arg(long, default_value_t = 0)]
     pub after: u64,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct PairConfigSetArgs {
+    /// Default CLI sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...).
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// Sub-agent execution plane: `cli` (default, background PTY CLI `t*`) or legacy `acp` (headless ACP `a*`).
+    #[arg(long, value_enum)]
+    pub kind: Option<PairSubKind>,
+    /// Shorthand for `--kind cli` (background PTY CLI sub-agent).
+    #[arg(long)]
+    pub cli: bool,
+    /// Custom CLI command/argument (repeatable) used when `kind` is `cli`.
+    #[arg(long = "arg")]
+    pub argv: Vec<String>,
+    /// Clear the configured custom CLI command/arguments.
+    #[arg(long)]
+    pub clear_args: bool,
+    /// Default model override.
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Default reasoning effort (`low`, `medium`, `high`, `xhigh`).
+    #[arg(long)]
+    pub effort: Option<String>,
+    /// Enable or disable fast execution mode for adapters supporting it (e.g. Codex).
+    #[arg(long)]
+    pub fast: Option<bool>,
+    /// Default ACP permission policy (`approve-all`, `approve-reads`, `ask`, `deny-all`).
+    #[arg(long, value_enum)]
+    pub permissions: Option<PermissionMode>,
+    /// Enable or disable OS process sandboxing for paired sub-agents.
+    #[arg(long)]
+    pub sandbox: Option<bool>,
+    /// Legacy checkpoint preference. Worktree isolation is always enabled.
+    #[arg(long)]
+    pub auto_checkpoint: Option<bool>,
+    /// Enable or disable first-turn distilled context sync from main -> sub.
+    #[arg(long)]
+    pub auto_sync_context: Option<bool>,
+    /// Default wait timeout in seconds per dispatch.
+    #[arg(long)]
+    pub timeout: Option<u64>,
+    /// Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation).
+    #[arg(long)]
+    pub idle_ttl: Option<u64>,
+    /// Auto-bind newly opened main sessions with the default sub-agent.
+    #[arg(long)]
+    pub auto_bind: Option<bool>,
+    /// Delegation guardrail for direct local edits inside the bound repo (`confirm-once`, `strict`, `nudge`).
+    #[arg(long, value_enum)]
+    pub guard_mode: Option<crate::pair::types::PairGuardMode>,
+    /// Pre-dispatch split guard for oversized dispatches (`off`, `warn`, `confirm-once`).
+    #[arg(long, value_enum)]
+    pub split_guard: Option<crate::pair::types::PairSplitGuardMode>,
+    /// Reviewer access. Restricted requires ACP and Linux bwrap on the target.
+    #[arg(long, value_enum)]
+    pub reviewer_access: Option<crate::pair::types::PairReviewerAccess>,
+    /// Enable an independent reviewer agent (`<AGENT>` ACP preset).
+    #[arg(long, value_name = "AGENT")]
+    pub reviewer: Option<String>,
+    /// Enable/disable the reviewer (`--no-reviewer` removes it entirely).
+    #[arg(long)]
+    pub reviewer_enabled: Option<bool>,
+    /// Shorthand for `--reviewer-no-reviewer`: disable and remove the bound reviewer.
+    #[arg(long)]
+    pub no_reviewer: bool,
+    /// Reviewer execution plane: `acp` (default) or `cli`.
+    #[arg(long, value_enum)]
+    pub reviewer_kind: Option<PairSubKind>,
+    /// Shorthand for `--reviewer-kind cli`.
+    #[arg(long)]
+    pub reviewer_cli: bool,
+    /// Reviewer custom CLI command/argument (repeatable).
+    #[arg(long = "reviewer-arg", value_name = "ARG")]
+    pub reviewer_argv: Vec<String>,
+    /// Clear the reviewer's custom CLI command/arguments.
+    #[arg(long)]
+    pub clear_reviewer_args: bool,
+    /// Reviewer model override.
+    #[arg(long)]
+    pub reviewer_model: Option<String>,
+    /// Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`).
+    #[arg(long)]
+    pub reviewer_effort: Option<String>,
+    /// Reviewer fast execution mode.
+    #[arg(long)]
+    pub reviewer_fast: Option<bool>,
+    /// Review rounds per subtask (`1..=5`, default 2).
+    #[arg(long, visible_alias = "reviewer-max-rounds", value_name = "N")]
+    pub review_rounds: Option<u32>,
+    /// Save the sub-agent spec as a per-workspace override for `<DIR>` instead of global default.
+    #[arg(long, value_name = "DIR")]
+    pub workspace: Option<String>,
+    /// Remove the per-workspace default override for `<DIR>`.
+    #[arg(long, value_name = "DIR")]
+    pub clear_workspace: Option<String>,
+    /// Clear the configured default sub-agent.
+    #[arg(long)]
+    pub clear_default: bool,
+    /// Target remote machine (`h2 machine ls`).
+    #[arg(long, value_name = "MACHINE")]
+    pub on: Option<String>,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct PairBindArgs {
+    /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current `$H2_AGENT_ID` / `$H2_TERMINAL_ID`.
+    #[arg(long)]
+    pub main: Option<String>,
+    /// CLI sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...) or custom command spec. Omit to use default.
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// Sub-agent execution plane: `cli` (default, background PTY CLI `t*`) or legacy `acp` (headless ACP `a*`).
+    #[arg(long, value_enum)]
+    pub kind: Option<PairSubKind>,
+    /// Shorthand for `--kind cli` (background PTY CLI sub-agent).
+    #[arg(long)]
+    pub cli: bool,
+    /// Custom CLI command/argument (repeatable) used when `kind` is `cli`.
+    #[arg(long = "arg")]
+    pub argv: Vec<String>,
+    /// Clear the bound custom CLI command/arguments.
+    #[arg(long)]
+    pub clear_args: bool,
+    /// Optional model override.
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Optional reasoning effort (`low`, `medium`, `high`, `xhigh`).
+    #[arg(long)]
+    pub effort: Option<String>,
+    /// Enable or disable fast execution mode for adapters supporting it (e.g. Codex).
+    #[arg(long)]
+    pub fast: Option<bool>,
+    /// ACP permission policy (`approve-all` by default).
+    #[arg(long, value_enum)]
+    pub permissions: Option<PermissionMode>,
+    /// Run the sub-agent under Herdr2's OS sandbox (default true).
+    #[arg(long)]
+    pub sandbox: Option<bool>,
+    /// Legacy checkpoint preference. Worktree isolation is always enabled.
+    #[arg(long)]
+    pub auto_checkpoint: Option<bool>,
+    /// Sync recent main-session context to the sub-agent on first dispatch (default true).
+    #[arg(long)]
+    pub auto_sync_context: Option<bool>,
+    /// Default wait timeout in seconds per dispatch.
+    #[arg(long)]
+    pub timeout: Option<u64>,
+    /// Idle TTL in seconds before an unused paired sub-agent process hibernates (`0` disables hibernation).
+    #[arg(long)]
+    pub idle_ttl: Option<u64>,
+    /// Optional system prompt appended to the sub-agent.
+    #[arg(long)]
+    pub system_prompt: Option<String>,
+    /// Reviewer access. Restricted requires ACP and Linux bwrap on the target.
+    #[arg(long, value_enum)]
+    pub reviewer_access: Option<crate::pair::types::PairReviewerAccess>,
+    /// Enable an independent reviewer agent (`<AGENT>` ACP preset).
+    #[arg(long, value_name = "AGENT")]
+    pub reviewer: Option<String>,
+    /// Enable/disable the reviewer (`--no-reviewer` removes it entirely).
+    #[arg(long)]
+    pub reviewer_enabled: Option<bool>,
+    /// Disable and remove the bound reviewer.
+    #[arg(long)]
+    pub no_reviewer: bool,
+    /// Reviewer execution plane: `acp` (default) or `cli`.
+    #[arg(long, value_enum)]
+    pub reviewer_kind: Option<PairSubKind>,
+    /// Shorthand for `--reviewer-kind cli`.
+    #[arg(long)]
+    pub reviewer_cli: bool,
+    /// Reviewer custom CLI command/argument (repeatable).
+    #[arg(long = "reviewer-arg", value_name = "ARG")]
+    pub reviewer_argv: Vec<String>,
+    /// Clear the reviewer's custom CLI command/arguments.
+    #[arg(long)]
+    pub clear_reviewer_args: bool,
+    /// Reviewer model override.
+    #[arg(long)]
+    pub reviewer_model: Option<String>,
+    /// Reviewer reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`).
+    #[arg(long)]
+    pub reviewer_effort: Option<String>,
+    /// Reviewer fast execution mode.
+    #[arg(long)]
+    pub reviewer_fast: Option<bool>,
+    /// Review rounds per subtask (`1..=5`, default 2).
+    #[arg(long, visible_alias = "reviewer-max-rounds", value_name = "N")]
+    pub review_rounds: Option<u32>,
+    /// Optional working directory override.
+    #[arg(long)]
+    pub cwd: Option<String>,
+    /// Deprecated/advanced: defer worker startup until the first dispatch or worker-mode explore instead of starting it eagerly at bind.
+    #[arg(long)]
+    pub lazy: bool,
+    /// Also spawn the configured reviewer session immediately instead of waiting for the first review turn.
+    #[arg(long)]
+    pub spawn_reviewer: bool,
+    /// Target remote machine (`h2 machine ls`).
+    #[arg(long, value_name = "MACHINE")]
+    pub on: Option<String>,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct PairDispatchArgs {
+    /// Return a summary without worker reply, patch or logs. Inspect pair diff and pair result by ID.
+    #[arg(long)]
+    pub compact: bool,
+    /// Concrete task specification for the sub-agent (omit or pass `-` with `--stdin` to read from stdin).
+    pub task: Option<String>,
+    /// Read the task specification from standard input (ideal for multi-line heredocs `<<'EOF'`).
+    #[arg(long)]
+    pub stdin: bool,
+    /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current session.
+    #[arg(long)]
+    pub main: Option<String>,
+    /// Optional concise title for history/UI display.
+    #[arg(long)]
+    pub title: Option<String>,
+    /// Focus file paths (comma-separated or repeatable).
+    #[arg(long = "files", value_delimiter = ',')]
+    pub files: Vec<String>,
+    /// Acceptance criteria for the delegated task.
+    #[arg(long)]
+    pub acceptance: Option<String>,
+    /// Guardrails or out-of-scope constraints.
+    #[arg(long)]
+    pub constraints: Option<String>,
+    /// Explicit out-of-scope boundaries (what NOT to touch in this slice).
+    #[arg(long)]
+    pub out_of_scope: Option<String>,
+    /// Slice metadata for multi-slice plans: `<K/N|K>` (e.g. `1/3` or `2`).
+    #[arg(long)]
+    pub slice: Option<String>,
+    /// Short label for this slice (requires `--slice`).
+    #[arg(long)]
+    pub slice_label: Option<String>,
+    /// Overall plan summary for this slice (requires `--slice`).
+    #[arg(long)]
+    pub plan_summary: Option<String>,
+    /// Allow an intentionally large dispatch without size advisories.
+    #[arg(long)]
+    pub allow_large: bool,
+    /// Optional lightweight syntax/type-check command the sub-agent may run before final `--verify`.
+    #[arg(long)]
+    pub check: Option<String>,
+    /// Optional check for the worker to run and report. Core never runs it.
+    #[arg(long)]
+    pub verify: Option<String>,
+    /// Force or skip first-turn main->sub context sync.
+    #[arg(long)]
+    pub sync_context: Option<bool>,
+    /// Require relative `--files` paths. Restore only this round’s out-of-scope edits before publication.
+    #[arg(long)]
+    pub strict_files: bool,
+    /// Return immediately without waiting for the sub-agent turn to settle.
+    #[arg(long)]
+    pub no_wait: bool,
+    /// Allow one automatic ACP Main turn on completion. Never types into a terminal.
+    #[arg(long, requires = "no_wait")]
+    pub wake_main: bool,
+    /// Save unfinished edits and refresh the checkout for an unrelated task. Resolve pending candidates first.
+    #[arg(long)]
+    pub new_task: bool,
+    /// Dispatch from a temporary working-tree snapshot when the main worktree has uncommitted edits, without touching HEAD.
+    #[arg(long)]
+    pub from_dirty: bool,
+    /// Independent review policy for this dispatch: `auto` (default), `force` (even without local file changes), or `skip`.
+    #[arg(long, value_enum, value_name = "auto|force|skip")]
+    pub review: Option<PairReviewMode>,
+    /// Timeout in seconds for waiting on this dispatch.
+    #[arg(long)]
+    pub timeout: Option<f64>,
+    /// Target remote machine (`h2 machine ls`).
+    #[arg(long, value_name = "MACHINE")]
+    pub on: Option<String>,
 }

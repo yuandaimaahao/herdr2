@@ -1,48 +1,6 @@
 //! Settle an in-flight worker, pin its candidate and record the result.
 use super::*;
 
-/// Waits for the worker's current turn to settle. The steerable window opens AND closes
-/// atomically inside `wait_while_sub_working` (initial turn, auto-answer turn, patch reminder)
-/// and is always closed before pin/review ever run (N2, findings 1-3). The post-steer
-/// turn watermark is written back into `ctx.after_turn` (#2).
-async fn settle_turn(ctx: &mut DispatchFinalizeCtx) -> (crate::wait::WaitResult, bool) {
-    let wait_res = meter::worker_wait(ctx).await;
-    let is_timeout = !wait_res.ended && wait_res.reason == "timeout";
-    if is_timeout {
-        // Stage 1: graceful interrupt (`session/cancel` or Esc/Ctrl-C) so cooperative sub-agents stay warm.
-        // Stage 2: if hung in an uncooperative subprocess (`StillWorking`), clear `b.sub_addr` FIRST
-        //          (preventing `on_session_closed_collect` from mistaking timeout recycle for user unbind!)
-        //          and then kill & sweep its process group so no runaway child mutates files post-checkpoint.
-        let still_working = match ctx.sub_target {
-            TargetKey::Agent(sub_id) => matches!(
-                ctx.core.interrupt(sub_id, Duration::from_millis(1500)).await,
-                Ok((crate::input::Interrupted::StillWorking, _)) | Err(_)
-            ),
-            TargetKey::Terminal(sub_tid) => matches!(
-                ctx.core.pty_interrupt(sub_tid, Duration::from_millis(1500)).await,
-                Ok((crate::pty_input::Interrupted::StillWorking, _)) | Err(_)
-            ),
-        };
-        if still_working {
-            {
-                let mut inner = ctx.core.pair.inner.lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(b) = inner.state.bindings.get_mut(&ctx.main_addr)
-                    && b.sub_addr.as_deref() == Some(ctx.sub_addr.as_str())
-                {
-                    b.sub_addr = None;
-                    b.context_synced = false;
-                    b.last_synced_main_turn = 0;
-                    resume::clear_sub_resume(&ctx.core.paths.state, b);
-                    ctx.core.pair.persist_state_locked(&inner.state);
-                }
-            }
-            terminate_sub_targets(&ctx.core, &[ctx.sub_target], true).await;
-        }
-    }
-
-    (wait_res, is_timeout)
-}
-
 pub(super) async fn finalize_dispatch(
     mut ctx: DispatchFinalizeCtx,
     start: scope::Start,
@@ -55,7 +13,7 @@ pub(super) async fn finalize_dispatch(
     // (an auto-answer resumes it) merge, distinct turns sum (finding 7). CLI turns accumulate
     // straight into `turn_usage` — each follow-up is floored at its own send time (finding 5).
     let mut acp_turns = AcpTurnLedger::default();
-    let (wait_res, mut is_timeout) = settle_turn(&mut ctx).await;
+    let (wait_res, mut is_timeout) = settle::settle_turn(&mut ctx).await;
 
     let (
         sub_reply_raw,
@@ -181,7 +139,7 @@ pub(super) async fn finalize_dispatch(
         };
         if let Some(new_after_turn) = sent {
             ctx.after_turn = new_after_turn;
-            let (fresh_wait, timeout) = settle_turn(&mut ctx).await;
+            let (fresh_wait, timeout) = settle::settle_turn(&mut ctx).await;
             is_timeout = timeout;
             match ctx.sub_target {
                 TargetKey::Agent(sub_id) => {
@@ -834,6 +792,7 @@ pub(super) async fn finalize_dispatch(
         _ => None,
     };
     let mut kill_errored_reviewer: Option<TargetKey> = None;
+    let size_metrics = sizing::delivery_size_metrics(&ctx.task, &files);
     ctx.core.pair.update_binding_state(&ctx.core, &ctx.main_addr, |b| {
         if b.active_dispatch_id.as_deref() != Some(&ctx.dispatch_id)
             || b.history.last().is_none_or(|r| r.id != ctx.dispatch_id)
@@ -974,6 +933,10 @@ pub(super) async fn finalize_dispatch(
             task_id: Some(ctx.task_id.clone()),
             task_title: ctx.task_title.clone(),
             task: ctx.task.clone(),
+            out_of_scope: ctx.out_of_scope.clone(),
+            slice: ctx.slice.clone(),
+            split_advisory: ctx.split_advisory.clone(),
+            size_metrics: Some(size_metrics.clone()),
             sub_addr: Some(ctx.sub_addr.clone()),
             attempt_base: pinned.as_ref().and(start.attempt_base()).map(str::to_owned),
             pre_ref: pinned.as_ref().and(start.retained()).map(|(_,name)|name.to_owned()).or_else(||ctx.pre_ref.clone()),
@@ -1027,6 +990,9 @@ pub(super) async fn finalize_dispatch(
     Ok(PairDispatchResult {
         dispatch_id: ctx.dispatch_id,
         task_id: Some(ctx.task_id),
+        slice: ctx.slice,
+        split_advisory: ctx.split_advisory,
+        size_metrics: Some(size_metrics),
         main_addr: ctx.main_addr,
         sub_addr: ctx.sub_addr,
         status: status_str.into(),

@@ -80,6 +80,10 @@ pub struct PairTaskRecord {
     pub acceptance: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub constraints: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice: Option<super::types::PairSliceSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scope_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,17 +94,25 @@ pub struct PairTaskRecord {
     pub progress: Vec<PairTaskProgressMark>,
 }
 
+/// Dispatch-supplied fields copied into a task record.
+#[derive(Default)]
+pub(crate) struct DispatchTaskFields<'a> {
+    pub title: Option<&'a str>,
+    pub acceptance: Option<&'a str>,
+    pub constraints: Option<&'a str>,
+    pub out_of_scope: Option<&'a str>,
+    pub slice: Option<&'a super::types::PairSliceSpec>,
+    pub scope_files: &'a [String],
+}
+
 impl PairTaskRecord {
     /// Creates or refreshes the record from a dispatch. The first dispatch of a task seeds the
     /// original goal; a rework dispatch may refine acceptance/constraints/scope (latest wins),
     /// but never rewrites the original goal — that is what revisions are for.
     pub(crate) fn refresh_from_dispatch(
         task_id: &str,
-        title: Option<&str>,
         goal: &str,
-        acceptance: Option<&str>,
-        constraints: Option<&str>,
-        scope_files: &[String],
+        fields: DispatchTaskFields<'_>,
         now_ms: u64,
     ) -> Self {
         let mut rec = Self {
@@ -111,18 +123,12 @@ impl PairTaskRecord {
             original_goal: capped(goal, MAX_GOAL_BYTES),
             ..Default::default()
         };
-        rec.apply_dispatch_fields(title, acceptance, constraints, scope_files, now_ms);
+        rec.apply_dispatch_fields(fields, now_ms);
         rec
     }
 
-    fn apply_dispatch_fields(
-        &mut self,
-        title: Option<&str>,
-        acceptance: Option<&str>,
-        constraints: Option<&str>,
-        scope_files: &[String],
-        now_ms: u64,
-    ) {
+    fn apply_dispatch_fields(&mut self, fields: DispatchTaskFields<'_>, now_ms: u64) {
+        let DispatchTaskFields { title, acceptance, constraints, out_of_scope, slice, scope_files } = fields;
         if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
             self.title = Some(capped(t, 256));
         }
@@ -132,6 +138,12 @@ impl PairTaskRecord {
         if let Some(c) = constraints.map(str::trim).filter(|s| !s.is_empty()) {
             self.constraints = Some(capped(c, MAX_FIELD_BYTES));
         }
+        if let Some(o) = out_of_scope.map(str::trim).filter(|s| !s.is_empty()) {
+            self.out_of_scope = Some(capped(o, MAX_FIELD_BYTES));
+        }
+        if let Some(s) = slice {
+            self.slice = Some(s.clone());
+        }
         if !scope_files.is_empty() {
             self.scope_files = scope_files.iter().map(|f| capped(f, 512)).take(MAX_SCOPE_FILES).collect();
         }
@@ -139,15 +151,8 @@ impl PairTaskRecord {
     }
 
     /// Refreshes an existing record from a rework dispatch (bounds enforced, identity kept).
-    pub(crate) fn update_from_dispatch(
-        &mut self,
-        title: Option<&str>,
-        acceptance: Option<&str>,
-        constraints: Option<&str>,
-        scope_files: &[String],
-        now_ms: u64,
-    ) {
-        self.apply_dispatch_fields(title, acceptance, constraints, scope_files, now_ms);
+    pub(crate) fn update_from_dispatch(&mut self, fields: DispatchTaskFields<'_>, now_ms: u64) {
+        self.apply_dispatch_fields(fields, now_ms);
     }
 
     /// Ordered, deduplicated progress mark: consecutive repeats of the same phase collapse.
@@ -331,6 +336,22 @@ impl PairTaskRecord {
         }
         if let Some(a) = self.acceptance.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             out.push_str(&format!("\nAcceptance: {}", excerpt(a, 240)));
+        }
+        if let Some(slice) = &self.slice {
+            let mut line = format!("Slice {}", slice.index);
+            if let Some(total) = slice.total {
+                line.push_str(&format!("/{total}"));
+            }
+            if let Some(label) = slice.label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                line.push_str(&format!(" ({label})"));
+            }
+            if let Some(plan) = slice.plan_summary.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                line.push_str(&format!(" — Overall plan: {}", excerpt(plan, 240)));
+            }
+            out.push_str(&format!("\n{line}"));
+        }
+        if let Some(o) = self.out_of_scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            out.push_str(&format!("\nOut of scope: {}", excerpt(o, 240)));
         }
         let active: Vec<&PairTaskRevision> = self
             .revisions

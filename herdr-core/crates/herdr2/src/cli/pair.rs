@@ -21,6 +21,9 @@ pub use pair_args::*;
 mod pair_context;
 #[path = "pair_mail.rs"]
 mod pair_mail;
+#[path = "pair_progress.rs"]
+mod pair_progress;
+use pair_progress::*;
 #[path = "pair_worktrees.rs"]
 mod pair_worktrees;
 
@@ -218,40 +221,42 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             let human = format_config(&r);
             Ok(Out { json: r, human })
         }
-        PairSub::ConfigSet {
-            agent,
-            kind,
-            cli,
-            argv,
-            clear_args,
-            model,
-            effort,
-            fast,
-            permissions,
-            sandbox,
-            auto_checkpoint,
-            auto_sync_context,
-            timeout,
-            idle_ttl,
-            auto_bind,
-            guard_mode,
-            reviewer,
-            reviewer_enabled,
-            no_reviewer,
-            reviewer_kind,
-            reviewer_cli,
-            reviewer_argv,
-            clear_reviewer_args,
-            reviewer_model,
-            reviewer_effort,
-            reviewer_fast,
-            reviewer_access,
-            review_rounds,
-            workspace,
-            clear_workspace,
-            clear_default,
-            on,
-        } => {
+        PairSub::ConfigSet(args) => {
+            let PairConfigSetArgs {
+                agent,
+                kind,
+                cli,
+                argv,
+                clear_args,
+                model,
+                effort,
+                fast,
+                permissions,
+                sandbox,
+                auto_checkpoint,
+                auto_sync_context,
+                timeout,
+                idle_ttl,
+                auto_bind,
+                guard_mode,
+                split_guard,
+                reviewer,
+                reviewer_enabled,
+                no_reviewer,
+                reviewer_kind,
+                reviewer_cli,
+                reviewer_argv,
+                clear_reviewer_args,
+                reviewer_model,
+                reviewer_effort,
+                reviewer_fast,
+                reviewer_access,
+                review_rounds,
+                workspace,
+                clear_workspace,
+                clear_default,
+                on,
+            } = *args;
             let effective_kind = effective_sub_kind(cli, kind)?;
             let rev_flags = ReviewerFlags {
                 agent: reviewer,
@@ -274,6 +279,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             if let Some(gm) = guard_mode {
                 params["guardMode"] = json!(gm);
+            }
+            if let Some(sg) = split_guard {
+                params["splitGuardMode"] = json!(sg);
             }
             if let Some(cw) = clear_workspace {
                 params["clearWorkspace"] = json!(cw);
@@ -372,40 +380,41 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             let human = format_config(&r);
             Ok(Out { json: r, human })
         }
-        PairSub::Bind {
-            main,
-            agent,
-            kind,
-            cli,
-            argv,
-            clear_args,
-            model,
-            effort,
-            fast,
-            permissions,
-            sandbox,
-            auto_checkpoint,
-            auto_sync_context,
-            timeout,
-            idle_ttl,
-            system_prompt,
-            reviewer,
-            reviewer_enabled,
-            no_reviewer,
-            reviewer_kind,
-            reviewer_cli,
-            reviewer_argv,
-            clear_reviewer_args,
-            reviewer_model,
-            reviewer_effort,
-            reviewer_fast,
-            reviewer_access,
-            review_rounds,
-            cwd,
-            lazy,
-            spawn_reviewer,
-            on,
-        } => {
+        PairSub::Bind(args) => {
+            let PairBindArgs {
+                main,
+                agent,
+                kind,
+                cli,
+                argv,
+                clear_args,
+                model,
+                effort,
+                fast,
+                permissions,
+                sandbox,
+                auto_checkpoint,
+                auto_sync_context,
+                timeout,
+                idle_ttl,
+                system_prompt,
+                reviewer,
+                reviewer_enabled,
+                no_reviewer,
+                reviewer_kind,
+                reviewer_cli,
+                reviewer_argv,
+                clear_reviewer_args,
+                reviewer_model,
+                reviewer_effort,
+                reviewer_fast,
+                reviewer_access,
+                review_rounds,
+                cwd,
+                lazy,
+                spawn_reviewer,
+                on,
+            } = *args;
             let effective_kind = effective_sub_kind(cli, kind)?;
             let rev_flags = ReviewerFlags {
                 agent: reviewer,
@@ -604,27 +613,33 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             )?;
             Ok(report_output(r))
         }
-        PairSub::Dispatch {
-            compact,
-            task,
-            stdin,
-            main,
-            title,
-            files,
-            acceptance,
-            constraints,
-            check,
-            verify,
-            sync_context,
-            strict_files,
-            no_wait,
-            wake_main,
-            new_task,
-            from_dirty,
-            review,
-            timeout,
-            on,
-        } => {
+        PairSub::Dispatch(args) => {
+            let PairDispatchArgs {
+                compact,
+                task,
+                stdin,
+                main,
+                title,
+                files,
+                acceptance,
+                constraints,
+                out_of_scope,
+                slice,
+                slice_label,
+                plan_summary,
+                allow_large,
+                check,
+                verify,
+                sync_context,
+                strict_files,
+                no_wait,
+                wake_main,
+                new_task,
+                from_dirty,
+                review,
+                timeout,
+                on,
+            } = *args;
             let resolved_task = if stdin || task.as_deref() == Some("-") {
                 use std::io::Read as _;
                 let mut buf = String::new();
@@ -673,6 +688,17 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             if let Some(c) = constraints {
                 params["constraints"] = json!(c);
+            }
+            if let Some(o) = out_of_scope {
+                params["outOfScope"] = json!(o);
+            }
+            if let Some(spec) = crate::pair::slice::cli_slice_params(slice.as_deref(), slice_label, plan_summary)
+                .map_err(RpcError::invalid_params)?
+            {
+                params["slice"] = spec;
+            }
+            if allow_large {
+                params["allowLarge"] = json!(true);
             }
             if let Some(c) = check {
                 params["checkCmd"] = json!(c);
@@ -1126,67 +1152,6 @@ fn execute_patch_sub(action: PairPatchSub) -> Result<Out, RpcError> {
             };
             Ok(Out { json: r, human })
         }
-    }
-}
-
-fn format_compact_ctx(used: u64, size: u64) -> String {
-    fn compact(n: u64) -> String {
-        if n >= 1_000_000 && n.is_multiple_of(100_000) {
-            if n.is_multiple_of(1_000_000) {
-                format!("{}m", n / 1_000_000)
-            } else {
-                format!("{:.1}m", n as f64 / 1_000_000.0)
-            }
-        } else if n >= 1_000 {
-            if n.is_multiple_of(1_000) { format!("{}k", n / 1_000) } else { format!("{:.1}k", n as f64 / 1_000.0) }
-        } else {
-            n.to_string()
-        }
-    }
-    if size > 0 { format!(", ctx={}/{}", compact(used), compact(size)) } else { format!(", ctx={used}") }
-}
-
-fn format_dispatch_progress_line(binding: &Value, elapsed_secs: u64) -> String {
-    let is_rev = binding["status"].as_str() == Some("reviewing");
-    let (verb, addr, state, ctx_used, ctx_size, activity) = if is_rev {
-        let used = binding["reviewerContextUsed"]
-            .as_u64()
-            .filter(|&v| v > 0)
-            .unwrap_or_else(|| binding["reviewerTotalUsage"]["contextUsed"].as_u64().unwrap_or(0));
-        let size = binding["reviewerContextSize"]
-            .as_u64()
-            .filter(|&v| v > 0)
-            .unwrap_or_else(|| binding["reviewerTotalUsage"]["contextSize"].as_u64().unwrap_or(0));
-        (
-            "reviewing on",
-            binding["reviewerAddr"].as_str().unwrap_or("?"),
-            binding["reviewerState"].as_str().unwrap_or("working"),
-            used,
-            size,
-            binding["reviewerActivity"].as_str().map(str::trim).filter(|s| !s.is_empty()),
-        )
-    } else {
-        let used = binding["subContextUsed"]
-            .as_u64()
-            .filter(|&v| v > 0)
-            .unwrap_or_else(|| binding["totalUsage"]["contextUsed"].as_u64().unwrap_or(0));
-        let size = binding["subContextSize"]
-            .as_u64()
-            .filter(|&v| v > 0)
-            .unwrap_or_else(|| binding["totalUsage"]["contextSize"].as_u64().unwrap_or(0));
-        (
-            "waiting on",
-            binding["subAddr"].as_str().unwrap_or("?"),
-            binding["subState"].as_str().unwrap_or("working"),
-            used,
-            size,
-            binding["subActivity"].as_str().map(str::trim).filter(|s| !s.is_empty()),
-        )
-    };
-    let ctx_part = if ctx_used > 0 { format_compact_ctx(ctx_used, ctx_size) } else { String::new() };
-    match activity {
-        Some(act) => format!("[h2 pair] {verb} {addr} ({elapsed_secs}s, state={state}{ctx_part})... — {act}"),
-        None => format!("[h2 pair] {verb} {addr} ({elapsed_secs}s, state={state}{ctx_part})..."),
     }
 }
 

@@ -7959,6 +7959,10 @@
             "$ref": "#/components/schemas/PairGuardMode",
             "description": "Delegation guardrail policy for direct local edits inside the paired repo."
           },
+          "splitGuardMode": {
+            "$ref": "#/components/schemas/PairSplitGuardMode",
+            "description": "Pre-dispatch split guard policy for oversized dispatches."
+          },
           "workspaces": {
             "additionalProperties": {
               "$ref": "#/components/schemas/PairSubSpec"
@@ -7985,6 +7989,43 @@
         "required": [
           "used",
           "size"
+        ],
+        "type": "object"
+      },
+      "PairDeliverySizeMetrics": {
+        "description": "Post-dispatch delivery size summary derived from the task and changed files.",
+        "properties": {
+          "bucket": {
+            "description": "`\"small\" | \"medium\" | \"large\"`.",
+            "type": "string"
+          },
+          "filesChanged": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "linesAdded": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "linesDeleted": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "taskBytes": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "taskBytes",
+          "filesChanged",
+          "linesAdded",
+          "linesDeleted",
+          "bucket"
         ],
         "type": "object"
       },
@@ -8166,6 +8207,12 @@
               }
             ]
           },
+          "outOfScope": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "patchFile": {
             "description": "Local temporary unified patch. For an isolated Git candidate this covers all retained changes against the task base.",
             "type": [
@@ -8249,6 +8296,36 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "sizeMetrics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairDeliverySizeMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "slice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSliceSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "splitAdvisory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSplitAdvisory"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "status": {
@@ -8531,6 +8608,39 @@
               "string",
               "null"
             ]
+          },
+          "sizeMetrics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairDeliverySizeMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Post-dispatch delivery size metrics."
+          },
+          "slice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSliceSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Slice metadata when this dispatch was part of a multi-slice plan."
+          },
+          "splitAdvisory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSplitAdvisory"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pre-dispatch split advisory when the task scored large/oversized."
           },
           "status": {
             "description": "`\"done\" | \"pending\" | \"workspace_changed\" | \"verify_failed\" | \"changes_requested\" | \"dispatching\" | \"blocked\" | \"error\" | \"timeout\"`.",
@@ -10317,6 +10427,94 @@
         ],
         "type": "object"
       },
+      "PairSliceSpec": {
+        "description": "First-class slice metadata for a multi-slice plan (`1/3`, label, overall plan excerpt).",
+        "properties": {
+          "index": {
+            "description": "1-based slice index.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "planSummary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "index"
+        ],
+        "type": "object"
+      },
+      "PairSplitAdvisory": {
+        "description": "Advisory produced by the deterministic pre-dispatch size scorer.",
+        "properties": {
+          "hint": {
+            "type": "string"
+          },
+          "level": {
+            "description": "`\"normal\" | \"large\" | \"oversized\"`.",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "score": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "level",
+          "score",
+          "reasons",
+          "hint"
+        ],
+        "type": "object"
+      },
+      "PairSplitGuardMode": {
+        "description": "Deterministic pre-dispatch split guard policy for oversized dispatches.",
+        "oneOf": [
+          {
+            "const": "off",
+            "description": "Never assess or block oversized dispatches.",
+            "type": "string"
+          },
+          {
+            "const": "warn",
+            "description": "Attach an advisory to large/oversized dispatches without blocking.",
+            "type": "string"
+          },
+          {
+            "const": "confirm_once",
+            "description": "Block oversized fresh dispatches once unless sliced or explicitly allowed (default).",
+            "type": "string"
+          }
+        ]
+      },
       "PairStatus": {
         "description": "Lifecycle state of a 1-to-1 pair binding.",
         "oneOf": [
@@ -10700,6 +10898,12 @@
           "originalGoal": {
             "type": "string"
           },
+          "outOfScope": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "progress": {
             "items": {
               "$ref": "#/components/schemas/PairTaskProgressMark"
@@ -10717,6 +10921,16 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "slice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSliceSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "taskId": {
             "type": "string"
@@ -27957,6 +28171,20 @@
           }
         },
         {
+          "name": "splitGuardMode",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSplitGuardMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
           "description": "Single workspace directory (`cwd`) key to upsert into `workspaces` alongside `workspace_sub`.",
           "name": "workspace",
           "required": false,
@@ -28486,6 +28714,20 @@
             "type": [
               "string",
               "null"
+            ]
+          }
+        },
+        {
+          "name": "splitGuardMode",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSplitGuardMode"
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         },
@@ -29581,6 +29823,15 @@
           }
         },
         {
+          "description": "Opt out of size advisories for an intentionally large dispatch.",
+          "name": "allowLarge",
+          "required": false,
+          "schema": {
+            "description": "Opt out of size advisories for an intentionally large dispatch.",
+            "type": "boolean"
+          }
+        },
+        {
           "name": "caller",
           "required": false,
           "schema": {
@@ -29667,6 +29918,18 @@
           }
         },
         {
+          "description": "Explicit boundaries this slice must NOT touch (capped and persisted).",
+          "name": "outOfScope",
+          "required": false,
+          "schema": {
+            "description": "Explicit boundaries this slice must NOT touch (capped and persisted).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "Per-dispatch review policy: `auto` (default), `force` (review even without local file changes), or `skip`.",
           "name": "reviewMode",
           "required": false,
@@ -29674,6 +29937,22 @@
             "$ref": "#/components/schemas/PairReviewMode",
             "default": "auto",
             "description": "Per-dispatch review policy: `auto` (default), `force` (review even without local file changes), or `skip`."
+          }
+        },
+        {
+          "description": "Optional slice metadata for multi-slice plans (`1/3`, label, overall plan summary).",
+          "name": "slice",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSliceSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional slice metadata for multi-slice plans (`1/3`, label, overall plan summary)."
           }
         },
         {
