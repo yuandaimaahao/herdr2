@@ -1,5 +1,5 @@
 // Worktree Merge dialog controller: lets the user choose either a new agent
-// (runtime, agent type, model, thinking effort) or an existing live agent in
+// (agent type, model, thinking effort) or an existing live agent in
 // the main workspace to merge a child worktree back into the main workspace.
 
 import { div, svg, image } from "gpui-kit";
@@ -15,7 +15,7 @@ import {
 import { formatModelCountBadge, renderModelDropdownPanel } from "@herdr/shared/model_picker.js";
 import {
   ACP_ALIAS, effortLabels, normalizePath, samePath, folderBaseName,
-  availablePresets, catalogForPreset, presetSupportsAcp,
+  availablePresets, catalogForPreset,
   resolveMainWorkspaceAgents, resolveWorktreeAgents, buildWorktreeMergePrompt, buildNewAgentTabArgs,
 } from "./merge_model.js";
 import { renderMergeSummaryCard, renderMergeCleanupToggle } from "./merge_summary_ui.js";
@@ -75,7 +75,6 @@ export class WorktreeMergeController {
     this.handle?.focus?.();
 
     this.targetMode = this.preferredTargetAgent ? "existing" : "new"; // "new" | "existing"
-    this.runtimeMode = "acp"; // "acp" | "cli"
     this.preset = "";
     this.model = "";
     this.effort = "";
@@ -201,9 +200,6 @@ export class WorktreeMergeController {
     if (!this.preset || !all.some((p) => p.key === this.preset)) {
       this.preset = pool[0]?.key || "claude";
     }
-    if (this.runtimeMode === "acp" && !presetSupportsAcp(this.preset)) {
-      this.runtimeMode = "cli";
-    }
   }
 
   chosenPreset() {
@@ -218,9 +214,6 @@ export class WorktreeMergeController {
     this.effort = "";
     this.modelPickerOpen = false;
     this.customModelInput?.set_value?.("");
-    if (this.runtimeMode === "acp" && !presetSupportsAcp(nextKey)) {
-      this.runtimeMode = "cli";
-    }
   }
 
   selectModel(nextModel) {
@@ -477,7 +470,7 @@ export class WorktreeMergeController {
         mainSpaceId: spaceId,
         mainFolder,
         preset,
-        runtimeMode: this.runtimeMode,
+        runtimeMode: "cli",
         agentCatalog: this.agentCatalog,
         model: this.model,
         effort: this.effort,
@@ -572,7 +565,6 @@ export class WorktreeMergeController {
     const { installed, others, all } = availablePresets(this.knownList);
     const visiblePresets = (installed.length > 0 && !this.showAllPresets) ? installed : all;
     const presetObj = this.chosenPreset();
-    const presetCanAcp = presetSupportsAcp(presetObj?.key);
     const presetCat = catalogForPreset(this.agentCatalog, presetObj?.key, this.model);
     const effLabels = effortLabels(tr);
 
@@ -719,32 +711,14 @@ export class WorktreeMergeController {
               ),
           ),
       )
-      // 3A. New agent configuration: Agent Type, Runtime, Model, Thinking Effort
+      // 3A. New agent configuration: Agent Type, Model, Thinking Effort
       .when(this.targetMode === "new", (el) => el
         .child(
           v_flex()
             .w_full()
             .min_w(0)
             .gap(6)
-            .child(
-              h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .child(sectionLabel(tr("Agent type & runtime", "智能体类型与运行模式")))
-                .child(
-                  h_flex()
-                    .flex_none()
-                    .gap(4)
-                    .items_center()
-                    .child(this.chip(t, "wt-merge-rt-acp", "ACP", this.runtimeMode === "acp" && presetCanAcp, () => {
-                      if (presetCanAcp) this.runtimeMode = "acp";
-                    }, accent, !presetCanAcp))
-                    .child(this.chip(t, "wt-merge-rt-cli", tr("CLI", "终端"), this.runtimeMode === "cli" || !presetCanAcp, () => {
-                      this.runtimeMode = "cli";
-                    }, accent)),
-                ),
-            )
+            .child(sectionLabel(tr("Agent type", "智能体类型")))
             .child(
               h_flex()
                 .id("wt-merge-presets")
@@ -988,7 +962,7 @@ export class WorktreeMergeController {
                       )
                       .child(
                         div().flex_none().px(4).py(0.5).rounded(4).bg(t.hover).text_size(9.5).text_color(t.dim)
-                          .child(ag.kind === "acp" ? "ACP" : "CLI"),
+                          .child("CLI"),
                       )
                       .child(
                         div().flex_none().px(5).py(0.5).rounded(4).bg(withAlpha(st.color, "1f") ?? t.hover)

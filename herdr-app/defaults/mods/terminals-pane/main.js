@@ -500,7 +500,7 @@ export default class TerminalsPane extends View {
             .text_color("#c4c7cc")
             .cursor_pointer()
             .hover((s) => s.bg("#303338").text_color("#ffffff"))
-            .tooltip(tr("Send recent context directly to an open CLI or ACP agent", "将近期上下文直接发送给已开启的 CLI / ACP Agent（可附带备注）"))
+            .tooltip(tr("Send recent context directly to an open CLI agent", "将近期上下文直接发送给已开启的 CLI Agent（可附带备注）"))
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .on_click((_e, cx) => {
               cx.stop_propagation();

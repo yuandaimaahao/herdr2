@@ -9,7 +9,7 @@ export const droveFixAiMethods = {
       return [
         needSeparateAcp
           ? `请帮我在目标主机「${machineLabel}」上安装并配置 ${row.name}（${row.id}）对应的 ACP 组件（${row.acpCommand || row.id}）。`
-          : `请帮我在目标主机「${machineLabel}」上安装 ${row.name}（${row.id}${row.cli ? `，CLI 命令：${row.cli}` : ""}${row.acpCommand ? `，ACP 命令：${row.acpCommand}` : ""}）。`,
+          : `请帮我在目标主机「${machineLabel}」上安装 ${row.name}（${row.id}${row.cli ? `，CLI 命令：${row.cli}` : ""}）。`,
         "",
         "请按以下步骤处理：",
         "1. 先检查当前操作系统、包管理器（npm / uv / brew / curl / winget 等）与 PATH/代理环境。",
@@ -20,7 +20,7 @@ export const droveFixAiMethods = {
     return [
       needSeparateAcp
         ? `Please help install and configure the ACP component (${row.acpCommand || row.id}) for ${row.name} (${row.id}) on "${machineLabel}".`
-        : `Please help install ${row.name} (${row.id}${row.cli ? `, CLI: ${row.cli}` : ""}${row.acpCommand ? `, ACP: ${row.acpCommand}` : ""}) on "${machineLabel}".`,
+        : `Please help install ${row.name} (${row.id}${row.cli ? `, CLI: ${row.cli}` : ""}) on "${machineLabel}".`,
       "",
       "Please follow these steps:",
       "1. Check the OS, available package managers (npm / uv / brew / curl / winget), PATH, and proxy environment first.",

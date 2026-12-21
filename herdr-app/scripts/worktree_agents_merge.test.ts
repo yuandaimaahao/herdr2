@@ -698,6 +698,8 @@ test("WorktreeMergeController launches new agent in main workspace or sends to e
   expect(findById(tree, "wt-merge-preset-claude")).not.toBeNull();
   expect(findById(tree, "wt-merge-model-trigger")).not.toBeNull();
   expect(findById(tree, "wt-merge-eff-high")).not.toBeNull();
+  expect(findById(tree, "wt-merge-rt-acp")).toBeNull();
+  expect(findById(tree, "wt-merge-rt-cli")).toBeNull();
 
   // Select model + effort and submit in "new" mode -> launches in main space with worktree: "off".
   ctrl.selectModel("claude-opus-4-6");
@@ -708,8 +710,9 @@ test("WorktreeMergeController launches new agent in main workspace or sends to e
   expect(ran[1][0]).toBe("tab.new");
   expect(ran[1][1].space).toBe("sp-main");
   expect(ran[1][1].folder).toBe("/home/u/Project/herdr2");
-  expect(ran[1][1].acp).toBe(true);
-  expect(ran[1][1].agent).toBe("claude");
+  expect(ran[1][1].argv).toEqual(["claude"]);
+  expect(ran[1][1].acp).toBeUndefined();
+  expect(ran[1][1].agent).toBeUndefined();
   expect(ran[1][1].model).toBe("claude-opus-4-6");
   expect(ran[1][1].effort).toBe("high");
   expect(ran[1][1].worktree).toBe("off");

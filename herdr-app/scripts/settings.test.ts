@@ -1680,6 +1680,8 @@ test("Agents & ACP lists all supported agents, distinguishes npx fallback from i
   expect(ran[2].args.model).toBe("gpt-5.4");
   expect(ran[2].args.effort).toBe("xhigh");
   expect(ran[2].args.task).toContain("Antigravity");
+  expect(ran[2].args.task).not.toContain("ACP 命令");
+  expect(ran[2].args.task).not.toContain("agy acp");
   expect(view.agentAiInstallTargetId).toBeNull();
   expect(closed).toBe(3);
   expect(toasts[toasts.length - 1].title).toContain("Codex");

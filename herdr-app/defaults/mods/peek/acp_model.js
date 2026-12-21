@@ -2938,7 +2938,7 @@ export function buildCompletionItems(triggerState, opts = {}) {
     if (showPairCmd && !hasPairCmd) {
       const pairDesc = isZh
         ? "配置或管理 1 对 1 主从协同 CLI 副手（弹窗、绑定、状态、Diff、回滚、重置、解绑）"
-        : "Configure or manage 1-to-1 paired ACP sub-agent (dialog, bind, status, diff, rollback, reset, unbind)";
+        : "Configure or manage 1-to-1 paired CLI sub-agent (dialog, bind, status, diff, rollback, reset, unbind)";
       const pairHint = isZh
         ? "[codex|claude|status|diff|rollback|reset|unbind]"
         : "[codex|claude|status|diff|rollback|reset|unbind]";

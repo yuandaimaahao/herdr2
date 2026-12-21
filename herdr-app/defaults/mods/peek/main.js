@@ -1656,9 +1656,9 @@ export default class Peek extends View {
         }
         let parsed = {};
         try { parsed = res.stdout ? JSON.parse(res.stdout) : {}; } catch {}
-        const boundKind = String(parsed?.spec?.kind || pairCmd.kind || "acp").toLowerCase() === "cli" ? "CLI" : "ACP";
-        const cfgKind = String(parsed?.defaultSub?.kind || "acp").toLowerCase() === "cli" ? " [CLI]" : "";
-        const stKind = String(parsed?.binding?.spec?.kind || "acp").toLowerCase() === "cli" ? " [CLI]" : "";
+        const boundKind = String(parsed?.spec?.kind || pairCmd.kind || "cli").toLowerCase() === "cli" ? "CLI" : "ACP";
+        const cfgKind = String(parsed?.defaultSub?.kind || "cli").toLowerCase() === "cli" ? " [CLI]" : "";
+        const stKind = String(parsed?.binding?.spec?.kind || "cli").toLowerCase() === "cli" ? " [CLI]" : "";
         const phase = parsed?.binding?.activeTask?.phase || parsed?.binding?.status;
         const body = pairCmd.action === "bind"
           ? tr(`Bound ${boundKind} sub-agent: ${parsed?.spec?.agent || pairCmd.agent || "default"}`, `已绑定 ${boundKind} 副手：${parsed?.spec?.agent || pairCmd.agent || "默认"}`)

@@ -793,7 +793,7 @@ export default class Pane extends View {
         showHandoffBtns && supportsPairMain(term, p),
         (el) => {
           const pairAgent = String(term?.labels?.["pair.agent"] || "").trim();
-          const pairKind = String(term?.labels?.["pair.kind"] || "cli").trim().toLowerCase() === "acp" ? "CLI" : "CLI";
+          const pairKind = "CLI";
           const pairStatus = String(term?.labels?.["pair.status"] || "").trim().toLowerCase();
           const pairTakeover = term?.labels?.["pair.takeover"] === "1";
           const pairPhase = String(term?.labels?.["pair.phase"] || (pairTakeover ? "taken_over" : pairStatus) || "").trim().toLowerCase();
