@@ -82,6 +82,9 @@ pub enum PairSub {
         /// Delegation guardrail for direct local edits inside the bound repo (`confirm-once`, `strict`, `nudge`).
         #[arg(long, value_enum)]
         guard_mode: Option<crate::pair::types::PairGuardMode>,
+        /// Pre-dispatch split guard for oversized dispatches (`off`, `warn`, `confirm-once`).
+        #[arg(long, value_enum)]
+        split_guard: Option<crate::pair::types::PairSplitGuardMode>,
         /// Reviewer access. Restricted requires ACP and Linux bwrap on the target.
         #[arg(long, value_enum)]
         reviewer_access: Option<crate::pair::types::PairReviewerAccess>,

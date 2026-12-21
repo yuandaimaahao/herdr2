@@ -100,7 +100,10 @@ fn summarize(id: &str, records: &[&Value], shared: &BTreeSet<(u64, Option<u64>)>
             "receiptState":r["receiptState"],"reviewerProcessFailure":review["verdict"]=="error",
             "elapsedMs":r["elapsedMs"],"byMain":by_main,"verifyMs":v["durationMs"],"verified":v["ok"], "workerCheck":r["workerCheck"]["status"],
             "reviewMs":review["durationMs"],"verdict":review["verdict"],"handoff":review["handoffToMain"]==true,
-            "autoRetried":v["autoRetried"]==true,"coreAiMs":m["coreAiMs"],"mainTurn":m["mainTurn"],"mainTurnMs":m["mainTurnMs"],"workerWaitMs":m["workerWaitMs"]}));
+            "autoRetried":v["autoRetried"]==true,"coreAiMs":m["coreAiMs"],"mainTurn":m["mainTurn"],"mainTurnMs":m["mainTurnMs"],"workerWaitMs":m["workerWaitMs"],
+            "sizeBucket":super::sizing::record_size_bucket(r),"slice":r["slice"].is_object(),
+            "outOfScope":r["outOfScope"].as_str().is_some_and(|s|!s.trim().is_empty()),
+            "splitAdvisory":r["splitAdvisory"].is_object(),"takenOver":r["takenOver"]==true}));
     }
     let main = main.iter().collect::<Vec<_>>();
     let mut roles = json!({"main":role(&main),"worker":role(&worker),"reviewer":role(&reviewer),"coreAi":role(&ai)});
@@ -198,7 +201,59 @@ fn awareness_metrics(b: &Value) -> Value {
         "confirmationToFirstDispatchMs":elapsed("acknowledgedMs","firstDispatchMs")})
 }
 
+#[derive(Default, Clone)]
+struct BucketAcc {
+    attempts: u64,
+    accepted: u64,
+    decisions: u64,
+    reworks: u64,
+    takeovers: u64,
+    elapsed_ms: u64,
+}
+
 fn binding_metrics(binding: &Value, tasks: &[Value], selected: bool, trimmed: bool) -> Value {
+    let mut buckets: BTreeMap<&str, BucketAcc> = BTreeMap::new();
+    let (mut sliced, mut with_out_of_scope, mut advisories) = (0u64, 0u64, 0u64);
+    for task in tasks {
+        let first_accepted = task["collaboration"]["firstRoundAccepted"].as_bool();
+        let attempts = task["attempts"].as_array().map(Vec::as_slice).unwrap_or_default();
+        for (idx, a) in attempts.iter().enumerate() {
+            if a["slice"] == true {
+                sliced += 1;
+            }
+            if a["outOfScope"] == true {
+                with_out_of_scope += 1;
+            }
+            if a["splitAdvisory"] == true {
+                advisories += 1;
+            }
+            let Some(bucket) = a["sizeBucket"].as_str() else { continue };
+            let entry = buckets.entry(bucket).or_default();
+            entry.attempts += 1;
+            entry.elapsed_ms = entry.elapsed_ms.saturating_add(a["elapsedMs"].as_u64().unwrap_or(0));
+            if idx == 0
+                && let Some(accepted) = first_accepted
+            {
+                entry.decisions += 1;
+                if accepted {
+                    entry.accepted += 1;
+                }
+            }
+            if idx > 0 {
+                entry.reworks += 1;
+            }
+            if a["takenOver"] == true || a["byMain"] == true {
+                entry.takeovers += 1;
+            }
+        }
+    }
+    let bucket_view = |key: &str| {
+        let e = buckets.get(key).cloned().unwrap_or_default();
+        json!({"attempts":e.attempts,"firstRoundAccepted":e.accepted,
+            "firstRoundAcceptanceRate":(e.decisions>0).then(||e.accepted as f64/e.decisions as f64),
+            "reworks":e.reworks,"takeovers":e.takeovers,
+            "avgElapsedMs":(e.attempts>0).then(||e.elapsed_ms/e.attempts)})
+    };
     let explorations = binding["explorations"].as_array().map(Vec::as_slice).unwrap_or_default();
     let usage: Vec<_> = explorations.iter().map(|sample| &sample["usage"]).collect();
     let measured = tasks.iter().filter(|t| t["costIncomplete"] == false && t["reportedCostUsd"].is_number()).count();
@@ -227,7 +282,9 @@ fn binding_metrics(binding: &Value, tasks: &[Value], selected: bool, trimmed: bo
             "worker":explorations.iter().filter(|s|s["mode"]=="worker").count(),
             "failed":explorations.iter().filter(|s|s["ok"]==false).count(),
             "elapsedMs":explorations.iter().map(|s|s["elapsedMs"].as_u64()).sum::<Option<u64>>(),
-            "usage":role(&usage)}})
+            "usage":role(&usage)},
+        "bySizeBucket":{"small":bucket_view("small"),"medium":bucket_view("medium"),"large":bucket_view("large")},
+        "slicing":{"slicedDispatches":sliced,"withOutOfScope":with_out_of_scope,"oversizedAdvisories":advisories}})
 }
 
 pub(crate) fn stats(resp: &Value, selected: Option<&str>) -> Result<Value, String> {
@@ -407,5 +464,40 @@ mod tests {
                 assert_eq!(result["tasks"], json!([]));
             }
         }
+    }
+    #[test]
+    fn stats_bucket_sizes_and_slicing_metrics() {
+        let r = json!({"binding":{"history":[
+            {"id":"a","taskId":"a","status":"merged","workerCheck":{"status":"passed"},"elapsedMs":100,
+             "sizeMetrics":{"bucket":"small","filesChanged":1,"linesAdded":5,"linesDeleted":0,"taskBytes":10}},
+            {"id":"b1","taskId":"b1","status":"changes_requested","elapsedMs":200,"takenOver":false,
+             "sizeMetrics":{"bucket":"large","filesChanged":12,"linesAdded":400,"linesDeleted":100,"taskBytes":10},
+             "slice":{"index":1,"total":2},"outOfScope":"no docs","splitAdvisory":{"level":"oversized","score":7,"reasons":[],"hint":"split"}},
+            {"id":"b2","taskId":"b1","status":"merged","workerCheck":{"status":"passed"},"elapsedMs":400,"takenOver":true,
+             "sizeMetrics":{"bucket":"large","filesChanged":10,"linesAdded":50,"linesDeleted":10,"taskBytes":10}},
+            {"id":"c","taskId":"c","status":"done","elapsedMs":300,
+             "files":[{"path":"a","added":150,"deleted":0},{"path":"b","added":100,"deleted":0}]}
+        ],"tasks":{"a":{"version":0},"b1":{"version":0},"c":{"version":0}}}});
+        let result = stats(&r, None).unwrap();
+        let m = &result["metrics"];
+        let small = &m["bySizeBucket"]["small"];
+        assert_eq!(small["attempts"], 1);
+        assert_eq!(small["firstRoundAccepted"], 1);
+        assert_eq!(small["firstRoundAcceptanceRate"], 1.0);
+        assert_eq!(small["reworks"], 0);
+        assert_eq!(small["avgElapsedMs"], 100);
+        let large = &m["bySizeBucket"]["large"];
+        assert_eq!(large["attempts"], 2);
+        assert_eq!(large["firstRoundAccepted"], 0);
+        assert_eq!(large["firstRoundAcceptanceRate"], 0.0);
+        assert_eq!(large["reworks"], 1);
+        assert_eq!(large["takeovers"], 1);
+        assert_eq!(large["avgElapsedMs"], 300);
+        // Legacy record with files only falls back to medium (2 files, 250 lines).
+        assert_eq!(m["bySizeBucket"]["medium"]["attempts"], 1);
+        assert_eq!(m["bySizeBucket"]["medium"]["avgElapsedMs"], 300);
+        assert_eq!(m["slicing"]["slicedDispatches"], 1);
+        assert_eq!(m["slicing"]["withOutOfScope"], 1);
+        assert_eq!(m["slicing"]["oversizedAdvisories"], 1);
     }
 }

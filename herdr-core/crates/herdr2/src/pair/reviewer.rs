@@ -470,6 +470,7 @@ pub(crate) async fn run_reviewer_turn(
         constraints: None,
         out_of_scope: None,
         slice: None,
+        split_advisory: None,
         pre_ref: None,
         checkpoint_skipped: true,
         pre_context_used,

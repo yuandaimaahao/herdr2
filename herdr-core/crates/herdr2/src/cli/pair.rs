@@ -21,6 +21,9 @@ pub use pair_args::*;
 mod pair_context;
 #[path = "pair_mail.rs"]
 mod pair_mail;
+#[path = "pair_progress.rs"]
+mod pair_progress;
+use pair_progress::*;
 #[path = "pair_worktrees.rs"]
 mod pair_worktrees;
 
@@ -235,6 +238,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             idle_ttl,
             auto_bind,
             guard_mode,
+            split_guard,
             reviewer,
             reviewer_enabled,
             no_reviewer,
@@ -274,6 +278,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             if let Some(gm) = guard_mode {
                 params["guardMode"] = json!(gm);
+            }
+            if let Some(sg) = split_guard {
+                params["splitGuardMode"] = json!(sg);
             }
             if let Some(cw) = clear_workspace {
                 params["clearWorkspace"] = json!(cw);
@@ -1142,67 +1149,6 @@ fn execute_patch_sub(action: PairPatchSub) -> Result<Out, RpcError> {
             };
             Ok(Out { json: r, human })
         }
-    }
-}
-
-fn format_compact_ctx(used: u64, size: u64) -> String {
-    fn compact(n: u64) -> String {
-        if n >= 1_000_000 && n.is_multiple_of(100_000) {
-            if n.is_multiple_of(1_000_000) {
-                format!("{}m", n / 1_000_000)
-            } else {
-                format!("{:.1}m", n as f64 / 1_000_000.0)
-            }
-        } else if n >= 1_000 {
-            if n.is_multiple_of(1_000) { format!("{}k", n / 1_000) } else { format!("{:.1}k", n as f64 / 1_000.0) }
-        } else {
-            n.to_string()
-        }
-    }
-    if size > 0 { format!(", ctx={}/{}", compact(used), compact(size)) } else { format!(", ctx={used}") }
-}
-
-fn format_dispatch_progress_line(binding: &Value, elapsed_secs: u64) -> String {
-    let is_rev = binding["status"].as_str() == Some("reviewing");
-    let (verb, addr, state, ctx_used, ctx_size, activity) = if is_rev {
-        let used = binding["reviewerContextUsed"]
-            .as_u64()
-            .filter(|&v| v > 0)
-            .unwrap_or_else(|| binding["reviewerTotalUsage"]["contextUsed"].as_u64().unwrap_or(0));
-        let size = binding["reviewerContextSize"]
-            .as_u64()
-            .filter(|&v| v > 0)
-            .unwrap_or_else(|| binding["reviewerTotalUsage"]["contextSize"].as_u64().unwrap_or(0));
-        (
-            "reviewing on",
-            binding["reviewerAddr"].as_str().unwrap_or("?"),
-            binding["reviewerState"].as_str().unwrap_or("working"),
-            used,
-            size,
-            binding["reviewerActivity"].as_str().map(str::trim).filter(|s| !s.is_empty()),
-        )
-    } else {
-        let used = binding["subContextUsed"]
-            .as_u64()
-            .filter(|&v| v > 0)
-            .unwrap_or_else(|| binding["totalUsage"]["contextUsed"].as_u64().unwrap_or(0));
-        let size = binding["subContextSize"]
-            .as_u64()
-            .filter(|&v| v > 0)
-            .unwrap_or_else(|| binding["totalUsage"]["contextSize"].as_u64().unwrap_or(0));
-        (
-            "waiting on",
-            binding["subAddr"].as_str().unwrap_or("?"),
-            binding["subState"].as_str().unwrap_or("working"),
-            used,
-            size,
-            binding["subActivity"].as_str().map(str::trim).filter(|s| !s.is_empty()),
-        )
-    };
-    let ctx_part = if ctx_used > 0 { format_compact_ctx(ctx_used, ctx_size) } else { String::new() };
-    match activity {
-        Some(act) => format!("[h2 pair] {verb} {addr} ({elapsed_secs}s, state={state}{ctx_part})... — {act}"),
-        None => format!("[h2 pair] {verb} {addr} ({elapsed_secs}s, state={state}{ctx_part})..."),
     }
 }
 

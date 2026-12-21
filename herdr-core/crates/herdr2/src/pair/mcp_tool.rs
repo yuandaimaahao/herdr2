@@ -117,6 +117,8 @@ pub(crate) fn route_with_role(
         ("from_dirty", "fromDirty"),
         ("out_of_scope", "outOfScope"),
         ("allow_large", "allowLarge"),
+        ("split_guard_mode", "splitGuardMode"),
+        ("split_guard", "splitGuardMode"),
         ("review_mode", "reviewMode"),
         ("reviewer_enabled", "reviewerEnabled"),
         ("reviewer_access", "reviewerAccess"),
@@ -544,5 +546,15 @@ mod tests {
         })
         .unwrap();
         assert!(sent.get("compact").is_none());
+    }
+    #[test]
+    fn split_guard_aliases_route_to_split_guard_mode() {
+        for key in ["split_guard_mode", "split_guard"] {
+            let (method, params) =
+                route_with_role(Some("a1"), &json!({"action": "config", key: "warn"}), None).unwrap();
+            assert_eq!(method, "pair.config.get");
+            assert_eq!(params["splitGuardMode"], "warn");
+            assert!(params.get(key).is_none());
+        }
     }
 }

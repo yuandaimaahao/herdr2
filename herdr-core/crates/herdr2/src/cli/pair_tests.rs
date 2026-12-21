@@ -1,3 +1,4 @@
+use super::pair_progress::*;
 use super::*;
 
 #[test]
@@ -86,4 +87,26 @@ fn dispatch_cli_parses_slice_out_of_scope_and_allow_large() {
     assert!(err.contains("--slice"), "{err}");
     let err = crate::pair::slice::cli_slice_params(Some("3/2"), None, None).unwrap_err();
     assert!(err.contains("total"), "{err}");
+}
+
+#[test]
+fn config_set_cli_parses_split_guard_mode() {
+    use clap::Parser as _;
+    let cli = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| crate::cli::Cli::try_parse_from(["h2", "pair", "config-set", "--split-guard", "warn"]).unwrap())
+        .unwrap()
+        .join()
+        .unwrap();
+    match cli.cmd.expect("pair subcommand") {
+        crate::cli::Cmd::Pair(PairCli { sub: PairSub::ConfigSet { split_guard, .. } }) => {
+            assert_eq!(split_guard, Some(crate::pair::types::PairSplitGuardMode::Warn));
+        }
+        _ => panic!("expected pair config-set subcommand"),
+    }
+    use crate::pair::types::PairSplitGuardMode;
+    assert_eq!(PairSplitGuardMode::default(), PairSplitGuardMode::ConfirmOnce);
+    assert_eq!(PairSplitGuardMode::default().as_str(), "confirm_once");
+    assert!(PairSplitGuardMode::ConfirmOnce.is_default());
+    assert!(!PairSplitGuardMode::Off.is_default());
 }

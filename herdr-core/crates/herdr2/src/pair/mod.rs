@@ -53,6 +53,8 @@ pub(crate) mod reviewer_access;
 pub(crate) mod reviewer_parse;
 pub(crate) mod rollback;
 mod scope;
+mod settle;
+pub(crate) mod sizing;
 pub(crate) mod slice;
 mod stage;
 mod steer;
@@ -471,6 +473,9 @@ impl PairRuntime {
             }
             if let Some(mode) = p.guard_mode {
                 inner.config.guard_mode = mode;
+            }
+            if let Some(mode) = p.split_guard_mode {
+                inner.config.split_guard_mode = mode;
             }
             if let Some(mut workspaces) = p.workspaces {
                 for spec in workspaces.values_mut() {
@@ -965,6 +970,7 @@ pub(crate) struct DispatchFinalizeCtx {
     constraints: Option<String>,
     out_of_scope: Option<String>,
     slice: Option<PairSliceSpec>,
+    split_advisory: Option<sizing::PairSplitAdvisory>,
     pre_ref: Option<String>,
     checkpoint_skipped: bool,
     pre_context_used: u64,

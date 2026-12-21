@@ -361,6 +361,33 @@ impl PairGuardMode {
     }
 }
 
+/// Deterministic pre-dispatch split guard policy for oversized dispatches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum PairSplitGuardMode {
+    /// Never assess or block oversized dispatches.
+    Off,
+    /// Attach an advisory to large/oversized dispatches without blocking.
+    Warn,
+    /// Block oversized fresh dispatches once unless sliced or explicitly allowed (default).
+    #[default]
+    ConfirmOnce,
+}
+
+impl PairSplitGuardMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Warn => "warn",
+            Self::ConfirmOnce => "confirm_once",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::ConfirmOnce)
+    }
+}
+
 /// Persistent user configuration stored in `~/.config/herdr2/pair.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -374,6 +401,9 @@ pub struct PairConfig {
     /// Delegation guardrail policy for direct local edits inside the paired repo.
     #[serde(default, skip_serializing_if = "PairGuardMode::is_default")]
     pub guard_mode: PairGuardMode,
+    /// Pre-dispatch split guard policy for oversized dispatches.
+    #[serde(default, skip_serializing_if = "PairSplitGuardMode::is_default")]
+    pub split_guard_mode: PairSplitGuardMode,
     /// Per-workspace (`cwd`) default sub-agent overrides.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workspaces: BTreeMap<String, PairSubSpec>,
@@ -602,6 +632,10 @@ pub struct PairDispatchRecord {
     pub out_of_scope: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slice: Option<PairSliceSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_advisory: Option<super::sizing::PairSplitAdvisory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_metrics: Option<super::sizing::PairDeliverySizeMetrics>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_addr: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

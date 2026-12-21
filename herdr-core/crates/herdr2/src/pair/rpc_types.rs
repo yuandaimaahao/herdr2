@@ -25,6 +25,8 @@ pub struct PairConfigSetParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard_mode: Option<PairGuardMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_guard_mode: Option<PairSplitGuardMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspaces: Option<BTreeMap<String, PairSubSpec>>,
     /// Single workspace directory (`cwd`) key to upsert into `workspaces` alongside `workspace_sub`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -260,6 +262,12 @@ pub struct PairDispatchResult {
     /// Slice metadata when this dispatch was part of a multi-slice plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slice: Option<PairSliceSpec>,
+    /// Pre-dispatch split advisory when the task scored large/oversized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_advisory: Option<crate::pair::sizing::PairSplitAdvisory>,
+    /// Post-dispatch delivery size metrics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_metrics: Option<crate::pair::sizing::PairDeliverySizeMetrics>,
     pub main_addr: String,
     pub sub_addr: String,
     /// `"done" | "pending" | "workspace_changed" | "verify_failed" | "changes_requested" | "dispatching" | "blocked" | "error" | "timeout"`.

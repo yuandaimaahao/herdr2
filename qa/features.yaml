@@ -853,6 +853,9 @@ features:
       CLI and MCP offer compact dispatch and status views plus ID-scoped result sections from retained history.
       Main delegates a verifiable outcome with constraints, acceptance criteria and optional check hints.
       The worker locates implementation and tests. File hints are optional unless strict scope is enabled.
+      Slice metadata (`slice`, `out_of_scope`, `allow_large`) and a deterministic pre-dispatch split guard
+      (`off`, `warn`, `confirm-once`) steer large multi-module tasks into bounded slices. Compact status exposes
+      `splitAdvisory`, `sizeMetrics` and large-diff `sizeAdvisory`; stats report `bySizeBucket` and `slicing` totals.
       Explore reuses the idle CLI or ACP worker (starting a legacy lazy worker on demand). Only the current final report is accepted. Drift errors preserve files and identify the checkout and available changed paths.
       A reporting CLI can finish an investigation without a working pulse when a fresh root done report accompanies new output followed by quiet. The final reply still requires validation.
       Restricted mode uses a fresh ACP process with read-only mounts. Read receipts retain candidate and evidence identity.

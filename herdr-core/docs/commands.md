@@ -2551,6 +2551,14 @@ Options:
           - strict:       Always block direct local edits to the bound repo until `h2 pair bypass` or `h2 pair takeover`
           - nudge:        Never block; inject a non-blocking delegation reminder on direct local edits
 
+      --split-guard <SPLIT_GUARD>
+          Pre-dispatch split guard for oversized dispatches (`off`, `warn`, `confirm-once`)
+
+          Possible values:
+          - off:          Never assess or block oversized dispatches
+          - warn:         Attach an advisory to large/oversized dispatches without blocking
+          - confirm-once: Block oversized fresh dispatches once unless sliced or explicitly allowed (default)
+
       --reviewer-access <REVIEWER_ACCESS>
           Reviewer access. Restricted requires ACP and Linux bwrap on the target
 

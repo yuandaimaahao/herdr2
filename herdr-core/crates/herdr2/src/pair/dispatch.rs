@@ -102,6 +102,8 @@ impl PairRuntime {
             }
             (p, None)
         };
+        let is_rework = !p.new_task && binding.history.last().is_some_and(|r| isolation::repairable_status(&r.status));
+        let split_advisory = sizing::evaluate_dispatch(self.config_get().split_guard_mode, &p, &binding, is_rework)?;
         // A persisted reviewer policy must still be enforceable after a restart.
         reviewer_access::validate(&binding.spec)?;
         scope::validate_hints(&p.files_hint, p.strict_files)?;
@@ -202,6 +204,7 @@ impl PairRuntime {
             task: p.task.clone(),
             out_of_scope: p.out_of_scope.clone(),
             slice: p.slice.clone(),
+            split_advisory: split_advisory.clone(),
             sub_addr: None,
             worktree: Some(iso_dir.clone()),
             status: "dispatching".into(),
@@ -482,6 +485,8 @@ impl PairRuntime {
                             let _ = blocked.send(PairDispatchResult {
                                 task_id: Some(task_id.clone()),
                                 slice: p.slice.clone(),
+                                split_advisory: split_advisory.clone(),
+                                size_metrics: None,
                                 dispatch_id: dispatch_id.clone(),
                                 main_addr: main_addr.clone(),
                                 sub_addr: sub_addr.clone(),
@@ -633,6 +638,7 @@ impl PairRuntime {
             constraints: p.constraints.clone(),
             out_of_scope: p.out_of_scope.clone(),
             slice: p.slice.clone(),
+            split_advisory: split_advisory.clone(),
             pre_ref: pre_ref.clone(),
             checkpoint_skipped,
             pre_context_used,
@@ -659,6 +665,8 @@ impl PairRuntime {
             return Ok(PairDispatchResult {
                 task_id: Some(task_id),
                 slice: p.slice.clone(),
+                split_advisory: split_advisory.clone(),
+                size_metrics: None,
                 dispatch_id,
                 main_addr,
                 sub_addr,
