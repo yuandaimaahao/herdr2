@@ -2220,7 +2220,7 @@ Commands:
   bypass       Allow the bound main session to edit the paired repository directly for the current turn only
   config       Read global and per-workspace default Pair Mode configuration
   config-set   Update global Pair Mode default sub-agent configuration (`pair.json`)
-  bind         Bind a background PTY CLI sub-agent to a main CLI (`t*`) session (legacy `--kind acp` still parses). Prepares the isolated checkout and starts the worker immediately; failures and interactive startup prompts are reported on the binding
+  bind         Bind a sub-agent (background PTY CLI by default, or legacy headless ACP via `--kind acp`) to a main CLI (`t*`) or ACP (`a*`) session. Prepares the isolated checkout and starts the worker immediately; failures and interactive startup prompts are reported on the binding
   unbind       Unbind the paired sub-agent from a main session (optionally keeping its process alive)
   status       Show the paired sub-agent status, config, and recent dispatch history for a main session [alias: get]
   plan         Compatibility alias for status --compact. Legacy planning options are ignored
@@ -2276,7 +2276,7 @@ Options:
 ## h2 pair bind
 
 ```text
-Bind a background PTY CLI sub-agent to a main CLI (`t*`) session (legacy `--kind acp` still parses). Prepares the isolated checkout and starts the worker immediately; failures and interactive startup prompts are reported on the binding
+Bind a sub-agent (background PTY CLI by default, or legacy headless ACP via `--kind acp`) to a main CLI (`t*`) or ACP (`a*`) session. Prepares the isolated checkout and starts the worker immediately; failures and interactive startup prompts are reported on the binding
 
 Usage: h2 pair bind [OPTIONS]
 
@@ -2318,7 +2318,7 @@ Options:
           [possible values: true, false]
 
       --permissions <PERMISSIONS>
-          Permission policy (`approve-all` by default)
+          ACP permission policy (`approve-all` by default)
           
           [possible values: approve-all, approve-reads, deny-all, ask]
 
@@ -2347,14 +2347,14 @@ Options:
           Optional system prompt appended to the sub-agent
 
       --reviewer-access <REVIEWER_ACCESS>
-          Legacy reviewer access policy (`prompt` is the only supported mode)
+          Reviewer access. Restricted requires ACP and Linux bwrap on the target
 
           Possible values:
           - prompt:     Read-only instructions and local post-turn checks
           - restricted: ACP read permission requests only, read-only Linux mounts for the checkout and owner
 
       --reviewer <AGENT>
-          Enable an independent reviewer agent (`<AGENT>` CLI preset)
+          Enable an independent reviewer agent (`<AGENT>` ACP preset)
 
       --reviewer-enabled <REVIEWER_ENABLED>
           Enable/disable the reviewer (`--no-reviewer` removes it entirely)
@@ -2365,7 +2365,7 @@ Options:
           Disable and remove the bound reviewer
 
       --reviewer-kind <REVIEWER_KIND>
-          Reviewer execution plane: `cli` (default) or legacy `acp`
+          Reviewer execution plane: `acp` (default) or `cli`
 
           Possible values:
           - acp: Legacy headless ACP agent session (`a*`); `agent` names an ACP preset or command spec
@@ -2513,7 +2513,7 @@ Options:
           [possible values: true, false]
 
       --permissions <PERMISSIONS>
-          Default permission policy (`approve-all`, `ask`, or legacy `approve-reads`/`deny-all`)
+          Default ACP permission policy (`approve-all`, `approve-reads`, `ask`, `deny-all`)
           
           [possible values: approve-all, approve-reads, deny-all, ask]
 
@@ -2560,14 +2560,14 @@ Options:
           - confirm-once: Block oversized fresh dispatches once unless sliced or explicitly allowed (default)
 
       --reviewer-access <REVIEWER_ACCESS>
-          Legacy reviewer access policy (`prompt` is the only supported mode)
+          Reviewer access. Restricted requires ACP and Linux bwrap on the target
 
           Possible values:
           - prompt:     Read-only instructions and local post-turn checks
           - restricted: ACP read permission requests only, read-only Linux mounts for the checkout and owner
 
       --reviewer <AGENT>
-          Enable an independent reviewer agent (`<AGENT>` CLI preset)
+          Enable an independent reviewer agent (`<AGENT>` ACP preset)
 
       --reviewer-enabled <REVIEWER_ENABLED>
           Enable/disable the reviewer (`--no-reviewer` removes it entirely)
@@ -2578,7 +2578,7 @@ Options:
           Shorthand for `--reviewer-no-reviewer`: disable and remove the bound reviewer
 
       --reviewer-kind <REVIEWER_KIND>
-          Reviewer execution plane: `cli` (default) or legacy `acp`
+          Reviewer execution plane: `acp` (default) or `cli`
 
           Possible values:
           - acp: Legacy headless ACP agent session (`a*`); `agent` names an ACP preset or command spec
