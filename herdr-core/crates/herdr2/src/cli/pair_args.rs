@@ -403,6 +403,21 @@ pub enum PairSub {
         /// Guardrails or out-of-scope constraints.
         #[arg(long)]
         constraints: Option<String>,
+        /// Explicit out-of-scope boundaries (what NOT to touch in this slice).
+        #[arg(long)]
+        out_of_scope: Option<String>,
+        /// Slice metadata for multi-slice plans: `<K/N|K>` (e.g. `1/3` or `2`).
+        #[arg(long)]
+        slice: Option<String>,
+        /// Short label for this slice (requires `--slice`).
+        #[arg(long)]
+        slice_label: Option<String>,
+        /// Overall plan summary for this slice (requires `--slice`).
+        #[arg(long)]
+        plan_summary: Option<String>,
+        /// Allow an intentionally large dispatch without size advisories.
+        #[arg(long)]
+        allow_large: bool,
         /// Optional lightweight syntax/type-check command the sub-agent may run before final `--verify`.
         #[arg(long)]
         check: Option<String>,

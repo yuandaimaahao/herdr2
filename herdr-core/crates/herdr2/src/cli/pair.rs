@@ -613,6 +613,11 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             files,
             acceptance,
             constraints,
+            out_of_scope,
+            slice,
+            slice_label,
+            plan_summary,
+            allow_large,
             check,
             verify,
             sync_context,
@@ -673,6 +678,17 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             if let Some(c) = constraints {
                 params["constraints"] = json!(c);
+            }
+            if let Some(o) = out_of_scope {
+                params["outOfScope"] = json!(o);
+            }
+            if let Some(spec) = crate::pair::slice::cli_slice_params(slice.as_deref(), slice_label, plan_summary)
+                .map_err(RpcError::invalid_params)?
+            {
+                params["slice"] = spec;
+            }
+            if allow_large {
+                params["allowLarge"] = json!(true);
             }
             if let Some(c) = check {
                 params["checkCmd"] = json!(c);

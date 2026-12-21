@@ -78,6 +78,7 @@ pub(crate) fn summary(r: &Value) -> Value {
             "mainAddr",
             "subAddr",
             "taskId",
+            "slice",
             "status",
             "elapsedMs",
             "byMain",
@@ -768,5 +769,21 @@ mod tests {
         assert_eq!(summary_view["acceptance"]["checks"]["selfReport"]["kind"], "self_report");
         assert_eq!(summary_view["acceptance"]["checks"]["providerVerification"]["kind"], "provider_verified");
         assert_eq!(summary_view["acceptance"]["checks"]["providerVerification"]["ok"], false);
+    }
+    #[test]
+    fn summary_exposes_slice_metadata_when_present() {
+        let record = json!({
+            "id": "dp_s",
+            "status": "pending",
+            "taskId": "dp_s",
+            "slice": {"index": 1, "total": 3, "label": "types", "planSummary": "plan"}
+        });
+        let compact = summary(&record);
+        assert_eq!(compact["slice"]["index"], 1);
+        assert_eq!(compact["slice"]["total"], 3);
+        assert_eq!(compact["slice"]["label"], "types");
+        assert_eq!(compact["slice"]["planSummary"], "plan");
+        let plain = summary(&json!({"id": "dp_p", "status": "done", "taskId": "dp_p"}));
+        assert!(plain.get("slice").is_none());
     }
 }

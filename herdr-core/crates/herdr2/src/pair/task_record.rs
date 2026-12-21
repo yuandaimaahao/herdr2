@@ -80,6 +80,10 @@ pub struct PairTaskRecord {
     pub acceptance: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub constraints: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice: Option<super::types::PairSliceSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scope_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,6 +104,8 @@ impl PairTaskRecord {
         goal: &str,
         acceptance: Option<&str>,
         constraints: Option<&str>,
+        out_of_scope: Option<&str>,
+        slice: Option<&super::types::PairSliceSpec>,
         scope_files: &[String],
         now_ms: u64,
     ) -> Self {
@@ -111,7 +117,7 @@ impl PairTaskRecord {
             original_goal: capped(goal, MAX_GOAL_BYTES),
             ..Default::default()
         };
-        rec.apply_dispatch_fields(title, acceptance, constraints, scope_files, now_ms);
+        rec.apply_dispatch_fields(title, acceptance, constraints, out_of_scope, slice, scope_files, now_ms);
         rec
     }
 
@@ -120,6 +126,8 @@ impl PairTaskRecord {
         title: Option<&str>,
         acceptance: Option<&str>,
         constraints: Option<&str>,
+        out_of_scope: Option<&str>,
+        slice: Option<&super::types::PairSliceSpec>,
         scope_files: &[String],
         now_ms: u64,
     ) {
@@ -131,6 +139,12 @@ impl PairTaskRecord {
         }
         if let Some(c) = constraints.map(str::trim).filter(|s| !s.is_empty()) {
             self.constraints = Some(capped(c, MAX_FIELD_BYTES));
+        }
+        if let Some(o) = out_of_scope.map(str::trim).filter(|s| !s.is_empty()) {
+            self.out_of_scope = Some(capped(o, MAX_FIELD_BYTES));
+        }
+        if let Some(s) = slice {
+            self.slice = Some(s.clone());
         }
         if !scope_files.is_empty() {
             self.scope_files = scope_files.iter().map(|f| capped(f, 512)).take(MAX_SCOPE_FILES).collect();
@@ -144,10 +158,12 @@ impl PairTaskRecord {
         title: Option<&str>,
         acceptance: Option<&str>,
         constraints: Option<&str>,
+        out_of_scope: Option<&str>,
+        slice: Option<&super::types::PairSliceSpec>,
         scope_files: &[String],
         now_ms: u64,
     ) {
-        self.apply_dispatch_fields(title, acceptance, constraints, scope_files, now_ms);
+        self.apply_dispatch_fields(title, acceptance, constraints, out_of_scope, slice, scope_files, now_ms);
     }
 
     /// Ordered, deduplicated progress mark: consecutive repeats of the same phase collapse.
@@ -331,6 +347,22 @@ impl PairTaskRecord {
         }
         if let Some(a) = self.acceptance.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             out.push_str(&format!("\nAcceptance: {}", excerpt(a, 240)));
+        }
+        if let Some(slice) = &self.slice {
+            let mut line = format!("Slice {}", slice.index);
+            if let Some(total) = slice.total {
+                line.push_str(&format!("/{total}"));
+            }
+            if let Some(label) = slice.label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                line.push_str(&format!(" ({label})"));
+            }
+            if let Some(plan) = slice.plan_summary.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                line.push_str(&format!(" — Overall plan: {}", excerpt(plan, 240)));
+            }
+            out.push_str(&format!("\n{line}"));
+        }
+        if let Some(o) = self.out_of_scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            out.push_str(&format!("\nOut of scope: {}", excerpt(o, 240)));
         }
         let active: Vec<&PairTaskRevision> = self
             .revisions

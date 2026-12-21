@@ -532,6 +532,20 @@ pub struct PairPriorEvidence {
     pub inspection: Option<PairReadReceipt>,
 }
 
+/// First-class slice metadata for a multi-slice plan (`1/3`, label, overall plan excerpt).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PairSliceSpec {
+    /// 1-based slice index.
+    pub index: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, alias = "plan_summary", skip_serializing_if = "Option::is_none")]
+    pub plan_summary: Option<String>,
+}
+
 /// Historical record of one delegated task execution.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -584,6 +598,10 @@ pub struct PairDispatchRecord {
     pub task_id: Option<String>,
     pub task_title: String,
     pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice: Option<PairSliceSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_addr: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

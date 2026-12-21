@@ -37,3 +37,53 @@ fn format_dispatch_progress_line_switches_to_reviewer_and_omits_zero_ctx() {
         "[h2 pair] reviewing on t3v (210s, state=working, ctx=75375)..."
     );
 }
+
+#[test]
+fn dispatch_cli_parses_slice_out_of_scope_and_allow_large() {
+    use clap::Parser as _;
+    let cli = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            crate::cli::Cli::try_parse_from([
+                "h2",
+                "pair",
+                "dispatch",
+                "--slice",
+                "1/3",
+                "--slice-label",
+                "types",
+                "--plan-summary",
+                "slice plan",
+                "--out-of-scope",
+                "do not touch insights.rs",
+                "--allow-large",
+                "implement slice",
+            ])
+            .unwrap()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    match cli.cmd.expect("pair subcommand") {
+        crate::cli::Cmd::Pair(PairCli {
+            sub: PairSub::Dispatch { slice, slice_label, plan_summary, out_of_scope, allow_large, task, .. },
+        }) => {
+            assert_eq!(slice.as_deref(), Some("1/3"));
+            assert_eq!(slice_label.as_deref(), Some("types"));
+            assert_eq!(plan_summary.as_deref(), Some("slice plan"));
+            assert_eq!(out_of_scope.as_deref(), Some("do not touch insights.rs"));
+            assert!(allow_large);
+            assert_eq!(task.as_deref(), Some("implement slice"));
+        }
+        _ => panic!("expected pair dispatch subcommand"),
+    }
+
+    let parsed = crate::pair::slice::cli_slice_params(Some("2/4"), Some("cli".into()), None).unwrap().unwrap();
+    assert_eq!(parsed["index"], 2);
+    assert_eq!(parsed["total"], 4);
+    assert_eq!(parsed["label"], "cli");
+    let err = crate::pair::slice::cli_slice_params(None, Some("cli".into()), None).unwrap_err();
+    assert!(err.contains("--slice"), "{err}");
+    let err = crate::pair::slice::cli_slice_params(Some("3/2"), None, None).unwrap_err();
+    assert!(err.contains("total"), "{err}");
+}

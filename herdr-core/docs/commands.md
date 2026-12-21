@@ -2672,6 +2672,21 @@ Options:
       --constraints <CONSTRAINTS>
           Guardrails or out-of-scope constraints
 
+      --out-of-scope <OUT_OF_SCOPE>
+          Explicit out-of-scope boundaries (what NOT to touch in this slice)
+
+      --slice <SLICE>
+          Slice metadata for multi-slice plans: `<K/N|K>` (e.g. `1/3` or `2`)
+
+      --slice-label <SLICE_LABEL>
+          Short label for this slice (requires `--slice`)
+
+      --plan-summary <PLAN_SUMMARY>
+          Overall plan summary for this slice (requires `--slice`)
+
+      --allow-large
+          Allow an intentionally large dispatch without size advisories
+
       --check <CHECK>
           Optional lightweight syntax/type-check command the sub-agent may run before final `--verify`
 

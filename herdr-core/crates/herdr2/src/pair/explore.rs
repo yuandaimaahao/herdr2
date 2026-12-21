@@ -408,6 +408,8 @@ fn investigation_ctx(
         strict_files: false,
         acceptance: None,
         constraints: None,
+        out_of_scope: None,
+        slice: None,
         pre_ref: None,
         checkpoint_skipped: true,
         pre_context_used: 0,

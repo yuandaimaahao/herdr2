@@ -298,3 +298,50 @@ fn delegation_prompts_require_small_bounded_slices_without_weakening_anti_bypass
     );
     assert!(micro.contains("for seams/boundaries"), "{micro}");
 }
+
+#[test]
+fn dispatch_prompt_renders_slice_context_and_out_of_scope() {
+    let params = PairDispatchParams {
+        task: "Add PairSliceSpec".into(),
+        out_of_scope: Some("Do not edit sizing.rs or insights.rs".into()),
+        slice: Some(PairSliceSpec {
+            index: 1,
+            total: Some(3),
+            label: Some("types".into()),
+            plan_summary: Some("add slice metadata end to end".into()),
+        }),
+        ..Default::default()
+    };
+    let prompt = build_dispatch_prompt("dp_1", "", &params, None, InferredHints::default(), WorkspaceMode::Git, None);
+    assert!(prompt.contains("[Slice Plan Context]"), "{prompt}");
+    assert!(prompt.contains("Slice 1/3 (types) — Overall plan: add slice metadata end to end"), "{prompt}");
+    assert!(
+        prompt.contains("Implement ONLY this slice. Leave subsequent slices for follow-up dispatches."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Out of scope (DO NOT touch in this slice):\nDo not edit sizing.rs or insights.rs"),
+        "{prompt}"
+    );
+
+    // Optional slice parts are omitted cleanly.
+    let minimal = PairDispatchParams {
+        task: "t".into(),
+        slice: Some(PairSliceSpec { index: 2, ..Default::default() }),
+        ..Default::default()
+    };
+    let prompt = build_dispatch_prompt("dp_2", "", &minimal, None, InferredHints::default(), WorkspaceMode::Git, None);
+    assert!(prompt.contains("Slice 2\nImplement ONLY this slice."), "{prompt}");
+    assert!(!prompt.contains("Overall plan:"), "{prompt}");
+    assert!(!prompt.contains("Out of scope"), "{prompt}");
+
+    // Out-of-scope text is capped at MAX_SPEC_FIELD_BYTES.
+    let huge = PairDispatchParams {
+        task: "t".into(),
+        out_of_scope: Some("z".repeat(MAX_SPEC_FIELD_BYTES + 512)),
+        ..Default::default()
+    };
+    let prompt = build_dispatch_prompt("dp_3", "", &huge, None, InferredHints::default(), WorkspaceMode::Git, None);
+    assert!(prompt.contains("…(truncated)"), "{prompt}");
+    assert!(prompt.len() < MAX_SPEC_FIELD_BYTES + 4096, "{}", prompt.len());
+}

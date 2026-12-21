@@ -9,10 +9,9 @@ async fn settle_turn(ctx: &mut DispatchFinalizeCtx) -> (crate::wait::WaitResult,
     let wait_res = meter::worker_wait(ctx).await;
     let is_timeout = !wait_res.ended && wait_res.reason == "timeout";
     if is_timeout {
-        // Stage 1: graceful interrupt (`session/cancel` or Esc/Ctrl-C) so cooperative sub-agents stay warm.
-        // Stage 2: if hung in an uncooperative subprocess (`StillWorking`), clear `b.sub_addr` FIRST
-        //          (preventing `on_session_closed_collect` from mistaking timeout recycle for user unbind!)
-        //          and then kill & sweep its process group so no runaway child mutates files post-checkpoint.
+        // Stage 1: graceful interrupt so cooperative sub-agents stay warm. Stage 2: if hung,
+        // clear `b.sub_addr` FIRST so `on_session_closed_collect` cannot mistake the timeout
+        // recycle for a user unbind, then kill & sweep the process group.
         let still_working = match ctx.sub_target {
             TargetKey::Agent(sub_id) => matches!(
                 ctx.core.interrupt(sub_id, Duration::from_millis(1500)).await,
@@ -974,6 +973,8 @@ pub(super) async fn finalize_dispatch(
             task_id: Some(ctx.task_id.clone()),
             task_title: ctx.task_title.clone(),
             task: ctx.task.clone(),
+            out_of_scope: ctx.out_of_scope.clone(),
+            slice: ctx.slice.clone(),
             sub_addr: Some(ctx.sub_addr.clone()),
             attempt_base: pinned.as_ref().and(start.attempt_base()).map(str::to_owned),
             pre_ref: pinned.as_ref().and(start.retained()).map(|(_,name)|name.to_owned()).or_else(||ctx.pre_ref.clone()),
@@ -1027,6 +1028,7 @@ pub(super) async fn finalize_dispatch(
     Ok(PairDispatchResult {
         dispatch_id: ctx.dispatch_id,
         task_id: Some(ctx.task_id),
+        slice: ctx.slice,
         main_addr: ctx.main_addr,
         sub_addr: ctx.sub_addr,
         status: status_str.into(),

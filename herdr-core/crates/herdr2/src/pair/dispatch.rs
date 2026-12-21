@@ -19,9 +19,11 @@ impl PairRuntime {
     async fn start_dispatch(
         &self,
         core: &Arc<Core>,
-        p: PairDispatchParams,
+        mut p: PairDispatchParams,
         resume: Option<dialogue::PairResumeParams>,
     ) -> Result<PairDispatchResult, RpcError> {
+        p.slice =
+            p.slice.as_ref().map(PairSliceSpec::validate_and_sanitize).transpose().map_err(RpcError::invalid_params)?;
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
         if resume.is_none() && p.task.trim().is_empty() {
             return Err(RpcError::invalid_params("dispatch task cannot be empty"));
@@ -198,6 +200,8 @@ impl PairRuntime {
             task_id: Some(task_id.clone()),
             task_title: task_title.clone(),
             task: p.task.clone(),
+            out_of_scope: p.out_of_scope.clone(),
+            slice: p.slice.clone(),
             sub_addr: None,
             worktree: Some(iso_dir.clone()),
             status: "dispatching".into(),
@@ -206,12 +210,24 @@ impl PairRuntime {
             ..Default::default()
         };
         let mut task = binding.tasks.get(&task_id).cloned().unwrap_or_else(|| {
-            PairTaskRecord::refresh_from_dispatch(&task_id, Some(&task_title), &p.task, None, None, &[], created_ms)
+            PairTaskRecord::refresh_from_dispatch(
+                &task_id,
+                Some(&task_title),
+                &p.task,
+                None,
+                None,
+                None,
+                None,
+                &[],
+                created_ms,
+            )
         });
         task.update_from_dispatch(
             Some(&task_title),
             p.acceptance.as_deref(),
             p.constraints.as_deref(),
+            p.out_of_scope.as_deref(),
+            p.slice.as_ref(),
             &p.files_hint,
             created_ms,
         );
@@ -465,6 +481,7 @@ impl PairRuntime {
                             let (sub_reply, _) = truncate_utf8(dialog_tail.trim(), MAX_SUB_REPLY_BYTES);
                             let _ = blocked.send(PairDispatchResult {
                                 task_id: Some(task_id.clone()),
+                                slice: p.slice.clone(),
                                 dispatch_id: dispatch_id.clone(),
                                 main_addr: main_addr.clone(),
                                 sub_addr: sub_addr.clone(),
@@ -614,6 +631,8 @@ impl PairRuntime {
             strict_files: p.strict_files,
             acceptance: p.acceptance.clone(),
             constraints: p.constraints.clone(),
+            out_of_scope: p.out_of_scope.clone(),
+            slice: p.slice.clone(),
             pre_ref: pre_ref.clone(),
             checkpoint_skipped,
             pre_context_used,
@@ -639,6 +658,7 @@ impl PairRuntime {
             let async_elapsed_ms = dispatch_elapsed_ms(created_ms, started_at, now_ms());
             return Ok(PairDispatchResult {
                 task_id: Some(task_id),
+                slice: p.slice.clone(),
                 dispatch_id,
                 main_addr,
                 sub_addr,

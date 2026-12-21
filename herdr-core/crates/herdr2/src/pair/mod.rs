@@ -53,6 +53,7 @@ pub(crate) mod reviewer_access;
 pub(crate) mod reviewer_parse;
 pub(crate) mod rollback;
 mod scope;
+pub(crate) mod slice;
 mod stage;
 mod steer;
 pub mod store;
@@ -962,6 +963,8 @@ pub(crate) struct DispatchFinalizeCtx {
     strict_files: bool,
     acceptance: Option<String>,
     constraints: Option<String>,
+    out_of_scope: Option<String>,
+    slice: Option<PairSliceSpec>,
     pre_ref: Option<String>,
     checkpoint_skipped: bool,
     pre_context_used: u64,

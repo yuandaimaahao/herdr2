@@ -468,6 +468,8 @@ pub(crate) async fn run_reviewer_turn(
         strict_files: false,
         acceptance: None,
         constraints: None,
+        out_of_scope: None,
+        slice: None,
         pre_ref: None,
         checkpoint_skipped: true,
         pre_context_used,

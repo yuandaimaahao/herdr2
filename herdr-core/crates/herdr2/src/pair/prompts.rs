@@ -469,6 +469,21 @@ pub(crate) fn build_dispatch_prompt(
         sections.push(format!("[Workspace Notice]\n{notice}"));
     }
     let mut body = format!("[Pair Dispatch {dispatch_id}]\nTask:\n{}", p.task.trim());
+    if let Some(s) = &p.slice {
+        let mut line = format!("Slice {}", s.index);
+        if let Some(total) = s.total {
+            line.push_str(&format!("/{total}"));
+        }
+        if let Some(label) = s.label.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            line.push_str(&format!(" ({label})"));
+        }
+        if let Some(plan) = s.plan_summary.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            line.push_str(&format!(" — Overall plan: {plan}"));
+        }
+        body.push_str(&format!(
+            "\n\n[Slice Plan Context]\n{line}\nImplement ONLY this slice. Leave subsequent slices for follow-up dispatches."
+        ));
+    }
     if !p.files_hint.is_empty() {
         body.push_str(if p.strict_files {
             "\n\nEdit only these paths or matching files. Report any required change outside this scope.\n"
@@ -496,6 +511,13 @@ pub(crate) fn build_dispatch_prompt(
     if let Some(cons) = p.constraints.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let (capped, trunc) = truncate_utf8(cons, MAX_SPEC_FIELD_BYTES);
         body.push_str(&format!("\n\nConstraints:\n{capped}{}", if trunc { "\n…(truncated)" } else { "" }));
+    }
+    if let Some(oos) = p.out_of_scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let (capped, trunc) = truncate_utf8(oos, MAX_SPEC_FIELD_BYTES);
+        body.push_str(&format!(
+            "\n\nOut of scope (DO NOT touch in this slice):\n{capped}{}",
+            if trunc { "\n…(truncated)" } else { "" }
+        ));
     }
     if let Some(ccmd) = p.check_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         body.push_str(&format!("\n\nReference check: `{ccmd}`"));
