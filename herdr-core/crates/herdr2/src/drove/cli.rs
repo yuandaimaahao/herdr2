@@ -12,6 +12,10 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[path = "cli_edit_args.rs"]
+mod edit_args;
+use edit_args::DroveEditArgs;
+
 #[derive(Parser)]
 #[command(name = "drove", version, about = "Drove multi-agent orchestration for herdr2")]
 struct StandaloneCli {
@@ -471,45 +475,7 @@ pub enum DroveAction {
         on: Option<String>,
     },
     /// Edit an unstarted (`pending`/`ready`/`skipped`/`failed`) task's spec, dependencies, isolation, or timeouts in place.
-    Edit {
-        task: String,
-        #[arg(long, value_name = "FILE")]
-        file: Option<PathBuf>,
-        #[arg(long)]
-        stdin: bool,
-        #[arg(long)]
-        title: Option<String>,
-        #[arg(long)]
-        target: Option<String>,
-        #[arg(long)]
-        change: Option<String>,
-        #[arg(long)]
-        acceptance: Option<String>,
-        #[arg(long)]
-        constraints: Option<String>,
-        #[arg(long)]
-        ownership: Option<String>,
-        #[arg(long)]
-        verify: Option<String>,
-        #[arg(long, value_delimiter = ',')]
-        deps: Option<Vec<String>>,
-        #[arg(long, conflicts_with = "deps")]
-        clear_deps: bool,
-        #[arg(long)]
-        role: Option<String>,
-        #[arg(long, conflicts_with = "no_worktree")]
-        worktree: bool,
-        #[arg(long, conflicts_with = "worktree")]
-        no_worktree: bool,
-        #[arg(long)]
-        timeout: Option<u64>,
-        #[arg(long)]
-        no_review: bool,
-        #[arg(long)]
-        run: Option<String>,
-        #[arg(long, value_name = "MACHINE")]
-        on: Option<String>,
-    },
+    Edit(Box<DroveEditArgs>),
     /// Cancel a specific task (by ID/key) or an entire Run.
     Cancel {
         target: Option<String>,
@@ -1777,27 +1743,28 @@ pub fn execute(paths: &Paths, cli: DroveCli) -> Result<(Value, String), RpcError
             let label = if in_place { "switched live worker model in place on" } else { "updated assignment on" };
             Ok((res, format!("{label} {tid}")))
         }
-        DroveAction::Edit {
-            task,
-            file,
-            stdin,
-            title,
-            target,
-            change,
-            acceptance,
-            constraints,
-            ownership,
-            verify,
-            deps,
-            clear_deps,
-            role,
-            worktree,
-            no_worktree,
-            timeout,
-            no_review,
-            run,
-            on,
-        } => {
+        DroveAction::Edit(args) => {
+            let DroveEditArgs {
+                task,
+                file,
+                stdin,
+                title,
+                target,
+                change,
+                acceptance,
+                constraints,
+                ownership,
+                verify,
+                deps,
+                clear_deps,
+                role,
+                worktree,
+                no_worktree,
+                timeout,
+                no_review,
+                run,
+                on,
+            } = *args;
             let tid = resolve_task_id(paths, on.as_deref(), run, &task, ResolveMode::Write)?;
             let mut patch = if file.is_some() || stdin { read_plan_input(file, stdin)? } else { json!({}) };
             let obj = patch

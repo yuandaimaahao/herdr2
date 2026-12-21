@@ -42,33 +42,33 @@ fn format_dispatch_progress_line_switches_to_reviewer_and_omits_zero_ctx() {
 #[test]
 fn dispatch_cli_parses_slice_out_of_scope_and_allow_large() {
     use clap::Parser as _;
-    let cli = std::thread::Builder::new()
-        .stack_size(16 * 1024 * 1024)
-        .spawn(|| {
-            crate::cli::Cli::try_parse_from([
-                "h2",
-                "pair",
-                "dispatch",
-                "--slice",
-                "1/3",
-                "--slice-label",
-                "types",
-                "--plan-summary",
-                "slice plan",
-                "--out-of-scope",
-                "do not touch insights.rs",
-                "--allow-large",
-                "implement slice",
-            ])
-            .unwrap()
-        })
-        .unwrap()
-        .join()
-        .unwrap();
+    eprintln!(
+        "SIZES PairSub={} PairCli={} Cli={} Cmd={}",
+        std::mem::size_of::<PairSub>(),
+        std::mem::size_of::<PairCli>(),
+        std::mem::size_of::<crate::cli::Cli>(),
+        std::mem::size_of::<crate::cli::Cmd>()
+    );
+    assert!(std::mem::size_of::<PairSub>() <= 256, "PairSub grew to {}", std::mem::size_of::<PairSub>());
+    let cli = crate::cli::Cli::try_parse_from([
+        "h2",
+        "pair",
+        "dispatch",
+        "--slice",
+        "1/3",
+        "--slice-label",
+        "types",
+        "--plan-summary",
+        "slice plan",
+        "--out-of-scope",
+        "do not touch insights.rs",
+        "--allow-large",
+        "implement slice",
+    ])
+    .unwrap();
     match cli.cmd.expect("pair subcommand") {
-        crate::cli::Cmd::Pair(PairCli {
-            sub: PairSub::Dispatch { slice, slice_label, plan_summary, out_of_scope, allow_large, task, .. },
-        }) => {
+        crate::cli::Cmd::Pair(PairCli { sub: PairSub::Dispatch(args) }) => {
+            let PairDispatchArgs { slice, slice_label, plan_summary, out_of_scope, allow_large, task, .. } = *args;
             assert_eq!(slice.as_deref(), Some("1/3"));
             assert_eq!(slice_label.as_deref(), Some("types"));
             assert_eq!(plan_summary.as_deref(), Some("slice plan"));
@@ -92,14 +92,10 @@ fn dispatch_cli_parses_slice_out_of_scope_and_allow_large() {
 #[test]
 fn config_set_cli_parses_split_guard_mode() {
     use clap::Parser as _;
-    let cli = std::thread::Builder::new()
-        .stack_size(16 * 1024 * 1024)
-        .spawn(|| crate::cli::Cli::try_parse_from(["h2", "pair", "config-set", "--split-guard", "warn"]).unwrap())
-        .unwrap()
-        .join()
-        .unwrap();
+    let cli = crate::cli::Cli::try_parse_from(["h2", "pair", "config-set", "--split-guard", "warn"]).unwrap();
     match cli.cmd.expect("pair subcommand") {
-        crate::cli::Cmd::Pair(PairCli { sub: PairSub::ConfigSet { split_guard, .. } }) => {
+        crate::cli::Cmd::Pair(PairCli { sub: PairSub::ConfigSet(args) }) => {
+            let PairConfigSetArgs { split_guard, .. } = *args;
             assert_eq!(split_guard, Some(crate::pair::types::PairSplitGuardMode::Warn));
         }
         _ => panic!("expected pair config-set subcommand"),
