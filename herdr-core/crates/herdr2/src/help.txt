@@ -55,6 +55,8 @@ Non-agent and files
   pair ...                    coordinate a CLI worker with Pair
   worktree ...                inspect or merge a session worktree
   skill status|install|sync   install or update Herdr2-managed CLI Skills
+  migration status|export     inspect and export archived legacy ACP sessions
+  migration clean-mcp|dismiss preview/clean Herdr2-generated MCP entries and dismiss notice
   server start|stop|status    manage the background Core
   update [--version X|--from FILE]
                               update h2 and refresh installed Skills

@@ -1097,6 +1097,7 @@ features:
     tiers: [L1-core-isolated]
     source_globs:
       - "herdr-core/crates/herdr2/src/communication.rs"
+      - "herdr-core/crates/herdr2/src/communication/**"
       - "herdr-core/crates/herdr2/src/api/communication.rs"
       - "herdr-core/crates/herdr2/src/cli/communication.rs"
     covers:
@@ -1117,6 +1118,29 @@ features:
         - task.cancel
         - artifact.create
         - artifact.read
+      app_commands: []
+      mods: []
+      frames: []
+
+  - id: F26
+    subsystem: herdr-core
+    name: 2.1.0 ACP/MCP 迁移引擎、只读归档导出与受控清理
+    description: >
+      Scans legacy ACP session records and transcripts, archives them read-only with md/json
+      export, detects legacy `inject_mcp` config keys with a persisted one-time dismissible
+      notice, and previews or removes only Herdr2-generated MCP config entries after explicit
+      confirmation with backups, preserving third-party MCP configuration.
+    tiers: [L1-core-isolated]
+    source_globs:
+      - "herdr-core/crates/herdr2/src/migration.rs"
+      - "herdr-core/crates/herdr2/src/api/migration.rs"
+      - "herdr-core/crates/herdr2/src/cli/migration.rs"
+    covers:
+      rpc:
+        - migration.status
+        - migration.export
+        - migration.clean_mcp
+        - migration.dismiss
       app_commands: []
       mods: []
       frames: []

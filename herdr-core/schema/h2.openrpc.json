@@ -121,6 +121,99 @@
         ],
         "type": "object"
       },
+      "AcpSessionRecord": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "agent": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "archived_at_ms": {
+            "default": null,
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "created_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "finished_ms": {
+            "default": null,
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "first_prompt": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "transcript_entries": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "transcript_path": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "address",
+          "cwd",
+          "state",
+          "created_ms",
+          "transcript_entries",
+          "summary",
+          "read_only",
+          "archived"
+        ],
+        "type": "object"
+      },
       "AdapterInstallItemResult": {
         "properties": {
           "action": {
@@ -6722,6 +6815,37 @@
         ],
         "type": "string"
       },
+      "McpConfigEntry": {
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          },
+          "managed_by_herdr2": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "server_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "server_name",
+          "format",
+          "location",
+          "managed_by_herdr2",
+          "reason"
+        ],
+        "type": "object"
+      },
       "MergePreflight": {
         "description": "Read-only diagnosis of integrating a candidate into the current target branch tip.\nProduced without mutating anything; `conflict_files` comes from a real in-memory merge.",
         "properties": {
@@ -6936,6 +7060,249 @@
           "status",
           "duplicate",
           "events"
+        ],
+        "type": "object"
+      },
+      "MigrationCleanMcpResult": {
+        "properties": {
+          "backup_path": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "backup_paths": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/McpConfigEntry"
+            },
+            "type": "array"
+          },
+          "confirm_required": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "files_modified": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "removed_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "removed_entries": {
+            "items": {
+              "$ref": "#/components/schemas/McpConfigEntry"
+            },
+            "type": "array"
+          },
+          "third_party_preserved": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dry_run",
+          "confirm_required",
+          "candidates",
+          "removed_entries",
+          "removed_count",
+          "files_modified",
+          "third_party_preserved",
+          "message"
+        ],
+        "type": "object"
+      },
+      "MigrationDismissResult": {
+        "properties": {
+          "dismissed": {
+            "type": "boolean"
+          },
+          "dismissed_at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "dismissed",
+          "dismissed_at_ms",
+          "state_path"
+        ],
+        "type": "object"
+      },
+      "MigrationExportResult": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "content": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "out": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "address",
+          "format",
+          "content",
+          "read_only",
+          "archived",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "MigrationNotice": {
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "message",
+          "actions"
+        ],
+        "type": "object"
+      },
+      "MigrationSessionSummary": {
+        "properties": {
+          "archived": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "read_only": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "transcript_entries": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "archived",
+          "read_only",
+          "transcript_entries"
+        ],
+        "type": "object"
+      },
+      "MigrationStatusResult": {
+        "properties": {
+          "acp_sessions": {
+            "items": {
+              "$ref": "#/components/schemas/AcpSessionRecord"
+            },
+            "type": "array"
+          },
+          "dismissed": {
+            "type": "boolean"
+          },
+          "inject_mcp_configured": {
+            "type": "boolean"
+          },
+          "legacy_config_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "mcp_candidates": {
+            "items": {
+              "$ref": "#/components/schemas/McpConfigEntry"
+            },
+            "type": "array"
+          },
+          "notice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MigrationNotice"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "session_summary": {
+            "$ref": "#/components/schemas/MigrationSessionSummary"
+          },
+          "state_path": {
+            "type": "string"
+          },
+          "third_party_mcp_count": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "acp_sessions",
+          "session_summary",
+          "legacy_config_keys",
+          "inject_mcp_configured",
+          "mcp_candidates",
+          "third_party_mcp_count",
+          "dismissed",
+          "state_path"
         ],
         "type": "object"
       },
@@ -24038,6 +24405,143 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CliSessionReadResult"
+        }
+      }
+    },
+    {
+      "description": "Scan legacy ACP sessions, legacy config keys, and Herdr2-generated MCP entries; returns the one-time migration notice.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "config"
+          },
+          "message": "config"
+        }
+      ],
+      "name": "migration.status",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/MigrationStatusResult"
+        }
+      }
+    },
+    {
+      "description": "Export an archived read-only ACP session as markdown or JSON, optionally writing to a file.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        }
+      ],
+      "name": "migration.export",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "`md` (default) or `json`.",
+          "name": "format",
+          "required": false,
+          "schema": {
+            "default": null,
+            "description": "`md` (default) or `json`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Optional file path to write the export to.",
+          "name": "out",
+          "required": false,
+          "schema": {
+            "default": null,
+            "description": "Optional file path to write the export to.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "ACP session id, agent address (`a1`), or agent name.",
+          "name": "session_id",
+          "required": true,
+          "schema": {
+            "description": "ACP session id, agent address (`a1`), or agent name.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/MigrationExportResult"
+        }
+      }
+    },
+    {
+      "description": "Preview or remove Herdr2-generated legacy MCP configuration entries without touching third-party MCP servers.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "config"
+          },
+          "message": "config"
+        }
+      ],
+      "name": "migration.clean_mcp",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Actually remove Herdr2-generated entries; without this only a preview is returned.",
+          "name": "confirm",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Actually remove Herdr2-generated entries; without this only a preview is returned.",
+            "type": "boolean"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/MigrationCleanMcpResult"
+        }
+      }
+    },
+    {
+      "description": "Dismiss the one-time Herdr2 2.1.0 ACP/MCP migration notice.",
+      "errors": [],
+      "name": "migration.dismiss",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/MigrationDismissResult"
         }
       }
     },

@@ -291,6 +291,7 @@ impl Core {
         let _ = core.self_ref.set(Arc::downgrade(&core));
         core.drove.attach_core(&core);
         crate::exec::sweep_leftovers(&core.paths.state);
+        let _ = crate::migration::archive_startup(&core.paths);
         core.reconcile_startup();
         core.attach_all()?;
         core.pair.reconcile_startup(&core);

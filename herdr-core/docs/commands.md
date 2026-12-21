@@ -65,6 +65,8 @@ Non-agent and files
   pair ...                    coordinate a CLI worker with Pair
   worktree ...                inspect or merge a session worktree
   skill status|install|sync   install or update Herdr2-managed CLI Skills
+  migration status|export     inspect and export archived legacy ACP sessions
+  migration clean-mcp|dismiss preview/clean Herdr2-generated MCP entries and dismiss notice
   server start|stop|status    manage the background Core
   update [--version X|--from FILE]
                               update h2 and refresh installed Skills
@@ -2246,6 +2248,79 @@ Options:
       --timeout <TIMEOUT>  
       --compact            Bounded one-line summary output
   -h, --help               Print help
+```
+
+## h2 migration
+
+```text
+Inspect/export legacy ACP sessions and clean Herdr2-generated MCP config (`status`, `export`, `clean-mcp`, `dismiss`)
+
+Usage: h2 migration [OPTIONS] <COMMAND>
+
+Commands:
+  status     Scan archived ACP sessions, legacy config keys, and Herdr2-generated MCP entries
+  export     Export one archived ACP session as markdown or JSON
+  clean-mcp  Preview or remove Herdr2-generated legacy MCP configuration entries
+  dismiss    Dismiss the one-time Herdr2 2.1.0 ACP/MCP migration notice
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 migration clean-mcp
+
+```text
+Preview or remove Herdr2-generated legacy MCP configuration entries
+
+Usage: h2 migration clean-mcp [OPTIONS]
+
+Options:
+      --confirm  Apply the cleanup (writes backups and removes only Herdr2-generated entries)
+      --json     JSON output even in a terminal
+      --compact  Bounded one-line summary output
+  -h, --help     Print help
+```
+
+## h2 migration dismiss
+
+```text
+Dismiss the one-time Herdr2 2.1.0 ACP/MCP migration notice
+
+Usage: h2 migration dismiss [OPTIONS]
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 migration export
+
+```text
+Export one archived ACP session as markdown or JSON
+
+Usage: h2 migration export [OPTIONS] --id <ID>
+
+Options:
+      --id <ID>          ACP session id, agent address (`a1`), or agent name
+      --json             JSON output even in a terminal
+      --format <FORMAT>  Export format: `md` (default) or `json` [default: md]
+      --out <PATH>       Write the export to this file instead of stdout
+  -h, --help             Print help
+```
+
+## h2 migration status
+
+```text
+Scan archived ACP sessions, legacy config keys, and Herdr2-generated MCP entries
+
+Usage: h2 migration status [OPTIONS]
+
+Options:
+      --compact  Bounded one-line summary output
+      --json     JSON output even in a terminal
+  -h, --help     Print help
 ```
 
 ## h2 pair

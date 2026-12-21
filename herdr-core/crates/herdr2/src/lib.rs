@@ -30,6 +30,7 @@ pub mod keys;
 pub mod locale;
 pub mod machines;
 pub mod mcp;
+pub mod migration;
 pub mod notes;
 pub mod pair;
 mod pair_worker_mcp;

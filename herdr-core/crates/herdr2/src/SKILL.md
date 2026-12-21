@@ -57,6 +57,19 @@ Message receipts are `accepted`, `queued`, `delivered`, `started`, `completed`,
 `failed`, `cancelled`, `unknown` and `recovery_required`. `unknown` requires
 inspection before a potentially destructive retry.
 
+## Legacy ACP/MCP migration
+
+Herdr2 2.1.0 archives legacy ACP sessions read-only and never modifies
+third-party MCP configuration. Inspect and migrate with:
+
+```sh
+h2 migration status --compact
+h2 migration export --id <ID> --format md|json [--out <PATH>]
+h2 migration clean-mcp            # dry-run preview of Herdr2-generated entries
+h2 migration clean-mcp --confirm  # remove them after writing a backup
+h2 migration dismiss              # dismiss the one-time notice
+```
+
 Structured error kinds and stable CLI exit codes: `invalid_params` (6),
 `not_found` (3), `permission_denied` (12), `session_unavailable` (13),
 `stale_version` (14), `duplicate_request` (15), `delivery_unknown` (16),
