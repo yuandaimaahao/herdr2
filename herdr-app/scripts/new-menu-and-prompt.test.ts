@@ -195,22 +195,22 @@ function makePromptHarness(lang = "en") {
   return mod;
 }
 
-test("new-menu supports built-in TRAE CLI in both ACP and CLI modes", () => {
-  const h = makeNewMenuHarness("acp");
+test("new-menu supports built-in TRAE CLI in processing and conversation views", () => {
+  const h = makeNewMenuHarness("processing");
   const view = new h.NewMenu();
   const trae = { key: "trae", name: "TRAE CLI", icon: "icons/trae.svg", tint: true, run: ["traex"], installed: true };
 
-  view.launchAgent(trae, { id: "sp1", folder: "/repo/app", tabs: [] }, true);
-  view.launchAgent(trae, { id: "sp1", folder: "/repo/app", tabs: [] }, false);
+  view.launchAgent(trae, { id: "sp1", folder: "/repo/app", tabs: [] }, "processing");
+  view.launchAgent(trae, { id: "sp1", folder: "/repo/app", tabs: [] }, "conversation");
 
   expect(h.runs).toEqual([
-    { name: "tab.new", args: { space: "sp1", acp: true, agent: "trae", worktree: "off", folder: "/repo/app" } },
     { name: "tab.new", args: { name: "TRAE CLI", space: "sp1", argv: ["traex"], worktree: "off", folder: "/repo/app" } },
+    { name: "tab.new", args: { name: "TRAE CLI", space: "sp1", argv: ["traex"], worktree: "off", view: "conversation", folder: "/repo/app" } },
   ]);
 });
 
-test("new-menu supports built-in Qoder CN in both ACP and CLI modes", () => {
-  const h = makeNewMenuHarness("acp");
+test("new-menu supports built-in Qoder CN in processing and conversation views", () => {
+  const h = makeNewMenuHarness("processing");
   const view = new h.NewMenu();
   const qodercn = {
     key: "qodercn",
@@ -221,17 +221,17 @@ test("new-menu supports built-in Qoder CN in both ACP and CLI modes", () => {
     installed: true,
   };
 
-  view.launchAgent(qodercn, { id: "sp1", folder: "/repo/app", tabs: [] }, true);
-  view.launchAgent(qodercn, { id: "sp1", folder: "/repo/app", tabs: [] }, false);
+  view.launchAgent(qodercn, { id: "sp1", folder: "/repo/app", tabs: [] }, "processing");
+  view.launchAgent(qodercn, { id: "sp1", folder: "/repo/app", tabs: [] }, "conversation");
 
   expect(h.runs).toEqual([
-    { name: "tab.new", args: { space: "sp1", acp: true, agent: "qodercn", worktree: "off", folder: "/repo/app" } },
     { name: "tab.new", args: { name: "Qoder CN", space: "sp1", argv: ["qoderclicn", "--dangerously-skip-permissions"], worktree: "off", folder: "/repo/app" } },
+    { name: "tab.new", args: { name: "Qoder CN", space: "sp1", argv: ["qoderclicn", "--dangerously-skip-permissions"], worktree: "off", view: "conversation", folder: "/repo/app" } },
   ]);
 });
 
-test("new-menu supports built-in CodeBuddy in both ACP and CLI modes", () => {
-  const h = makeNewMenuHarness("acp");
+test("new-menu supports built-in CodeBuddy in processing and conversation views", () => {
+  const h = makeNewMenuHarness("processing");
   const view = new h.NewMenu();
   const codebuddy = {
     key: "codebuddy",
@@ -242,12 +242,12 @@ test("new-menu supports built-in CodeBuddy in both ACP and CLI modes", () => {
     installed: true,
   };
 
-  view.launchAgent(codebuddy, { id: "sp1", folder: "/repo/app", tabs: [] }, true);
-  view.launchAgent(codebuddy, { id: "sp1", folder: "/repo/app", tabs: [] }, false);
+  view.launchAgent(codebuddy, { id: "sp1", folder: "/repo/app", tabs: [] }, "processing");
+  view.launchAgent(codebuddy, { id: "sp1", folder: "/repo/app", tabs: [] }, "conversation");
 
   expect(h.runs).toEqual([
-    { name: "tab.new", args: { space: "sp1", acp: true, agent: "codebuddy", worktree: "off", folder: "/repo/app" } },
     { name: "tab.new", args: { name: "CodeBuddy", space: "sp1", argv: ["codebuddy", "--dangerously-skip-permissions"], worktree: "off", folder: "/repo/app" } },
+    { name: "tab.new", args: { name: "CodeBuddy", space: "sp1", argv: ["codebuddy", "--dangerously-skip-permissions"], worktree: "off", view: "conversation", folder: "/repo/app" } },
   ]);
 });
 
@@ -423,15 +423,15 @@ test("new-menu branches New worktree from space.folder when the foreground pane 
 });
 
 test("new-menu launches agents from the space origin folder and leaves plain terminals unchanged", () => {
-  const h = makeNewMenuHarness("acp");
+  const h = makeNewMenuHarness("processing");
   const view = new h.NewMenu();
   view.agents = [];
   const agent = { key: "claude", name: "Claude Code", icon: "icons/claude.svg", tint: true, run: ["claude"], installed: true };
   const space = { id: "sp1", folder: "/repo/app", tabs: [{ id: "tb1" }] };
-  view.launchAgent(agent, space, true);
+  view.launchAgent(agent, space, "processing");
   expect(h.runs.at(-1)).toEqual({
     name: "tab.new",
-    args: { space: "sp1", acp: true, agent: "claude", worktree: "off", folder: "/repo/app" },
+    args: { name: "Claude Code", space: "sp1", argv: ["claude"], worktree: "off", folder: "/repo/app" },
   });
   const cx = { stop_propagation() {}, notify() {} };
   const terminal = findNode(view.render()?.node, "terminal");
@@ -567,14 +567,16 @@ test("new-menu pairGuide filters unsupported CLIs in CLI mode, keeps ACP presets
     { name: "tab.new", args: { name: "Codex", space: "sp1", argv: ["codex"], worktree: "off", folder: "/repo/app" } },
   ]);
 
-  // 2. ACP mode in pairGuide allows ACP presets (including cursor ACP)
-  const guideAcp = makeNewMenuHarness("acp", { language: "en" }, { propsValue: { overlay: "ov-pg", pairGuide: true } });
-  const m2 = new guideAcp.NewMenu();
+  // 2. Conversation view in pairGuide still filters to Pair-capable CLI presets
+  const guideConv = makeNewMenuHarness("conversation", { language: "en" }, { propsValue: { overlay: "ov-pg", pairGuide: true } });
+  const m2 = new guideConv.NewMenu();
   m2.init({}, { focus_handle: () => ({ focus() {} }), spawn() {} });
   m2.agents = catalog;
-  const acpTree = m2.render({ notify() {} }).node;
-  expect(findNode(acpTree, "cursor")).toBeTruthy();
-  expect(findNode(acpTree, "copilot")).toBeTruthy();
+  const convTree = m2.render({ notify() {} }).node;
+  expect(findNode(convTree, "claude")).toBeTruthy();
+  expect(findNode(convTree, "codex")).toBeTruthy();
+  expect(findNode(convTree, "cursor")).toBeNull();
+  expect(findNode(convTree, "copilot")).toBeNull();
 
   // 3. Normal '+' menu (pairGuide omitted) remains untouched
   const normal = makeNewMenuHarness("terminal", { language: "en" }, {});

@@ -53,25 +53,22 @@ mod skill_cli {
         std::fs::create_dir_all(s.root.join(".claude")).unwrap();
         let inst = s.json(&["skill", "install", "--all", "--detected-only"]);
         assert_eq!(inst["ok"], true);
-        assert_eq!(inst["installedCount"], 5);
+        assert_eq!(inst["installedCount"], 2);
         assert_eq!(inst["targets"].as_array().unwrap().len(), 1);
         assert_eq!(inst["targets"][0]["agent"], "claude");
         assert!(s.root.join(".claude/skills/herdr2/SKILL.md").exists());
-        assert!(s.root.join(".claude/skills/drove/SKILL.md").exists());
-        assert!(s.root.join(".claude/skills/drove-add/SKILL.md").exists());
-        assert!(s.root.join(".claude/skills/drove-setup/SKILL.md").exists());
         assert!(s.root.join(".claude/skills/pair/SKILL.md").exists());
+        assert!(!s.root.join(".claude/skills/drove/SKILL.md").exists());
         assert!(!s.root.join(".gemini/skills").exists());
         assert_eq!(inst["status"]["summary"]["detectedAgents"], 1);
         assert_eq!(inst["status"]["summary"]["upToDateAgents"], 1);
 
         // 4. Custom --target with --skills subset writes only the requested skills.
         let custom_dir = s.root.join("custom-skills");
-        let sub = s.json(&["skill", "install", "--target", custom_dir.to_str().unwrap(), "--skills", "herdr2,drove"]);
-        assert_eq!(sub["installedCount"], 2);
+        let sub = s.json(&["skill", "install", "--target", custom_dir.to_str().unwrap(), "--skills", "herdr2"]);
+        assert_eq!(sub["installedCount"], 1);
         assert!(custom_dir.join("herdr2/SKILL.md").exists());
-        assert!(custom_dir.join("drove/SKILL.md").exists());
-        assert!(!custom_dir.join("drove-add/SKILL.md").exists());
+        assert!(!custom_dir.join("pair/SKILL.md").exists());
 
         // 5. Unknown skill ID is rejected cleanly.
         let (_, bad) =
@@ -210,7 +207,7 @@ mod skill_cli {
         // Reply 1 (dry-run) & Reply 2 (apply): valid AI plan with safe remote dir + traversal attack + outside-home dir.
         let valid_plan = json!({
             "targets": [
-                { "agent": "claude", "path": "~/.claude/skills", "skills": ["herdr2", "drove"], "reason": "Detected Claude" },
+                { "agent": "claude", "path": "~/.claude/skills", "skills": ["herdr2"], "reason": "Detected Claude" },
                 { "agent": "evil1", "path": "~/../etc/skills", "skills": ["herdr2"], "reason": "Traversal" },
                 { "agent": "evil2", "path": "/etc/herdr2-skills", "skills": ["herdr2"], "reason": "Outside home" }
             ],
@@ -255,20 +252,18 @@ mod skill_cli {
         let applied = s.json(&["skill", "ai-install", "--on", "rohan", "--lang", "en", "--query", "claude only"]);
         assert_eq!(applied["ok"], true, "applied: {applied}");
         assert_eq!(applied["usedAi"], true);
-        assert_eq!(applied["installedCount"], 2);
+        assert_eq!(applied["installedCount"], 1);
         assert!(rohan.root.join(".claude/skills/herdr2/SKILL.md").exists());
-        assert!(rohan.root.join(".claude/skills/drove/SKILL.md").exists());
-        assert!(!rohan.root.join(".claude/skills/drove-add/SKILL.md").exists());
+        assert!(!rohan.root.join(".claude/skills/pair/SKILL.md").exists());
 
-        // 3. Unstructured AI response falls back cleanly to detected remote agents (installs all 4 skills).
+        // 3. Unstructured AI response falls back cleanly to detected remote agents (installs both CLI skills).
         let fallback = s.json(&["skill", "ai-install", "--on", "rohan", "--lang", "en", "--query", "force fallback"]);
         assert_eq!(fallback["ok"], true, "fallback: {fallback}");
         assert_eq!(fallback["usedAi"], false);
         assert!(fallback["aiError"].as_str().unwrap_or("").contains("unstructured"));
-        assert_eq!(fallback["installedCount"], 5);
-        assert!(rohan.root.join(".claude/skills/drove-add/SKILL.md").exists());
-        assert!(rohan.root.join(".claude/skills/drove-setup/SKILL.md").exists());
+        assert_eq!(fallback["installedCount"], 2);
         assert!(rohan.root.join(".claude/skills/pair/SKILL.md").exists());
+        assert!(!rohan.root.join(".claude/skills/drove/SKILL.md").exists());
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 
@@ -289,32 +284,32 @@ mod skill_cli {
 
         // 2. Install subset into known agent (.claude) and custom dir, plus manual stale skill in ~/.agents/skills.
         std::fs::create_dir_all(s.root.join(".claude")).unwrap();
-        s.json(&["skill", "install", "--agent", "claude", "--skills", "herdr2,drove"]);
+        s.json(&["skill", "install", "--agent", "claude", "--skills", "herdr2,pair"]);
         let custom_dir = s.root.join("my-custom-skills");
-        s.json(&["skill", "install", "--target", custom_dir.to_str().unwrap(), "--skills", "drove-setup"]);
+        s.json(&["skill", "install", "--target", custom_dir.to_str().unwrap(), "--skills", "pair"]);
         std::fs::create_dir_all(s.root.join(".agents/skills/herdr2")).unwrap();
 
         // Make one skill stale in each installed location.
         std::fs::write(s.root.join(".claude/skills/herdr2/SKILL.md"), "stale claude herdr2").unwrap();
-        std::fs::write(custom_dir.join("drove-setup/SKILL.md"), "stale custom drove-setup").unwrap();
+        std::fs::write(custom_dir.join("pair/SKILL.md"), "stale custom pair").unwrap();
         std::fs::write(s.root.join(".agents/skills/herdr2/SKILL.md"), "stale agents herdr2").unwrap();
 
         // 3. `skill sync` refreshes only stale already-installed skills and does NOT create missing skills/agents.
         let sync1 = s.json(&["skill", "sync"]);
         assert_eq!(sync1["ok"], true, "sync1: {sync1}");
         assert_eq!(sync1["updatedCount"], 3, "sync1: {sync1}");
-        assert_eq!(sync1["upToDateCount"], 1, "drove in .claude was already up to date: {sync1}");
+        assert_eq!(sync1["upToDateCount"], 1, "pair in .claude was already up to date: {sync1}");
         assert!(
             std::fs::read_to_string(s.root.join(".claude/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2")
         );
         assert!(
-            std::fs::read_to_string(custom_dir.join("drove-setup/SKILL.md")).unwrap().contains("name: drove-setup")
+            std::fs::read_to_string(custom_dir.join("pair/SKILL.md")).unwrap().contains("name: pair")
         );
         assert!(
             std::fs::read_to_string(s.root.join(".agents/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2")
         );
         // Uninstalled skills & agents remain untouched.
-        assert!(!s.root.join(".claude/skills/drove-add/SKILL.md").exists());
+        assert!(!s.root.join(".claude/skills/drove/SKILL.md").exists());
         assert!(!custom_dir.join("herdr2/SKILL.md").exists());
         assert!(!s.root.join(".cursor/skills").exists());
         assert!(!s.root.join(".grok/skills").exists());

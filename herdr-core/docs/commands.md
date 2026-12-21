@@ -8,168 +8,81 @@ Run `just docs` to refresh it and `just docs-check` to check it.
 ## h2
 
 ```text
-h2 - hybrid PTY workspace & headless ACP multi-agent runtime
+h2 - durable CLI agent communication runtime
 
 Usage: h2 <command> [options]
-       h2               list live agents and terminals
+       h2               list live CLI sessions and terminals
 
-Agents & terminals
+  connect [--session ID]       speak the Core protocol over stdio
+
+CLI sessions
   run [--agent A] [--prompt P] [argv|template [task]]
-                              start a headless ACP sub-agent (--bg: don't wait)
-  ls                          list live terminals and ACP agents (--all: finished too)
-  get <a|t>                   show one agent's or terminal's full record
-  read <a|t> [--last|--lines N]
-                              print rendered transcript (ACP) or screen/history (PTY)
-  attach <t>                  follow a live PTY terminal in the shell (Ctrl-\ then d)
-  keys <t> <key>...           send named keys (enter, esc, ctrl+c, ...) to a PTY terminal
-  kill <a|t>                  terminate an ACP agent or PTY terminal
-  rm <a|t>                    remove a finished agent or terminal
-  label <a|t> k=v...          set or clear labels (`k=` clears)
-  keep <a|t> [--off]          resume crashed/restarted agent or shell
+                              start a native CLI agent in a persistent terminal
+  ls                          list live CLI sessions and terminals
+  get <t>                     show one session's full record
+  read <t> [--last|--lines N] print terminal transcript or screen history
+  attach <t>                  follow a live terminal in the shell
+  keys <t> <key>...           send named keys to a terminal
+  send <t> TEXT               paste text into a terminal input queue
+  interrupt <t>               interrupt a CLI turn and inspect the receipt
+  wait <t>                    wait until the session changes state
+  keep <t> [--off]            resume a crashed or restarted CLI shell
+  kill <t>                    terminate a CLI terminal
+  rm <t>                      remove a finished terminal
+  label <t> k=v               set a session label
+  inbox ...                   inspect a session input queue
+  approve|deny <t>            resolve a pending permission
+  answer <t>                  answer a pending question
+  config <t>                  configure a CLI session
+  handoff ...                 transfer context between sessions
+  put <t> <path>              stage a local file beside a session
+  templates                   list runnable command templates
 
-Communicate & control
-  send <a|t> [--image F] [--resource F] [--resource-link U] [text]
-                              queue ACP prompt/media or paste into PTY (--steer: cancel & deliver next)
-  inbox ls|edit|rm <a> ...    inspect, edit, or remove prompts queued in an ACP inbox
-  approve <a> [--option ID]   approve a blocked ACP agent's pending permission request
-  deny <a> [--option ID]      deny a blocked ACP agent's pending permission request
-  answer <a> [--answer T|--content J|--cancel]
-                              answer or cancel a blocked ACP agent's pending question prompt
-  config <a> --id K (--value V|--bool B)
-                              set live ACP model, reasoning effort, fast mode, or session mode
-  interrupt <a|t>             send ACP `session/cancel` or PTY interrupt (Esc / Ctrl-C)
-  wait <a|t>                  wait until not `working` (--output X, --children any|all)
-  put <a|t> <file>            stage a file beside agent or terminal, print path
-  handoff <a|t> [--kind K] [--preset P] [--pty] [--into T] [--prompt TEXT]
-                              hand off, fork, or merge session context across agents
-  checkpoint ls|snap|diff|rollback <a|t>
-                              hidden Git ref snapshots, pure turn diffs, and dual rollback
-  session ls|read [t]         browse workspace CLI agent sessions & full-access resume commands
-  cron ls|create|run|...      schedule recurring or one-shot ACP / CLI agent tasks
+Communication protocol
+  message send ...            persist a message with an idempotency key
+  message read ...            read durable events, optionally with --after
+  message wait ...            wait for a message or task receipt
+  message ack|cancel|interrupt ... record delivery, cancellation or interruption
+  task dispatch ...           create a versioned Pair task for a CLI worker
+  task update ...             acknowledge, progress, block or finish a task
+  task steer ...              create the next task version after a requirement change
+  artifact create ...         store bounded context or output for later reference
+  artifact read <ID>          read a bounded artifact by ID
+  pair status|bind|dispatch   inspect Pair state and CLI worker deliveries
+  pair wait|reply|diff        wait for receipts, answer questions and inspect Diff
+  pair merge|rollback         accept or safely revert a reviewed candidate
+  checkpoint ls|snap|diff     inspect durable workspace checkpoints
+  session ls|read             browse historical CLI sessions
 
-Non-agent & files
-  exec [--on m] <cmd>         run non-agent command directly; exact stdout/stderr & exit code
-  file read|write|edit [--on m] <path>
-                              read, atomic-write from stdin, or exact-edit files
+Non-agent and files
+  exec [--on m] <cmd>         run a non-agent command directly
+  file read|write|edit <path> read or atomically edit a file
+  machine add|ls|update|rm    manage remote machines over SSH
+  ai status|test|briefing     inspect and use the shared Core AI assistant
+  cron ...                    schedule recurring or one-shot CLI work
+  im ...                      manage native messaging bots
+  gateway ...                 manage remote gateway devices
+  pair ...                    coordinate a CLI worker with Pair
+  worktree ...                inspect or merge a session worktree
+  skill status|install|sync   install or update Herdr2-managed CLI Skills
+  server start|stop|status    manage the background Core
+  update [--version X|--from FILE]
+                              update h2 and refresh installed Skills
+  events                      follow ordered Core lifecycle events as JSON lines
+  schema                      print the OpenRPC 1.3.2 JSON Schema
 
-More
-  templates                   list templates (~/.config/herdr2/templates)
-  mcp                         run built-in stdio MCP server (`h2 mcp`)
-  events                      follow ordered lifecycle events as JSON lines
-  server start|stop|status|restart
-                              manage background runtime daemon
-  update [--version X|--from <file>]
-                              update h2 binary and restart core cleanly
-  machine add|ls|login|update|rename|rm
-                              manage remote machines over SSH or `--via`
-  connect                     JSON-RPC API over stdin/stdout
-  drove status|web|probe|...  manage Drove DAG orchestration and Web UI
-  skill status|install|ai-install
-                              detect coding agents and install bundled Herdr2 skills
-  adapter status|install|update
-                              inspect, auto-install, or update managed ACP adapters
-  ai status|settings-set|test manage shared Core AI assistant & cache stats
-  im status|add|login|...     manage native IM bots (Feishu/Lark, WeChat, QQ, Telegram)
-  gateway status|enable|pair|...
-                              manage remote HTTP/WebSocket gateway for Android phone & tablet clients
-  pair bind|dispatch|rebase|... 1-to-1 Master/Sub-Agent pairing & review
-  worktree preflight|merge <a|t>
-                              diagnose and merge isolated session worktrees back into origin
-  schema                      print OpenRPC 1.3.2 JSON Schema
+Session identity is available as $H2_TERMINAL_ID. Use --json for machine output.
+Use --compact for bounded summaries where supported. Stable errors include
+invalid_params, not_found, permission_denied, stale_version, duplicate_request,
+delivery_unknown, task_blocked, verification_failed, merge_conflict and
+recovery_required.
 
-<a> / <t> is an agent (`a1`), terminal (`t1`), remote (`machine/a7`), or unique name.
-Built-in `--agent` presets: agy, claude, codex, cursor, grok, dsh, opencode, copilot, kimi, qwen, pi, hermes, glm, zcode, trae, qodercn, codebuddy.
-Options: --json (default when piped except read/file read/exec), -V --version, --licenses.
+<a> / <t> is a terminal (`t1`), remote terminal (`machine/t1`), or unique name.
+Built-in CLI presets include claude, codex, agy, cursor, grok, dsh, opencode,
+copilot, kimi, qwen, pi, hermes, glm, zcode, trae, qodercn and codebuddy.
+Options: --json (default when piped), -V --version, --licenses.
 Per command: h2 <command> --help
-Settings: ~/.config/herdr2/config.toml (Windows: %APPDATA%\herdr2\config.toml) (default_permissions, inject_mcp, [agents]).
 Agent manual: h2 --skill
-```
-
-## h2 adapter
-
-```text
-Inspect, install, or update managed ACP adapters (`status`, `install`, `update`)
-
-Usage: h2 adapter [OPTIONS] <COMMAND>
-
-Commands:
-  status   Inspect managed ACP adapters, companion CLIs, installation source, and versions
-  install  Download and install missing managed ACP adapters from the official ACP Registry
-  update   Refresh the official ACP Registry and update managed ACP adapters to the latest version
-  config   Update ACP detection & runtime configuration in config.toml
-  help     Print this message or the help of the given subcommand(s)
-
-Options:
-      --json  JSON output even in a terminal
-  -h, --help  Print help
-```
-
-## h2 adapter config
-
-```text
-Update ACP detection & runtime configuration in config.toml
-
-Usage: h2 adapter config [OPTIONS]
-
-Options:
-      --auto-install <BOOL>         Automatically install missing managed ACP adapters (`true` or `false`) [possible values: true, false]
-      --json                        JSON output even in a terminal
-      --registry-url <URL>          Custom ACP Registry index URL
-      --clear-registry-url          Reset `acp_registry_url` back to the official ACP Registry default
-      --default-permissions <MODE>  Default ACP permission policy (`approve-reads`, `approve-all`, `ask`, `deny-all`) [possible values: approve-all, approve-reads, deny-all, ask]
-      --inject-mcp <BOOL>           Auto-inject the built-in `herdr2` MCP server into ACP sessions (`true` or `false`) [possible values: true, false]
-      --on <MACHINE>                Target remote machine (`h2 machine ls`)
-  -h, --help                        Print help
-```
-
-## h2 adapter install
-
-```text
-Download and install missing managed ACP adapters from the official ACP Registry
-
-Usage: h2 adapter install [OPTIONS] [PRESETS]...
-
-Arguments:
-  [PRESETS]...  Specific preset(s) to install (`claude`, `codex`, `pi`, `glm`)
-
-Options:
-      --all           Install all managed ACP adapters
-      --json          JSON output even in a terminal
-      --detected      Only install adapters for companion CLIs detected on PATH
-      --force         Force re-install even if already installed
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
-  -h, --help          Print help
-```
-
-## h2 adapter status
-
-```text
-Inspect managed ACP adapters, companion CLIs, installation source, and versions
-
-Usage: h2 adapter status [OPTIONS]
-
-Options:
-      --json          JSON output even in a terminal
-      --refresh       Refresh the official ACP Registry index before reporting latest versions
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
-  -h, --help          Print help
-```
-
-## h2 adapter update
-
-```text
-Refresh the official ACP Registry and update managed ACP adapters to the latest version
-
-Usage: h2 adapter update [OPTIONS] [PRESETS]...
-
-Arguments:
-  [PRESETS]...  Specific preset(s) to update (`claude`, `codex`, `pi`, `glm`)
-
-Options:
-      --all           Update all managed ACP adapters
-      --json          JSON output even in a terminal
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
-  -h, --help          Print help
 ```
 
 ## h2 ai
@@ -412,6 +325,57 @@ Options:
       --json             JSON output even in a terminal
       --option <OPTION>  Explicit ACP permission `optionId` to choose (default: first matching option)
   -h, --help             Print help
+```
+
+## h2 artifact
+
+```text
+Create or read bounded artifacts referenced by communication messages
+
+Usage: h2 artifact [OPTIONS] <COMMAND>
+
+Commands:
+  create  Create a bounded artifact for use by a message or task
+  read    Read an artifact by ID
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 artifact create
+
+```text
+Create a bounded artifact for use by a message or task
+
+Usage: h2 artifact create [OPTIONS] --kind <KIND> --path-or-ref <PATH_OR_REF>
+
+Options:
+      --json                       JSON output even in a terminal
+      --owner <OWNER>              
+      --kind <KIND>                
+      --path-or-ref <PATH_OR_REF>  
+      --content <CONTENT>          
+      --sha256 <SHA256>            
+      --expires-at <EXPIRES_AT>    
+      --id <ID>                    
+  -h, --help                       Print help
+```
+
+## h2 artifact read
+
+```text
+Read an artifact by ID
+
+Usage: h2 artifact read [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
 ```
 
 ## h2 attach
@@ -1133,1242 +1097,6 @@ Options:
       --json             JSON output even in a terminal
       --option <OPTION>  Explicit ACP permission `optionId` to choose (default: first matching option)
   -h, --help             Print help
-```
-
-## h2 drove
-
-```text
-Manage multi-agent Drove orchestration (`drove status`, `drove web`, `drove settings`, ...)
-
-Usage: h2 drove [OPTIONS] [COMMAND]
-
-Commands:
-  worktrees        List worker, reserved, retired and unclaimed worktrees
-  gc               Inspect or safely retry pending worktree releases
-  recovery         Manage Git recovery snapshots without changing the owner checkout
-  candidates       Review a page of pinned patches, risk reasons and batch eligibility
-  approve          Merge 1–8 explicitly reviewed candidates from a JSON array of taskId, candidate and reviewId
-  ack-notice       Acknowledge the current decision reminder without approving or answering anything
-  stats            Summarize task outcomes, cost coverage and measured parallelism
-  recap            Resume coordination from a bounded snapshot of blockers, outcomes and recovery options
-  diff             Inspect a frozen candidate, a live worktree, or a run-wide file summary
-  merge            Integrate the verified candidate on the coordinator branch
-  merged           Register a manually integrated commit
-  reject           Send the isolated checkout back for rework
-  rollback         Discard an unmerged task or revert its isolated landing (preview with --dry-run)
-  rebase           Replay a pinned candidate onto the current target branch inside its worktree
-  status           Show Drove web server, configured roles, AI status, and active runs
-  web              Print or open the Drove Web UI URL in the browser
-  runs             List Drove runs (read-only) [alias: ls]
-  roles            Show configured Drove roles, models, and routing policy (read-only)
-  settings         Read Drove configuration, resolved roles, and AI connection status
-  settings-set     Update Drove configuration from a JSON file (removes temp file if requested)
-  probe            Probe installed ACP agents and discover their live model & effort options
-  ai-test          Test the lightweight AI assistant URL and API key
-  roles-ai-config  Use the configured AI assistant model to auto-configure Drove roles, models, candidate strengths, and routing notes
-  magpie-test      Test the optional Magpie quota gateway
-  use              Set the active default Run ID for subsequent CLI commands
-  plan             Create a Drove Run from a YAML/JSON plan file or stdin and launch its DAG
-  add              Append one or more tasks to an existing Run
-  quick            Quickly launch a single-task Run from the command line
-  explore          Start one to eight read-only researcher tasks with structured findings
-  wait             Wait for pending coordinator messages, task failures, or Run completion
-  inbox            List unread coordinator inbox messages for a Run
-  show             Inspect a Run, Task, or Message snapshot by ID
-  ack              Acknowledge a coordinator inbox message
-  reply            Reply to a worker question or escalation message
-  send             Send guidance to a running task worker (or interrupt current turn)
-  inspect          Inspect structured diagnostics and recent items for a task or attempt
-  takeover         Hold a retained task checkout for direct coordinator edits (or release the hold)
-  verify           Verify coordinator edits on a held task as a new attributable attempt
-  revert-round     Explicitly restore exact files to the selected attempt's own round start (preview, then apply)
-  retry            Retry a task with optional hint or new role/agent/model
-  route            Override role/agent/model/effort assignment on a pending/ready task (or switch a running worker's model in place with `--in-place`)
-  edit             Edit an unstarted (`pending`/`ready`/`skipped`/`failed`) task's spec, dependencies, isolation, or timeouts in place
-  cancel           Cancel a specific task (by ID/key) or an entire Run
-  complete         Finalize a Run (runs Run-level verify gate if configured)
-  pause            Pause scheduling new tasks in a Run
-  resume           Resume a paused Run
-  worker           Worker protocol subcommands invoked by spawned worker ACP sessions
-  install          Install Drove agent skills (`drove`, `drove-add`, `drove-setup`)
-  help             Print this message or the help of the given subcommand(s)
-
-Options:
-      --json  JSON output even in a terminal
-  -h, --help  Print help
-```
-
-## h2 drove ack
-
-```text
-Acknowledge a coordinator inbox message
-
-Usage: h2 drove ack [OPTIONS] <MESSAGE_ID>
-
-Arguments:
-  <MESSAGE_ID>  
-
-Options:
-      --json          JSON output even in a terminal
-      --on <MACHINE>  
-  -h, --help          Print help
-```
-
-## h2 drove ack-notice
-
-```text
-Acknowledge the current decision reminder without approving or answering anything
-
-Usage: h2 drove ack-notice [OPTIONS] <RUN> <NOTICE>
-
-Arguments:
-  <RUN>     Run ID
-  <NOTICE>  Notice ID from recap
-
-Options:
-      --json     JSON output even in a terminal
-      --on <ON>  Target remote machine
-  -h, --help     Print help
-```
-
-## h2 drove add
-
-```text
-Append one or more tasks to an existing Run
-
-Usage: h2 drove add [OPTIONS]
-
-Options:
-      --json                 JSON output even in a terminal
-      --run <RUN>            Run ID (defaults to `drove use` or latest active run)
-      --file <FILE>          
-      --stdin                
-      --key <KEY>            
-      --title <TITLE>        
-      --change <CHANGE>      
-      --role <ROLE>          
-      --deps <DEPS>          
-      --verify <VERIFY>      
-      --worktree             
-      --fork-from <SOURCE>   Warm-fork initial context from `coordinator` or an upstream `<task_key>`
-      --channels <CHANNELS>  Subscribe this task to shared contract channels (comma-separated)
-      --on <MACHINE>         
-  -h, --help                 Print help
-```
-
-## h2 drove ai-test
-
-```text
-Test the lightweight AI assistant URL and API key
-
-Usage: h2 drove ai-test [OPTIONS]
-
-Options:
-      --file <FILE>    
-      --json           JSON output even in a terminal
-      --url <URL>      
-      --model <MODEL>  
-      --on <MACHINE>   
-      --consume        Delete `--file` right after reading it
-  -h, --help           Print help
-```
-
-## h2 drove approve
-
-```text
-Merge 1–8 explicitly reviewed candidates from a JSON array of taskId, candidate and reviewId
-
-Usage: h2 drove approve [OPTIONS] --file <FILE> <RUN>
-
-Arguments:
-  <RUN>  Run ID, optionally prefixed with machine/
-
-Options:
-      --file <FILE>      JSON file containing only the selected entries
-      --json             JSON output even in a terminal
-      --resume <RESUME>  Continue a batch with a fresh review file for its exact remaining items
-      --on <ON>          Target remote machine
-  -h, --help             Print help
-```
-
-## h2 drove cancel
-
-```text
-Cancel a specific task (by ID/key) or an entire Run
-
-Usage: h2 drove cancel [OPTIONS] [TARGET]
-
-Arguments:
-  [TARGET]  
-
-Options:
-      --json          JSON output even in a terminal
-      --skip-ok       Detach this cancelled task from downstream pending tasks so downstream tasks are not cascade-skipped
-      --run <RUN>     
-      --on <MACHINE>  
-  -h, --help          Print help
-```
-
-## h2 drove candidates
-
-```text
-Review a page of pinned patches, risk reasons and batch eligibility
-
-Usage: h2 drove candidates [OPTIONS] <RUN>
-
-Arguments:
-  <RUN>  Run ID, optionally prefixed with machine/
-
-Options:
-      --json             JSON output even in a terminal
-      --offset <OFFSET>  Start at nextOffset from the previous page [default: 0]
-      --on <ON>          Target remote machine
-  -h, --help             Print help
-```
-
-## h2 drove complete
-
-```text
-Finalize a Run (runs Run-level verify gate if configured)
-
-Usage: h2 drove complete [OPTIONS] [RUN]
-
-Arguments:
-  [RUN]  Run ID (positional or via `--run`)
-
-Options:
-      --json               JSON output even in a terminal
-      --run <RUN>          Run ID (equivalent to positional `<RUN>`)
-      --summary <SUMMARY>  
-      --force              
-      --on <MACHINE>       
-  -h, --help               Print help
-```
-
-## h2 drove diff
-
-```text
-Inspect a frozen candidate, a live worktree, or a run-wide file summary
-
-Usage: h2 drove diff [OPTIONS] [TASK]
-
-Arguments:
-  [TASK]  Task key or ID
-
-Options:
-      --json                 JSON output even in a terminal
-      --live                 Read current worktree contents relative to the attempt base
-      --attempt [<ATTEMPT>]  Show only the selected attempt's round diff versus its actual round start (default: current delivery attempt)
-      --all                  Summarize live files and path overlaps across isolated tasks in this run
-      --run <RUN>            Run ID for a task key or --all
-      --on <ON>              Target remote machine
-  -h, --help                 Print help
-```
-
-## h2 drove edit
-
-```text
-Edit an unstarted (`pending`/`ready`/`skipped`/`failed`) task's spec, dependencies, isolation, or timeouts in place
-
-Usage: h2 drove edit [OPTIONS] <TASK>
-
-Arguments:
-  <TASK>  
-
-Options:
-      --file <FILE>                
-      --json                       JSON output even in a terminal
-      --stdin                      
-      --title <TITLE>              
-      --target <TARGET>            
-      --change <CHANGE>            
-      --acceptance <ACCEPTANCE>    
-      --constraints <CONSTRAINTS>  
-      --ownership <OWNERSHIP>      
-      --verify <VERIFY>            
-      --deps <DEPS>                
-      --clear-deps                 
-      --role <ROLE>                
-      --worktree                   
-      --no-worktree                
-      --timeout <TIMEOUT>          
-      --no-review                  
-      --run <RUN>                  
-      --on <MACHINE>               
-  -h, --help                       Print help
-```
-
-## h2 drove explore
-
-```text
-Start one to eight read-only researcher tasks with structured findings
-
-Usage: h2 drove explore [OPTIONS] <TOPIC>...
-
-Arguments:
-  <TOPIC>...  One quoted question per independent researcher
-
-Options:
-      --cwd <CWD>
-          Repository on the target machine
-      --json
-          JSON output even in a terminal
-      --max-concurrency <MAX_CONCURRENCY>
-          [default: 4]
-      --reuse-researcher
-          Opt in to reusing an idle healthy read-only researcher within this explore Run (default starts fresh restricted ACP sessions)
-      --wait
-          Wait for results or a coordinator decision
-      --timeout <TIMEOUT>
-          Maximum wait in seconds
-      --on <ON>
-          Target remote machine
-  -h, --help
-          Print help
-```
-
-## h2 drove gc
-
-```text
-Inspect or safely retry pending worktree releases
-
-Usage: h2 drove gc [OPTIONS]
-
-Options:
-      --json       JSON output even in a terminal
-      --run <RUN>  Limit inventory to one Run
-      --on <ON>    Target remote machine (`h2 machine ls`)
-      --dry-run    Preview retained worktrees without taking snapshots or releasing files (default)
-      --apply      Retry release of known retired checkouts after all safety checks
-  -h, --help       Print help
-```
-
-## h2 drove inbox
-
-```text
-List unread coordinator inbox messages for a Run
-
-Usage: h2 drove inbox [OPTIONS] [RUN]
-
-Arguments:
-  [RUN]  Run ID (positional or via `--run`)
-
-Options:
-      --json          JSON output even in a terminal
-      --run <RUN>     Run ID (equivalent to positional `<RUN>`)
-      --on <MACHINE>  
-  -h, --help          Print help
-```
-
-## h2 drove inspect
-
-```text
-Inspect structured diagnostics and recent items for a task or attempt
-
-Usage: h2 drove inspect [OPTIONS] <TARGET>
-
-Arguments:
-  <TARGET>  Task key or ID
-
-Options:
-      --json                      JSON output even in a terminal
-      --since-read                Show only what changed since your last acknowledged read of the frozen candidate
-      --record-read               Acknowledge the current frozen candidate as your latest read
-      --candidate <CANDIDATE>     Exact pinned candidate commit, required with --record-read
-      --evidence-digest <DIGEST>  Evidence digest from `--since-read`, required to acknowledge provider candidates
-      --path <REPO/FILE>          Restrict a `--since-read` delta to one literal repo/file path (display only)
-      --compact                   Condensed one-glance projection (identity, status, candidate, check evidence); no transcript
-      --section <SECTION>         Return only one evidence slice: verify, review, files, evidence or failure
-      --run <RUN>                 Run ID for a task key
-      --tail <TAIL>               Number of recent transcript items to return (1..=200, default 30) [default: 30]
-      --on <MACHINE>              Target remote machine
-  -h, --help                      Print help
-```
-
-## h2 drove install
-
-```text
-Install Drove agent skills (`drove`, `drove-add`, `drove-setup`)
-
-Usage: h2 drove install [OPTIONS]
-
-Options:
-      --json          JSON output even in a terminal
-      --target <DIR>  
-  -h, --help          Print help
-```
-
-## h2 drove magpie-test
-
-```text
-Test the optional Magpie quota gateway
-
-Usage: h2 drove magpie-test [OPTIONS]
-
-Options:
-      --json          JSON output even in a terminal
-      --url <URL>     
-      --on <MACHINE>  
-  -h, --help          Print help
-```
-
-## h2 drove merge
-
-```text
-Integrate the verified candidate on the coordinator branch
-
-Usage: h2 drove merge [OPTIONS] --candidate <CANDIDATE> <TASK>
-
-Arguments:
-  <TASK>  Task key or ID
-
-Options:
-      --json                   JSON output even in a terminal
-      --run <RUN>              Run ID when using a task key
-      --on <ON>                Target remote machine
-      --candidate <CANDIDATE>  Exact candidate commit or provider digest from h2 drove diff TASK
-  -h, --help                   Print help
-```
-
-## h2 drove merged
-
-```text
-Register a manually integrated commit
-
-Usage: h2 drove merged [OPTIONS] --candidate <CANDIDATE> --commit <COMMIT> <TASK>
-
-Arguments:
-  <TASK>  Task key or ID
-
-Options:
-      --json                   JSON output even in a terminal
-      --run <RUN>              Run ID when using a task key
-      --on <ON>                Target remote machine
-      --candidate <CANDIDATE>  Exact candidate commit or provider digest from h2 drove diff TASK
-      --commit <COMMIT>        Full SHA of the actual commit on the target branch
-  -h, --help                   Print help
-```
-
-## h2 drove pause
-
-```text
-Pause scheduling new tasks in a Run
-
-Usage: h2 drove pause [OPTIONS] [RUN]
-
-Arguments:
-  [RUN]  Run ID (positional or via `--run`)
-
-Options:
-      --json          JSON output even in a terminal
-      --run <RUN>     Run ID (equivalent to positional `<RUN>`)
-      --on <MACHINE>  
-  -h, --help          Print help
-```
-
-## h2 drove plan
-
-```text
-Create a Drove Run from a YAML/JSON plan file or stdin and launch its DAG
-
-Usage: h2 drove plan [OPTIONS]
-
-Options:
-      --dry-run
-          Validate the complete graph and preview dependencies without starting a run [alias: --validate-only]
-      --json
-          JSON output even in a terminal
-      --file <FILE>
-          Plan YAML or JSON file (`{ objective?, maxConcurrency?, verify?, verifyPolicy?, tasks: [...] }` or task list)
-      --stdin
-          Read plan YAML/JSON from stdin
-      --objective <OBJECTIVE>
-          Run objective (defaults to plan `objective` or directory name)
-      --cwd <CWD>
-          Workspace root (defaults to plan cwd, then current working directory)
-      --max-concurrency <MAX_CONCURRENCY>
-          Maximum parallel workers (1..16)
-      --verify <VERIFY>
-          Run-level verification command executed on `complete`
-      --session <SESSION>
-          Override coordinator session address (defaults to `$H2_AGENT_ID` or `$H2_TERMINAL_ID`)
-      --on <MACHINE>
-          
-  -h, --help
-          Print help
-```
-
-## h2 drove probe
-
-```text
-Probe installed ACP agents and discover their live model & effort options
-
-Usage: h2 drove probe [OPTIONS]
-
-Options:
-      --json          JSON output even in a terminal
-      --on <MACHINE>  
-      --refresh       Run live ACP initialize+session/new probing instead of quick cache/PATH scan
-  -h, --help          Print help
-```
-
-## h2 drove quick
-
-```text
-Quickly launch a single-task Run from the command line
-
-Usage: h2 drove quick [OPTIONS] <PROMPT>
-
-Arguments:
-  <PROMPT>  
-
-Options:
-      --json                JSON output even in a terminal
-      --role <ROLE>         [default: coder]
-      --cwd <CWD>           
-      --verify <VERIFY>     
-      --worktree            
-      --fork-from <SOURCE>  Warm-fork initial context from `coordinator`
-      --wait                
-      --on <MACHINE>        
-  -h, --help                Print help
-```
-
-## h2 drove rebase
-
-```text
-Replay a pinned candidate onto the current target branch inside its worktree
-
-Usage: h2 drove rebase [OPTIONS] <TASK>
-
-Arguments:
-  <TASK>  Task key or ID
-
-Options:
-      --json                   JSON output even in a terminal
-      --run <RUN>              Run ID when using a task key
-      --candidate <CANDIDATE>  Exact pinned candidate. Omit to rebase the current pin
-      --delegate               Leave a conflict paused in the isolated worktree and hand it back to a worker
-      --on <MACHINE>           Target remote machine
-  -h, --help                   Print help
-```
-
-## h2 drove recap
-
-```text
-Resume coordination from a bounded snapshot of blockers, outcomes and recovery options
-
-Usage: h2 drove recap [OPTIONS] <RUN>
-
-Arguments:
-  <RUN>  Run ID, optionally prefixed with machine/
-
-Options:
-      --json                         JSON output even in a terminal
-      --limit <LIMIT>                Maximum tasks, actions and messages per section (1–50) [default: 12]
-      --since-ms <SINCE_MS>          Include tasks and decision history updated at or after this cursor [default: 0]
-      --budget-bytes <BUDGET_BYTES>  Maximum compact JSON bytes (4096–131072) [default: 32768]
-      --on <ON>                      Target remote machine
-  -h, --help                         Print help
-```
-
-## h2 drove recovery
-
-```text
-Manage Git recovery snapshots without changing the owner checkout
-
-Usage: h2 drove recovery [OPTIONS] <COMMAND>
-
-Commands:
-  list     List immutable Drove recovery snapshots
-  inspect  Display the saved patch
-  restore  Materialize the saved tree outside the owner repository
-  help     Print this message or the help of the given subcommand(s)
-
-Options:
-      --json         JSON output even in a terminal
-      --repo <REPO>  Git owner checkout. Defaults to the local current directory
-      --on <ON>      Target remote machine (`h2 machine ls`)
-  -h, --help         Print help
-```
-
-## h2 drove recovery inspect
-
-```text
-Display the saved patch
-
-Usage: h2 drove recovery inspect [OPTIONS] <TARGET>
-
-Arguments:
-  <TARGET>  Drove recovery ID or full ref name (`refs/herdr2/recovery/<id>`)
-
-Options:
-      --json         JSON output even in a terminal
-      --repo <REPO>  Git owner checkout. Defaults to the local current directory
-      --on <ON>      Target remote machine (`h2 machine ls`)
-  -h, --help         Print help
-```
-
-## h2 drove recovery list
-
-```text
-List immutable Drove recovery snapshots
-
-Usage: h2 drove recovery list [OPTIONS]
-
-Options:
-      --json         JSON output even in a terminal
-      --repo <REPO>  Git owner checkout. Defaults to the local current directory
-      --on <ON>      Target remote machine (`h2 machine ls`)
-  -h, --help         Print help
-```
-
-## h2 drove recovery restore
-
-```text
-Materialize the saved tree outside the owner repository
-
-Usage: h2 drove recovery restore [OPTIONS] --to <DIR> <TARGET>
-
-Arguments:
-  <TARGET>  Drove recovery ID or full ref name (`refs/herdr2/recovery/<id>`)
-
-Options:
-      --json         JSON output even in a terminal
-      --repo <REPO>  Git owner checkout. Defaults to the local current directory
-      --to <DIR>     Destination directory (absolute path; must be new or empty and outside the owner repository)
-      --on <ON>      Target remote machine (`h2 machine ls`)
-  -h, --help         Print help
-```
-
-## h2 drove reject
-
-```text
-Send the isolated checkout back for rework
-
-Usage: h2 drove reject [OPTIONS] --candidate <CANDIDATE> <TASK>
-
-Arguments:
-  <TASK>  Task key or ID
-
-Options:
-      --json                   JSON output even in a terminal
-      --run <RUN>              Run ID when using a task key
-      --on <ON>                Target remote machine
-      --candidate <CANDIDATE>  Exact candidate commit or provider digest from h2 drove diff TASK
-      --reason <REASON>        Changes the worker should make in the retained checkout
-  -h, --help                   Print help
-```
-
-## h2 drove reply
-
-```text
-Reply to a worker question or escalation message
-
-Usage: h2 drove reply [OPTIONS] <MESSAGE_ID> <BODY>
-
-Arguments:
-  <MESSAGE_ID>  
-  <BODY>        
-
-Options:
-      --json          JSON output even in a terminal
-      --on <MACHINE>  
-  -h, --help          Print help
-```
-
-## h2 drove resume
-
-```text
-Resume a paused Run
-
-Usage: h2 drove resume [OPTIONS] [RUN]
-
-Arguments:
-  [RUN]  Run ID (positional or via `--run`)
-
-Options:
-      --json          JSON output even in a terminal
-      --takeover      Bind this live local session to a Run paused when its coordinator closed
-      --run <RUN>     Run ID (equivalent to positional `<RUN>`)
-      --on <MACHINE>  
-  -h, --help          Print help
-```
-
-## h2 drove retry
-
-```text
-Retry a task with optional hint or new role/agent/model
-
-Usage: h2 drove retry [OPTIONS] <TASK>
-
-Arguments:
-  <TASK>  
-
-Options:
-      --from-attempt <FROM_ATTEMPT>
-          Retry only the failed attempt identified by recap. Reject stale decisions
-      --json
-          JSON output even in a terminal
-      --hint <HINT>
-          Supply repair guidance for the next worker
-      --role <ROLE>
-          
-      --agent <AGENT>
-          
-      --model <MODEL>
-          
-      --effort <EFFORT>
-          
-      --review-agent <REVIEW_AGENT>
-          
-      --review-model <REVIEW_MODEL>
-          
-      --no-review
-          
-      --fresh
-          
-      --user-override
-          Explicit user-approved override to bypass a tripped review hard circuit breaker (`awaiting_user_decision`)
-      --override-reason <OVERRIDE_REASON>
-          Optional audit note explaining the user's decision when passing `--user-override`
-      --run <RUN>
-          
-      --on <MACHINE>
-          
-  -h, --help
-          Print help
-```
-
-## h2 drove revert-round
-
-```text
-Explicitly restore exact files to the selected attempt's own round start (preview, then apply)
-
-Usage: h2 drove revert-round [OPTIONS] --token <TOKEN> --attempt <ATTEMPT> <TASK>
-
-Arguments:
-  <TASK>  Task key or ID
-
-Options:
-      --json                   JSON output even in a terminal
-      --token <TOKEN>          Fencing token from the takeover result
-      --attempt <ATTEMPT>      Current author/exec attempt ID of the round to revert
-      --file <PATH>            Exact repository-relative file to restore to the round start (repeatable)
-      --dry-run                Read-only preview; prints the expectedTree token required by apply
-      --expected-tree <TOKEN>  Confirmation token from --dry-run; required for apply
-      --run <RUN>              Run ID for a task key
-      --on <MACHINE>           Target remote machine (`h2 machine ls`)
-  -h, --help                   Print help
-```
-
-## h2 drove roles
-
-```text
-Show configured Drove roles, models, and routing policy (read-only)
-
-Usage: h2 drove roles [OPTIONS]
-
-Options:
-      --json          JSON output even in a terminal
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
-  -h, --help          Print help
-```
-
-## h2 drove roles-ai-config
-
-```text
-Use the configured AI assistant model to auto-configure Drove roles, models, candidate strengths, and routing notes
-
-Usage: h2 drove roles-ai-config [OPTIONS]
-
-Options:
-      --file <FILE>                
-      --json                       JSON output even in a terminal
-      --mode <MODE>                Configuration scope: `models`, `strengths`, `notes`, or `all`
-      --instruction <INSTRUCTION>  Optional preference instruction for how roles should be assigned
-      --apply                      Explicitly confirm applying the AI-generated role configuration to drove.json
-      --dry-run                    Preview without saving to drove.json
-      --language <LANGUAGE>        Preferred language for strength tags and rationale (e.g. zh-CN or en)
-      --on <MACHINE>               
-      --consume                    Delete `--file` right after reading it
-  -h, --help                       Print help
-```
-
-## h2 drove rollback
-
-```text
-Discard an unmerged task or revert its isolated landing (preview with --dry-run)
-
-Usage: h2 drove rollback [OPTIONS] <TASK>
-
-Arguments:
-  <TASK>  Task key or ID
-
-Options:
-      --json                   JSON output even in a terminal
-      --run <RUN>              Run ID for a task key
-      --on <MACHINE>           Target remote machine
-      --candidate <CANDIDATE>  Exact candidate commit or provider digest from h2 drove diff TASK (required unless --dry-run)
-      --dry-run                Preview the discard or revert without mutating tasks, refs, worktrees, the owner checkout or the index
-      --expected-tree <TOKEN>  Fingerprint token from a --dry-run preview; the rollback refuses to run if the checkout, task, run or downstream state drifted
-  -h, --help                   Print help
-```
-
-## h2 drove route
-
-```text
-Override role/agent/model/effort assignment on a pending/ready task (or switch a running worker's model in place with `--in-place`)
-
-Usage: h2 drove route [OPTIONS] <TASK>
-
-Arguments:
-  <TASK>  
-
-Options:
-      --json             JSON output even in a terminal
-      --role <ROLE>      
-      --agent <AGENT>    
-      --model <MODEL>    
-      --effort <EFFORT>  
-      --worker <WORKER>  
-      --in-place         Switch the live worker's model/effort in place without restarting a running attempt
-      --run <RUN>        
-      --on <MACHINE>     
-  -h, --help             Print help
-```
-
-## h2 drove runs
-
-```text
-List Drove runs (read-only)
-
-Usage: h2 drove runs [OPTIONS]
-
-Options:
-      --json          JSON output even in a terminal
-      --trash         List trashed runs instead of active/completed runs
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
-  -h, --help          Print help
-```
-
-## h2 drove send
-
-```text
-Send guidance to a running task worker (or interrupt current turn)
-
-Usage: h2 drove send [OPTIONS] <TASK> <TEXT>
-
-Arguments:
-  <TASK>  
-  <TEXT>  
-
-Options:
-      --interrupt                        
-      --json                             JSON output even in a terminal
-      --kind <KIND>                      
-      --target-version <TARGET_VERSION>  
-      --run <RUN>                        
-      --on <MACHINE>                     
-  -h, --help                             Print help
-```
-
-## h2 drove settings
-
-```text
-Read Drove configuration, resolved roles, and AI connection status
-
-Usage: h2 drove settings [OPTIONS]
-
-Options:
-      --json               JSON output even in a terminal
-      --section <SECTION>  Return only a specific section (`roles`, `agents`, `ai`, `magpie`, `config`)
-      --compact            Return a compact summary without full probed model lists
-      --on <MACHINE>       
-  -h, --help               Print help
-```
-
-## h2 drove settings-set
-
-```text
-Update Drove configuration from a JSON file (removes temp file if requested)
-
-Usage: h2 drove settings-set [OPTIONS] --file <FILE>
-
-Options:
-      --file <FILE>   
-      --json          JSON output even in a terminal
-      --on <MACHINE>  
-      --consume       Delete the input JSON file right after reading it (safe for API keys)
-  -h, --help          Print help
-```
-
-## h2 drove show
-
-```text
-Inspect a Run, Task, or Message snapshot by ID
-
-Usage: h2 drove show [OPTIONS] [ID]
-
-Arguments:
-  [ID]  Run ID, Task ID (`tsk_...`), or Message ID (`msg_...`)
-
-Options:
-      --json          JSON output even in a terminal
-      --run <RUN>     Run ID (equivalent to positional `<RUN_ID>`)
-      --full          Include full task spec (`change`, `acceptance`, `constraints`) instead of compact summaries
-      --on <MACHINE>  
-  -h, --help          Print help
-```
-
-## h2 drove stats
-
-```text
-Summarize task outcomes, cost coverage and measured parallelism
-
-Usage: h2 drove stats [OPTIONS] [RUN_POS]
-
-Arguments:
-  [RUN_POS]  Run ID (defaults to the current Run)
-
-Options:
-      --json       JSON output even in a terminal
-      --run <RUN>  Run ID, equivalent to the positional argument
-      --on <ON>    Target remote machine
-  -h, --help       Print help
-```
-
-## h2 drove status
-
-```text
-Show Drove web server, configured roles, AI status, and active runs
-
-Usage: h2 drove status [OPTIONS]
-
-Options:
-      --json          JSON output even in a terminal
-      --on <MACHINE>  Target remote machine (`h2 machine ls`)
-  -h, --help          Print help
-```
-
-## h2 drove takeover
-
-```text
-Hold a retained task checkout for direct coordinator edits (or release the hold)
-
-Usage: h2 drove takeover [OPTIONS] <TASK>
-
-Arguments:
-  <TASK>  Task key or ID
-
-Options:
-      --json                   JSON output even in a terminal
-      --release                Release an existing hold and restore the pre-takeover state (edits are kept)
-      --token <TOKEN>          Fencing token from the takeover result (required with --release)
-      --candidate <CANDIDATE>  Exact pinned candidate commit, required when taking over a pending candidate
-      --run <RUN>              Run ID for a task key
-      --on <MACHINE>           Target remote machine
-  -h, --help                   Print help
-```
-
-## h2 drove use
-
-```text
-Set the active default Run ID for subsequent CLI commands
-
-Usage: h2 drove use [OPTIONS] <RUN_ID>
-
-Arguments:
-  <RUN_ID>  
-
-Options:
-      --json  JSON output even in a terminal
-  -h, --help  Print help
-```
-
-## h2 drove verify
-
-```text
-Verify coordinator edits on a held task as a new attributable attempt
-
-Usage: h2 drove verify [OPTIONS] --token <TOKEN> <TASK>
-
-Arguments:
-  <TASK>  Task key or ID
-
-Options:
-      --json                           JSON output even in a terminal
-      --token <TOKEN>                  Fencing token from the takeover result
-      --summary <SUMMARY>              Optional completion summary recorded on the verification attempt
-      --data <DATA>                    Optional JSON matching the task outputSchema
-      --check-status <CHECK_STATUS>    Self-reported check verdict; required when the task's verifyMode is `worker` or `both`
-      --check-summary <CHECK_SUMMARY>  Commands run and their outcomes for the self-reported check (required when status is passed)
-      --run <RUN>                      Run ID for a task key
-      --on <MACHINE>                   Target remote machine
-  -h, --help                           Print help
-```
-
-## h2 drove wait
-
-```text
-Wait for pending coordinator messages, task failures, or Run completion
-
-Usage: h2 drove wait [OPTIONS] [RUN]
-
-Arguments:
-  [RUN]  Run ID (positional or via `--run`)
-
-Options:
-      --json                   JSON output even in a terminal
-      --run <RUN>              Run ID (equivalent to positional `<RUN>`)
-      --timeout <TIMEOUT>      [default: 300]
-      --now                    Read the current decisions and progress immediately, including after reconnect
-      --since-seq <SINCE_SEQ>  [default: 0]
-      --on-task-done           Return as soon as any additional task reaches a terminal state (not only full Run settlement) [alias: --on-change]
-      --full                   Return full task specs instead of compact task summaries
-      --on <MACHINE>           
-  -h, --help                   Print help
-```
-
-## h2 drove web
-
-```text
-Print or open the Drove Web UI URL in the browser
-
-Usage: h2 drove web [OPTIONS]
-
-Options:
-      --json          JSON output even in a terminal
-      --run <RUN>     Pre-select a run ID (`run_...` or `machine/run_...`)
-      --on <MACHINE>  Target remote machine
-      --no-open       Print URL only without launching a browser
-  -h, --help          Print help
-```
-
-## h2 drove worker
-
-```text
-Worker protocol subcommands invoked by spawned worker ACP sessions
-
-Usage: h2 drove worker [OPTIONS] <COMMAND>
-
-Commands:
-  context       Print current worker & active attempt context from the daemon
-  inbox         Drain unread notes sent to this worker attempt
-  ask           Ask the coordinator a blocking question and print the reply
-  note          Post a non-blocking progress note to the coordinator
-  read          Read a dependency task result, `#contract:<seq>`, verify log, or review patch slice
-  contract      Publish or list shared interface contracts on a Run channel
-  check-path    Fast zero-RPC check whether target file paths satisfy the worker role's `allowedPaths`
-  guard-hook    Fast zero-RPC PreToolUse hook reading tool JSON from stdin and exiting 2 on out-of-scope edits
-  patch-init    Record idempotent pre-edit `git write-tree` / directory baseline(s) before modifying 1..N repos
-  patch-export  Export unified diff across initialized/specified repos (or `--stdin`) into this attempt's `.patch` slot
-  done          Submit task attempt completion or explicit failure to the Drove daemon gates
-  help          Print this message or the help of the given subcommand(s)
-
-Options:
-      --json  JSON output even in a terminal
-  -h, --help  Print help
-```
-
-## h2 drove worker ask
-
-```text
-Ask the coordinator a blocking question and print the reply
-
-Usage: h2 drove worker ask [OPTIONS] <QUESTION>
-
-Arguments:
-  <QUESTION>  
-
-Options:
-      --json                   JSON output even in a terminal
-      --options <OPTIONS>      
-      --recommend <RECOMMEND>  
-      --why <WHY>              
-      --timeout <TIMEOUT>      [default: 300]
-      --attempt <ATTEMPT>      Optional explicit attempt ID (defaults to worker's live active attempt)
-  -h, --help                   Print help
-```
-
-## h2 drove worker check-path
-
-```text
-Fast zero-RPC check whether target file paths satisfy the worker role's `allowedPaths`
-
-Usage: h2 drove worker check-path [OPTIONS] <PATHS>...
-
-Arguments:
-  <PATHS>...  
-
-Options:
-      --json  JSON output even in a terminal
-  -h, --help  Print help
-```
-
-## h2 drove worker context
-
-```text
-Print current worker & active attempt context from the daemon
-
-Usage: h2 drove worker context [OPTIONS]
-
-Options:
-      --json  JSON output even in a terminal
-  -h, --help  Print help
-```
-
-## h2 drove worker contract
-
-```text
-Publish or list shared interface contracts on a Run channel
-
-Usage: h2 drove worker contract [OPTIONS]
-
-Options:
-      --json               JSON output even in a terminal
-      --publish            Publish a contract entry (omit to list contracts)
-      --channel <CHANNEL>  [default: main]
-      --key <KEY>          
-      --summary <SUMMARY>  
-      --data <DATA>        
-      --attempt <ATTEMPT>  
-  -h, --help               Print help
-```
-
-## h2 drove worker done
-
-```text
-Submit task attempt completion or explicit failure to the Drove daemon gates
-
-Usage: h2 drove worker done [OPTIONS]
-
-Options:
-      --json                           JSON output even in a terminal
-      --outcome <OUTCOME>              [default: done]
-      --summary <SUMMARY>              
-      --reason <REASON>                
-      --data <DATA>                    
-      --files <FILES>                  
-      --no-retry                       
-      --no-changes                     Declare explicitly that this task required zero code/file modifications (skips `.patch` requirement)
-      --check-status <CHECK_STATUS>    Self-reported check verdict (`passed`/`failed`/`skipped`); required by verifyMode `worker`/`both`
-      --check-summary <CHECK_SUMMARY>  Commands run and their outcomes for the self-reported check (required when status is passed)
-      --attempt <ATTEMPT>              Optional explicit attempt ID (defaults to worker's live active attempt)
-      --spec-revision <SPEC_REVISION>  
-  -h, --help                           Print help
-```
-
-## h2 drove worker guard-hook
-
-```text
-Fast zero-RPC PreToolUse hook reading tool JSON from stdin and exiting 2 on out-of-scope edits
-
-Usage: h2 drove worker guard-hook [OPTIONS]
-
-Options:
-      --json  JSON output even in a terminal
-  -h, --help  Print help
-```
-
-## h2 drove worker inbox
-
-```text
-Drain unread notes sent to this worker attempt
-
-Usage: h2 drove worker inbox [OPTIONS]
-
-Options:
-      --attempt <ATTEMPT>  Optional explicit attempt ID (defaults to worker's live active attempt)
-      --json               JSON output even in a terminal
-  -h, --help               Print help
-```
-
-## h2 drove worker note
-
-```text
-Post a non-blocking progress note to the coordinator
-
-Usage: h2 drove worker note [OPTIONS] <TEXT>
-
-Arguments:
-  <TEXT>  
-
-Options:
-      --json               JSON output even in a terminal
-      --subject <SUBJECT>  
-      --attempt <ATTEMPT>  Optional explicit attempt ID (defaults to worker's live active attempt)
-  -h, --help               Print help
-```
-
-## h2 drove worker patch-export
-
-```text
-Export unified diff across initialized/specified repos (or `--stdin`) into this attempt's `.patch` slot
-
-Usage: h2 drove worker patch-export [OPTIONS] [PATHS]...
-
-Arguments:
-  [PATHS]...  Optional repository or directory roots when `patch-init` was not called beforehand
-
-Options:
-      --files <FILES>      Optional comma-separated file filter restricting exported diff paths
-      --json               JSON output even in a terminal
-      --append             Append to existing `<attempt_id>.patch` instead of overwriting (for combining local + remote/multi-repo diffs)
-      --stdin              Read unified diff text from stdin (e.g. `buildlink exec '...' | h2 drove worker patch-export --stdin`)
-      --from-file <PATH>   Import unified diff text from a local file (e.g. transferred from a remote host)
-      --attempt <ATTEMPT>  
-  -h, --help               Print help
-```
-
-## h2 drove worker patch-init
-
-```text
-Record idempotent pre-edit `git write-tree` / directory baseline(s) before modifying 1..N repos
-
-Usage: h2 drove worker patch-init [OPTIONS] [PATHS]...
-
-Arguments:
-  [PATHS]...  Target Git repository or directory roots (defaults to worker workspace cwd)
-
-Options:
-      --attempt <ATTEMPT>  
-      --json               JSON output even in a terminal
-  -h, --help               Print help
-```
-
-## h2 drove worker read
-
-```text
-Read a dependency task result, `#contract:<seq>`, verify log, or review patch slice
-
-Usage: h2 drove worker read [OPTIONS] <TARGET>
-
-Arguments:
-  <TARGET>  
-
-Options:
-      --json               JSON output even in a terminal
-      --offset <OFFSET>    [default: 0]
-      --limit <LIMIT>      [default: 65536]
-      --grep <GREP>        
-      --path <JSON_PATH>   Optional JSON dot-path selector (e.g. `items.0.path`) when reading structured task/contract data
-      --attempt <ATTEMPT>  Optional explicit attempt ID (defaults to worker's live active attempt)
-  -h, --help               Print help
-```
-
-## h2 drove worktrees
-
-```text
-List worker, reserved, retired and unclaimed worktrees
-
-Usage: h2 drove worktrees [OPTIONS]
-
-Options:
-      --json       JSON output even in a terminal
-      --run <RUN>  Limit inventory to one Run
-      --on <ON>    Target remote machine (`h2 machine ls`)
-  -h, --help       Print help
 ```
 
 ## h2 events
@@ -3356,16 +2084,127 @@ Options:
   -h, --help  Print help
 ```
 
-## h2 mcp
+## h2 message
 
 ```text
-Run the built-in stdio MCP server (`h2 mcp`)
+Read and write the durable CLI communication protocol
 
-Usage: h2 mcp [OPTIONS]
+Usage: h2 message [OPTIONS] <COMMAND>
+
+Commands:
+  send       Persist a message in the Core inbox protocol
+  read       Read durable events after a sequence number
+  wait       Wait for a message or task receipt
+  ack        Record a delivery or final receipt
+  cancel     Cancel a message before or during delivery
+  interrupt  Request an interrupt and preserve an unknown receipt when execution cannot be confirmed
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 message ack
+
+```text
+Record a delivery or final receipt
+
+Usage: h2 message ack [OPTIONS] --session <SESSION> --id <ID> --status <STATUS>
 
 Options:
       --json               JSON output even in a terminal
-      --profile <PROFILE>  Tool surface profile (`default`, `drove-worker`, `pair-main` or `pair-worker`)
+      --session <SESSION>  
+      --id <ID>            
+      --status <STATUS>    
+      --source <SOURCE>    [default: cli]
+  -h, --help               Print help
+```
+
+## h2 message cancel
+
+```text
+Cancel a message before or during delivery
+
+Usage: h2 message cancel [OPTIONS] --session <SESSION> --id <ID>
+
+Options:
+      --json               JSON output even in a terminal
+      --session <SESSION>  
+      --id <ID>            
+      --source <SOURCE>    [default: cli]
+  -h, --help               Print help
+```
+
+## h2 message interrupt
+
+```text
+Request an interrupt and preserve an unknown receipt when execution cannot be confirmed
+
+Usage: h2 message interrupt [OPTIONS] --session <SESSION> --id <ID>
+
+Options:
+      --json               JSON output even in a terminal
+      --session <SESSION>  
+      --id <ID>            
+      --source <SOURCE>    [default: cli]
+  -h, --help               Print help
+```
+
+## h2 message read
+
+```text
+Read durable events after a sequence number
+
+Usage: h2 message read [OPTIONS] --session <SESSION>
+
+Options:
+      --json               JSON output even in a terminal
+      --session <SESSION>  
+      --after <AFTER>      
+      --id <ID>            
+      --limit <LIMIT>      [default: 200]
+  -h, --help               Print help
+```
+
+## h2 message send
+
+```text
+Persist a message in the Core inbox protocol
+
+Usage: h2 message send [OPTIONS] --recipient <RECIPIENT> [TEXT]...
+
+Arguments:
+  [TEXT]...  
+
+Options:
+      --json                               JSON output even in a terminal
+      --session <SESSION>                  
+      --sender <SENDER>                    
+      --recipient <RECIPIENT>              
+      --kind <KIND>                        [default: message.send]
+      --task <TASK>                        
+      --version <VERSION>                  
+      --reply-to <REPLY_TO>                
+      --idempotency-key <IDEMPOTENCY_KEY>  
+      --body <BODY>                        JSON body. Plain text is wrapped as {"text": ...}
+  -h, --help                               Print help
+```
+
+## h2 message wait
+
+```text
+Wait for a message or task receipt
+
+Usage: h2 message wait [OPTIONS] --session <SESSION>
+
+Options:
+      --json               JSON output even in a terminal
+      --session <SESSION>  
+      --id <ID>            
+      --task <TASK>        
+      --after <AFTER>      
+      --timeout <TIMEOUT>  
   -h, --help               Print help
 ```
 
@@ -4489,7 +3328,7 @@ Options:
 ## h2 run
 
 ```text
-Start an ACP agent preset, command, or template: `h2 run claude "fix tests"`
+Start a native CLI agent: `h2 run claude "fix tests"`
 
 Usage: h2 run [OPTIONS] [ARGV]...
 
@@ -4744,7 +3583,7 @@ Usage: h2 skill [OPTIONS] <COMMAND>
 
 Commands:
   status      Inspect detected coding agent skill directories and installed Herdr2 skill versions
-  install     Install or update bundled Herdr2 companion skills (`herdr2`, `drove`, `drove-add`, `drove-setup`)
+  install     Install or update bundled Herdr2 companion skills (`herdr2`, `pair`)
   sync        Update all already-installed bundled Herdr2 skills to this h2 build's version
   ai-install  Use built-in Core AI to inspect local or remote coding agents and install Herdr2 skills automatically
   help        Print this message or the help of the given subcommand(s)
@@ -4773,7 +3612,7 @@ Options:
 ## h2 skill install
 
 ```text
-Install or update bundled Herdr2 companion skills (`herdr2`, `drove`, `drove-add`, `drove-setup`)
+Install or update bundled Herdr2 companion skills (`herdr2`, `pair`)
 
 Usage: h2 skill install [OPTIONS]
 
@@ -4812,6 +3651,86 @@ Options:
       --json          JSON output even in a terminal
       --on <MACHINE>  Target remote machine (`h2 machine ls`)
   -h, --help          Print help
+```
+
+## h2 task
+
+```text
+Dispatch and update versioned CLI worker tasks
+
+Usage: h2 task [OPTIONS] <COMMAND>
+
+Commands:
+  dispatch  Dispatch a versioned task to a CLI worker
+  update    Update a task using an optimistic task version
+  steer     Change task requirements and create the next task version
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 task dispatch
+
+```text
+Dispatch a versioned task to a CLI worker
+
+Usage: h2 task dispatch [OPTIONS] --worker <WORKER> --objective <OBJECTIVE>
+
+Options:
+      --json                               JSON output even in a terminal
+      --session <SESSION>                  
+      --owner <OWNER>                      
+      --worker <WORKER>                    
+      --objective <OBJECTIVE>              
+      --accept <ACCEPTANCE>                
+      --constraint <CONSTRAINTS>           
+      --file <FILES>                       
+      --verify <VERIFY>                    
+      --id <ID>                            
+      --idempotency-key <IDEMPOTENCY_KEY>  
+  -h, --help                               Print help
+```
+
+## h2 task steer
+
+```text
+Change task requirements and create the next task version
+
+Usage: h2 task steer [OPTIONS] --session <SESSION> --id <ID> --version <VERSION>
+
+Options:
+      --json                               JSON output even in a terminal
+      --session <SESSION>                  
+      --id <ID>                            
+      --version <VERSION>                  
+      --actor <ACTOR>                      
+      --objective <OBJECTIVE>              
+      --accept <ACCEPTANCE>                
+      --constraint <CONSTRAINTS>           
+      --file <FILES>                       
+      --verify <VERIFY>                    
+      --idempotency-key <IDEMPOTENCY_KEY>  
+  -h, --help                               Print help
+```
+
+## h2 task update
+
+```text
+Update a task using an optimistic task version
+
+Usage: h2 task update [OPTIONS] --session <SESSION> --id <ID> --version <VERSION> --status <STATUS>
+
+Options:
+      --json               JSON output even in a terminal
+      --session <SESSION>  
+      --id <ID>            
+      --version <VERSION>  
+      --actor <ACTOR>      
+      --status <STATUS>    
+      --body <BODY>        
+  -h, --help               Print help
 ```
 
 ## h2 templates

@@ -196,7 +196,7 @@ test("maybeAutoProbeDrove reuses saved fullProbe models without re-probing", () 
 });
 
 test("drove settings hides drove section by default while preserving definition and codex fast flag", () => {
-  expect(source).toContain('{ id: "drove", title: "Drove", zh: "Drove", icon: "layers" }');
+  expect(source).not.toContain('{ id: "drove", title: "Drove", zh: "Drove", icon: "layers" }');
   expect(UI_FEATURES.drove).toBe(false);
   expect(source).not.toContain("st-feedback");
   expect(source).not.toContain("Send feedback");
@@ -1414,7 +1414,7 @@ test("AI update panel lets user choose local agent, model, and effort and guards
 });
 
 test("Agents & ACP dedicated settings page merges CLI/ACP detection, manages adapters, and persists ACP config", async () => {
-  expect(source).toContain('{ id: "agents", title: "Agents & ACP", zh: "智能体与 ACP", icon: "bot" }');
+  expect(source).toContain('{ id: "agents", title: "Agents", zh: "CLI 智能体", icon: "bot" }');
 
   const hcCalls: string[][] = [];
   const customValues = {

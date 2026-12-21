@@ -50,36 +50,32 @@ h2 interrupt lead
 
 `--steer` sends `session/cancel` to abort the running ACP turn cleanly and promotes the steered message ahead of queued inbox items.
 
-## Built-in MCP (`h2 mcp`)
+## CLI Skills (`h2 skill`)
 
-By default (`inject_mcp = true`, disable per-run with `--no-mcp`), `herdr2` injects its built-in stdio MCP server (`h2 mcp`) into ACP `session/new` and `session/load` `mcpServers` with `$H2_AGENT_ID` and `$H2_AGENT_SOCKET` set:
-
-- Default profile (`h2 mcp`, 11 tools): `h2_run`, `h2_send`, `h2_wait`, `h2_read`, `h2_handoff`, `h2_ls`, `h2_approve`, `h2_deny`, `h2_answer`, `h2_cron`, and `h2_pair`.
-- Drove worker profile (`h2 mcp --profile drove-worker`, 3 tools): `drove_finish`, `drove_ask`, and `drove_context`.
+Herdr2 v2.1.0 standardizes on native CLI agents and bundled Skills (`herdr2` and `pair`). Legacy MCP, Drove, and managed ACP adapter entries are no longer part of the new CLI product surface.
 
 ## Core subsystems
 
 ```sh
-# 1-to-1 Pair Mode (eager ACP sub-agent binding, checkpoints, worker-reported checks)
+# 1-to-1 Pair Mode (CLI worker binding, checkpoints, worker-reported checks)
 h2 pair bind --agent codex
 h2 pair dispatch "Add parser unit tests" --verify "cargo test"
 
-# Scheduled & manual Tasks (ACP or CLI targets, archived Markdown outputs)
+# Durable CLI communication (messages, versioned tasks, artifacts)
+h2 message read --help
+h2 task dispatch --help
+
+# Scheduled & manual Tasks (CLI targets, archived Markdown outputs)
 h2 cron create "every weekday at 9am" "Summarize failing CI checks" --agent claude
 h2 cron run 1
-
-# Drove role-based multi-agent DAG orchestration & 7-tab Web UI
-h2 drove status
-h2 drove web
 
 # Zero-pollution hidden Git Ref Checkpoints & cross-provider Context Handoff
 h2 checkpoint ls lead
 h2 checkpoint rollback lead --to 2
 h2 handoff lead --kind fork --worktree --preset codex --prompt "Explore alternative design"
 
-# Workspace CLI session history, managed ACP adapters, and companion skills
+# Workspace CLI session history and companion skills
 h2 session ls t1
-h2 adapter status --refresh
 h2 skill install --all
 
 # Shared Core AI (prompt polish, contextual prompt prediction, briefings) & IM Bridge

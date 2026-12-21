@@ -97,7 +97,7 @@ test("Settings hides drove section, keeps Agents & ACP Pair tip concise (no conf
     agents: { agents: [] },
   };
   const agTree = view.agents({ border: "#333", surface: "#111", dim: "#777", foreground: "#fff", hover: "#222", muted: "#888" }, { notify() {} }).node;
-  expect(findById(agTree, "st-ag-pair-tip")).toBeTruthy();
+  expect(findById(agTree, "st-agents-pair")).toBeTruthy();
   expect(findById(agTree, "st-ag-pair-card")).toBeNull();
   expect(findById(agTree, "st-ag-pair-autobind")).toBeNull();
   expect(findById(agTree, "st-ag-pair-open")).toBeNull();
