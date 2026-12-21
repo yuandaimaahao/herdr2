@@ -92,7 +92,7 @@ pub const COMMANDS: &[Command] = &[
             opt("worktree_name"),
             opt("view"),
         ],
-        "Make a tab in a space with a native CLI agent. `view` selects `terminal` for the full terminal view or `conversation` for the structured conversation view (`processing` is accepted as a legacy alias for `terminal`). Both views share one session and Core queue. `worktree` (`\"auto\"`, `\"always\"` or `\"off\"`) isolates an agent session in a Core-owned Git worktree. With no space open, a person's new tab starts a space.",
+        "Make a tab in a space with a native CLI agent. New tabs always open in the terminal view: `view` accepts `terminal`, and legacy `conversation` and `processing` are accepted as aliases for `terminal`. Switch to the structured conversation view inside the terminal with `terminal.view`; both views share one session and Core queue. `worktree` (`\"auto\"`, `\"always\"` or `\"off\"`) isolates an agent session in a Core-owned Git worktree. With no space open, a person's new tab starts a space.",
     ),
     cmd(
         "tab.close",

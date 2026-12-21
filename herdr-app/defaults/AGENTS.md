@@ -630,7 +630,7 @@ The main ones:
   agent to run, task: its first message, images: optional local image paths sent with the initial prompt, model/effort: optional model and reasoning effort; `worktree`: `"auto"` | `"always"` | `"off"` isolates an agent session in a Core-owned Git worktree, and without folder launches from the space's origin checkout instead of another session worktree). Agents run in your interactive
   shell (including fish), which stays open after the agent exits. A terminal
   that exits with a nonzero code within two seconds of launch shows an error
-  toast with its exit code and last output lines. `view` selects `terminal` (default, full terminal) or `conversation` (structured conversation view, stored as `herdr.view=peek`); legacy `processing` is accepted as `terminal`. Or `tab.new {name?, space?, folder?, agent, task?, images?, model?, effort?, focus?, worktree?, worktree_name?, view?}` for a CLI agent tab, or `tab.new {name?, space?, mod,
+  toast with its exit code and last output lines. `view` is accepted for compatibility: new tabs always open in the terminal view, and `terminal`, `conversation`, and legacy `processing` all normalize to `terminal` (stored as no `herdr.view` label). Switch to the structured conversation view inside a running terminal with `terminal.view`. Or `tab.new {name?, space?, folder?, agent, task?, images?, model?, effort?, focus?, worktree?, worktree_name?, view?}` for a CLI agent tab, or `tab.new {name?, space?, mod,
   props?, focus?}` for a tab whose only pane is a mod (a file, a board; split a shell
   in beside it like any tab), `tab.close {id?, confirmed?}` (closing the last tab
   closes its space and asks first unless confirmed),
