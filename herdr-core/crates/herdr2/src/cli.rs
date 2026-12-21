@@ -654,8 +654,12 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             Out { json: r, human: "keys sent".into() }
         }
         Cmd::Mcp { profile } => {
-            crate::mcp::serve_stdio_profile(profile.as_deref())?;
-            return Ok(None);
+            let _ = profile;
+            return Err(RpcError::new(
+                "removed",
+                "MCP support was removed in 2.1.0; use the h2 CLI with the herdr2 Skill",
+                "run `h2 --skill` and use `h2 message` or `h2 task`",
+            ));
         }
         Cmd::Drove(p) => {
             let (json, human) = crate::drove::cli::execute(&paths, p)?;

@@ -42,13 +42,6 @@ fn format_dispatch_progress_line_switches_to_reviewer_and_omits_zero_ctx() {
 #[test]
 fn dispatch_cli_parses_slice_out_of_scope_and_allow_large() {
     use clap::Parser as _;
-    eprintln!(
-        "SIZES PairSub={} PairCli={} Cli={} Cmd={}",
-        std::mem::size_of::<PairSub>(),
-        std::mem::size_of::<PairCli>(),
-        std::mem::size_of::<crate::cli::Cli>(),
-        std::mem::size_of::<crate::cli::Cmd>()
-    );
     assert!(std::mem::size_of::<PairSub>() <= 256, "PairSub grew to {}", std::mem::size_of::<PairSub>());
     let cli = crate::cli::Cli::try_parse_from([
         "h2",
