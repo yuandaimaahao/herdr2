@@ -1,5 +1,5 @@
 //! Dispatch setup and delivery for both ACP and CLI workers.
-use super::task_record::PairTaskRecord;
+use super::task_record::{DispatchTaskFields, PairTaskRecord};
 use super::*;
 
 impl PairRuntime {
@@ -216,23 +216,20 @@ impl PairRuntime {
         let mut task = binding.tasks.get(&task_id).cloned().unwrap_or_else(|| {
             PairTaskRecord::refresh_from_dispatch(
                 &task_id,
-                Some(&task_title),
                 &p.task,
-                None,
-                None,
-                None,
-                None,
-                &[],
+                DispatchTaskFields { title: Some(&task_title), ..Default::default() },
                 created_ms,
             )
         });
         task.update_from_dispatch(
-            Some(&task_title),
-            p.acceptance.as_deref(),
-            p.constraints.as_deref(),
-            p.out_of_scope.as_deref(),
-            p.slice.as_ref(),
-            &p.files_hint,
+            DispatchTaskFields {
+                title: Some(&task_title),
+                acceptance: p.acceptance.as_deref(),
+                constraints: p.constraints.as_deref(),
+                out_of_scope: p.out_of_scope.as_deref(),
+                slice: p.slice.as_ref(),
+                scope_files: &p.files_hint,
+            },
             created_ms,
         );
         if effective_verification.is_some() {

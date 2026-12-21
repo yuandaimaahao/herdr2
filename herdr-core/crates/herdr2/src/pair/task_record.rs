@@ -94,19 +94,25 @@ pub struct PairTaskRecord {
     pub progress: Vec<PairTaskProgressMark>,
 }
 
+/// Dispatch-supplied fields copied into a task record.
+#[derive(Default)]
+pub(crate) struct DispatchTaskFields<'a> {
+    pub title: Option<&'a str>,
+    pub acceptance: Option<&'a str>,
+    pub constraints: Option<&'a str>,
+    pub out_of_scope: Option<&'a str>,
+    pub slice: Option<&'a super::types::PairSliceSpec>,
+    pub scope_files: &'a [String],
+}
+
 impl PairTaskRecord {
     /// Creates or refreshes the record from a dispatch. The first dispatch of a task seeds the
     /// original goal; a rework dispatch may refine acceptance/constraints/scope (latest wins),
     /// but never rewrites the original goal — that is what revisions are for.
     pub(crate) fn refresh_from_dispatch(
         task_id: &str,
-        title: Option<&str>,
         goal: &str,
-        acceptance: Option<&str>,
-        constraints: Option<&str>,
-        out_of_scope: Option<&str>,
-        slice: Option<&super::types::PairSliceSpec>,
-        scope_files: &[String],
+        fields: DispatchTaskFields<'_>,
         now_ms: u64,
     ) -> Self {
         let mut rec = Self {
@@ -117,20 +123,12 @@ impl PairTaskRecord {
             original_goal: capped(goal, MAX_GOAL_BYTES),
             ..Default::default()
         };
-        rec.apply_dispatch_fields(title, acceptance, constraints, out_of_scope, slice, scope_files, now_ms);
+        rec.apply_dispatch_fields(fields, now_ms);
         rec
     }
 
-    fn apply_dispatch_fields(
-        &mut self,
-        title: Option<&str>,
-        acceptance: Option<&str>,
-        constraints: Option<&str>,
-        out_of_scope: Option<&str>,
-        slice: Option<&super::types::PairSliceSpec>,
-        scope_files: &[String],
-        now_ms: u64,
-    ) {
+    fn apply_dispatch_fields(&mut self, fields: DispatchTaskFields<'_>, now_ms: u64) {
+        let DispatchTaskFields { title, acceptance, constraints, out_of_scope, slice, scope_files } = fields;
         if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
             self.title = Some(capped(t, 256));
         }
@@ -153,17 +151,8 @@ impl PairTaskRecord {
     }
 
     /// Refreshes an existing record from a rework dispatch (bounds enforced, identity kept).
-    pub(crate) fn update_from_dispatch(
-        &mut self,
-        title: Option<&str>,
-        acceptance: Option<&str>,
-        constraints: Option<&str>,
-        out_of_scope: Option<&str>,
-        slice: Option<&super::types::PairSliceSpec>,
-        scope_files: &[String],
-        now_ms: u64,
-    ) {
-        self.apply_dispatch_fields(title, acceptance, constraints, out_of_scope, slice, scope_files, now_ms);
+    pub(crate) fn update_from_dispatch(&mut self, fields: DispatchTaskFields<'_>, now_ms: u64) {
+        self.apply_dispatch_fields(fields, now_ms);
     }
 
     /// Ordered, deduplicated progress mark: consecutive repeats of the same phase collapse.

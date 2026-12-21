@@ -69,13 +69,8 @@ impl PairRuntime {
                         tid.to_string(),
                         task_record::PairTaskRecord::refresh_from_dispatch(
                             tid,
-                            None,
                             &goal,
-                            None,
-                            None,
-                            None,
-                            None,
-                            &[],
+                            task_record::DispatchTaskFields::default(),
                             now,
                         ),
                     );

@@ -1,5 +1,4 @@
 //! Clap arguments for `h2 drove edit`.
-use clap::Args;
 use std::path::PathBuf;
 
 #[derive(clap::Args, Debug)]
