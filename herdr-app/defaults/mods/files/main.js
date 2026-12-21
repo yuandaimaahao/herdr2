@@ -1,7 +1,7 @@
 // A side-by-side collapsible file browser for the focused pane's folder, with Typora-style live Markdown editing, image rendering, and IDE-themed code viewing.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, h_resizable, resizable_panel, Editor, EditorState, Input, InputState, TextareaState, Textarea, Popup, ScrollHandle, TextView } from "gpui-base";
-import { spaces, panes, agents, terminals, focused, exec, readTextFile, readImageDataUrl, writeTextFile, watchFolder, theme, settings, window, layout, run, props, shared, setShared, nextCommand, checking, notify, openOverlay } from "herdr";
+import { spaces, panes, agents, terminals, focused, exec, readTextFile, readImageDataUrl, writeTextFile, watchFolder, theme, settings, window, layout, run, props, shared, setShared, nextCommand, checking, notify, openOverlay, renderMermaid } from "herdr";
 import { detectFileKind, CODE_THEMES, MD_THEMES, resolveCodeTheme, resolveMdTheme, resolveRelativeFileLink, resolveRelativeAssetPath } from "./themes.js";
 import {
   resolveRepoRelativePath,
@@ -1191,7 +1191,16 @@ export default class Files extends View {
   getCachedMermaid(source, mdTheme, scale = 1) {
     const themeKey = `${mdTheme.id}|${mdTheme.background}|${mdTheme.surface}|${mdTheme.textView.foreground}|${mdTheme.textView.link}|${mdTheme.border}|${mdTheme.textView.dark ? 1 : 0}`;
     const cacheKey = `m:${scale}:${themeKey}:${source}`;
-    return this.svgCacheGetOrCompute(cacheKey, () => renderMermaidSvg(source, { theme: mdTheme, scale }));
+    return this.svgCacheGetOrCompute(cacheKey, () => {
+      const options = { theme: mdTheme, scale };
+      if (typeof renderMermaid === "function") {
+        try {
+          const rendered = renderMermaid(source, options);
+          if (rendered != null) return rendered;
+        } catch {}
+      }
+      return renderMermaidSvg(source, options);
+    });
   }
 
   getCachedDisplayMath(latex, mdTheme) {

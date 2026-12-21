@@ -443,3 +443,55 @@ describe("peek conversation view scroll preservation and warm retention", () => 
     expect(conv.isAgent).toBe(true);
   });
 });
+
+
+describe("peek getCachedMermaid native host preference", () => {
+  const source = "flowchart LR\n  A --> B";
+  const palette = { foreground: "#fff", background: "#000", surface: "#111", border: "#222", muted: "#888", accent: "#f00" };
+
+  test("prefers native renderMermaid and keeps native failures without JS fallback", async () => {
+    const nativeCalls: any[] = [];
+    let jsCalls = 0;
+    const native = { ok: true, kind: "flowchart", label: "Native", width: 123, height: 45, svg: "<svg >", dataUrl: "data:image/svg+xml,native" };
+    const h = await loadPeekClass({ env: {
+      renderMermaid: (src: string, options: any) => { nativeCalls.push([src, options]); return native; },
+      renderMermaidSvg: () => { jsCalls += 1; return { ok: true, kind: "js" }; },
+    } });
+    expect(h.inst.getCachedMermaid(source, palette, 1.5)).toBe(native);
+    expect(jsCalls).toBe(0);
+    expect(nativeCalls).toHaveLength(1);
+    expect(nativeCalls[0][0]).toBe(source);
+    expect(nativeCalls[0][1].scale).toBe(1.5);
+    expect(nativeCalls[0][1].theme).toMatchObject({ dark: true, background: "#111", foreground: "#fff", accent: "#f00" });
+    expect(h.inst.getCachedMermaid(source, palette, 1.5)).toBe(native);
+    expect(nativeCalls).toHaveLength(1);
+
+    let failureJsCalls = 0;
+    const failure = { ok: false, kind: "flowchart", label: "Flowchart", error: "bad", width: 0, height: 0, svg: "", dataUrl: "" };
+    const hFail = await loadPeekClass({ env: {
+      renderMermaid: () => failure,
+      renderMermaidSvg: () => { failureJsCalls += 1; return { ok: true, kind: "js" }; },
+    } });
+    expect(hFail.inst.getCachedMermaid(source, palette)).toBe(failure);
+    expect(failureJsCalls).toBe(0);
+  });
+
+  test("falls back to JS renderMermaidSvg when native host function is absent or throws", async () => {
+    let jsCalls = 0;
+    const jsResult = { ok: true, kind: "js" };
+    const hAbsent = await loadPeekClass({ env: {
+      renderMermaidSvg: () => { jsCalls += 1; return jsResult; },
+    } });
+    expect(hAbsent.inst.getCachedMermaid(source, palette)).toBe(jsResult);
+    expect(jsCalls).toBe(1);
+
+    let throwFallbackCalls = 0;
+    const thrownResult = { ok: true, kind: "js-throw-fallback" };
+    const hThrow = await loadPeekClass({ env: {
+      renderMermaid: () => { throw new Error("host renderMermaid failed"); },
+      renderMermaidSvg: () => { throwFallbackCalls += 1; return thrownResult; },
+    } });
+    expect(hThrow.inst.getCachedMermaid(source, palette)).toBe(thrownResult);
+    expect(throwFallbackCalls).toBe(1);
+  });
+});

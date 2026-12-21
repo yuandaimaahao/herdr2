@@ -4,7 +4,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, Popup, TextareaState, Textarea, InputState, Input, TextView, ScrollHandle } from "gpui-base";
-import { agents, terminals, panes, spaces, focused, run, theme, settings, home, props, closeOverlay, openOverlay, checking, h2, exec, notify, shared, setShared, nextCommand, keys, window as appWindow, readImageDataUrl, pasteClipboardAttachments, prepareAttachments, pickAttachments } from "herdr";
+import { agents, terminals, panes, spaces, focused, run, theme, settings, home, props, closeOverlay, openOverlay, checking, h2, exec, notify, shared, setShared, nextCommand, keys, window as appWindow, readImageDataUrl, pasteClipboardAttachments, prepareAttachments, pickAttachments, renderMermaid } from "herdr";
 import { buildConversationItems, buildPtySessionBadges, detectPtySessionReset, summarizeActivityGroup, toolIconPath, isQuestionTool, formatTime, shortenPath, normalizeConfigOptions, filterConfigChoices, normalizeInboxItems, parseToolDetail, resolveEffortVisual, resolvePeerAddress, isImageAttachment, formatAttachmentBytes, attachmentDisplayName, extractTurnFilePatch, resolveChangedFilePath, isAbsoluteFilePath, extractTranscriptPromptHistory, mergePromptHistory, stepPromptHistory, isCodexAgentRecord, normalizeAvailableCommands, detectComposerTrigger, buildCompletionItems, applyComposerCompletion, parseTaskSlashCommand, parsePairSlashCommand, supportsPairMain, resolveAcpAuthErrorAction, normalizePendingQuestion, createQuestionDraft, getQuestionFocusIndex, stepQuestionFocus, buildQuestionSubmission, linkifyFilePaths, resolveLinkPaths, parseClickableFileLink } from "./acp_model.js";
 import { renderMermaidSvg } from "@herdr/shared/mermaid_svg.js";
 import { manualPairHint } from "@herdr/shared/pair.js";
@@ -4747,7 +4747,16 @@ export default class Peek extends View {
       this.mermaidSvgCache.set(cacheKey, hit);
       return hit;
     }
-    const val = renderMermaidSvg(source, { theme: mt, scale });
+    const options = { theme: mt, scale };
+    let val;
+    if (typeof renderMermaid === "function") {
+      try {
+        val = renderMermaid(source, options);
+      } catch {
+        val = undefined;
+      }
+    }
+    if (val == null) val = renderMermaidSvg(source, options);
     while (this.mermaidSvgCache.size >= MAX_MERMAID_SVG_CACHE) {
       const oldest = this.mermaidSvgCache.keys().next().value;
       if (oldest === undefined) break;
