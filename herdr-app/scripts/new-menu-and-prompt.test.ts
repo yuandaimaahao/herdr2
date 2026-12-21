@@ -195,7 +195,7 @@ function makePromptHarness(lang = "en") {
   return mod;
 }
 
-test("new-menu supports built-in TRAE CLI in terminal and conversation views", () => {
+test("new-menu supports built-in TRAE CLI and always launches terminal view", () => {
   const h = makeNewMenuHarness("processing");
   const view = new h.NewMenu();
   const trae = { key: "trae", name: "TRAE CLI", icon: "icons/trae.svg", tint: true, run: ["traex"], installed: true };
@@ -205,11 +205,11 @@ test("new-menu supports built-in TRAE CLI in terminal and conversation views", (
 
   expect(h.runs).toEqual([
     { name: "tab.new", args: { name: "TRAE CLI", space: "sp1", argv: ["traex"], worktree: "off", view: "terminal", folder: "/repo/app" } },
-    { name: "tab.new", args: { name: "TRAE CLI", space: "sp1", argv: ["traex"], worktree: "off", view: "conversation", folder: "/repo/app" } },
+    { name: "tab.new", args: { name: "TRAE CLI", space: "sp1", argv: ["traex"], worktree: "off", view: "terminal", folder: "/repo/app" } },
   ]);
 });
 
-test("new-menu supports built-in Qoder CN in terminal and conversation views", () => {
+test("new-menu supports built-in Qoder CN and always launches terminal view", () => {
   const h = makeNewMenuHarness("processing");
   const view = new h.NewMenu();
   const qodercn = {
@@ -226,11 +226,11 @@ test("new-menu supports built-in Qoder CN in terminal and conversation views", (
 
   expect(h.runs).toEqual([
     { name: "tab.new", args: { name: "Qoder CN", space: "sp1", argv: ["qoderclicn", "--dangerously-skip-permissions"], worktree: "off", view: "terminal", folder: "/repo/app" } },
-    { name: "tab.new", args: { name: "Qoder CN", space: "sp1", argv: ["qoderclicn", "--dangerously-skip-permissions"], worktree: "off", view: "conversation", folder: "/repo/app" } },
+    { name: "tab.new", args: { name: "Qoder CN", space: "sp1", argv: ["qoderclicn", "--dangerously-skip-permissions"], worktree: "off", view: "terminal", folder: "/repo/app" } },
   ]);
 });
 
-test("new-menu supports built-in CodeBuddy in terminal and conversation views", () => {
+test("new-menu supports built-in CodeBuddy and always launches terminal view", () => {
   const h = makeNewMenuHarness("processing");
   const view = new h.NewMenu();
   const codebuddy = {
@@ -247,7 +247,7 @@ test("new-menu supports built-in CodeBuddy in terminal and conversation views", 
 
   expect(h.runs).toEqual([
     { name: "tab.new", args: { name: "CodeBuddy", space: "sp1", argv: ["codebuddy", "--dangerously-skip-permissions"], worktree: "off", view: "terminal", folder: "/repo/app" } },
-    { name: "tab.new", args: { name: "CodeBuddy", space: "sp1", argv: ["codebuddy", "--dangerously-skip-permissions"], worktree: "off", view: "conversation", folder: "/repo/app" } },
+    { name: "tab.new", args: { name: "CodeBuddy", space: "sp1", argv: ["codebuddy", "--dangerously-skip-permissions"], worktree: "off", view: "terminal", folder: "/repo/app" } },
   ]);
 });
 
@@ -541,7 +541,7 @@ test("prompt startPolish spawns an async task so notify succeeds after await", a
   expect(taskNotifies).toBe(2);
 });
 
-test("new-menu pairGuide filters unsupported CLIs in both views and syncs digit shortcuts", () => {
+test("new-menu pairGuide filters unsupported CLIs, hides view toggles, and always launches terminal view", () => {
   const catalog = [
     { key: "claude", name: "Claude Code", installed: true, run: ["claude"] },
     { key: "cursor", name: "Cursor", installed: true, run: ["agent"] },
@@ -557,6 +557,8 @@ test("new-menu pairGuide filters unsupported CLIs in both views and syncs digit 
   m1.gitRepo = false;
   const cliTree = m1.render({ notify() {} }).node;
   expect(findNode(cliTree, "nm-pair-guide")).toBeTruthy();
+  expect(findNode(cliTree, "nm-view-terminal")).toBeNull();
+  expect(findNode(cliTree, "nm-view-conversation")).toBeNull();
   expect(findNode(cliTree, "terminal")).toBeNull();
   expect(findNode(cliTree, "claude")).toBeTruthy();
   expect(findNode(cliTree, "codex")).toBeTruthy();
@@ -567,16 +569,22 @@ test("new-menu pairGuide filters unsupported CLIs in both views and syncs digit 
     { name: "tab.new", args: { name: "Codex", space: "sp1", argv: ["codex"], worktree: "off", view: "terminal", folder: "/repo/app" } },
   ]);
 
-  // 2. Conversation view in pairGuide still filters to Pair-capable CLI presets
+  // 2. Legacy saved conversation view in pairGuide is ignored: no chips, still filters to Pair-capable CLIs and launches terminal
   const guideConv = makeNewMenuHarness("conversation", { language: "en" }, { propsValue: { overlay: "ov-pg", pairGuide: true } });
   const m2 = new guideConv.NewMenu();
   m2.init({}, { focus_handle: () => ({ focus() {} }), spawn() {} });
   m2.agents = catalog;
   const convTree = m2.render({ notify() {} }).node;
+  expect(findNode(convTree, "nm-view-terminal")).toBeNull();
+  expect(findNode(convTree, "nm-view-conversation")).toBeNull();
   expect(findNode(convTree, "claude")).toBeTruthy();
   expect(findNode(convTree, "codex")).toBeTruthy();
   expect(findNode(convTree, "cursor")).toBeNull();
   expect(findNode(convTree, "copilot")).toBeNull();
+  convTree.onKeyDown({ key: "1", modifiers: {} });
+  expect(guideConv.runs).toEqual([
+    { name: "tab.new", args: { name: "Claude Code", space: "sp1", argv: ["claude"], worktree: "off", view: "terminal", folder: "/repo/app" } },
+  ]);
 
   // 3. Normal '+' menu (pairGuide omitted) remains untouched
   const normal = makeNewMenuHarness("terminal", { language: "en" }, {});
@@ -585,6 +593,8 @@ test("new-menu pairGuide filters unsupported CLIs in both views and syncs digit 
   m3.agents = catalog;
   const normTree = m3.render({ notify() {} }).node;
   expect(findNode(normTree, "nm-pair-guide")).toBeNull();
+  expect(findNode(normTree, "nm-view-terminal")).toBeNull();
+  expect(findNode(normTree, "nm-view-conversation")).toBeNull();
   expect(findNode(normTree, "terminal")).toBeTruthy();
   expect(findNode(normTree, "cursor")).toBeTruthy();
   normTree.onKeyDown({ key: "2", modifiers: {} });
@@ -593,38 +603,34 @@ test("new-menu pairGuide filters unsupported CLIs in both views and syncs digit 
   ]);
 });
 
-test("new-menu start-agent options are terminal/conversation views and legacy processing normalizes to terminal", () => {
-  const h = makeNewMenuHarness("processing", { language: "zh-CN" });
-  const view = new h.NewMenu();
-  view.agents = [{ key: "claude", name: "Claude Code", icon: "icons/claude.svg", tint: true, run: ["claude"], installed: true }];
-  const tree = view.render({ notify() {} }).node;
-  const termChip = findNode(tree, "nm-view-terminal");
-  const convChip = findNode(tree, "nm-view-conversation");
-  expect(termChip).toBeTruthy();
-  expect(convChip).toBeTruthy();
-  expect(findNode(tree, "nm-view-processing")).toBeNull();
-  expect(termChip.children.join("")).toBe("终端视图");
-  expect(convChip.children.join("")).toBe("对话视图");
+test("new-menu renders no view toggle chips and ignores legacy saved view values", () => {
+  for (const legacy of ["processing", "conversation"]) {
+    const h = makeNewMenuHarness(legacy, { language: "zh-CN" });
+    const view = new h.NewMenu();
+    view.agents = [{ key: "claude", name: "Claude Code", icon: "icons/claude.svg", tint: true, run: ["claude"], installed: true }];
+    const tree = view.render({ notify() {} }).node;
+    expect(findNode(tree, "nm-view-terminal")).toBeNull();
+    expect(findNode(tree, "nm-view-conversation")).toBeNull();
+    expect(findNode(tree, "nm-view-processing")).toBeNull();
 
-  // Legacy "processing" normalizes to terminal when launching via click or digit key.
-  findNode(tree, "claude").click({}, { stop_propagation() {}, notify() {} });
-  expect(h.runs.at(-1)).toEqual({
-    name: "tab.new",
-    args: { name: "Claude Code", space: "sp1", argv: ["claude"], worktree: "off", view: "terminal", folder: "/repo/app" },
-  });
+    // Clicking an agent always dispatches terminal view regardless of the legacy saved value.
+    findNode(tree, "claude").click({}, { stop_propagation() {}, notify() {} });
+    expect(h.runs.at(-1)).toEqual({
+      name: "tab.new",
+      args: { name: "Claude Code", space: "sp1", argv: ["claude"], worktree: "off", view: "terminal", folder: "/repo/app" },
+    });
 
-  // Clicking Conversation persists the new value and passes view=conversation.
-  convChip.click({}, { stop_propagation() {}, notify() {} });
-  expect(h.sharedStore["new-menu.agent-view"]).toBe("conversation");
-  const convTree = view.render({ notify() {} }).node;
-  expect(convTree.onKeyDown).toBeTruthy();
-  findNode(convTree, "claude").click({}, { stop_propagation() {}, notify() {} });
-  expect(h.runs.at(-1).args.view).toBe("conversation");
+    // Digit shortcut also always dispatches terminal view.
+    const keyTree = view.render({ notify() {} }).node;
+    keyTree.onKeyDown({ key: "1", modifiers: {} });
+    expect(h.runs.at(-1).args.view).toBe("terminal");
+    expect(h.sharedStore["new-menu.agent-view"]).toBe(legacy);
+  }
 
-  const en = makeNewMenuHarness("terminal", { language: "en" });
+  const en = makeNewMenuHarness("conversation", { language: "en" });
   const enView = new en.NewMenu();
   enView.agents = [];
   const enTree = enView.render({ notify() {} }).node;
-  expect(findNode(enTree, "nm-view-terminal").children.join("")).toBe("Terminal");
-  expect(findNode(enTree, "nm-view-conversation").children.join("")).toBe("Conversation");
+  expect(findNode(enTree, "nm-view-terminal")).toBeNull();
+  expect(findNode(enTree, "nm-view-conversation")).toBeNull();
 });
