@@ -1,5 +1,11 @@
 # h2 CLI and communication manual
 
+<!-- skill-meta
+skill_version: "2.1.0"
+min_core_version: "2.1.0"
+core_capabilities: ["message", "task", "artifact", "pair", "communication", "conversation_view", "terminal_view"]
+-->
+
 Herdr2 hosts native CLI agents in persistent workspace terminals. A session has
 one terminal, one working directory, one process and one durable communication
 history. Use the `h2` CLI and the installed `herdr2` Skill for all coordination.
@@ -31,14 +37,33 @@ h2 message wait --session t1 --id msg_123 --timeout 60
 h2 message ack --session t1 --id msg_123 --status delivered
 ```
 
-Use `--json` for automation. A sequence gap is reported by `message read`, then
-replay with the last known `--after` value. Repeated idempotency keys return the
-original message and never execute a second write. A timeout means that the
-final receipt was not observed. It does not mean that the command failed.
+Use `--json` for automation and `--compact` for a bounded one-line summary. A
+sequence gap is reported by `message read`, then replay with the last known
+`--after` value. Repeated idempotency keys return the original message and never
+execute a second write. A timeout means that the final receipt was not observed.
+It does not mean that the command failed.
+
+Messages are delivered to the recipient PTY at a safe input boundary. A busy
+recipient keeps them in an ordered inbox and drains them when idle. A missing or
+exited `t*` session returns `session_unavailable` unless `--allow-queue` keeps
+the message queued. Bodies larger than the inline limit are stored as an
+artifact; read them with `h2 artifact read <id>`. `message cancel` and
+`message interrupt` return a durable `command_id`; an interrupt without a
+reliable receipt is recorded as `unknown` and freezes the turn. After a Core
+restart, uncertain deliveries become `recovery_required`; inspect evidence and
+resolve explicitly with `h2 message recover --id <id> --action requeue|confirm|discard`.
 
 Message receipts are `accepted`, `queued`, `delivered`, `started`, `completed`,
-`failed`, `cancelled` and `unknown`. `unknown` requires inspection before a
-potentially destructive retry.
+`failed`, `cancelled`, `unknown` and `recovery_required`. `unknown` requires
+inspection before a potentially destructive retry.
+
+Structured error kinds and stable CLI exit codes: `invalid_params` (6),
+`not_found` (3), `permission_denied` (12), `session_unavailable` (13),
+`stale_version` (14), `duplicate_request` (15), `delivery_unknown` (16),
+`task_blocked` (17), `verification_failed` (18), `merge_conflict` (19) and
+`recovery_required` (20). Skill files declare `skill_version` and
+`min_core_version`; `h2 skill status` reports outdated or missing versions with
+an upgrade hint while base commands remain usable.
 
 ## Pair tasks
 

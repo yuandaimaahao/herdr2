@@ -27,6 +27,7 @@ mod run;
 mod server;
 mod session;
 pub(crate) mod skill;
+mod skill_version;
 mod update;
 mod workspace;
 mod worktree;

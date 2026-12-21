@@ -360,6 +360,7 @@ Options:
       --sha256 <SHA256>            
       --expires-at <EXPIRES_AT>    
       --id <ID>                    
+      --compact                    Bounded one-line summary output
   -h, --help                       Print help
 ```
 
@@ -374,8 +375,9 @@ Arguments:
   <ID>  
 
 Options:
-      --json  JSON output even in a terminal
-  -h, --help  Print help
+      --compact  Bounded one-line summary output
+      --json     JSON output even in a terminal
+  -h, --help     Print help
 ```
 
 ## h2 attach
@@ -2098,6 +2100,7 @@ Commands:
   ack        Record a delivery or final receipt
   cancel     Cancel a message before or during delivery
   interrupt  Request an interrupt and preserve an unknown receipt when execution cannot be confirmed
+  recover    Resolve a recovery_required receipt explicitly without repeating the command
   help       Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2118,6 +2121,7 @@ Options:
       --id <ID>            
       --status <STATUS>    
       --source <SOURCE>    [default: cli]
+      --compact            Bounded one-line summary output
   -h, --help               Print help
 ```
 
@@ -2133,6 +2137,7 @@ Options:
       --session <SESSION>  
       --id <ID>            
       --source <SOURCE>    [default: cli]
+      --compact            Bounded one-line summary output
   -h, --help               Print help
 ```
 
@@ -2148,6 +2153,7 @@ Options:
       --session <SESSION>  
       --id <ID>            
       --source <SOURCE>    [default: cli]
+      --compact            Bounded one-line summary output
   -h, --help               Print help
 ```
 
@@ -2164,6 +2170,24 @@ Options:
       --after <AFTER>      
       --id <ID>            
       --limit <LIMIT>      [default: 200]
+      --compact            Bounded one-line summary output
+  -h, --help               Print help
+```
+
+## h2 message recover
+
+```text
+Resolve a recovery_required receipt explicitly without repeating the command
+
+Usage: h2 message recover [OPTIONS] --session <SESSION> --id <ID>
+
+Options:
+      --json               JSON output even in a terminal
+      --session <SESSION>  
+      --id <ID>            
+      --action <ACTION>    Recovery decision: `requeue`, `confirm` or `discard` [default: confirm]
+      --source <SOURCE>    [default: cli]
+      --compact            Bounded one-line summary output
   -h, --help               Print help
 ```
 
@@ -2178,17 +2202,32 @@ Arguments:
   [TEXT]...  
 
 Options:
-      --json                               JSON output even in a terminal
-      --session <SESSION>                  
-      --sender <SENDER>                    
-      --recipient <RECIPIENT>              
-      --kind <KIND>                        [default: message.send]
-      --task <TASK>                        
-      --version <VERSION>                  
-      --reply-to <REPLY_TO>                
-      --idempotency-key <IDEMPOTENCY_KEY>  
-      --body <BODY>                        JSON body. Plain text is wrapped as {"text": ...}
-  -h, --help                               Print help
+      --json
+          JSON output even in a terminal
+      --session <SESSION>
+          
+      --sender <SENDER>
+          
+      --recipient <RECIPIENT>
+          
+      --kind <KIND>
+          [default: message.send]
+      --task <TASK>
+          
+      --version <VERSION>
+          
+      --reply-to <REPLY_TO>
+          
+      --idempotency-key <IDEMPOTENCY_KEY>
+          
+      --body <BODY>
+          JSON body. Plain text is wrapped as {"text": ...}
+      --allow-queue
+          Keep the message queued when the recipient session is unavailable
+      --compact
+          Bounded one-line summary output
+  -h, --help
+          Print help
 ```
 
 ## h2 message wait
@@ -2205,6 +2244,7 @@ Options:
       --task <TASK>        
       --after <AFTER>      
       --timeout <TIMEOUT>  
+      --compact            Bounded one-line summary output
   -h, --help               Print help
 ```
 
@@ -3679,18 +3719,34 @@ Dispatch a versioned task to a CLI worker
 Usage: h2 task dispatch [OPTIONS] --worker <WORKER> --objective <OBJECTIVE>
 
 Options:
-      --json                               JSON output even in a terminal
-      --session <SESSION>                  
-      --owner <OWNER>                      
-      --worker <WORKER>                    
-      --objective <OBJECTIVE>              
-      --accept <ACCEPTANCE>                
-      --constraint <CONSTRAINTS>           
-      --file <FILES>                       
-      --verify <VERIFY>                    
-      --id <ID>                            
-      --idempotency-key <IDEMPOTENCY_KEY>  
-  -h, --help                               Print help
+      --json
+          JSON output even in a terminal
+      --session <SESSION>
+          
+      --owner <OWNER>
+          
+      --worker <WORKER>
+          
+      --objective <OBJECTIVE>
+          
+      --accept <ACCEPTANCE>
+          
+      --constraint <CONSTRAINTS>
+          
+      --file <FILES>
+          
+      --verify <VERIFY>
+          
+      --id <ID>
+          
+      --idempotency-key <IDEMPOTENCY_KEY>
+          
+      --allow-queue
+          Keep the dispatch queued when the worker session is unavailable
+      --compact
+          Bounded one-line summary output
+  -h, --help
+          Print help
 ```
 
 ## h2 task steer
@@ -3712,6 +3768,7 @@ Options:
       --file <FILES>                       
       --verify <VERIFY>                    
       --idempotency-key <IDEMPOTENCY_KEY>  
+      --compact                            Bounded one-line summary output
   -h, --help                               Print help
 ```
 
@@ -3730,6 +3787,7 @@ Options:
       --actor <ACTOR>      
       --status <STATUS>    
       --body <BODY>        
+      --compact            Bounded one-line summary output
   -h, --help               Print help
 ```
 

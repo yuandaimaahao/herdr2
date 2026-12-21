@@ -64,11 +64,35 @@ impl RpcError {
             "blocked" => 9,
             "status_mismatch" => 10,
             "finished" => 11,
+            "permission_denied" => 12,
+            "session_unavailable" => 13,
+            "stale_version" => 14,
+            "duplicate_request" => 15,
+            "delivery_unknown" => 16,
+            "task_blocked" => 17,
+            "verification_failed" => 18,
+            "merge_conflict" => 19,
+            "recovery_required" => 20,
             "cancelled" => 130,
             _ => 1,
         }
     }
 }
+
+/// The eleven structured communication error categories from the h2 CLI contract.
+pub const ERROR_KINDS: &[&str] = &[
+    "invalid_params",
+    "not_found",
+    "permission_denied",
+    "session_unavailable",
+    "stale_version",
+    "duplicate_request",
+    "delivery_unknown",
+    "task_blocked",
+    "verification_failed",
+    "merge_conflict",
+    "recovery_required",
+];
 
 pub fn parse_params<P: DeserializeOwned>(params: Value) -> Result<P, RpcError> {
     let params = if params.is_null() { json!({}) } else { params };
@@ -133,8 +157,8 @@ pub fn openrpc(methods: Vec<Value>, defs: Map<String, Value>, version: &str, gen
         "info": {
             "title": "herdr2",
             "version": version,
-            "description": format!("Headless ACP multi-agent orchestration runtime. JSON-RPC 2.0, one message per line on the h2 socket \
-                (or framed after `hello`). Protocol generation {generation}. Errors carry a stable `data.kind`."),
+            "description": format!("CLI-native multi-agent orchestration runtime. JSON-RPC 2.0, one message per line on the h2 socket \
+                (or framed after `hello`). Protocol generation {generation}. Errors carry a stable `data.kind` and CLI exit code."),
             "license": {"name": "Apache-2.0"},
         },
         "methods": methods,
@@ -219,3 +243,33 @@ macro_rules! methods {
     };
 }
 pub(crate) use methods;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn communication_error_kinds_have_stable_unique_exit_codes() {
+        let mut codes = std::collections::BTreeSet::new();
+        for kind in ERROR_KINDS {
+            let err = RpcError::new(kind, "summary", "next step");
+            let code = err.exit_code();
+            assert_ne!(code, 0, "{kind} must have a non-zero exit code");
+            assert_ne!(code, 1, "{kind} must not fall back to the generic exit code");
+            assert!(codes.insert(code), "exit code {code} is not unique");
+            let json = err.to_json();
+            assert_eq!(json["data"]["kind"], *kind);
+            assert_eq!(json["message"], "summary");
+            assert_eq!(json["data"]["hint"], "next step");
+        }
+        assert_eq!(ERROR_KINDS.len(), 11);
+    }
+
+    #[test]
+    fn openrpc_description_describes_cli_runtime() {
+        let doc = openrpc(Vec::new(), Map::new(), "2.1.0", 1);
+        let description = doc["info"]["description"].as_str().unwrap();
+        assert!(description.contains("CLI-native"));
+        assert!(!description.contains("ACP"));
+    }
+}

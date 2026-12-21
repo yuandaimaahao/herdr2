@@ -2,6 +2,7 @@
 //! (`herdr2`, `pair`), optionally using Core AI (`ai.complete`)
 //! to discover non-standard agent skill directories and explain installation results.
 
+use super::skill_version::status_out;
 use super::{Out, call};
 use crate::paths::Paths;
 use crate::rpc::RpcError;
@@ -331,20 +332,20 @@ fn lookup_known_agent(id_or_alias: &str) -> Option<&'static KnownAgentSpec> {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct AgentSkillStatus {
-    id: String,
-    name: String,
-    detected: bool,
-    cli_detected: bool,
-    detected_by: Vec<String>,
-    skills_dir: String,
-    status: String,
-    installed_skills: Vec<String>,
-    outdated_skills: Vec<String>,
-    missing_skills: Vec<String>,
+pub(super) struct AgentSkillStatus {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) detected: bool,
+    pub(super) cli_detected: bool,
+    pub(super) detected_by: Vec<String>,
+    pub(super) skills_dir: String,
+    pub(super) status: String,
+    pub(super) installed_skills: Vec<String>,
+    pub(super) outdated_skills: Vec<String>,
+    pub(super) missing_skills: Vec<String>,
 }
 
-fn fingerprint_hex(bytes: &[u8]) -> String {
+pub(super) fn fingerprint_hex(bytes: &[u8]) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
     for &b in bytes {
         h ^= u64::from(b);
@@ -463,7 +464,7 @@ fn inspect_skills_dir(dir: &Path) -> (String, Vec<String>, Vec<String>, Vec<Stri
     (status.to_string(), installed, outdated, missing)
 }
 
-fn detect_agents_in(home: &Path) -> Vec<AgentSkillStatus> {
+pub(super) fn detect_agents_in(home: &Path) -> Vec<AgentSkillStatus> {
     let search_dirs = user_bin_search_dirs(home);
     KNOWN_AGENTS
         .iter()
@@ -787,7 +788,7 @@ fn extract_json_object(raw: &str) -> Option<&str> {
     (end >= start).then(|| &body[start..=end])
 }
 
-fn list_home_dot_hints(home: &Path) -> Vec<String> {
+pub(super) fn list_home_dot_hints(home: &Path) -> Vec<String> {
     let mut hints = Vec::new();
     if let Ok(entries) = std::fs::read_dir(home) {
         for entry in entries.flatten() {
@@ -857,48 +858,6 @@ fn list_home_dot_hints(home: &Path) -> Vec<String> {
     hints.sort();
     hints.dedup();
     hints
-}
-
-fn status_out(home: &Path) -> Out {
-    let agents = detect_agents_in(home);
-    let home_config_dirs = list_home_dot_hints(home);
-    let bundled: Vec<Value> = BUNDLED_SKILLS
-        .iter()
-        .map(|s| {
-            json!({
-                "id": s.id,
-                "fingerprint": fingerprint_hex(s.content.as_bytes()),
-                "summaryEn": s.summary_en,
-                "summaryZh": s.summary_zh,
-            })
-        })
-        .collect();
-    let detected_count = agents.iter().filter(|a| a.detected).count();
-    let installed_count = agents.iter().filter(|a| a.status == "up_to_date").count();
-    let human_lines: Vec<String> = agents
-        .iter()
-        .map(|a| {
-            let mark = if a.detected { "*" } else { " " };
-            format!("{mark} {:<12} {:<14} {}", a.id, a.status, a.skills_dir)
-        })
-        .collect();
-    Out {
-        json: json!({
-            "home": home.display().to_string(),
-            "homeConfigDirs": home_config_dirs,
-            "bundledSkills": bundled,
-            "agents": agents,
-            "summary": {
-                "detectedAgents": detected_count,
-                "upToDateAgents": installed_count,
-            }
-        }),
-        human: format!(
-            "Bundled skills: {}\n{}",
-            BUNDLED_SKILLS.iter().map(|s| s.id).collect::<Vec<_>>().join(", "),
-            human_lines.join("\n")
-        ),
-    }
 }
 
 fn decode_base64(input: &str) -> Option<Vec<u8>> {

@@ -6891,6 +6891,12 @@
       },
       "MessageResult": {
         "properties": {
+          "command_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "duplicate": {
             "type": "boolean"
           },
@@ -6903,8 +6909,26 @@
           "message": {
             "$ref": "#/components/schemas/MessageEnvelope"
           },
+          "outcome": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "phase": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "status": {
             "type": "string"
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -12805,6 +12829,13 @@
               "null"
             ]
           },
+          "turn_seq": {
+            "default": 0,
+            "description": "Monotonic delivery turn counter for this session.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "updated_at": {
             "format": "uint64",
             "minimum": 0,
@@ -14386,7 +14417,7 @@
     }
   },
   "info": {
-    "description": "Headless ACP multi-agent orchestration runtime. JSON-RPC 2.0, one message per line on the h2 socket (or framed after `hello`). Protocol generation 1. Errors carry a stable `data.kind`.",
+    "description": "CLI-native multi-agent orchestration runtime. JSON-RPC 2.0, one message per line on the h2 socket (or framed after `hello`). Protocol generation 1. Errors carry a stable `data.kind` and CLI exit code.",
     "license": {
       "name": "Apache-2.0"
     },
@@ -14509,6 +14540,16 @@
       "name": "message.send",
       "paramStructure": "by-name",
       "params": [
+        {
+          "description": "Keep the message queued in the recipient inbox even when the session is absent.",
+          "name": "allow_queue",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Keep the message queued in the recipient inbox even when the session is absent.",
+            "type": "boolean"
+          }
+        },
         {
           "name": "artifact_refs",
           "required": false,
@@ -14854,8 +14895,9 @@
         },
         {
           "name": "status",
-          "required": true,
+          "required": false,
           "schema": {
+            "default": "",
             "type": "string"
           }
         }
@@ -14919,8 +14961,9 @@
         },
         {
           "name": "status",
-          "required": true,
+          "required": false,
           "schema": {
+            "default": "",
             "type": "string"
           }
         }
@@ -14984,8 +15027,9 @@
         },
         {
           "name": "status",
-          "required": true,
+          "required": false,
           "schema": {
+            "default": "",
             "type": "string"
           }
         }
@@ -15027,6 +15071,16 @@
               "type": "string"
             },
             "type": "array"
+          }
+        },
+        {
+          "description": "Keep the dispatch queued in the worker inbox even when the worker is absent.",
+          "name": "allow_queue",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Keep the dispatch queued in the worker inbox even when the worker is absent.",
+            "type": "boolean"
           }
         },
         {
