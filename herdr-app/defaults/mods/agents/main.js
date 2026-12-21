@@ -228,7 +228,7 @@ const trashTooltip = (it, titleText, age) => {
   const addr = String(it?.address ?? "").trim();
   const shortId = shortAgentId(addr);
   const progName = String(it?.program?.name || it?.agent || "").trim();
-  const mode = it?.acp ? "ACP" : "CLI";
+  const mode = "CLI";
   const model = String(it?.model ?? "").trim();
   const header = shortId && !titleText.includes(shortId) ? `${titleText} (${shortId})` : titleText;
   const lines = [header];
@@ -1663,7 +1663,7 @@ export default class Agents extends View {
                               .bg(t.hover)
                               .text_size(9.5)
                               .text_color(t.dim)
-                              .child(it.acp ? "ACP" : "CLI"),
+                              .child("CLI"),
                           ),
                       )
                       .child(div().truncate().text_size(10.5).text_color(live ? (t.done ?? t.muted) : t.dim).child(meta))
@@ -1912,12 +1912,8 @@ export default class Agents extends View {
       now,
     );
     const pairPendingTip = isPairReviewer
-      ? (k.labels?.["pair.kind"] === "cli"
-        ? tr("Independent CLI reviewer agent (click to launch and open live terminal)", "独立 CLI 审查员 Agent（点击立即启动并进入对话终端）")
-        : tr("Independent ACP reviewer agent (click to launch and open conversation)", "独立 ACP 审查员 Agent（点击立即启动并进入对话界面）"))
-      : (k.labels?.["pair.kind"] === "cli"
-        ? tr("Paired CLI sub-agent (click to launch and open live terminal)", "已绑定的 CLI 副手（点击立即启动并打开实时终端）")
-        : tr("Paired ACP sub-agent (click to launch and open live view)", "已绑定的 ACP 副手（点击立即启动并查看工作过程）"));
+      ? tr("Independent CLI reviewer agent (click to launch and open live terminal)", "独立 CLI 审查员 Agent（点击立即启动并进入对话终端）")
+      : tr("Paired CLI sub-agent (click to launch and open live terminal)", "已绑定的 CLI 副手（点击立即启动并打开实时终端）");
     const pendingReason = isPairPending ? String(k.status_reason || "").trim() : "";
     const subHoverTip = isPairPending
       ? (pendingReason ? `${pairPendingTip}\n${pendingReason}` : pairPendingTip)
@@ -2061,7 +2057,7 @@ export default class Agents extends View {
           .bg(t.hover)
           .text_size(9.5)
           .text_color(t.dim)
-          .child(isAcp ? "ACP" : "CLI"),
+          .child("CLI"),
       )
       .when(showSubHoverRemove, (el) =>
         el.child(
@@ -2640,7 +2636,7 @@ export default class Agents extends View {
             .bg(t.hover)
             .text_size(9.5)
             .text_color(t.dim)
-            .child(a.acp ? "ACP" : "CLI"),
+            .child("CLI"),
         )
         .when(full && hasRemote, (el) =>
           el.child(
@@ -3131,7 +3127,7 @@ export default class Agents extends View {
           v_flex()
             .px(12)
             .gap(8)
-            .child(div().text_size(12).text_color(t.dim).child(tr("No active agents yet. Headless ACP agents and interactive coding CLIs appear here automatically.", "暂无活跃智能体。后台 ACP 智能体和交互式终端 CLI 会自动显示在这里。")))
+            .child(div().text_size(12).text_color(t.dim).child(tr("No active agents yet. Interactive coding CLIs appear here automatically.", "暂无活跃智能体。交互式终端 CLI 会自动显示在这里。")))
             .when(typeof renderEmptyPairCard === "function", (el2) =>
               el2.child(renderEmptyPairCard({ v_flex, h_flex, div, svg, t, tr, pairUi, onOpenPair: openPairEntry, onNewSpace: () => run("space.new") })),
             )

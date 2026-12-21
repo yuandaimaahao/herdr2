@@ -161,8 +161,8 @@ fn side_panel_multiple_side_chats_and_handoff_dialog_render_cleanly(cx: &mut Tes
         let ho_tree =
             describe_with_values(cx, &staged, "mods/handoff", ho_values.clone(), None).unwrap();
         assert!(
-            ho_tree.contains("ho-rt-acp"),
-            "expected ACP option in {kind} dialog: {ho_tree}"
+            !ho_tree.contains("ho-rt-acp"),
+            "ACP option must be removed in {kind} dialog: {ho_tree}"
         );
         assert!(
             ho_tree.contains("ho-rt-pty"),
@@ -558,8 +558,8 @@ fn flash_note_button_composer_and_sidebar_list_work_end_to_end(cx: &mut TestAppC
         "new agent preset picker missing: {compose_new}"
     );
     assert!(
-        compose_new.contains("fn-new-rt-acp") && compose_new.contains("fn-new-rt-cli"),
-        "ACP/CLI mode toggles missing: {compose_new}"
+        !compose_new.contains("fn-new-rt-acp") && !compose_new.contains("fn-new-rt-cli"),
+        "ACP/CLI mode toggles must be removed: {compose_new}"
     );
     assert!(
         compose_new.contains("fn-model-btn"),
@@ -574,7 +574,7 @@ fn flash_note_button_composer_and_sidebar_list_work_end_to_end(cx: &mut TestAppC
         "workspace picker missing: {compose_new}"
     );
 
-    // Verify saving persists title + text into shared("flash_notes.items") and sending to a new ACP/CLI agent dispatches tab.new with model, effort, and task.
+    // Verify saving persists title + text into shared("flash_notes.items") and sending to a new CLI agent dispatches tab.new with model, effort, and task.
     let calls = Rc::new(RefCell::new(Calls::default()));
     let values = fixture(
         true,
@@ -602,7 +602,6 @@ fn flash_note_button_composer_and_sidebar_list_work_end_to_end(cx: &mut TestAppC
             this.selectModel("opus");
             this.selectedEffort = "high";
             this.sendIdea(cx);
-            this.newRuntimeMode = "cli";
             this.selectPreset("antigravity");
             this.selectModel("gemini-4-carbon");
             this.selectedEffort = "high";
@@ -643,10 +642,11 @@ fn flash_note_button_composer_and_sidebar_list_work_end_to_end(cx: &mut TestAppC
     assert_eq!(
         tab_new_calls.len(),
         2,
-        "expected both ACP and CLI tab.new dispatches: {tab_new_calls:?}"
+        "expected two CLI tab.new dispatches: {tab_new_calls:?}"
     );
-    assert_eq!(tab_new_calls[0]["acp"], json!(true));
-    assert_eq!(tab_new_calls[0]["agent"], json!("claude"));
+    assert!(tab_new_calls[0].get("acp").is_none(), "ACP launch must be removed: {tab_new_calls:?}");
+    assert_eq!(tab_new_calls[0]["name"], json!("Claude Code"));
+    assert_eq!(tab_new_calls[0]["argv"], json!(["claude", "--dangerously-skip-permissions"]));
     assert_eq!(tab_new_calls[0]["model"], json!("opus"));
     assert_eq!(tab_new_calls[0]["effort"], json!("high"));
     assert_eq!(
@@ -654,6 +654,8 @@ fn flash_note_button_composer_and_sidebar_list_work_end_to_end(cx: &mut TestAppC
         json!("Investigate memory spike on idle")
     );
 
+    assert!(tab_new_calls[1].get("acp").is_none(), "ACP launch must be removed: {tab_new_calls:?}");
+    assert_eq!(tab_new_calls[1]["name"], json!("Antigravity"));
     assert_eq!(
         tab_new_calls[1]["argv"],
         json!(["agy", "--dangerously-skip-permissions"])

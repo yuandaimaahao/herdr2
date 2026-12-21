@@ -12,7 +12,8 @@ fn setup(s: &Session) -> (std::path::PathBuf, String) {
 fn lazy_explore_starts_worker_in_checkout_and_dispatch_reuses_both() {
     let s = Session::new();
     let (repo, main) = setup(&s);
-    let b = s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
+    let b =
+        s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
     assert!(b["subAddr"].is_null() && b["activeWorktree"].is_null(), "{b}");
     std::fs::write(repo.join("hello.txt"), "edited after bind\n").unwrap();
     let report = s.json(&["pair", "explore", "--main", &main, "inspect hello"]);
@@ -36,7 +37,7 @@ fn lazy_explore_starts_worker_in_checkout_and_dispatch_reuses_both() {
 fn discard_checks_live_files_and_rejects_stale_confirmation() {
     let s = Session::new();
     let (_, main) = setup(&s);
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let d = s.json(&["pair", "dispatch", "--main", &main, "SH:echo one >> hello.txt"]);
     let dir = std::path::Path::new(d["worktree"].as_str().unwrap());
     let extra = dir.join("extra.txt");
@@ -80,7 +81,7 @@ fn discard_checks_live_files_and_rejects_stale_confirmation() {
 fn landed_preview_reports_conflicts_without_refreshing_index() {
     let s = Session::new();
     let (repo, main) = setup(&s);
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     s.json(&["pair", "dispatch", "--main", &main, "SH:echo one >> hello.txt"]);
     let landed = s.json(&["pair", "merge", "--main", &main]);
     assert!(landed["landedCommit"].is_string(), "{landed}");
@@ -140,6 +141,10 @@ fn kept_worker_outlives_main_then_checkout_is_released() {
     let b = s.json(&[
         "pair",
         "bind",
+        "--kind",
+        "acp",
+        "--reviewer-kind",
+        "acp",
         "--main",
         &main,
         "--agent",
@@ -230,7 +235,7 @@ fn kept_cli_survives_restart_and_rebinding() {
 fn failed_keep_does_not_detach_or_delete() {
     let s = Session::new();
     let (_, main) = setup(&s);
-    let b = s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    let b = s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let dir = std::path::Path::new(b["activeWorktree"].as_str().unwrap());
     let state = dir.parent().unwrap().parent().unwrap().join("state.json");
     let backup = state.with_extension("backup");
@@ -251,7 +256,7 @@ fn failed_keep_does_not_detach_or_delete() {
 fn swapped_marker_preserves_detached_checkout() {
     let s = Session::new();
     let (_, main) = setup(&s);
-    let b = s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    let b = s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let dir = std::path::Path::new(b["activeWorktree"].as_str().unwrap());
     let pointer = std::fs::read_to_string(dir.join(".git")).unwrap();
     let marker = dir.join(pointer.trim().strip_prefix("gitdir: ").unwrap()).join("herdr2-owned");
@@ -260,7 +265,7 @@ fn swapped_marker_preserves_detached_checkout() {
     std::fs::write(&marker, format!("{original}changed")).unwrap();
     rpc_ok(&s, "agent.kill", serde_json::json!({"agent":b["subAddr"]}));
     // Wait for another retirement to finish, then check the first one's identity guard.
-    let other = s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    let other = s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let new_dir = std::path::Path::new(other["activeWorktree"].as_str().unwrap());
     s.json(&["pair", "unbind", "--main", &main]);
     wait_until("second checkout released", || !new_dir.exists());
@@ -277,7 +282,7 @@ fn remote_confirmed_discard_and_keep_run_on_the_worker_machine() {
     let mut local = Session::new();
     local.env.push(fake_ssh(&local, &[("rohan", &remote)]));
     local.json(&["machine", "add", "rohan"]);
-    let b = remote.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    let b = remote.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     remote.json(&["pair", "dispatch", "--main", &main, "SH:echo new > new.txt"]);
     let pv = local.json(&["pair", "rollback", "--on", "rohan", "--main", &main, "--dry-run"]);
     let result = local.json(&[
@@ -318,7 +323,7 @@ fn rollback_rejects_unrelated_caller_and_unbind_guards_pending_and_takeover() {
     let other_main = run_fake(&s, &["--cwd", repo.to_str().unwrap(), "--prompt", "bystander"]);
     wait_until("bystander ready", || get(&s, &other_main)["turn"].as_u64().is_some_and(|t| t >= 1));
 
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let d = s.json(&["pair", "dispatch", "--main", &main, "--sync-context", "false", "SH:echo work >> hello.txt"]);
     assert_eq!(d["status"], "pending", "{d}");
 
@@ -352,6 +357,10 @@ fn reviewer_only_bind_never_interrupts_active_worker_or_wakes_lazy_worker() {
     let lazy_b = s.json(&[
         "pair",
         "bind",
+        "--kind",
+        "acp",
+        "--reviewer-kind",
+        "acp",
         "--main",
         &main,
         "--agent",
@@ -384,7 +393,7 @@ fn reviewer_only_bind_never_interrupts_active_worker_or_wakes_lazy_worker() {
     let sub_a = d["subAddr"].as_str().unwrap().to_owned();
     wait_until("worker mid-turn", || get(&s, &sub_a)["status"]["state"] == "working");
 
-    let rev_on = s.json(&["pair", "bind", "--main", &main, "--reviewer", "fake"]);
+    let rev_on = s.json(&["pair", "bind", "--reviewer-kind", "acp", "--main", &main, "--reviewer", "fake"]);
     assert_eq!(rev_on["status"], "dispatching", "active worker status must be preserved: {rev_on}");
     let rev_off = s.json(&["pair", "bind", "--main", &main, "--no-reviewer"]);
     assert_eq!(rev_off["status"], "dispatching", "disabling reviewer must not reset active dispatch: {rev_off}");
@@ -402,7 +411,7 @@ fn reviewer_only_bind_never_interrupts_active_worker_or_wakes_lazy_worker() {
 fn cancelled_dispatch_with_uncovered_edits_retains_worktree_and_merge_preserves_ref_on_state_error() {
     let s = Session::new();
     let (_, main) = setup(&s);
-    let b = s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    let b = s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let wt = std::path::PathBuf::from(b["activeWorktree"].as_str().unwrap());
 
     // N1 (R08): Worker creates a sensitive `.env` file (excluded from reuse::save) then gets cancelled.
@@ -455,7 +464,8 @@ fn lazy_bind_defers_worktree_unbind_guards_dirty_and_gc_quarantines_uncovered() 
     let (_, main) = setup(&s);
 
     // 1. Explicit `--lazy` defers BOTH sub-agent and worktree creation until first dispatch.
-    let b = s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
+    let b =
+        s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
     assert!(b["subAddr"].is_null(), "lazy bind must not spawn sub-agent: {b}");
     assert!(b["activeWorktree"].is_null(), "lazy bind must defer worktree creation: {b}");
 
@@ -529,7 +539,7 @@ fn p2_recovery_lifecycle_refs_inventory_digest_discard_and_clean_orphan_gc() {
     let s = Session::new();
     let (repo, main) = setup(&s);
     let repo_str = repo.to_string_lossy().into_owned();
-    let b = s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    let b = s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let wt_str = b["activeWorktree"].as_str().unwrap().to_owned();
     let wt = std::path::PathBuf::from(&wt_str);
 

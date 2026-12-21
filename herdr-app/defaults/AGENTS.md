@@ -626,11 +626,11 @@ The main ones:
   `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": Herdr2's name again),
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`.
   With no `argv`, the target core chooses that machine's default shell (or `shell`, PowerShell 7 when available on Windows).
-- Tabs: `tab.new {name?, space?, folder?, argv?, task?, images?, model?, effort?, shell?, focus?, worktree?, worktree_name?}` (argv: an
+- Tabs: `tab.new {name?, space?, folder?, argv?, task?, images?, model?, effort?, shell?, focus?, worktree?, worktree_name?, view?}` (argv: an
   agent to run, task: its first message, images: optional local image paths sent with the initial prompt, model/effort: optional model and reasoning effort; `worktree`: `"auto"` | `"always"` | `"off"` isolates an agent session in a Core-owned Git worktree, and without folder launches from the space's origin checkout instead of another session worktree). Agents run in your interactive
   shell (including fish), which stays open after the agent exits. A terminal
   that exits with a nonzero code within two seconds of launch shows an error
-  toast with its exit code and last output lines. Or `tab.new {name?, space?, folder?, agent, task?, images?, model?, effort?, focus?, worktree?, worktree_name?}` for a CLI agent tab, or `tab.new {name?, space?, mod,
+  toast with its exit code and last output lines. `view` selects `terminal` (default, full terminal) or `conversation` (structured conversation view, stored as `herdr.view=peek`); legacy `processing` is accepted as `terminal`. Or `tab.new {name?, space?, folder?, agent, task?, images?, model?, effort?, focus?, worktree?, worktree_name?, view?}` for a CLI agent tab, or `tab.new {name?, space?, mod,
   props?, focus?}` for a tab whose only pane is a mod (a file, a board; split a shell
   in beside it like any tab), `tab.close {id?, confirmed?}` (closing the last tab
   closes its space and asks first unless confirmed),
@@ -948,7 +948,7 @@ has 125 programs (agents, editors, runtimes, tools, databases, infra);
 - All 29 shipped defaults are mods too — read them as examples:
   `agents`, `changes`, `checkpoints`, `confirm`, `cron` (the Tasks panel),
   `files`, `flash-note`, `handoff`, `help`, `machine-add`, `menu`, `new-menu`,
-  `pair` (inspect worker and task states separately, compare cumulative, latest-round and live changes, queue guidance while the worker is active, take over a returned checkout, read the idle worker and reviewer conversations under Main in Agents, read worker-reported checks, and finish Main edits with direct integration, choose prompt-based review with local checks or restricted CLI review requiring Linux bwrap and sandbox via `/pair bind <agent> --reviewer <reviewer> --reviewer-access restricted`, inspect external file counts via `/pair diff --external-repo NAME` or local candidates, confirm or record a merge, request rework, preview discard or revert and confirm the same dispatch and checkout fingerprint), `pane` (pane header, including a one-click Merge button for unmerged session worktrees and a merged worktree badge),
+  `pair` (inspect worker and task states separately, compare cumulative, latest-round and live changes, queue guidance while the worker is active, take over a returned checkout, read the idle worker and reviewer conversations under Main in Agents, read worker-reported checks, and finish Main edits with direct integration, choose prompt-based review with post-turn local checks, inspect external file counts via `/pair diff --external-repo NAME` or local candidates, confirm or record a merge, request rework, preview discard or revert and confirm the same dispatch and checkout fingerprint), `pane` (pane header, including a one-click Merge button for unmerged session worktrees and a merged worktree badge),
   `peek` (structured CLI & CLI conversation view + side-chat), `picker`,
   `polish-progress`, `prompt`, `prompt-predict`, `sessions` (CLI session history),
   `spaces`, `tabs` (the tab bar), `terminals-bar`, `terminals-pane`, `toast`,

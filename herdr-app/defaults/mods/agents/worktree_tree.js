@@ -36,6 +36,36 @@ function findMainSpaceByFolder(allSpaces, mainFolder, machine, excludeSpaceId = 
   return null;
 }
 
+
+/** Worktree's own display name: branch short name when attached, else directory/entry name. */
+export function tempWorktreeLabel(wt, fallbackPath = "") {
+  const branch = String(wt?.branch ?? "").trim();
+  if (!wt?.detached && branch && branch !== "(detached)") return branch;
+  const name = String(wt?.name ?? "").trim();
+  if (name) return name;
+  return folderBaseName(wt?.path || fallbackPath);
+}
+
+/** Secondary sub-agent label for a temp worktree, only when a live sub-agent is bound. */
+export function tempWorktreeSubLabel(wt) {
+  if (!wt?.subAgentName) return "";
+  const hasLive = Boolean(wt.hasLiveSub) || (Array.isArray(wt.subAgents) && wt.subAgents.some((s) => s?.live));
+  return hasLive ? String(wt.subAgentName) : "";
+}
+
+/** Full tooltip for a temp worktree header: worktree name, path, bound sub-agent and main session. */
+export function formatTempWorktreeTooltip(wt, tr = (en) => en) {
+  if (!wt) return "";
+  const title = wt.label || tempWorktreeLabel(wt) || folderBaseName(wt.worktreeFolder || wt.path || "");
+  const lines = [tr(`Temp worktree: ${title}`, `副手临时工作树：${title}`)];
+  const path = wt.worktreeFolder || wt.path || "";
+  if (path) lines.push(tr(`Path: ${path}`, `路径：${path}`));
+  if (wt.subAgentName) lines.push(tr(`Sub-agent: ${wt.subAgentName}`, `副手：${wt.subAgentName}`));
+  const main = wt.mainAgentName || wt.mainName || "";
+  if (main) lines.push(tr(`Main session: ${main}`, `主会话：${main}`));
+  return lines.join("\n");
+}
+
 /**
  * Resolves parent-workspace metadata when `spaceId` is a linked child worktree space.
  * Primary source: `shared("space.worktrees")` published by `mods/spaces`.
@@ -359,7 +389,9 @@ export function buildGroupedSpaceTree({
             spaceId: null,
             parentSpaceId: targetGrp.spaceId ?? wt.mainSpaceId ?? null,
             machine: wtMachine ?? dev,
-            label: wt.subAgentName || wt.name || folderBaseName(wtPath),
+            label: tempWorktreeLabel(wt, wtPath),
+            worktreeName: tempWorktreeLabel(wt, wtPath),
+            subAgentName: wt.subAgentName || "",
             mainName: wt.mainSpaceName || targetGrp.label || folderBaseName(ownerFolder) || "Main",
             mainFolder: ownerFolder,
             worktreeFolder: wtPath,

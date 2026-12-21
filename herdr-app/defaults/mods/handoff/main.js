@@ -155,7 +155,6 @@ export default class Handoff extends View {
         cx.notify();
       }
     });
-    this.runtimeMode = "acp";
     this.openIn = "tab";
     this.intoTarget = "";
     this.mode = "handoff";
@@ -375,7 +374,6 @@ export default class Handoff extends View {
 
     if (this.mode === "side-chat") {
       this.openIn = "panel";
-      if (resetTargets) this.runtimeMode = "acp";
     } else if (this.mode === "fork") {
       if (resetTargets || this.openIn === "panel" || this.openIn === "window") this.openIn = "split";
     } else if (this.mode === "handoff") {
@@ -648,8 +646,8 @@ export default class Handoff extends View {
           title: tr("Send Context", "发送上下文"),
           accent: "#10b981",
           subtitle: tr(
-            "Send recent conversation context directly to a currently open live agent (CLI or ACP), with an optional note.",
-            "将当前会话的近期上下文直接发送给已开启的 CLI 或 ACP Agent，可附带备注信息一并发出。",
+            "Send recent conversation context directly to a currently open live CLI agent, with an optional note.",
+            "将当前会话的近期上下文直接发送给已开启的 CLI Agent，可附带备注信息一并发出。",
           ),
           placeholder: tr(
             "Optional note or question to send along with the recent context…",
@@ -721,7 +719,7 @@ export default class Handoff extends View {
       args.open = this.focusTargetAfterSend ? "focus" : "none";
     } else {
       args.preset = this.preset;
-      args.mode = this.runtimeMode;
+      args.mode = "pty";
       args.open = (this.mode === "fork" && this.worktree) ? "tab" : this.openIn;
       const effectiveModel = this.resolveEffectiveModel();
       if (effectiveModel) {
@@ -1370,8 +1368,7 @@ export default class Handoff extends View {
                       .w_full()
                       .min_w(0)
                       .gap(6)
-                      .child(this.chip(t, "ho-rt-acp", tr("ACP Chat", "ACP 对话"), this.runtimeMode === "acp", () => { this.runtimeMode = "acp"; }, accent))
-                      .child(this.chip(t, "ho-rt-pty", tr("CLI Terminal", "CLI 终端"), this.runtimeMode === "pty", () => { this.runtimeMode = "pty"; }, accent)),
+                      .child(this.chip(t, "ho-rt-pty", tr("CLI Terminal", "CLI 终端"), true, () => {}, accent)),
                   ),
               )
               .child(
@@ -1572,7 +1569,7 @@ export default class Handoff extends View {
                     .text_size(9.5)
                     .font_semibold()
                     .text_color(kindColor)
-                    .child(isAcpItem ? "ACP" : "CLI"),
+                    .child("CLI"),
                 )
                 .child(
                   div()
@@ -1620,7 +1617,7 @@ export default class Handoff extends View {
                   .min_w(0)
                   .items_center()
                   .justify_between()
-                  .child(sectionLabel(tr("Target Live Agent (CLI / ACP)", "接收上下文的目标 Agent（已开启 · 支持 CLI / ACP）")))
+                  .child(sectionLabel(tr("Target Live Agent (CLI)", "接收上下文的目标 Agent（已开启 · 支持 CLI）")))
                   .when(liveTargets.length > 0, (cntEl) =>
                     cntEl.child(
                       div()
@@ -1680,8 +1677,8 @@ export default class Handoff extends View {
                     .whitespace_normal()
                     .child(
                       tr(
-                        "No other open live agent sessions available. Start a CLI or ACP agent first.",
-                        "当前没有其他已开启的 Agent 会话，请先打开一个 CLI 或 ACP Agent。",
+                        "No other open live agent sessions available. Start a CLI agent first.",
+                        "当前没有其他已开启的 Agent 会话，请先打开一个 CLI Agent。",
                       ),
                     ),
                 ),

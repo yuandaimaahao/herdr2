@@ -156,7 +156,7 @@ export const droveViewMethods = {
                     .child(this.tr(`${readyCount} agents ready`, `${readyCount} 个 Agent 可用`)),
                 ),
               )
-              .child(this.button(t, "st-dr-goto-agents", this.tr("Agents & ACP", "智能体与 ACP"), (_e, cx) => this.openAgentsSection(cx)))
+              .child(this.button(t, "st-dr-goto-agents", this.tr("CLI Agents", "CLI 智能体"), (_e, cx) => this.openAgentsSection(cx)))
               .child(this.button(t, "st-dr-web", this.tr("Open Drove Web", "打开 Drove 网页"), () => {
                 if (!(typeof checking === "function" && checking())) hc(this.droveArgs(["drove", "web"]));
               })),
@@ -184,12 +184,12 @@ export const droveViewMethods = {
                 .child(
                   errorAgents.length > 0
                     ? this.tr(
-                        `Detected ${errorAgents.length} ACP agent probe error${errorAgents.length > 1 ? "s" : ""}. Inspect or fix in Settings → Agents & ACP.`,
-                        `检测到 ${errorAgents.length} 个 ACP Agent 探测异常，请前往「智能体与 ACP」排查处理。`,
+                        `Detected ${errorAgents.length} agent probe error${errorAgents.length > 1 ? "s" : ""}. Inspect or fix in Settings → CLI Agents.`,
+                        `检测到 ${errorAgents.length} 个智能体探测异常，请前往「CLI 智能体」排查处理。`,
                       )
                     : this.tr(
-                        `${missingDetectedAdapters.length} detected CLI${missingDetectedAdapters.length > 1 ? "s are" : " is"} missing managed ACP adapters.`,
-                        `检测到 ${missingDetectedAdapters.length} 个 CLI 缺少托管 ACP 适配器，可在「智能体与 ACP」一键安装。`,
+                        `${missingDetectedAdapters.length} detected CLI${missingDetectedAdapters.length > 1 ? "s are" : " is"} missing managed adapters.`,
+                        `检测到 ${missingDetectedAdapters.length} 个 CLI 缺少托管适配器，可在「CLI 智能体」一键安装。`,
                       ),
                 ),
             )
@@ -197,7 +197,7 @@ export const droveViewMethods = {
               this.button(
                 t,
                 "st-dr-notice-goto-agents",
-                this.tr("Open Agents & ACP", "前往智能体与 ACP"),
+                this.tr("Open CLI Agents", "前往 CLI 智能体"),
                 (_e, cx) => this.openAgentsSection(cx),
               ),
             ),

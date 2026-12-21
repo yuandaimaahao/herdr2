@@ -283,7 +283,7 @@
             "type": "string"
           },
           "inject_mcp": {
-            "default": true,
+            "default": false,
             "type": "boolean"
           },
           "registry_checked_at_ms": {
@@ -10204,7 +10204,7 @@
           },
           "agent": {
             "default": "",
-            "description": "ACP reviewer preset or command spec (may stay empty when `kind` is `cli` and `argv` carries it).",
+            "description": "CLI reviewer preset or command spec (may stay empty when `kind` is `cli` and `argv` carries it).",
             "type": "string"
           },
           "argv": {
@@ -10233,8 +10233,8 @@
           },
           "kind": {
             "$ref": "#/components/schemas/PairSubKind",
-            "default": "acp",
-            "description": "Reviewer execution plane (`acp` headless `a*` default, or `cli` background PTY `t*`)."
+            "default": "cli",
+            "description": "Reviewer execution plane (`cli` background PTY `t*` default, or legacy `acp` headless `a*`)."
           },
           "maxRounds": {
             "default": 2,
@@ -10404,11 +10404,11 @@
         "type": "object"
       },
       "PairSubKind": {
-        "description": "Execution plane of a paired sub-agent: headless ACP (`a*`, default) or background PTY CLI (`t*`).",
+        "description": "Execution plane of a paired sub-agent: background PTY CLI (`t*`, default) or legacy headless ACP (`a*`).",
         "oneOf": [
           {
             "const": "acp",
-            "description": "Headless ACP agent session (`a*`); `agent` names an ACP preset or command spec.",
+            "description": "Legacy headless ACP agent session (`a*`); `agent` names an ACP preset or command spec.",
             "type": "string"
           },
           {
@@ -10419,10 +10419,10 @@
         ]
       },
       "PairSubSpec": {
-        "description": "Configuration for a paired sub-agent (headless ACP by default, or a background PTY CLI session).",
+        "description": "Configuration for a paired sub-agent (background PTY CLI by default; legacy ACP specs still parse).",
         "properties": {
           "agent": {
-            "description": "ACP agent preset (`codex`, `claude`, `agy`, `qwen`, `opencode`, ...) or command spec.\nMay be empty when `kind` is `cli` and `argv` carries the CLI command line.",
+            "description": "CLI agent preset (`codex`, `claude`, `agy`, `qwen`, `opencode`, ...) or command spec.\nMay be empty when `kind` is `cli` and `argv` carries the CLI command line.",
             "type": "string"
           },
           "argv": {
@@ -10472,8 +10472,8 @@
           },
           "kind": {
             "$ref": "#/components/schemas/PairSubKind",
-            "default": "acp",
-            "description": "Sub-agent execution plane (`acp` = headless ACP `a*` by default, `cli` = background PTY `t*`)."
+            "default": "cli",
+            "description": "Sub-agent execution plane (`cli` = background PTY `t*` by default; legacy `acp` = headless ACP `a*`)."
           },
           "model": {
             "description": "Optional model override (e.g. `gpt-5.3-codex`, `claude-sonnet-4-6`).",

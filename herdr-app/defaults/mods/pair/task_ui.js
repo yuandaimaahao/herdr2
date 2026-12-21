@@ -349,7 +349,7 @@ function awarenessCard(b, t, d = null, showStandaloneCheck = false) {
   const line = (text, color = t.muted) => card.child(div().text_size(11.5).text_color(color).child(text));
   const source = {
     managed: tr("Managed launch", "托管启动"), managed_resume: tr("Managed resume", "托管恢复"),
-    fresh_fallback: tr("New conversation", "已新建对话"), shell: tr("Shell", "普通终端"), acp: "ACP",
+    fresh_fallback: tr("New conversation", "已新建对话"), shell: tr("Shell", "普通终端"), acp: "CLI",
   }[a.launchSource] || tr("Unknown launch", "启动来源未知");
   const cli = {
     codex: "Codex", claude: "Claude", codebuddy: "CodeBuddy", agy: "Agy", zcode: "ZCode",
@@ -370,7 +370,7 @@ function awarenessCard(b, t, d = null, showStandaloneCheck = false) {
   if (a.lastHook && Number.isFinite(a.lastHookMs)) line(a.lastHook + " · " + stamp(a.lastHookMs));
   const waiting = validEpochs(b) && b.fullSpecInjectedEpoch < b.bindingEpoch;
   if (b.bindNotice === "armed" && !issue) line(tr("Waiting for a tool call or the next message", "等待工具回调或下一条消息"));
-  if (b.bindNotice === "queued") line(tr("ACP reminder queued (attaches on next prompt)", "ACP 提醒已排队（将在下次提示时附带）"));
+  if (b.bindNotice === "queued") line(tr("Pair reminder queued (attaches on next prompt)", "Pair 提醒已排队（将在下次提示时附带）"));
   if (validEpochs(b)) {
     if (b.fullSpecInjectedEpoch === b.bindingEpoch) {
       const at = Number.isFinite(a.deliveredMs) ? " · " + stamp(a.deliveredMs) : "";
@@ -497,7 +497,7 @@ function render(d, t) {
     const requested = b.spec?.model || b.requestedModel;
     const observed = b.subModel;
     const source = observed?.source === "cli_status_bar" ? tr("CLI status bar", "CLI 状态栏")
-      : observed?.source === "acp_config" ? tr("ACP config", "ACP 配置") : "";
+      : observed?.source === "acp_config" ? tr("Agent config", "智能体配置") : "";
     if (requested || (source && observed?.model)) card.child(line([
       requested && tr("Requested ", "请求模型 ") + requested,
       source && observed?.model && source + " · " + observed.model,

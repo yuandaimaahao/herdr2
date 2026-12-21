@@ -11,6 +11,8 @@ import {
   focusTempWorktree as realFocusTempWorktree,
   refreshPairWorktreesCache as realRefreshPairWorktreesCache,
   renderWorktreeCategoryRow as realRenderWorktreeCategoryRow,
+  tempWorktreeSubLabel as realTempWorktreeSubLabel,
+  formatTempWorktreeTooltip as realFormatTempWorktreeTooltip,
 } from "../defaults/mods/spaces/temp_worktrees.js";
 import {
   buildGroupedSpaceTree,
@@ -807,7 +809,7 @@ test("spaces check() tracks real git worktree mergeStatus across dirty, committe
       "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared", "ScrollKeep",
       "isManagedWorkerWorktreePath", "managedWorkerSpaces", "place", "where", "base",
       "openDiscoveredWorktreeClose", "parseWorktreeListPorcelain", "mergeWorktreeRows", "probeMergeStatus",
-      "buildAndPublishDiscoveredWorktrees", "focusTempWorktree", "refreshPairWorktreesCache", "renderWorktreeCategoryRow",
+      "buildAndPublishDiscoveredWorktrees", "focusTempWorktree", "refreshPairWorktreesCache", "renderWorktreeCategoryRow", "tempWorktreeSubLabel", "formatTempWorktreeTooltip",
       "agents", "h2", "loadFoldedSpaces",
       `${spacesSource}; return Spaces;`,
     )(
@@ -820,7 +822,7 @@ test("spaces check() tracks real git worktree mergeStatus across dirty, committe
       class { userMoved() {} reveal() { return null; } shrank() { return null; } },
       realIsManagedWorkerWorktreePath, realManagedWorkerSpaces, realPlace, realWhere, realBase,
       realOpenDiscoveredWorktreeClose, realParseWorktreeListPorcelain, realMergeWorktreeRows, realProbeMergeStatus,
-      realBuildAndPublishDiscoveredWorktrees, realFocusTempWorktree, realRefreshPairWorktreesCache, realRenderWorktreeCategoryRow,
+      realBuildAndPublishDiscoveredWorktrees, realFocusTempWorktree, realRefreshPairWorktreesCache, realRenderWorktreeCategoryRow, realTempWorktreeSubLabel, realFormatTempWorktreeTooltip,
       () => [], async () => ({ code: 0, stdout: "{}" }), () => new Set(),
     );
 

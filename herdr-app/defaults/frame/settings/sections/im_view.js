@@ -117,8 +117,8 @@ export const imViewMethods = {
                 .text_size(12.5)
                 .text_color(t.muted)
                 .child(this.tr(
-                  "Connect Feishu / Lark directly to your local Herdr2 daemon — zero public IP, full ACP & PTY session control.",
-                  "内置纯 Rust 飞书网关，免公网 IP 直连飞书 / Lark；随时在手机上调度 ACP 智能体与终端、审批操作和查看 Diff。",
+                  "Connect Feishu / Lark directly to your local Herdr2 daemon — zero public IP, full CLI & terminal session control.",
+                  "内置纯 Rust 飞书网关，免公网 IP 直连飞书 / Lark；随时在手机上调度 CLI 智能体与终端、审批操作和查看 Diff。",
                 )),
             ),
         )
@@ -535,8 +535,8 @@ export const imViewMethods = {
       );
       detailCard.child(form);
 
-      // Agent Execution Defaults Card: Execution Mode (ACP / CLI), Target Machine, Agent Type, Model, Effort, Default Working Directory
-      const curExecutor = String(cfg.defaultExecutor ?? "acp").trim().toLowerCase() === "cli" ? "cli" : "acp";
+      // Agent Execution Defaults Card: Target Machine, Agent Type, Model, Effort, Default Working Directory (CLI only)
+      const curExecutor = "cli";
       const curMachine = String(cfg.defaultMachine ?? "").trim();
       const curPreset = String(cfg.defaultPreset ?? "").trim();
       const curModel = String(cfg.defaultModel ?? "").trim();
@@ -647,86 +647,11 @@ export const imViewMethods = {
                 .text_size(11.5)
                 .text_color(t.dim)
                 .child(this.tr(
-                  "Choose ACP or CLI mode, target machine, Agent type, model, reasoning effort, and default working directory.",
-                  "配置飞书机器人的接入方式（ACP / CLI）、运行机器、Agent 类型、模型、思考强度与默认工作路径。",
+                  "Choose target machine, Agent type, model, reasoning effort, and default working directory. Agents always run through the native CLI.",
+                  "配置飞书机器人的运行机器、Agent 类型、模型、思考强度与默认工作路径。智能体始终通过原生 CLI 运行。",
                 )),
             ),
         );
-
-      // 0) Execution Mode selector (ACP vs CLI)
-      const modeChoices = [
-        {
-          value: "acp",
-          title: this.tr("ACP (Headless Agent)", "ACP 接入（无头智能体）"),
-          desc: this.tr("Structured ACP protocol · streaming cards · native approval buttons", "结构化协议 · 支持流式卡片与一键审批按钮"),
-        },
-        {
-          value: "cli",
-          title: this.tr("CLI (Interactive PTY)", "CLI 接入（交互终端）"),
-          desc: this.tr("Real PTY CLI terminal (claude / codex / agy CLI) · full TUI/CLI behavior", "真实 PTY 终端运行 Agent CLI（claude / codex / agy 等）"),
-        },
-      ];
-      agentCard.child(
-        v_flex()
-          .w_full()
-          .min_w(0)
-          .gap(5)
-          .child(div().text_size(12).font_medium().text_color(t.muted).child(this.tr("Connection Mode", "接入方式")))
-          .child(
-            h_flex()
-              .w_full()
-              .min_w(0)
-              .gap(8)
-              .flex_wrap()
-              .children(
-                modeChoices.map((mc) => {
-                  const on = curExecutor === mc.value;
-                  return v_flex()
-                    .id(`im-mode-${mc.value}`)
-                    .flex_1()
-                    .min_w(190)
-                    .px(10)
-                    .py(7)
-                    .rounded(7)
-                    .border_1()
-                    .border_color(on ? t.accent : t.border)
-                    .bg(on ? t.raised : t.surface)
-                    .gap(2)
-                    .cursor_pointer()
-                    .hover((st) => st.bg(t.raised))
-                    .on_click((_e, cx) => {
-                      if (curExecutor !== mc.value) {
-                        this.saveImAccount(active, { defaultExecutor: mc.value }, false, cx, { syncInputs: false });
-                      }
-                    })
-                    .child(
-                      h_flex()
-                        .w_full()
-                        .min_w(0)
-                        .items_center()
-                        .justify_between()
-                        .gap(6)
-                        .child(div().text_size(12).font_semibold().text_color(on ? t.foreground : t.muted).child(mc.title))
-                        .when(on, (row) =>
-                          row.child(
-                            div()
-                              .flex_none()
-                              .px(6)
-                              .py(1)
-                              .rounded(99)
-                              .bg(t.accent)
-                              .text_size(10)
-                              .font_medium()
-                              .text_color(t.accent_foreground)
-                              .child(this.tr("Active", "当前")),
-                          ),
-                        ),
-                    )
-                    .child(div().w_full().min_w(0).text_size(11).text_color(t.dim).child(mc.desc));
-                }),
-              ),
-          ),
-      );
 
       // 1) Target Machine selector
       agentCard.child(

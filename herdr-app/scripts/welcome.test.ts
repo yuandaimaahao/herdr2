@@ -4,7 +4,6 @@ import {
   PAGES,
   AI_PAGE,
   AGENTS_PAGE,
-  ACP_PERMISSIONS,
   AI_PROVIDERS,
   DEEPSEEK_PRESET,
   PANELS,
@@ -32,7 +31,6 @@ test("welcome uses 5 compact pages including Agents & ACP setup with 6 core shor
   expect(PAGES).toBe(5);
   expect(AI_PAGE).toBe(3);
   expect(AGENTS_PAGE).toBe(4);
-  expect(ACP_PERMISSIONS.map((p) => p.id)).toEqual(["approve-reads", "approve-all", "ask", "deny-all"]);
   expect(PANELS.length).toBe(3);
   expect(SHORTCUT_HIGHLIGHTS.length).toBe(6);
 });
@@ -523,8 +521,6 @@ test("Welcome Agents & ACP step summarizes detected agents, installs adapters, a
     "false",
     "--default-permissions",
     "approve-all",
-    "--inject-mcp",
-    "false",
     "--json",
   ]);
   expect(view.adapterStatus?.autoInstall).toBe(false);

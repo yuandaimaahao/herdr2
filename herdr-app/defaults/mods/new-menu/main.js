@@ -216,8 +216,8 @@ export default class NewMenu extends View {
     const runArgv = a.key === "cursor" && Array.isArray(a.run) && a.run[0] === "agent"
       ? ["cursor-agent", ...a.run.slice(1)]
       : a.run;
-    const args = { name: a.name, space: space?.id, argv: runArgv, worktree };
-    if (view === "conversation") args.view = view;
+    const normalizedView = String(view ?? "").trim().toLowerCase() === "conversation" ? "conversation" : "terminal";
+    const args = { name: a.name, space: space?.id, argv: runArgv, worktree, view: normalizedView };
     if (worktreeName) args.worktree_name = worktreeName;
     if (folder) args.folder = folder;
     run("tab.new", args);
@@ -226,7 +226,8 @@ export default class NewMenu extends View {
     const t = theme();
     const { space, currentDir } = this.syncGitRepo(cx);
     const canUseWorktree = Boolean(this.gitRepo);
-    const view = String(shared(VIEW_KEY) ?? "processing") === "conversation" ? "conversation" : "processing";
+    const savedView = String(shared(VIEW_KEY) ?? "").trim().toLowerCase();
+    const view = savedView === "conversation" ? "conversation" : "terminal";
     const winInfo = window();
     const isWinLocal = winInfo?.platform === "windows" && !space?.machine;
     const installedWinShells = Array.isArray(winInfo?.shells)
@@ -356,7 +357,7 @@ export default class NewMenu extends View {
           .justify_between()
           .child(div().text_size(11).text_color(t.dim).child(tr("Start an agent", "启动智能体")))
           .child(h_flex().gap(4).items_center()
-            .child(modeChip("processing", tr("Processing", "处理视图"), view === "processing", VIEW_KEY, "nm-view"))
+            .child(modeChip("terminal", tr("Terminal", "终端视图"), view === "terminal", VIEW_KEY, "nm-view"))
             .child(modeChip("conversation", tr("Conversation", "对话视图"), view === "conversation", VIEW_KEY, "nm-view"))),
       )
       .child(

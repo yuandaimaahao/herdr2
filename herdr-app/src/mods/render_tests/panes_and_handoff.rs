@@ -88,7 +88,7 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
     nm_calls
         .borrow_mut()
         .shared
-        .insert("new-menu.agent-mode".into(), json!("acp"));
+        .insert("new-menu.agent-view".into(), json!("terminal"));
     let nm_policy = Policy::new()
         .with_storage_path(staged.0.join("store-nm-win.json"))
         .with_capabilities(
@@ -152,18 +152,14 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
         nm_calls.borrow().effects.iter().any(|(fn_name, args)| {
             fn_name == "run"
                 && args.first().and_then(Value::as_str) == Some("tab.new")
+                && args.get(1).and_then(|v| v.get("view")).and_then(Value::as_str) == Some("terminal")
                 && args
                     .get(1)
-                    .and_then(|v| v.get("acp"))
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                && args
-                    .get(1)
-                    .and_then(|v| v.get("agent"))
-                    .and_then(Value::as_str)
-                    == Some("claude")
+                    .and_then(|v| v.get("argv"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| a.first().and_then(Value::as_str) == Some("claude"))
         }),
-        "ACP launch should dispatch tab.new with acp: true so workspace jumps to the new tab: {:?}",
+        "CLI launch should dispatch tab.new with argv and terminal view: {:?}",
         nm_calls.borrow().effects
     );
 
@@ -206,12 +202,12 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
         "Empty installed Windows shells list should hide chip row: {nm_empty_shells_tree}"
     );
 
-    // 4b. Antigravity (`agy`) is enabled in ACP mode and launches `agent: "agy"`.
+    // 4b. Antigravity (`agy`) is enabled and launches its CLI argv.
     let agy_calls = Rc::new(RefCell::new(Calls::default()));
     agy_calls
         .borrow_mut()
         .shared
-        .insert("new-menu.agent-mode".into(), json!("acp"));
+        .insert("new-menu.agent-view".into(), json!("terminal"));
     let agy_policy = Policy::new()
         .with_storage_path(staged.0.join("store-nm-agy.json"))
         .with_capabilities(
@@ -248,37 +244,25 @@ fn split_pane_names_merged_tabs_and_windows_shells(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(
         agy_tree.contains("Antigravity"),
-        "Antigravity row missing in new-menu ACP mode: {agy_tree}"
-    );
-    assert!(
-        !agy_tree.contains("CLI only"),
-        "Antigravity must be ACP-enabled, not CLI only: {agy_tree}"
-    );
-    assert!(
-        !agy_tree.contains("仅终端"),
-        "Antigravity must be ACP-enabled, not 仅终端: {agy_tree}"
+        "Antigravity row missing in new-menu: {agy_tree}"
     );
     assert!(
         agy_calls.borrow().effects.iter().any(|(fn_name, args)| {
             fn_name == "run"
                 && args.first().and_then(Value::as_str) == Some("tab.new")
+                && args.get(1).and_then(|v| v.get("view")).and_then(Value::as_str) == Some("terminal")
                 && args
                     .get(1)
-                    .and_then(|v| v.get("acp"))
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                && args
-                    .get(1)
-                    .and_then(|v| v.get("agent"))
-                    .and_then(Value::as_str)
-                    == Some("agy")
+                    .and_then(|v| v.get("argv"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| a.first().and_then(Value::as_str) == Some("agy"))
                 && args
                     .get(1)
                     .and_then(|v| v.get("folder"))
                     .and_then(Value::as_str)
                     == Some("/fixture/project")
         }),
-        "Antigravity ACP launch should map antigravity -> agent: \"agy\": {:?}",
+        "Antigravity CLI launch should use argv agy: {:?}",
         agy_calls.borrow().effects
     );
 

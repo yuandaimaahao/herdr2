@@ -1015,7 +1015,7 @@ test("agents worktree_tree mounts discovered temp worktrees separately and exclu
     },
     discoveredWorktrees: {
       r1: [
-        { path: "/state/herdr2/default/pair/worktrees/herdr2-wt-sub", branch: "(detached)", detached: true, name: "herdr2-wt-sub", mainFolder: "/repo/herdr2", mainAgentFolder: "/repo/herdr2", mainSpaceId: "sp-main", subAgentAddr: "a_sub", subAgentName: "Codex (a_sub)", mainAgentAddr: "t1", repo: "r1", isTempWorktree: true, category: "temp" },
+        { path: "/state/herdr2/default/pair/worktrees/herdr2-wt-sub", branch: "(detached)", detached: true, name: "herdr2-wt-sub", mainFolder: "/repo/herdr2", mainAgentFolder: "/repo/herdr2", mainSpaceId: "sp-main", subAgentAddr: "a_sub", subAgentName: "Codex (a_sub)", hasLiveSub: true, mainAgentAddr: "t1", mainAgentName: "Main", repo: "r1", isTempWorktree: true, category: "temp" },
       ],
     },
     hasRemote: false,
@@ -1025,8 +1025,12 @@ test("agents worktree_tree mounts discovered temp worktrees separately and exclu
   const mainGrp = built.groups.find((g: any) => g.spaceId === "sp-main");
   expect(mainGrp.worktrees.map((w: any) => ({ isTemp: Boolean(w.isTempWorktree), label: w.label }))).toEqual([
     { isTemp: false, label: "feat-1" },
-    { isTemp: true, label: "Codex (a_sub)" },
+    { isTemp: true, label: "herdr2-wt-sub" },
   ]);
+  const tempNode = mainGrp.worktrees.find((w: any) => w.isTempWorktree);
+  expect(tempNode.subAgentName).toBe("Codex (a_sub)");
+  expect(tempNode.worktreeName).toBe("herdr2-wt-sub");
+  expect(tempNode.hasLiveSub).toBe(true);
   const summary = summarizeGroupWorktreeMerge(mainGrp);
   expect(summary?.total).toBe(1);
   const batch = buildWorktreeBatchMergeOverlaySpec(mainGrp, { spaceById });

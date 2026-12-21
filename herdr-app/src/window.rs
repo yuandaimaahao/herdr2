@@ -5887,11 +5887,12 @@ impl AppWindow {
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let acp = a.get("acp").and_then(Value::as_bool) == Some(true);
                 let requested_view = Self::arg(a, "view").map(|v| v.trim().to_ascii_lowercase());
-                if let Some(view) = requested_view.as_deref()
-                    && !matches!(view, "processing" | "conversation")
-                {
-                    return self.fail("tab.new view is \"processing\" or \"conversation\"");
-                }
+                let requested_view = match requested_view.as_deref() {
+                    None => None,
+                    Some("terminal" | "processing") => Some("terminal".to_owned()),
+                    Some("conversation") => Some("conversation".to_owned()),
+                    Some(_) => return self.fail("tab.new view is \"terminal\" or \"conversation\""),
+                };
                 let shell = Self::owned(a, "shell");
                 let model = Self::arg(a, "model");
                 let effort = Self::arg(a, "effort");
@@ -5923,9 +5924,11 @@ impl AppWindow {
                 if requested_view.as_deref() == Some("conversation")
                     && let Ok(ref created) = r
                     && let Some(addr) = created["terminal"].as_str()
-                    && let Some(obj) = self.live.get_mut(addr).and_then(Value::as_object_mut)
                 {
-                    obj.entry("labels").or_insert_with(|| json!({}))["herdr.view"] = json!("peek");
+                    if let Some(obj) = self.live.get_mut(addr).and_then(Value::as_object_mut) {
+                        obj.entry("labels").or_insert_with(|| json!({}))["herdr.view"] = json!("peek");
+                    }
+                    Self::write_core_label(self.core.clone(), addr.to_owned(), "herdr.view", "peek".to_owned(), cx);
                 }
                 self.answer(r);
             }

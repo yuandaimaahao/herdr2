@@ -99,24 +99,16 @@ fn brand_and_panel_buttons_render_by_default(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert!(
-        welcome_agents.contains("w-agents-page"),
-        "Welcome page 4 must render Agents & ACP setup: {welcome_agents}"
+        welcome_agents.contains("CLI Agents and Herdr2 Skills"),
+        "Welcome page 4 must render CLI Agents and Skills setup: {welcome_agents}"
     );
     assert!(
-        welcome_agents.contains("w-agents-install-missing"),
-        "Welcome page 4 must offer installing missing adapters: {welcome_agents}"
+        welcome_agents.contains("welcome-install-skills"),
+        "Welcome page 4 must offer installing Skills: {welcome_agents}"
     );
     assert!(
-        welcome_agents.contains("w-acp-config-card"),
-        "Welcome page 4 must render ACP configuration card: {welcome_agents}"
-    );
-    assert!(
-        welcome_agents.contains("w-acp-auto-install"),
-        "Welcome page 4 must render auto-install toggle: {welcome_agents}"
-    );
-    assert!(
-        welcome_agents.contains("w-acp-inject-mcp"),
-        "Welcome page 4 must render inject-mcp toggle: {welcome_agents}"
+        !welcome_agents.contains("w-acp-config-card") && !welcome_agents.contains("w-acp-inject-mcp"),
+        "Welcome page 4 must not render ACP/MCP configuration: {welcome_agents}"
     );
 
     let settings = describe(

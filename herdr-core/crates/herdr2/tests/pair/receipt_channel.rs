@@ -7,7 +7,7 @@ fn setup() -> (Session, String, String) {
     init_git_repo(&repo);
     let main = run_fake(&s, &["--keep", "--cwd", repo.to_str().unwrap(), "--prompt", "ready"]);
     wait_until("main ready", || get(&s, &main)["turn"] == 1);
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let script = s.root.join("submit.py");
     std::fs::write(&script, r#"
 import json,os,pathlib,subprocess,sys

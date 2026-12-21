@@ -46,8 +46,8 @@ export const agentsViewMethods = {
           .child(v_flex().gap(3)
             .child(this.heading(t, this.tr("CLI Agents", "CLI 智能体")))
             .child(div().text_size(12).text_color(t.dim).child(this.tr(
-              "Herdr2 runs each agent through its native CLI. The conversation and processing views use the same session.",
-              "Herdr2 通过智能体原生 CLI 运行。对话视图与处理视图共享同一个会话。",
+              "Herdr2 runs each agent through its native CLI. The conversation and terminal views use the same session.",
+              "Herdr2 通过智能体原生 CLI 运行。对话视图与终端视图共享同一个会话。",
             ))))
           .child(button("st-ag-detect", busy ? this.tr("Detecting…", "检测中…") : this.tr("Detect CLI", "检测 CLI"), (_e, nextCx) => {
             if (!busy && typeof this.refreshAgentsDetection === "function") this.refreshAgentsDetection(nextCx);

@@ -1521,7 +1521,7 @@ test("Agents & ACP dedicated settings page merges CLI/ACP detection, manages ada
   const cx = { notify() {}, spawn(fn: (c: any) => Promise<void>) { pending.push(fn(cx)); } };
 
   view.saveAcpConfig(
-    { autoInstall: false, registryUrl: "https://mirror.example/registry.json", defaultPermissions: "approve-all", injectMcp: false },
+    { autoInstall: false, registryUrl: "https://mirror.example/registry.json", defaultPermissions: "approve-all" },
     cx,
   );
   await Promise.all(pending.splice(0));
@@ -1534,8 +1534,6 @@ test("Agents & ACP dedicated settings page merges CLI/ACP detection, manages ada
     "https://mirror.example/registry.json",
     "--default-permissions",
     "approve-all",
-    "--inject-mcp",
-    "false",
     "--on",
     "gpu-box",
     "--json",
@@ -1704,7 +1702,7 @@ test("Agents & ACP lists all supported agents, distinguishes npx fallback from i
   view.launchAgentToInstall(hermesRow, cx);
   await Promise.all(pending.splice(0));
   expect(ran[3].cmd).toBe("tab.new");
-  expect(ran[3].args.name).toContain("ACP");
+  expect(ran[3].args.name).toContain("Hermes");
   expect(ran[3].args.argv).toEqual(["claude", "--dangerously-skip-permissions"]);
   expect(ran[3].args.model).toBe("claude-sonnet-4-5");
   expect(ran[3].args.effort).toBe("high");
@@ -1712,7 +1710,7 @@ test("Agents & ACP lists all supported agents, distinguishes npx fallback from i
   expect(view.agentAiInstallTargetId).toBeNull();
   expect(closed).toBe(4);
   expect(toasts[toasts.length - 1].title).toContain("Claude Code");
-  expect(toasts[toasts.length - 1].title).toContain("ACP");
+  expect(toasts[toasts.length - 1].title).toContain("Hermes");
 
   // Toggling same row again closes panel cleanly.
   view.toggleAgentAiInstall(agyRow, cx);

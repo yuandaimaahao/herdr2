@@ -10,7 +10,7 @@ fn pair_codex_post_compact_reinjects_full_context_once_and_preserves_worker() {
     let repo = s.root.join("repo-postcompact");
     init_git_repo(&repo);
     let main_t = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
-    let bound = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    let bound = s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
     let sub_1 = bound["subAddr"].as_str().unwrap().to_owned();
 
     let run_hook = |terminal: &str, args: &[&str], payload: Value| -> Value {
@@ -212,7 +212,7 @@ fn pair_codex_post_tool_use_mid_turn_bind_and_postcompact_regression() {
         .or_else(|| term["terminal"]["address"].as_str())
         .unwrap_or_else(|| panic!("no address in {term}"))
         .to_owned();
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--lazy", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t, "--agent", "fake", "--lazy", "--sandbox", "false"]);
 
     let run_hook = |args: &[&str], payload: Value| -> Value {
         let mut cmd = s.cmd();
@@ -302,6 +302,8 @@ fn pair_codex_post_tool_use_mid_turn_bind_and_postcompact_regression() {
     s.json(&[
         "pair",
         "bind",
+        "--kind",
+        "acp",
         "--main",
         &main_t,
         "--agent",
@@ -376,7 +378,7 @@ fn pair_rebinding_the_same_worker_after_unbind_rejects_previous_confirmation() {
     init_git_repo(&repo);
     let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
     let bind = || {
-        s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
+        s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
         s.json(&["pair", "status", "--main", &main, "--compact"])["binding"].clone()
     };
     let confirm = |id: &str, role: &str| {
@@ -475,7 +477,7 @@ fn claude_guard_checks_worktree_before_delivering_a_mid_turn_notice() {
             serde_json::json!({"terminal":main,"source":source,"phase":"session-start",
             "payload":{"session_id":"guard-id","source":"startup"}}),
         );
-        s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
+        s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
         assert_eq!(guard(source, "owner/file").status.code(), Some(2));
         if source == "claude" {
             // The original holder and its pinned session survive, while the
@@ -548,7 +550,8 @@ fn resumed_claude_and_codex_sessions_receive_pair_hooks_and_bind_workers() {
 
         let status = s.json(&["pair", "status", "--main", &main_t, "--compact"]);
         assert!(status.get("manualCliMain").is_none(), "resumed {agent} must be managed: {status}");
-        let bound = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+        let bound =
+            s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
         assert!(bound["subAddr"].is_string(), "{agent}: {bound}");
 
         let mut cmd = s.cmd();

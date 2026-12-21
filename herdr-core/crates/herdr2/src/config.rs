@@ -126,7 +126,7 @@ impl Config {
     }
 
     pub fn inject_mcp(&self) -> bool {
-        self.inject_mcp.unwrap_or(true)
+        self.inject_mcp.unwrap_or(false)
     }
 
     pub fn effective_eager_cli_recoveries(&self, mem_abundant: bool) -> usize {
@@ -380,7 +380,7 @@ claude = ["my-claude-acp", "--flag"]
         assert!(!cfg.auto_install_adapters());
         assert_eq!(cfg.acp_registry_url.as_deref(), Some("https://mirror.example/registry.json"));
         assert!(Config::default().auto_install_adapters());
-        assert!(Config::default().inject_mcp());
+        assert!(!Config::default().inject_mcp());
         assert_eq!(cfg.agents["claude"], ["my-claude-acp", "--flag"]);
     }
 

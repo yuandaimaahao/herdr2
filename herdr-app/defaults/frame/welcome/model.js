@@ -18,13 +18,6 @@ export const AI_PROVIDERS = [
 export const AI_PAGE = 3;
 export const AGENTS_PAGE = 4;
 
-export const ACP_PERMISSIONS = [
-  { id: "approve-reads", en: "Approve Reads", zh: "批准只读" },
-  { id: "approve-all", en: "Approve All", zh: "全部批准" },
-  { id: "ask", en: "Ask", zh: "每次询问" },
-  { id: "deny-all", en: "Deny All", zh: "全部拒绝" },
-];
-
 export function normalizeUrl(url) {
   return String(url ?? "").trim().replace(/\/+$/, "");
 }
@@ -294,7 +287,7 @@ export function normalizeAdapterStatus(rawStdout) {
         ? parsed.custom_registry_url.trim()
         : null,
       defaultPermissions: String(parsed.default_permissions || "approve-reads").trim() || "approve-reads",
-      injectMcp: parsed.inject_mcp !== false,
+      injectMcp: false,
       configPath: String(parsed.config_path ?? ""),
       adapters,
     };

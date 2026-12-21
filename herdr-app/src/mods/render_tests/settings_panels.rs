@@ -857,8 +857,8 @@ fn settings_im_page_renders_agent_machine_model_effort_cwd_within_bounds(cx: &mu
 
     // Verify Agent execution controls exist cleanly in the rendered tree.
     assert!(tree.contains("im-agent-config"), "missing Agent Execution Defaults card: {tree}");
-    assert!(tree.contains("im-mode-acp"), "missing ACP mode option: {tree}");
-    assert!(tree.contains("im-mode-cli"), "missing CLI mode option: {tree}");
+    assert!(!tree.contains("im-mode-acp"), "ACP mode option must be removed: {tree}");
+    assert!(!tree.contains("im-mode-cli"), "CLI/ACP mode selector must be removed: {tree}");
     assert!(tree.contains("im-machine-local"), "missing local machine chip: {tree}");
     assert!(tree.contains("im-machine-ubuntu-wsl"), "missing remote machine chip: {tree}");
     assert!(tree.contains("st-drp-im-agent"), "missing Agent Type picker: {tree}");
@@ -1071,14 +1071,10 @@ export default class SettingsScrollProbe extends Real {
     pump(&mut visual);
     let on_agents = read_probe(&mut visual);
     assert_eq!(on_agents["section"], "agents");
-    assert!(
-        on_agents["agentsMax"]["y"].as_f64().unwrap_or(0.0) > 50.0,
-        "Agents & ACP section must overflow vertically to test scrolling: {on_agents}"
-    );
     assert_eq!(
         on_agents["agentsOff"]["y"].as_f64().unwrap_or(99.0),
         0.0,
-        "Agents & ACP must remain at y=0 after AI section scrolled: {on_agents}"
+        "CLI Agents section must remain at y=0 after AI section scrolled: {on_agents}"
     );
     assert_eq!(
         on_agents["aiOff"]["y"].as_f64().unwrap_or(0.0),
@@ -1086,27 +1082,7 @@ export default class SettingsScrollProbe extends Real {
         "AI section scroll position must be preserved when switching away: {on_agents}"
     );
 
-    // 3. Scroll down inside Agents & ACP to a different position and verify AI is unchanged.
-    visual.simulate_event(gpui::ScrollWheelEvent {
-        position: body_pt,
-        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-120.))),
-        modifiers: Modifiers::default(),
-        touch_phase: gpui::TouchPhase::Moved,
-    });
-    pump(&mut visual);
-    let after_agents_scroll = read_probe(&mut visual);
-    let agents_y = after_agents_scroll["agentsOff"]["y"].as_f64().unwrap_or(0.0);
-    assert!(
-        agents_y < -40.0,
-        "Agents & ACP should have scrolled down independently: {after_agents_scroll}"
-    );
-    assert_eq!(
-        after_agents_scroll["aiOff"]["y"].as_f64().unwrap_or(0.0),
-        ai_y,
-        "scrolling Agents & ACP must not affect AI section offset: {after_agents_scroll}"
-    );
-
-    // 4. Switch back to AI Assistant and verify its previous scroll offset is intact.
+    // 3. Switch back to AI Assistant and verify its previous scroll offset is intact.
     visual.simulate_click(point(px(24.), px(4.)), Modifiers::default());
     pump(&mut visual);
     let back_on_ai = read_probe(&mut visual);
@@ -1118,8 +1094,8 @@ export default class SettingsScrollProbe extends Real {
     );
     assert_eq!(
         back_on_ai["agentsOff"]["y"].as_f64().unwrap_or(0.0),
-        agents_y,
-        "switching back to AI must keep Agents & ACP's own scroll offset: {back_on_ai}"
+        0.0,
+        "switching back to AI must keep CLI Agents at top: {back_on_ai}"
     );
 }
 

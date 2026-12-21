@@ -3,7 +3,7 @@
 // free of GPUI/herdr imports so the logic is directly unit-testable.
 
 import { base, isManagedWorkerWorktreePath, place } from "./list_model.js";
-import { groupDiscoveredWorktreesByCategory } from "./temp_worktrees.js";
+import { groupDiscoveredWorktreesByCategory, tempWorktreeDisplayName } from "./temp_worktrees.js";
 
 export function normPath(p) {
   return String(p ?? "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
@@ -67,7 +67,7 @@ export function virtualWorktreeRow(wt, repo) {
     i: -1,
     w: {
       id,
-      name: isTemp && wt.subAgentName ? wt.subAgentName : wt.name,
+      name: isTemp ? (tempWorktreeDisplayName(wt) || wt.name) : wt.name,
       folder: wt.path,
       machine: wt.machine ?? null,
       active: false,
@@ -75,7 +75,7 @@ export function virtualWorktreeRow(wt, repo) {
     },
     g: {
       name: base(wt.mainAgentFolder || wt.mainFolder || ""),
-      branch: wt.branch,
+      branch: isTemp && wt.detached ? "" : wt.branch,
       top: wt.path,
       mainFolder: wt.mainAgentFolder || wt.mainFolder,
       repo,

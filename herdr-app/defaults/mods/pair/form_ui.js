@@ -4,16 +4,11 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { settings } from "herdr";
-import { ACP_PRESETS, CLI_PRESETS, EFFORT_LABELS } from "./reviewer_ui.js";
+import { CLI_PRESETS, EFFORT_LABELS } from "./reviewer_ui.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
 
-const PERMS = [
-  { id: "approve-all", en: "Approve All (Sandbox)", zh: "全放行（配合沙盒）" },
-  { id: "approve-reads", en: "Approve Reads", zh: "仅放行只读" },
-  { id: "ask", en: "Ask Every Time", zh: "每次确认" },
-];
 const CLI_PERMS = [
   { id: "approve-all", en: "Auto-Approve (YOLO + Sandbox)", zh: "自主放行（YOLO + 沙盒）" },
   { id: "ask", en: "Interactive Confirm", zh: "交互确认" },
@@ -23,9 +18,8 @@ const CLI_PERMS = [
  * previously set `--model` / `--effort` overrides when reset back to default (#9). */
 export function buildSubBindArgs(d, caps) {
   const model = String(d.model ?? "").trim();
-  const isCli = d.kind === "cli";
   const common = [
-    "--kind", isCli ? "cli" : "acp",
+    "--kind", "cli",
     "--agent", d.agent,
     "--permissions", d.permissions,
     "--sandbox", String(d.sandbox),
@@ -38,15 +32,12 @@ export function buildSubBindArgs(d, caps) {
     if (d.effort) common.push("--effort", d.effort);
     else if (d.hadEffort) common.push("--effort", "");
   }
-  if (!isCli && !caps.disableFast) common.push("--fast", String(Boolean(d.fast)));
-  if (isCli) {
-    const rawArgs = String(d.customArgsInput?.value?.() ?? "").trim();
-    const extraArgs = rawArgs ? rawArgs.split(/\s+/).filter(Boolean) : [];
-    if (extraArgs.length > 0) {
-      for (const a of extraArgs) common.push("--arg", a);
-    } else {
-      common.push("--clear-args");
-    }
+  const rawArgs = String(d.customArgsInput?.value?.() ?? "").trim();
+  const extraArgs = rawArgs ? rawArgs.split(/\s+/).filter(Boolean) : [];
+  if (extraArgs.length > 0) {
+    for (const a of extraArgs) common.push("--arg", a);
+  } else {
+    common.push("--clear-args");
   }
   return common;
 }
@@ -55,8 +46,6 @@ export function renderEffortAndFastRow(d, t, caps) {
   const accent = t.accent ?? "#3b82f6";
   const effortLabels = EFFORT_LABELS();
   const effortChoices = ["", ...caps.efforts];
-  const isCli = d.kind === "cli";
-  const fastActive = !isCli && !caps.disableFast && Boolean(d.fast);
 
   return h_flex()
     .gap(10)
@@ -125,51 +114,6 @@ export function renderEffortAndFastRow(d, t, caps) {
               }),
             ),
         ),
-    )
-    // Hide Fast Mode when `kind === "cli"` (matches reviewer_ui.js and Core's ACP-only fast flag, #9).
-    .when(!isCli, (row) =>
-      row.child(
-        v_flex()
-          .w(104)
-          .flex_none()
-          .gap(5)
-          .child(
-            div()
-              .text_size(12)
-              .text_color(caps.disableFast ? t.dim : t.muted)
-              .child(tr("Fast Mode", "Fast 加速")),
-          )
-          .child(
-            h_flex()
-              .id("pair-fast-toggle")
-              .w_full()
-              .h(28)
-              .px(8)
-              .rounded(7)
-              .border_1()
-              .border_color(fastActive ? accent : t.border)
-              .bg(fastActive ? accent : t.raised)
-              .items_center()
-              .justify_center()
-              .text_size(11.5)
-              .when(fastActive, (s) => s.font_semibold())
-              .text_color(caps.disableFast ? t.dim : (fastActive ? (t.solid_foreground ?? "#ffffff") : t.muted))
-              .when(caps.disableFast, (el) =>
-                el.opacity(0.35).tooltip(caps.disabledFastTip),
-              )
-              .when(!caps.disableFast, (el) =>
-                el
-                  .cursor_pointer()
-                  .when(!fastActive, (s) => s.hover((h) => h.bg(t.hover).text_color(t.foreground)))
-                  .tooltip(tr("Enable Fast mode for faster execution (uses more quota)", "开启 Fast 加速模式（速度更快，消耗更多额度）"))
-                  .on_click((_e, cx) => {
-                    d.fast = !d.fast;
-                    cx.notify();
-                  }),
-              )
-              .child(caps.fastEmbedded ? tr("⚡ Built-in", "⚡ 模型自带") : "⚡ Fast"),
-          ),
-      ),
     );
 }
 
@@ -179,55 +123,18 @@ export function renderSubConfigFields(d, t, caps) {
     .child(
       v_flex()
         .gap(6)
-        .child(div().text_size(12).text_color(t.muted).child(tr("Sub-Agent Execution Mode", "副手运行形态")))
-        .child(
-          h_flex()
-            .gap(6)
-            .child(
-              d.pill(
-                "pair-kind-acp",
-                tr("Headless ACP (Recommended)", "无头 ACP（推荐）"),
-                d.kind !== "cli",
-                (_e, cx) => {
-                  d.kind = "acp";
-                  if (!ACP_PRESETS.includes(d.agent)) {
-                    d.selectAgent("codex");
-                  }
-                  cx.notify();
-                },
-              ),
-            )
-            .child(
-              d.pill(
-                "pair-kind-cli",
-                tr("Background CLI (PTY)", "后台 CLI（PTY）"),
-                d.kind === "cli",
-                (_e, cx) => {
-                  d.kind = "cli";
-                  if (d.permissions === "approve-reads") {
-                    d.permissions = "ask";
-                  }
-                  cx.notify();
-                },
-              ),
-            ),
-        ),
-    )
-    .child(
-      v_flex()
-        .gap(6)
         .child(
           div()
             .text_size(12)
             .text_color(t.muted)
-            .child(d.kind === "cli" ? tr("CLI Sub-Agent Preset", "选择 CLI 副 Agent 预设") : tr("ACP Sub-Agent Preset", "选择 ACP 副 Agent 预设")),
+            .child(tr("CLI Sub-Agent Preset", "选择 CLI 副 Agent 预设")),
         )
         .child(
           h_flex()
             .flex_wrap()
             .gap(6)
             .children(
-              (d.kind === "cli" ? CLI_PRESETS : ACP_PRESETS).map((preset) => {
+              CLI_PRESETS.map((preset) => {
                 const inst = d.catalog?.[preset]?.installed;
                 const label = inst ? `${preset} ●` : preset;
                 return d.pill(`pair-ag-${preset}`, label, d.agent === preset, (_e, cx) => {
@@ -240,25 +147,23 @@ export function renderSubConfigFields(d, t, caps) {
     )
     .child(d.renderModelDropdown(t, caps))
     .child(renderEffortAndFastRow(d, t, caps))
-    .when(d.kind === "cli", (el) =>
-      el.child(
-        v_flex()
-          .gap(5)
-          .child(div().text_size(12).text_color(t.muted).child(tr("Custom CLI Arguments (optional)", "自定义 CLI 参数（可选）")))
-          .child(
-            Input.new(d.customArgsInput)
-              .id("pair-cli-args-input")
-              .w_full()
-              .h(28)
-              .px(9)
-              .rounded(7)
-              .border_1()
-              .border_color(t.input ?? t.border)
-              .bg(t.raised)
-              .text_size(11.8)
-              .text_color(t.foreground),
-          ),
-      ),
+    .child(
+      v_flex()
+        .gap(5)
+        .child(div().text_size(12).text_color(t.muted).child(tr("Custom CLI Arguments (optional)", "自定义 CLI 参数（可选）")))
+        .child(
+          Input.new(d.customArgsInput)
+            .id("pair-cli-args-input")
+            .w_full()
+            .h(28)
+            .px(9)
+            .rounded(7)
+            .border_1()
+            .border_color(t.input ?? t.border)
+            .bg(t.raised)
+            .text_size(11.8)
+            .text_color(t.foreground),
+        ),
     )
     .child(
       v_flex()
@@ -269,7 +174,7 @@ export function renderSubConfigFields(d, t, caps) {
             .flex_wrap()
             .gap(6)
             .children(
-              (d.kind === "cli" ? CLI_PERMS : PERMS).map((pm) =>
+              CLI_PERMS.map((pm) =>
                 d.pill(`pair-pm-${pm.id}`, tr(pm.en, pm.zh), d.permissions === pm.id, (_e, cx) => {
                   d.permissions = pm.id;
                   cx.notify();
@@ -312,7 +217,7 @@ export function renderSubConfigFields(d, t, caps) {
           d.toggleRow(
             "pair-tg-autobind",
             tr("Auto-Bind New Main Sessions", "新开主会话自动绑定默认副手"),
-            tr("Bind and immediately start your default sub-agent for new supported ACP & CLI sessions.", "新启动的受支持主会话自动绑定并立即启动默认副手。"),
+            tr("Bind and immediately start your default sub-agent for new supported CLI sessions.", "新启动的受支持 CLI 主会话自动绑定并立即启动默认副手。"),
             d.autoBindNew,
             (_e, cx) => { d.toggleAutoBindNew(cx); },
           ),

@@ -23,7 +23,9 @@ fn explore_preserves_pending_worker_and_denies_writes() {
     let repo = s.root.join("owner");
     init_git_repo(&repo);
     let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
-    let bind = |sandbox: &str| s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", sandbox]);
+    let bind = |sandbox: &str| {
+        s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", sandbox])
+    };
     let cmd = ["pair", "explore", "--mode", "restricted", "--main", &main, repo.to_str().unwrap()];
     bind("false");
     assert!(!s.h2(&cmd).status.success());
@@ -64,6 +66,8 @@ fn worker_explore_reuses_bound_worker_context_and_owner_baseline() {
     let bound = s.json(&[
         "pair",
         "bind",
+        "--kind",
+        "acp",
         "--main",
         &main,
         "--agent",
@@ -134,7 +138,20 @@ fn worker_explore_preserves_pending_and_rework_checkout() {
     let repo = s.root.join("owner");
     init_git_repo(&repo);
     let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--auto-sync-context", "false"]);
+    s.json(&[
+        "pair",
+        "bind",
+        "--kind",
+        "acp",
+        "--main",
+        &main,
+        "--agent",
+        "fake",
+        "--sandbox",
+        "false",
+        "--auto-sync-context",
+        "false",
+    ]);
     let dispatched =
         s.json(&["pair", "dispatch", "--main", &main, "--sync-context", "false", "SH:echo pending >> hello.txt"]);
     assert_eq!(dispatched["status"], "pending", "{dispatched}");
@@ -188,6 +205,8 @@ fn worker_explore_rejects_drift_failures_busy_and_takeover() {
     let bound = s.json(&[
         "pair",
         "bind",
+        "--kind",
+        "acp",
         "--main",
         &main,
         "--agent",
@@ -255,6 +274,8 @@ fn worker_explore_reports_only_new_drift_paths_on_pending_checkout() {
     let bound = s.json(&[
         "pair",
         "bind",
+        "--kind",
+        "acp",
         "--main",
         &main,
         "--agent",
@@ -311,7 +332,20 @@ fn worker_explore_accepts_only_valid_final_acp_reply() {
     let repo = s.root.join("owner");
     init_git_repo(&repo);
     let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--auto-sync-context", "false"]);
+    s.json(&[
+        "pair",
+        "bind",
+        "--kind",
+        "acp",
+        "--main",
+        &main,
+        "--agent",
+        "fake",
+        "--sandbox",
+        "false",
+        "--auto-sync-context",
+        "false",
+    ]);
     let ok = s.json(&["pair", "explore", "--main", &main, "EXPLORE_PROGRESS_OK"]);
     assert_eq!(ok["mode"], "worker", "{ok}");
     assert_eq!(ok["findings"]["summary"], "progress-ok", "{ok}");
@@ -532,6 +566,8 @@ fn worker_explore_terminates_blocked_turn_before_unlock() {
     s.json(&[
         "pair",
         "bind",
+        "--kind",
+        "acp",
         "--main",
         &main,
         "--agent",
@@ -628,7 +664,7 @@ fn inspect_tracks_reversions_and_never_approves() {
     let repo = s.root.join("owner");
     init_git_repo(&repo);
     let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let dispatch = |task: &str| {
         s.json(&["pair", "dispatch", "--main", &main, "--sync-context", "false", "--verify", "test -f hello.txt", task])
     };
@@ -675,7 +711,7 @@ fn main_acp_is_metered_once_and_plan_aliases_compact_status() {
     init_git_repo(&repo);
     let main = run_fake(&s, &["--cwd", repo.to_str().unwrap(), "--prompt", "ready"]);
     wait_until("main ready", || get(&s, &main)["turn"].as_u64().is_some_and(|t| t >= 1));
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let compact = || s.json(&["pair", "status", "--compact", "--main", &main]);
     let idle = compact();
     assert_eq!(idle["binding"]["reviewerEnabled"], false);

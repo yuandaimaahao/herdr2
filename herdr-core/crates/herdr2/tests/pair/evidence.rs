@@ -13,7 +13,22 @@ fn setup(steps: Value) -> (Session, String, std::path::PathBuf) {
 #[test]
 fn mixed_evidence_stays_separate_and_is_rechecked_before_merge() {
     let (s, main, plan) = setup(json!([]));
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+    s.json(&[
+        "pair",
+        "bind",
+        "--kind",
+        "acp",
+        "--reviewer-kind",
+        "acp",
+        "--main",
+        &main,
+        "--agent",
+        "fake",
+        "--reviewer",
+        "fakerev",
+        "--sandbox",
+        "false",
+    ]);
     let script = s.root.join("mixed.sh");
     std::fs::write(&script,r#"set -eu
 id=$(printf '%s\n' "$H2_TEST_PROMPT" | sed -n 's/.*\[Pair Dispatch \(dp_[^]]*\)\].*/\1/p' | head -n1)
@@ -71,7 +86,22 @@ echo '<pair-result>{"changed":true,"repos":["alpha","beta"],"targets":["hello.tx
 #[test]
 fn missing_external_receipt_evidence_cannot_be_approved() {
     let (s, main, _) = setup(json!([]));
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+    s.json(&[
+        "pair",
+        "bind",
+        "--kind",
+        "acp",
+        "--reviewer-kind",
+        "acp",
+        "--main",
+        &main,
+        "--agent",
+        "fake",
+        "--reviewer",
+        "fakerev",
+        "--sandbox",
+        "false",
+    ]);
     let d=s.json(&["pair","dispatch","--main",&main,"--sync-context","false",r#"SH:echo local >> hello.txt; echo '<pair-result>{"changed":true,"repos":["remote/x"],"targets":["hello.txt"]}</pair-result>'"#]);
     assert_eq!(d["status"], "changes_requested", "{d}");
     assert!(d["evidenceIssues"][0].as_str().unwrap().contains("remote/x"), "{d}");
@@ -119,6 +149,10 @@ fn restricted_acp_gates_tools_and_protects_the_checkout() {
     let bind = [
         "pair",
         "bind",
+        "--kind",
+        "acp",
+        "--reviewer-kind",
+        "acp",
         "--main",
         &main,
         "--agent",
@@ -137,6 +171,10 @@ fn restricted_acp_gates_tools_and_protects_the_checkout() {
     let config = s.json(&[
         "pair",
         "config-set",
+        "--kind",
+        "acp",
+        "--reviewer-kind",
+        "acp",
         "--agent",
         "fake",
         "--reviewer",
@@ -185,7 +223,7 @@ echo local >> hello.txt
         ),
     )
     .unwrap();
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let d = s.json(&[
         "pair",
         "dispatch",
@@ -232,7 +270,7 @@ fn pure_external_patch_with_the_same_filename_is_never_a_local_edit() {
 id=$(printf '%s\n' "$H2_TEST_PROMPT" | sed -n 's/.*\[Pair Dispatch \(dp_[^]]*\)\].*/\1/p' | head -n1)
 printf 'diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-before\n+outside\n' | "$H2_BIN" pair patch export --id "$id" --source svc --stdin
 "#).unwrap();
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let d = s.json(&[
         "pair",
         "dispatch",

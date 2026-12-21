@@ -1580,8 +1580,8 @@ export default class Peek extends View {
       const curPane = panes().find((p) => p.terminal === terminal) ?? null;
       if (!supportsPairMain(curTerm, curPane) && pairCmd.action !== "unbind" && pairCmd.action !== "ls" && pairCmd.action !== "config") {
         this.error = tr(
-          "Pair Mode is only supported on ACP sessions or Claude Code, Codex, Antigravity (agy), ZCode, and DeepSeek Harness (dsh-tui) CLIs.",
-          "副手协同仅支持 ACP 会话，或 Claude Code、Codex、Antigravity (agy)、ZCode、DeepSeek Harness (dsh-tui) 命令行。",
+          "Pair Mode is only supported on Claude Code, Codex, Antigravity (agy), ZCode, and DeepSeek Harness (dsh-tui) CLIs.",
+          "副手协同仅支持 Claude Code、Codex、Antigravity (agy)、ZCode、DeepSeek Harness (dsh-tui) 命令行。",
         );
         this.cx?.notify?.();
         return;

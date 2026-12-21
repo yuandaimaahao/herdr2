@@ -45,7 +45,7 @@ fn setup_delivery(commits: bool) -> (Session, String) {
     }
     let main = run_fake(&s, &["--keep", "--cwd", repo.to_str().unwrap(), "--prompt", "ready"]);
     wait_until("ready", || get(&s, &main)["turn"] == 1);
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     (s, main)
 }
 
@@ -124,7 +124,7 @@ fn cli_round_trip_without_mcp_uses_same_journal_and_rejects_identity_override() 
     init_git_repo(&repo);
     let main = run_fake(&s, &["--cwd", repo.to_str().unwrap(), "--prompt", "ready"]);
     wait_until("main ready", || get(&s, &main)["turn"] == 1);
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let script = s.root.join("worker_mail.py");
     std::fs::write(&script,r#"
 import os,json,subprocess

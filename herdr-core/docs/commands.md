@@ -2220,7 +2220,7 @@ Commands:
   bypass       Allow the bound main session to edit the paired repository directly for the current turn only
   config       Read global and per-workspace default Pair Mode configuration
   config-set   Update global Pair Mode default sub-agent configuration (`pair.json`)
-  bind         Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session. Prepares the isolated checkout and starts the worker immediately; failures and interactive startup prompts are reported on the binding
+  bind         Bind a background PTY CLI sub-agent to a main CLI (`t*`) session (legacy `--kind acp` still parses). Prepares the isolated checkout and starts the worker immediately; failures and interactive startup prompts are reported on the binding
   unbind       Unbind the paired sub-agent from a main session (optionally keeping its process alive)
   status       Show the paired sub-agent status, config, and recent dispatch history for a main session [alias: get]
   plan         Compatibility alias for status --compact. Legacy planning options are ignored
@@ -2276,7 +2276,7 @@ Options:
 ## h2 pair bind
 
 ```text
-Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session. Prepares the isolated checkout and starts the worker immediately; failures and interactive startup prompts are reported on the binding
+Bind a background PTY CLI sub-agent to a main CLI (`t*`) session (legacy `--kind acp` still parses). Prepares the isolated checkout and starts the worker immediately; failures and interactive startup prompts are reported on the binding
 
 Usage: h2 pair bind [OPTIONS]
 
@@ -2288,13 +2288,13 @@ Options:
           Main agent or terminal (`t*`, `a*`, or name). Defaults to current `$H2_AGENT_ID` / `$H2_TERMINAL_ID`
 
       --agent <AGENT>
-          ACP sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...) or custom command spec. Omit to use default
+          CLI sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...) or custom command spec. Omit to use default
 
       --kind <KIND>
-          Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`)
+          Sub-agent execution plane: `cli` (default, background PTY CLI `t*`) or legacy `acp` (headless ACP `a*`)
 
           Possible values:
-          - acp: Headless ACP agent session (`a*`); `agent` names an ACP preset or command spec
+          - acp: Legacy headless ACP agent session (`a*`); `agent` names an ACP preset or command spec
           - cli: Background PTY CLI session (`t*`); `agent` may stay empty and `argv` carries the command line
 
       --cli
@@ -2318,7 +2318,7 @@ Options:
           [possible values: true, false]
 
       --permissions <PERMISSIONS>
-          ACP permission policy (`approve-all` by default)
+          Permission policy (`approve-all` by default)
           
           [possible values: approve-all, approve-reads, deny-all, ask]
 
@@ -2347,14 +2347,14 @@ Options:
           Optional system prompt appended to the sub-agent
 
       --reviewer-access <REVIEWER_ACCESS>
-          Reviewer access. Restricted requires ACP and Linux bwrap on the target
+          Legacy reviewer access policy (`prompt` is the only supported mode)
 
           Possible values:
           - prompt:     Read-only instructions and local post-turn checks
           - restricted: ACP read permission requests only, read-only Linux mounts for the checkout and owner
 
       --reviewer <AGENT>
-          Enable an independent reviewer agent (`<AGENT>` ACP preset)
+          Enable an independent reviewer agent (`<AGENT>` CLI preset)
 
       --reviewer-enabled <REVIEWER_ENABLED>
           Enable/disable the reviewer (`--no-reviewer` removes it entirely)
@@ -2365,10 +2365,10 @@ Options:
           Disable and remove the bound reviewer
 
       --reviewer-kind <REVIEWER_KIND>
-          Reviewer execution plane: `acp` (default) or `cli`
+          Reviewer execution plane: `cli` (default) or legacy `acp`
 
           Possible values:
-          - acp: Headless ACP agent session (`a*`); `agent` names an ACP preset or command spec
+          - acp: Legacy headless ACP agent session (`a*`); `agent` names an ACP preset or command spec
           - cli: Background PTY CLI session (`t*`); `agent` may stay empty and `argv` carries the command line
 
       --reviewer-cli
@@ -2480,16 +2480,16 @@ Usage: h2 pair config-set [OPTIONS]
 
 Options:
       --agent <AGENT>
-          Default ACP sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...)
+          Default CLI sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...)
 
       --json
           JSON output even in a terminal
 
       --kind <KIND>
-          Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`)
+          Sub-agent execution plane: `cli` (default, background PTY CLI `t*`) or legacy `acp` (headless ACP `a*`)
 
           Possible values:
-          - acp: Headless ACP agent session (`a*`); `agent` names an ACP preset or command spec
+          - acp: Legacy headless ACP agent session (`a*`); `agent` names an ACP preset or command spec
           - cli: Background PTY CLI session (`t*`); `agent` may stay empty and `argv` carries the command line
 
       --cli
@@ -2513,7 +2513,7 @@ Options:
           [possible values: true, false]
 
       --permissions <PERMISSIONS>
-          Default ACP permission policy (`approve-all`, `approve-reads`, `ask`, `deny-all`)
+          Default permission policy (`approve-all`, `ask`, or legacy `approve-reads`/`deny-all`)
           
           [possible values: approve-all, approve-reads, deny-all, ask]
 
@@ -2552,14 +2552,14 @@ Options:
           - nudge:        Never block; inject a non-blocking delegation reminder on direct local edits
 
       --reviewer-access <REVIEWER_ACCESS>
-          Reviewer access. Restricted requires ACP and Linux bwrap on the target
+          Legacy reviewer access policy (`prompt` is the only supported mode)
 
           Possible values:
           - prompt:     Read-only instructions and local post-turn checks
           - restricted: ACP read permission requests only, read-only Linux mounts for the checkout and owner
 
       --reviewer <AGENT>
-          Enable an independent reviewer agent (`<AGENT>` ACP preset)
+          Enable an independent reviewer agent (`<AGENT>` CLI preset)
 
       --reviewer-enabled <REVIEWER_ENABLED>
           Enable/disable the reviewer (`--no-reviewer` removes it entirely)
@@ -2570,10 +2570,10 @@ Options:
           Shorthand for `--reviewer-no-reviewer`: disable and remove the bound reviewer
 
       --reviewer-kind <REVIEWER_KIND>
-          Reviewer execution plane: `acp` (default) or `cli`
+          Reviewer execution plane: `cli` (default) or legacy `acp`
 
           Possible values:
-          - acp: Headless ACP agent session (`a*`); `agent` names an ACP preset or command spec
+          - acp: Legacy headless ACP agent session (`a*`); `agent` names an ACP preset or command spec
           - cli: Background PTY CLI session (`t*`); `agent` may stay empty and `argv` carries the command line
 
       --reviewer-cli

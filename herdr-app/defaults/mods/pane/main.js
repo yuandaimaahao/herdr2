@@ -793,7 +793,7 @@ export default class Pane extends View {
         showHandoffBtns && supportsPairMain(term, p),
         (el) => {
           const pairAgent = String(term?.labels?.["pair.agent"] || "").trim();
-          const pairKind = String(term?.labels?.["pair.kind"] || "acp").trim().toLowerCase() === "cli" ? "CLI" : "ACP";
+          const pairKind = String(term?.labels?.["pair.kind"] || "cli").trim().toLowerCase() === "acp" ? "CLI" : "CLI";
           const pairStatus = String(term?.labels?.["pair.status"] || "").trim().toLowerCase();
           const pairTakeover = term?.labels?.["pair.takeover"] === "1";
           const pairPhase = String(term?.labels?.["pair.phase"] || (pairTakeover ? "taken_over" : pairStatus) || "").trim().toLowerCase();
@@ -844,7 +844,7 @@ export default class Pane extends View {
             ? (pairSubFull && (pairStatus === "dispatching" || pairStatus === "blocked")
               ? tr(`Click to Peek live ${pairKind} sub-agent (${pairSubFull}); right-click to manage Pair`, `点击直接 Peek ${pairKind} 副手 (${pairSubFull})；右键管理主从配置`)
               : tr(`Paired ${pairKind} sub-agent: ${pairAgent} (${pairPhase || "ready"}). Click to manage or Peek.`, `已绑定 ${pairKind} 副手：${pairAgent}（${pairPhase || "ready"}）。点击配置、Peek 或回滚。`))
-            : tr("Bind a paired ACP or CLI sub-agent to this main session (1-to-1 Pair Mode)", "为当前主会话绑定一个 ACP 或 CLI 副 Agent（1 对 1 主从协同）");
+            : tr("Bind a paired CLI sub-agent to this main session (1-to-1 Pair Mode)", "为当前主会话绑定一个 CLI 副手（1 对 1 主从协同）");
           return el.child(
             h_flex()
               .id(`ph-pair-${pane}`)
@@ -929,8 +929,8 @@ export default class Pane extends View {
             "agent.handoff",
             { source: p.terminal, kind: "send-context" },
             tr(
-              "Send recent conversation context (with optional note) directly to an open CLI or ACP agent",
-              "将当前会话的近期上下文直接发送给已开启的 CLI / ACP Agent（可附带备注信息）",
+              "Send recent conversation context (with optional note) directly to an open CLI agent",
+              "将当前会话的近期上下文直接发送给已开启的 CLI Agent（可附带备注信息）",
             ),
           ),
         ),

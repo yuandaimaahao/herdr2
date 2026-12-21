@@ -908,6 +908,7 @@ async fn eager_bind_starts_acp_worker_in_isolated_checkout() {
             PairBindParams {
                 main: Some(main_addr.clone()),
                 agent: Some(script.to_string_lossy().into()),
+                kind: Some(PairSubKind::Acp),
                 sandbox: Some(false),
                 ..Default::default()
             },
@@ -983,6 +984,7 @@ async fn eager_bind_exposes_acp_startup_failure_on_binding_and_labels() {
             PairBindParams {
                 main: Some(main_addr.clone()),
                 agent: Some(script.to_string_lossy().into()),
+                kind: Some(PairSubKind::Acp),
                 sandbox: Some(false),
                 ..Default::default()
             },
@@ -1050,6 +1052,7 @@ async fn eager_bind_multi_repo_prepares_checkout_launches_worker_and_releases_on
             PairBindParams {
                 main: Some(main_addr.clone()),
                 agent: Some(script.to_string_lossy().into()),
+                kind: Some(PairSubKind::Acp),
                 sandbox: Some(false),
                 ..Default::default()
             },
@@ -1142,6 +1145,7 @@ async fn auto_bind_new_session_starts_worker_eagerly() {
         let mut inner = core.pair.inner.lock().unwrap();
         inner.config.auto_bind_new_sessions = true;
         let mut spec = PairSubSpec::with_agent(script.to_string_lossy().into_owned());
+        spec.kind = PairSubKind::Acp;
         spec.sandbox = false;
         inner.config.default_sub = Some(spec);
     }

@@ -18,7 +18,7 @@ The Pair task card lists provider repositories with their location, backend, opt
 
 The Pair dialog separates worker status from task progress. Binding starts the worker immediately and the status pill distinguishes worker starting, awaiting your action in the worker terminal, ready, and failure; the panel keeps retry and open-worker affordances and surfaces CLI trust/login prompts and CLI startup errors without hiding them. Before the first managed CLI dispatch it shows whether Core has returned Pair instructions. While waiting, Copy binding check prepares a status-only message asking the main session to run `h2 pair status --compact`, verify the binding and report any existing task without authorizing edits or dispatching. Copy implementation request prepares a message for the main session without sending it; copy buttons only write to the clipboard. Check the target machine and checkout before taking over. Check elapsed time and receipt state. Read worker-reported checks and independent Core checks separately. Treat the current worker's CLI status bar or CLI configuration as observations only. After takeover use Finish and integrate to land Main edits directly. Applied changes still need a commit. The dialog shows live discard paths and known rollback conflicts. Confirming a discard sends the previewed dispatch ID and checkout fingerprint. Preview again after any changes.
 
-The Pair dialog offers prompt-based review with post-turn local checks, or restricted CLI review. Restricted mode requires the sandbox and Linux bwrap on the target host. Remote services control their own permissions.
+The Pair dialog offers prompt-based review with post-turn local checks. Remote services control their own permissions.
 
 The Pair dialog includes a compact **Task timeline** showing `binding.mailbox` metrics (unresolved count, decision wait, rework, duplicate dispatches), elapsed time, token usage, ordered messages (`progress` with optional structured `stage` for build/device progress, `question`, `proposal`, `blocked`, `decision`, `ack`), provider-verified acceptance evidence (separate from self-reported `workerCheck`), and collapsible older dispatches with review findings. Local human replies (`h2 pair reply`) are allowed only for matching pending `question`, `proposal` (option required), or `blocked` messages on the latest `dispatchId`/`taskRev` when `canReply` is true. Remote, stale, manual CLI, and legacy Core sessions are read-only. Replying never auto-wakes, auto-dispatches, merges, or approves; resume stopped workers explicitly.
 
@@ -51,6 +51,9 @@ default names. Use IDs from `ls` rather than guessing or acting on the wrong
 focused pane. `tab.new --worktree auto|always|off` isolates an agent session in
 a Core-owned Git worktree (`auto` only when the origin checkout is busy or
 dirty); merge it back from the pane header or with `h2 worktree merge <target>`.
+`tab.new --view terminal|conversation` selects the initial view: `terminal`
+(default, full terminal) or `conversation` (structured conversation view).
+`processing` is accepted as a legacy alias for `terminal`.
 
 ```sh
 herdr2 do space.new --name api --folder /path/to/api

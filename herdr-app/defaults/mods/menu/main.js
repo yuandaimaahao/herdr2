@@ -121,7 +121,7 @@ function items(p, git) {
               ...(!isSideChat ? [[tr("Fork session…", "会话分叉…"), "agent.handoff", { source: term.address, kind: "fork" }]] : []),
               ...(!isSideChat ? [[tr("Side chat (right panel)…", "旁路讨论（右侧面板）…"), "agent.handoff", { source: term.address, kind: "side-chat" }]] : []),
               ...(supportsPairMain(term, paneInfo)
-                ? [[term?.labels?.["pair.agent"] ? tr(`Pair sub-agent (${term.labels["pair.agent"]})…`, `管理副 Agent（${term.labels["pair.agent"]}）…`) : tr("Pair ACP sub-agent…", "绑定 ACP 副 Agent…"), "pair.dialog", { main: term.address }]]
+                ? [[term?.labels?.["pair.agent"] ? tr(`Pair sub-agent (${term.labels["pair.agent"]})…`, `管理副 Agent（${term.labels["pair.agent"]}）…`) : tr("Pair CLI sub-agent…", "绑定 CLI 副手…"), "pair.dialog", { main: term.address }]]
                 : []),
               ...(lineageParent
                 ? [[tr(`Merge back into ${lineageParent}`, `合回 ${lineageParent}`), "agent.handoff", { source: term.address, into: lineageParent, kind: "merge-back" }]]
@@ -185,7 +185,7 @@ function items(p, git) {
               ...(!isSideChat ? [[tr("Fork session…", "会话分叉…"), "agent.handoff", { source: tg.terminal, kind: "fork" }]] : []),
               ...(!isSideChat ? [[tr("Side chat (right panel)…", "旁路讨论（右侧面板）…"), "agent.handoff", { source: tg.terminal, kind: "side-chat" }]] : []),
               ...(supportsPairMain(term, tg.pane ? panes().find((p) => p.pane === tg.pane) : null)
-                ? [[term?.labels?.["pair.agent"] ? tr(`Pair sub-agent (${term.labels["pair.agent"]})…`, `管理副 Agent（${term.labels["pair.agent"]}）…`) : tr("Pair ACP sub-agent…", "绑定 ACP 副 Agent…"), "pair.dialog", { main: tg.terminal }]]
+                ? [[term?.labels?.["pair.agent"] ? tr(`Pair sub-agent (${term.labels["pair.agent"]})…`, `管理副 Agent（${term.labels["pair.agent"]}）…`) : tr("Pair CLI sub-agent…", "绑定 CLI 副手…"), "pair.dialog", { main: tg.terminal }]]
                 : []),
               ...(lineageParent
                 ? [[tr(`Merge back into ${lineageParent}`, `合回 ${lineageParent}`), "agent.handoff", { source: tg.terminal, into: lineageParent, kind: "merge-back" }]]

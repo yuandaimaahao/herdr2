@@ -206,10 +206,10 @@ mod tests {
 
         let default_sub = cfg.default_sub.expect("default_sub should be present");
         assert_eq!(default_sub.dispatch_timeout_sec, 0, "legacy 300s default migrates to 0");
-        assert_eq!(default_sub.kind, PairSubKind::Acp, "kind defaults to Acp");
+        assert_eq!(default_sub.kind, PairSubKind::Cli, "kind defaults to Cli");
         assert_eq!(cfg.workspaces["/work/app"].dispatch_timeout_sec, 120, "custom timeout preserved");
         assert_eq!(state.bindings["a1"].spec.dispatch_timeout_sec, 0, "state binding migrates too");
-        assert_eq!(state.bindings["a1"].spec.kind, PairSubKind::Acp);
+        assert_eq!(state.bindings["a1"].spec.kind, PairSubKind::Cli);
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -129,7 +129,7 @@ export const updatesViewMethods = {
         meta: !o.installed
           ? this.tr("missing", "未安装")
           : o.probeError
-            ? this.tr("ACP err · CLI", "ACP 异常 · CLI")
+            ? this.tr("Probe err · CLI", "探测异常 · CLI")
             : o.models.length > 0
               ? `${o.models.length} ${this.tr("models", "模型")}`
               : "✓",

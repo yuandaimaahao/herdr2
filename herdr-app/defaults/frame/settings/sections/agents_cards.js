@@ -228,8 +228,8 @@ export const agentsCardsMethods = {
                   .text_color(t.blocked)
                   .child(
                     this.tr(
-                      `Detected ${errorAgents.length} Agent / ACP issue${errorAgents.length > 1 ? "s" : ""}`,
-                      `检测到 ${errorAgents.length} 项智能体 / ACP 异常`,
+                      `Detected ${errorAgents.length} Agent issue${errorAgents.length > 1 ? "s" : ""}`,
+                      `检测到 ${errorAgents.length} 项智能体异常`,
                     ),
                   ),
               )
@@ -335,7 +335,7 @@ export const agentsCardsMethods = {
               ? this.tr("Env", "环境")
               : isAuth
                 ? this.tr("Auth", "需登录")
-                : "ACP";
+                : this.tr("Probe", "探测");
           const badgeColor = isAuth ? t.working : t.blocked;
           return h_flex()
             .id(`st-dr-agent-err-${a.id}`)
@@ -387,7 +387,7 @@ export const agentsCardsMethods = {
           meta: !o.installed
             ? this.tr("missing", "未安装")
             : o.probeError
-              ? this.tr("ACP err · CLI", "ACP 异常 · CLI")
+              ? this.tr("Probe err · CLI", "探测异常 · CLI")
               : o.models.length > 0
                 ? `${o.models.length} ${this.tr("models", "模型")}`
                 : "✓",
@@ -427,8 +427,8 @@ export const agentsCardsMethods = {
               )
             : curOpt?.probeError
               ? this.tr(
-                  "ACP probe errored for this agent, but its interactive CLI can still run in your terminal.",
-                  "该 Agent 的 ACP 探测有异常，但在交互式终端中仍可直接启动排查。",
+                  "Agent probe errored for this agent, but its interactive CLI can still run in your terminal.",
+                  "该 Agent 的探测有异常，但在交互式终端中仍可直接启动排查。",
                 )
               : this.tr(
                   "Will launch an interactive agent to explain error causes and propose a fix plan first, and wait for your confirmation before making changes.",
@@ -644,8 +644,7 @@ export const agentsCardsMethods = {
     const effortDisabledReason = sel.disabledReason;
     const disableEffort = Boolean(effortDisabledReason);
     const isZcode = curAgent === "zcode";
-    const needSeparateAcp = Boolean(row.cliInstalled && row.acpMode === "separate" && !row.acpInstalled);
-    const targetName = needSeparateAcp ? `${row.name} ACP` : row.name;
+    const targetName = row.name;
     const agentItems = sel.options.map((o) => ({
       value: o.id,
       label: o.name && o.name !== o.id ? `${o.name} (${o.id})` : o.id,
@@ -655,7 +654,7 @@ export const agentsCardsMethods = {
       meta: !o.installed
         ? this.tr("missing", "未安装")
         : o.probeError
-          ? this.tr("ACP err · CLI", "ACP 异常 · CLI")
+          ? this.tr("Probe err · CLI", "探测异常 · CLI")
           : o.models.length > 0
             ? `${o.models.length} ${this.tr("models", "模型")}`
             : "✓",
@@ -700,18 +699,13 @@ export const agentsCardsMethods = {
             )
           : curOpt?.probeError
             ? this.tr(
-                "ACP probe errored for this agent, but its interactive CLI can still run in your terminal.",
-                "该 Agent 的 ACP 探测有异常，但在交互式终端中仍可直接启动协助安装。",
+                "Agent probe errored for this agent, but its interactive CLI can still run in your terminal.",
+                "该 Agent 的探测有异常，但在交互式终端中仍可直接启动协助安装。",
               )
-            : needSeparateAcp
-              ? this.tr(
-                  `Will launch an interactive agent on the selected machine to install and configure ${row.acpCommand || `${row.name} ACP`} after your confirmation.`,
-                  `将在目标主机工作区标签页启动交互式 Agent，先检查环境并在你确认后安装配置 ${row.acpCommand || `${row.name} ACP`}。`,
-                )
-              : this.tr(
-                  `Will launch an interactive agent on the selected machine to inspect the environment and install ${row.name} after your confirmation.`,
-                  `将在目标主机工作区标签页启动交互式 Agent，先检查环境并给出安装方案，待你确认后安装 ${row.name}。`,
-                );
+            : this.tr(
+                `Will launch an interactive agent on the selected machine to inspect the environment and install ${row.name} after your confirmation.`,
+                `将在目标主机工作区标签页启动交互式 Agent，先检查环境并给出安装方案，待你确认后安装 ${row.name}。`,
+              );
 
     return v_flex()
       .id("st-ag-ai-install-panel")
@@ -909,9 +903,7 @@ export const agentsCardsMethods = {
                   .child(
                     this.droveProbeAgentLaunching
                       ? this.tr("Launching…", "启动中…")
-                      : needSeparateAcp
-                        ? this.tr("Start AI Install ACP", "启动 AI 安装 ACP")
-                        : this.tr("Start AI Install", "启动 AI 安装"),
+                      : this.tr("Start AI Install", "启动 AI 安装"),
                   ),
               ),
           ),
@@ -919,175 +911,4 @@ export const agentsCardsMethods = {
   },
 
 
-  renderAcpConfigCard(t, cx, { autoInstall, injectMcp, permLabel, permOptions, defaultAgentLabel, defaultAgentItems }) {
-    return (
-        v_flex()
-          .id("st-ag-config-card")
-          .w_full()
-          .gap(8)
-          .child(
-            v_flex()
-              .gap(2)
-              .child(this.heading(t, this.tr("ACP Configuration", "ACP 运行配置")))
-              .child(
-                div()
-                  .text_size(12)
-                  .text_color(t.dim)
-                  .child(
-                    this.adapterStatus?.config_path
-                      ? this.tr(
-                          `Saved to ${this.adapterStatus.config_path}${this.adapterStatus?.adapters_dir ? ` · Managed adapters: ${this.adapterStatus.adapters_dir}` : ""}`,
-                          `配置保存至 ${this.adapterStatus.config_path}${this.adapterStatus?.adapters_dir ? ` · 托管适配器目录：${this.adapterStatus.adapters_dir}` : ""}`,
-                        )
-                      : this.tr(
-                          "Controls managed ACP adapter auto-installation, default ACP permissions, MCP injection, and registry mirror.",
-                          "配置托管 ACP 适配器自动安装、默认 ACP 权限策略、MCP 工具注入与注册表源。",
-                        ),
-                  ),
-              ),
-          )
-          .child(
-            v_flex()
-              .w_full()
-              .rounded(10)
-              .border_1()
-              .border_color(t.border)
-              .bg(t.surface)
-              .child(
-                this.droveCardRow(
-                  t,
-                  this.tr("Auto-install Managed ACP Adapters", "自动安装托管 ACP 适配器"),
-                  this.tr(
-                    "Automatically download missing ACP adapters (claude, codex, pi) when their companion CLI is detected or launched.",
-                    "检测到对应 CLI 或启动无头会话时，自动在隔离目录安装缺失的 ACP 适配器。",
-                  ),
-                  this.toggle(t, "st-ag-cfg-auto-install", autoInstall, (_e, cx) =>
-                    this.saveAcpConfig({ autoInstall: !autoInstall }, cx),
-                  ),
-                  true,
-                ),
-              )
-              .child(
-                this.droveCardRow(
-                  t,
-                  this.tr("Default ACP Permissions", "默认 ACP 权限策略"),
-                  this.tr(
-                    "Permission mode used for new headless ACP sessions unless overridden per session or template.",
-                    "新建无头 ACP 会话的默认权限模式（可被单会话或模板覆盖）。",
-                  ),
-                  this.drovePicker(
-                    t,
-                    "ag-cfg-perms",
-                    permLabel,
-                    permOptions,
-                    (val, cx) => this.saveAcpConfig({ defaultPermissions: val }, cx),
-                    { width: 220, popupWidth: 260, anchor: "bottom_right" },
-                    cx,
-                  ),
-                ),
-              )
-              .child(
-                this.droveCardRow(
-                  t,
-                  this.tr("Auto-inject herdr2 MCP Server", "自动注入 herdr2 MCP 工具"),
-                  this.tr(
-                    "Inject the built-in `h2 mcp` server into headless ACP agents so they can orchestrate child agents and terminals.",
-                    "向无头 ACP 智能体自动注入内置 `h2 mcp` 服务，启用子智能体与终端编排能力。",
-                  ),
-                  this.toggle(t, "st-ag-cfg-inject-mcp", injectMcp, (_e, cx) =>
-                    this.saveAcpConfig({ injectMcp: !injectMcp }, cx),
-                  ),
-                ),
-              )
-              .when(this.droveMachine === null, (el) =>
-                el.child(
-                  this.droveCardRow(
-                    t,
-                    this.tr("Default Agent", "默认智能体"),
-                    this.tr(
-                      "Preferred local ACP agent preset stored in settings.json when starting a new pane without explicit command.",
-                      "本机 settings.json 中保存的默认智能体预设。",
-                    ),
-                    this.drovePicker(
-                      t,
-                      "ag-cfg-default-agent",
-                      defaultAgentLabel,
-                      defaultAgentItems,
-                      (val, cx) => {
-                        this.change((q) => {
-                          if (!val) delete q.default_agent;
-                          else q.default_agent = val;
-                        }, cx);
-                      },
-                      { width: 220, popupWidth: 280, anchor: "bottom_right" },
-                      cx,
-                    ),
-                  ),
-                ),
-              )
-              .child(
-                v_flex()
-                  .w_full()
-                  .px(14)
-                  .py(11)
-                  .gap(7)
-                  .border_t(1)
-                  .border_color(t.border)
-                  .child(
-                    v_flex()
-                      .gap(2)
-                      .child(div().text_size(13).text_color(t.foreground).child(this.tr("ACP Registry URL", "ACP 注册表地址（镜像源）")))
-                      .child(
-                        div()
-                          .text_size(11.8)
-                          .text_color(t.dim)
-                          .child(
-                            this.tr(
-                              "Optional override for the official ACP Registry index JSON. Leave blank to use the default CDN.",
-                              "可选覆盖官方 ACP Registry 索引地址（支持自定义镜像）；留空则使用官方默认源。",
-                            ),
-                          ),
-                      ),
-                  )
-                  .child(
-                    h_flex()
-                      .w_full()
-                      .gap(8)
-                      .items_center()
-                      .child(
-                        div()
-                          .id("st-ag-cfg-registry-url")
-                          .flex_1()
-                          .min_w(0)
-                          .px(8)
-                          .py(3)
-                          .rounded(6)
-                          .border_1()
-                          .border_color(t.border)
-                          .bg(t.background)
-                          .child(Input.new(this.adapterRegistryUrlInput).h(26).text_size(12.2).text_color(t.foreground)),
-                      )
-                      .child(
-                        this.button(
-                          t,
-                          "st-ag-cfg-reg-save",
-                          this.adapterConfigSaving ? this.tr("Saving…", "保存中…") : this.tr("Save", "保存"),
-                          (_e, cx) => this.saveAcpConfig({ registryUrl: this.adapterRegistryUrlInput?.value?.() ?? "" }, cx),
-                        ),
-                      )
-                      .when(Boolean(this.adapterStatus?.custom_registry_url), (el) =>
-                        el.child(
-                          this.button(
-                            t,
-                            "st-ag-cfg-reg-reset",
-                            this.tr("Reset", "恢复默认"),
-                            (_e, cx) => this.saveAcpConfig({ registryUrl: "" }, cx),
-                          ),
-                        ),
-                      ),
-                  ),
-              ),
-          )
-    );
-  },
 };

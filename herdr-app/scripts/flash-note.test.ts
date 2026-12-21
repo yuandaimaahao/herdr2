@@ -160,7 +160,7 @@ test("buildTaskDraftFromFlashNote creates manual-schedule task drafts from singl
   expect(singleZh!.schedule).toBe("手动执行");
   expect(singleZh!.name).toBe("检查并修复编译告警");
   expect(singleZh!.prompt).toBe("检查并修复编译告警");
-  expect(singleZh!.kind).toBe("acp");
+  expect(singleZh!.kind).toBe("cli");
   expect(singleZh!.agent).toBe("agy");
   expect(singleZh!.model).toBe("gemini-4-neon-high");
   expect(singleZh!.effort).toBe("high");

@@ -233,7 +233,7 @@ describe("mods/cron panel", () => {
     expect(texts).toContain("任务");
     expect(texts).not.toContain("定时任务");
     expect(texts).toContain("每日 CI 简报");
-    expect(texts).toContain("ACP:claude");
+    expect(texts).toContain("CLI:claude");
     expect(texts).toContain("All checks green");
     expect(findById(tree, "cron-output-viewer")).not.toBeNull();
 
@@ -243,7 +243,7 @@ describe("mods/cron panel", () => {
     focusBtn.calls.on_click[0]({}, cx);
     expect(runCalls[0]).toEqual({ name: "agent.focus", args: { terminal: "a3" } });
 
-    // Opening create form pre-fills workspace folder and allows switching ACP <-> CLI plane.
+    // Opening create form pre-fills workspace folder and fixes the CLI plane.
     panel.openCreateForm(cx);
     expect(panel.cwdInput.value()).toBe("/tmp/demo-repo");
     const formTree = panel.render(cx);
@@ -796,13 +796,13 @@ describe("mods/cron panel", () => {
     };
     wslPanel.panel.jobs = [prefixedJob];
 
-    // 1) Job list badge displays clean `ACP:claude` instead of `ACP:ubuntu-wsl/claude`.
+    // 1) Job list badge displays clean `CLI:claude` instead of `CLI:ubuntu-wsl/claude`.
     const listTree = wslPanel.panel.render(wslPanel.cx);
     const listTexts = collectTexts(listTree);
-    expect(listTexts).toContain("ACP:claude");
-    expect(listTexts).not.toContain("ACP:ubuntu-wsl/claude");
+    expect(listTexts).toContain("CLI:claude");
+    expect(listTexts).not.toContain("CLI:ubuntu-wsl/claude");
 
-    // 2) Opening Edit echoes bare `"claude"`, switches ACP -> CLI, and submits `--agent claude --on ubuntu-wsl`.
+    // 2) Opening Edit echoes bare `"claude"`, keeps CLI, and submits `--agent claude --on ubuntu-wsl`.
     wslPanel.panel.openEditForm(prefixedJob, wslPanel.cx);
     expect(wslPanel.panel.formAgent).toBe("claude");
     expect(wslPanel.panel.agentInput.value()).toBe("claude");

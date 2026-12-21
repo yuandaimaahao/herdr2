@@ -42,7 +42,7 @@ fn pair_message_to_main_never_finalizes_the_worker_wait() {
     // Main ACP agent busy on its own long turn: `agent.send` to it lands in `messages[main]`.
     let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "SLEEP:9000"]);
     wait_until("main ACP working", || get(&s, &main_a)["status"]["state"] == "working");
-    s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
 
     let helper = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
     wait_until("helper ready", || get(&s, &helper)["turn"].as_u64().is_some_and(|t| t >= 1));
@@ -94,7 +94,7 @@ fn pair_acp_interrupt_steer_accumulates_both_turns_and_reports_completed() {
 
     let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
     wait_until("main ACP ready", || get(&s, &main_a)["turn"].as_u64().is_some_and(|t| t >= 1));
-    s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
 
     // Turn k records context usage mid-turn, then hangs until the interrupt-steer cancels it.
     let d = s.json(&[
@@ -147,9 +147,9 @@ fn pair_steer_rejected_during_review() {
     init_git_repo(&repo_dir);
     let repo_str = repo_dir.to_str().unwrap();
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
 
-    s.json(&["pair", "bind", "--main", &main_t, "--reviewer", "fakerev"]);
+    s.json(&["pair", "bind", "--reviewer-kind", "acp", "--main", &main_t, "--reviewer", "fakerev"]);
     let _ = std::fs::remove_file(&marker);
     let d2 = s.json(&[
         "pair",
@@ -197,7 +197,20 @@ fn pair_acp_turn_slice_isolation_and_long_reply_receipt_survival() {
     init_git_repo(&repo_dir);
     let repo_str = repo_dir.to_str().unwrap();
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev"]);
+    s.json(&[
+        "pair",
+        "bind",
+        "--kind",
+        "acp",
+        "--reviewer-kind",
+        "acp",
+        "--main",
+        &main_t,
+        "--agent",
+        "fake",
+        "--reviewer",
+        "fakerev",
+    ]);
 
     // (a) Dispatch 1 leaves a completed EDIT tool call on the warm worker's transcript (review
     // skipped for it via --review skip). The next dispatch's `turn_entries` must be sliced to
@@ -259,7 +272,7 @@ fn pair_back_to_back_steers_with_queued_inbox_prompt_do_not_finalize_early() {
 
     let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
     wait_until("main ACP ready", || get(&s, &main_a)["turn"].as_u64().is_some_and(|t| t >= 1));
-    s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
 
     let d = s.json(&[
         "pair",
@@ -309,7 +322,7 @@ fn pair_back_to_back_interrupt_steers_both_complete_before_finalize() {
 
     let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
     wait_until("main ACP ready", || get(&s, &main_a)["turn"].as_u64().is_some_and(|t| t >= 1));
-    s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
 
     let d = s.json(&[
         "pair",
@@ -358,7 +371,20 @@ fn pair_blocked_turn_with_queued_steer_exits_cleanly_without_spinning() {
 
     let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
     wait_until("main ACP ready", || get(&s, &main_a)["turn"].as_u64().is_some_and(|t| t >= 1));
-    s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--permissions", "ask", "--sandbox", "false"]);
+    s.json(&[
+        "pair",
+        "bind",
+        "--kind",
+        "acp",
+        "--main",
+        &main_a,
+        "--agent",
+        "fake",
+        "--permissions",
+        "ask",
+        "--sandbox",
+        "false",
+    ]);
 
     let d = s.json(&[
         "pair",
@@ -400,7 +426,7 @@ fn pair_task_record_revisions_progress_and_result_section() {
 
     let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
     wait_until("main ACP ready", || get(&s, &main_a)["turn"].as_u64().is_some_and(|t| t >= 1));
-    s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
 
     let d = s.json(&[
         "pair",
@@ -533,7 +559,22 @@ fn worker_reads_only_structured_review_on_same_task_rework() {
     init_git_repo(&repo);
     let main = run_fake(&s, &["--keep", "--cwd", repo.to_str().unwrap(), "--prompt", "ready"]);
     wait_until("main ready", || get(&s, &main)["turn"] == 1);
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+    s.json(&[
+        "pair",
+        "bind",
+        "--kind",
+        "acp",
+        "--reviewer-kind",
+        "acp",
+        "--main",
+        &main,
+        "--agent",
+        "fake",
+        "--reviewer",
+        "fakerev",
+        "--sandbox",
+        "false",
+    ]);
     let dispatch = |task: &str| {
         s.json(&["pair", "dispatch", "--main", &main, "--sync-context", "false", "--review", "force", task])
     };

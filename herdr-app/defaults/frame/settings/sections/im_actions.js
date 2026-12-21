@@ -452,12 +452,12 @@ export const imActionsMethods = {
     // Optional collapsible IM Slash Commands Cheat Sheet
     if (this.imShowHelp) {
       const cmds = [
-        ["/sessions", this.tr("List live ACP agents (a*) & PTY terminals (t*)", "列出所有在线 ACP 智能体与 PTY 终端")],
+        ["/sessions", this.tr("List live CLI agents (a*) & PTY terminals (t*)", "列出所有在线 CLI 智能体与 PTY 终端")],
         ["/use <N|a1|t1>", this.tr("Switch active session target", "切换当前绑定的会话或终端")],
-        ["/new <prompt> [@N] [#preset]", this.tr("Create a new ACP agent session", "在指定工作区和预设下新建 ACP 会话")],
+        ["/new <prompt> [@N] [#preset]", this.tr("Create a new CLI agent session", "在指定工作区和预设下新建 CLI 会话")],
         ["/workspaces · /addworkspace", this.tr("List or register local workspaces", "查看或注册本地项目工作区")],
         ["/read [lines] · /diff", this.tr("Read latest output or export .patch diff", "查看最新输出或导出代码改动补丁")],
-        ["/model · /preset", this.tr("Hot-switch ACP model or default preset", "热切模型或切换默认 ACP 预设")],
+        ["/model · /preset", this.tr("Hot-switch CLI model or default preset", "热切模型或切换默认 CLI 预设")],
         ["/yes · /no · /ask <reply>", this.tr("Approve permissions or answer agent questions", "审批敏感操作或回答 Agent 决策提问")],
         ["/stop · /end · /status", this.tr("Interrupt task, detach session, or view status", "中断任务、解绑会话或查看状态看板")],
       ];

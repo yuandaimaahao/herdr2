@@ -17,6 +17,10 @@ fn review_handoff() -> (Session, String, Value, std::path::PathBuf) {
     s.json(&[
         "pair",
         "bind",
+        "--kind",
+        "acp",
+        "--reviewer-kind",
+        "acp",
         "--main",
         &main,
         "--agent",
