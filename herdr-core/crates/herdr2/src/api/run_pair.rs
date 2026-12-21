@@ -33,7 +33,6 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
         return Err(RpcError::new("spawn_failed", format!("missing working directory {}", req.cwd), ""));
     }
     let settings = crate::config::load(&core.paths.config)?;
-    let inject_worker = settings.inject_mcp() && req.labels.get("pair.role").is_some_and(|v| v == "sub");
     let mut resolved = presets::resolve(Some(&req.agent), &[], None, &settings.agents)?;
 
     let base_env = crate::platform::program_env().await;
@@ -114,7 +113,6 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
         (id, addr, env)
     };
 
-    let mcp_exe = crate::client::exe_path().map(|exe| exe.display().to_string()).unwrap_or_else(|| "herdr2".into());
     let spec = SpawnSpec {
         address: address.clone(),
         argv: wrapped_argv,
@@ -128,9 +126,6 @@ pub(crate) async fn spawn_pair_agent(core: &Arc<Core>, req: PairSpawnSpec) -> Re
         mode,
         dangerously_skip_permissions: skip_permissions,
         config_overrides: overrides,
-        inject_mcp: false,
-        mcp_profile: inject_worker.then(|| "pair-worker".into()),
-        mcp_exe,
         socket: core.paths.socket.display().to_string(),
         handshake_timeout: None,
     };

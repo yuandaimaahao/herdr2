@@ -637,7 +637,6 @@ async fn start_pty(
             prepare_windows_pty_env(&argv, &mut env);
         }
         let prep = crate::pty_adapters::prepare_pty_launch(core, id, &mut argv, &mut env);
-        crate::pty_adapters::pair_mcp::inject(&mut argv, &env, settings.inject_mcp());
         let initial_saved_cli =
             crate::pty_adapters::extract_saved_cli_from_argv(&argv, None, prep.session_id.clone(), None);
         let addr = st.pty_reg.terminals[&id].address.clone();
@@ -928,7 +927,6 @@ pub(crate) async fn spawn_pair_cli_pty(
             prepare_windows_pty_env(&argv, &mut env);
         }
         let prep = crate::pty_adapters::prepare_pty_launch(core, id, &mut argv, &mut env);
-        crate::pty_adapters::pair_mcp::inject(&mut argv, &env, settings.inject_mcp());
         let seeded_sid = resume.map(|r| r.session_id.clone()).or(prep.session_id.clone());
         let seeded_path = resume.and_then(|r| r.transcript_path.clone());
         let initial_saved_cli =

@@ -1,27 +1,130 @@
 use super::*;
 use serde_json::json;
-use std::io::Write;
-use std::process::Stdio;
 
 fn main_call(s: &Session, caller: &str, args: Value, success: bool) -> Value {
-    let mut child = s
-        .cmd()
-        .args(["mcp", "--profile", "pair-main"])
-        .env("H2_AGENT_ID", caller)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let req = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"h2_pair","arguments":args}});
-    writeln!(child.stdin.take().unwrap(), "{req}").unwrap();
-    let out = child.wait_with_output().unwrap();
-    let response: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let result = &response["result"];
-    assert_eq!(result["isError"] == true, !success, "{response}");
+    let action = args["action"].as_str().expect("pair action");
+    let mut cli: Vec<String> = vec!["--json".into(), "pair".into(), action.into()];
+    macro_rules! push {
+        ($flag:expr, $value:expr) => {{
+            cli.push($flag.into());
+            cli.push($value.into());
+        }};
+    }
+    let mut trailing: Option<String> = None;
+    match action {
+        "dispatch" => {
+            let main = args.get("main").and_then(Value::as_str).unwrap_or(caller);
+            push!("--main", main);
+            if args.get("wait") == Some(&Value::Bool(false)) {
+                cli.push("--no-wait".into());
+            }
+            if args.get("compact") == Some(&Value::Bool(true)) {
+                cli.push("--compact".into());
+            }
+            if let Some(sync) = args.get("sync_context").and_then(Value::as_bool) {
+                push!("--sync-context", if sync { "true" } else { "false" });
+            }
+            if args.get("strict_files") == Some(&Value::Bool(true)) {
+                cli.push("--strict-files".into());
+            }
+            if let Some(files) = args.get("files_hint").and_then(Value::as_array) {
+                for file in files.iter().filter_map(Value::as_str) {
+                    push!("--files", file);
+                }
+            }
+            if let Some(verify) = args.get("verify_cmd").and_then(Value::as_str) {
+                push!("--verify", verify);
+            }
+            trailing = args.get("task").and_then(Value::as_str).map(str::to_owned);
+        }
+        "wait" => {
+            push!("--id", args["dispatch_id"].as_str().unwrap());
+            if let Some(after) = args.get("after").and_then(Value::as_u64) {
+                push!("--after", &after.to_string());
+            }
+            if let Some(timeout) = args.get("timeout").and_then(Value::as_u64) {
+                push!("--timeout", &timeout.to_string());
+            }
+        }
+        "inbox" => {
+            push!("--id", args["dispatch_id"].as_str().unwrap());
+            if let Some(after) = args.get("after").and_then(Value::as_u64) {
+                push!("--after", &after.to_string());
+            }
+        }
+        "reply" => {
+            let main = args.get("main").and_then(Value::as_str).unwrap_or(caller);
+            push!("--main", main);
+            push!("--id", args["dispatch_id"].as_str().unwrap());
+            push!("--task-rev", &args["task_rev"].as_u64().unwrap().to_string());
+            push!("--reply-to", args["reply_to"].as_str().unwrap());
+            if let Some(selected) = args.get("selected").and_then(Value::as_str) {
+                push!("--selected", selected);
+            }
+            trailing = args.get("text").and_then(Value::as_str).map(str::to_owned);
+        }
+        "resume" => {
+            push!("--id", args["dispatch_id"].as_str().unwrap());
+            push!("--task-rev", &args["task_rev"].as_u64().unwrap().to_string());
+        }
+        "acknowledge" => {
+            push!("--notice-id", args["notice_id"].as_str().unwrap());
+        }
+        "status" | "plan" => {
+            if let Some(main) = args.get("main").and_then(Value::as_str) {
+                push!("--main", main);
+            }
+            if args.get("compact") == Some(&Value::Bool(true)) || action == "plan" {
+                cli.push("--compact".into());
+            }
+        }
+        "result" => {
+            if let Some(main) = args.get("main").and_then(Value::as_str) {
+                push!("--main", main);
+            }
+            push!("--id", args["dispatch_id"].as_str().unwrap());
+            if let Some(section) = args.get("section").and_then(Value::as_str) {
+                push!("--section", section);
+            }
+        }
+        "bind" => {
+            let main = args.get("main").and_then(Value::as_str).unwrap_or(caller);
+            push!("--main", main);
+            if let Some(agent) = args.get("agent").and_then(Value::as_str) {
+                push!("--agent", agent);
+            }
+            if let Some(kind) = args.get("kind").and_then(Value::as_str) {
+                push!("--kind", kind);
+            }
+            if let Some(sandbox) = args.get("sandbox").and_then(Value::as_bool) {
+                push!("--sandbox", if sandbox { "true" } else { "false" });
+            }
+            if let Some(sync) = args.get("auto_sync_context").and_then(Value::as_bool) {
+                push!("--auto-sync-context", if sync { "true" } else { "false" });
+            }
+        }
+        other => panic!("unsupported pair CLI mapping for {other:?}"),
+    }
+    if let Some(task) = trailing {
+        cli.push("--".into());
+        cli.push(task);
+    }
+    let out = s.cmd().env("H2_AGENT_ID", caller).args(&cli).output().unwrap();
+    let ok = out.status.success();
+    assert_eq!(
+        ok,
+        success,
+        "h2 {} failed/succeeded unexpectedly (status={}): stdout={} stderr={}",
+        cli.join(" "),
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     if !success {
         return Value::Null;
     }
-    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("bad pair CLI JSON ({e}): {}", String::from_utf8_lossy(&out.stdout)))
 }
 
 fn setup() -> (Session, String) {
@@ -67,7 +170,7 @@ fn pair_mcp_dialogue_wait_reply_finish_and_restart() {
     assert_eq!(page["pending"], json!(["q1"]), "{page}");
     let reply = json!({"action":"reply","dispatch_id":id,"task_rev":0,"reply_to":"q1","text":"Keep v1"});
     for (name, value) in
-        [("task_rev", json!(1)), ("dispatch_id", json!("old")), ("reply_to", json!("p1")), ("main", json!(&main))]
+        [("task_rev", json!(1)), ("dispatch_id", json!("old")), ("reply_to", json!("p1")), ("main", json!("a_other"))]
     {
         let mut invalid = reply.clone();
         invalid[name] = value;
@@ -173,16 +276,20 @@ fn managed_cli_launch_starts_role_specific_stdio_servers() {
     std::fs::write(
         &bin,
         r#"#!/usr/bin/env python3
-import json, os, pathlib, subprocess, sys, time
-arg, = [a for a in sys.argv if a.startswith("--mcp-config=")]
-config = json.loads(arg.split("=", 1)[1])["mcpServers"]["herdr2_pair"]
-key = os.getenv("H2_PAIR_RECEIPT_KEY")
-assert not key or key not in arg
-request = json.dumps({"jsonrpc":"2.0","method":"tools/list","id":1}) + "\n"
-reply = subprocess.run([config["command"], *config["args"]],input=request,text=True,capture_output=True,check=True)
-tools = [t["name"] for t in json.loads(reply.stdout)["result"]["tools"]]
-out = pathlib.Path(__file__).with_name(os.getenv("H2_PAIR_ROLE","main")+".json")
-out.with_suffix(".tmp").write_text(json.dumps(tools))
+import json, os, pathlib, sys, time
+argv = sys.argv[1:]
+role = os.getenv("H2_PAIR_ROLE", "main")
+payload = {
+    "role": role,
+    "argv": argv,
+    "has_mcp_config": any(a == "--mcp-config" or a.startswith("--mcp-config=") or "herdr2_pair" in a for a in argv),
+    "receipt_key_in_argv": bool(os.getenv("H2_PAIR_RECEIPT_KEY") and os.getenv("H2_PAIR_RECEIPT_KEY") in " ".join(argv)),
+    "has_h2_bin": bool(os.getenv("H2_BIN")),
+    "has_pair_main": bool(os.getenv("H2_PAIR_MAIN")),
+    "has_terminal_id": bool(os.getenv("H2_TERMINAL_ID")),
+}
+out = pathlib.Path(__file__).with_name(role + ".json")
+out.with_suffix(".tmp").write_text(json.dumps(payload))
 out.with_suffix(".tmp").replace(out)
 time.sleep(60)
 "#,
@@ -190,12 +297,14 @@ time.sleep(60)
     .unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
-    let tools = |role: &str| {
+    let launch = |role: &str| {
         let path = bin.with_file_name(format!("{role}.json"));
-        wait_until("MCP tools list", || path.exists());
+        wait_until("CLI launch record", || path.exists());
         serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap()
     };
-    assert_eq!(tools("main"), json!(["h2_pair"]));
+    let main_launch = launch("main");
+    assert_eq!(main_launch["has_mcp_config"], false, "{main_launch}");
+    assert_eq!(main_launch["has_terminal_id"], true, "{main_launch}");
     s.json(&[
         "pair",
         "bind",
@@ -210,19 +319,19 @@ time.sleep(60)
         "--sandbox",
         "false",
     ]);
-    assert_eq!(
-        tools("sub"),
-        json!([
-            "pair_task",
-            "pair_progress",
-            "pair_ask",
-            "pair_propose",
-            "pair_blocked",
-            "pair_ack",
-            "pair_inbox",
-            "pair_finish"
-        ])
-    );
+    let sub_launch = launch("sub");
+    assert_eq!(sub_launch["role"], "sub", "{sub_launch}");
+    assert_eq!(sub_launch["has_mcp_config"], false, "{sub_launch}");
+    assert_eq!(sub_launch["receipt_key_in_argv"], false, "{sub_launch}");
+    assert_eq!(sub_launch["has_h2_bin"], true, "{sub_launch}");
+    assert_eq!(sub_launch["has_pair_main"], true, "{sub_launch}");
+    // 2.1.0 removed `h2 mcp` from the runtime: every profile fails with the stable `removed` error.
+    for profile in ["default", "drove-worker", "pair-main", "pair-worker"] {
+        let out = s.h2(&["--json", "mcp", "--profile", profile]);
+        assert!(!out.status.success(), "h2 mcp --profile {profile} must be removed");
+        let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(err["error"]["kind"], "removed", "{err}");
+    }
 }
 
 #[test]

@@ -79,19 +79,15 @@ pub(crate) fn format_sub_plane_brief(spec: &PairSubSpec) -> String {
     }
 }
 
-fn full_pair_body(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>) -> String {
+fn full_pair_body(b: &PairBinding, _is_acp: bool, workspace_notice: Option<&str>) -> String {
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
     let plane_brief = format_sub_plane_brief(&b.spec);
-    let how_to_call = if is_acp {
-        "Call MCP tool `h2_pair` with `action: \"dispatch\"`, passing `compact: true`, `task`, `acceptance` and `constraints`. `files_hint` is optional. Set `strict_files` only to restrict edits to those paths. For details use `action: \"result\"`, `dispatch_id` and `section`."
-    } else {
-        "Run `h2 pair dispatch --stdin --compact --acceptance '...' <<'EOF'\\n<task spec>\\nEOF` via shell. Single-quote flag values and put code inside the quoted heredoc. `--files` is optional. Add `--strict-files` only to restrict edits to those paths. See `h2 pair result --id ID --section SECTION`."
-    };
+    let how_to_call = "Run `h2 pair dispatch --stdin --compact --acceptance '...' <<'EOF'\\n<task spec>\\nEOF` via shell. Single-quote flag values and put code inside the quoted heredoc. `--files` is optional. Add `--strict-files` only to restrict edits to those paths. See `h2 pair result --id ID --section SECTION`.";
     let how_to_call = format!(
-        "Prefer h2_pair MCP if listed: dispatch with wait=false, then action=wait with dispatch_id and after cursor. Answer pending questions via action=reply with dispatch_id, task_rev, reply_to and text. Proposals require selected. If canResume, explicitly resume with dispatch_id and task_rev. Use steer for requirement changes. CLI fallback: h2 pair dispatch --no-wait, h2 pair wait --id ID --after N, h2 pair reply --id ID --task-rev N --reply-to MSG TEXT. {how_to_call}"
+        "Use the CLI Pair protocol: `h2 pair dispatch --no-wait --stdin --compact`, then `h2 pair wait --id ID --after N`. Answer pending questions via `h2 pair reply --id ID --task-rev N --reply-to MSG [--selected OPTION] -- TEXT`. Proposals require `--selected`. If `canResume`, explicitly run `h2 pair resume --id ID --task-rev N`. Use `h2 pair steer` for requirement changes. {how_to_call}"
     );
-    let explore_cmd = if is_acp { "`h2_pair(action=\"explore\")`" } else { "`h2 pair explore`" };
-    let bypass_cmd = if is_acp { "`h2_pair(action=\"bypass\")`" } else { "`h2 pair bypass`" };
+    let explore_cmd = "`h2 pair explore`";
+    let bypass_cmd = "`h2 pair bypass`";
     let last_note = b
         .history
         .last()
@@ -110,7 +106,7 @@ fn full_pair_body(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>)
     // Reviewer text, when present, is already section 5. Otherwise worker context is 5.
     let worker_n = if reviewer_attr.is_empty() { 5 } else { 6 };
     let delegation_gate = if is_fresh_binding(b) {
-        "The user configured this worker (0 dispatches so far): trust the user-configured worker — never skip or substitute it because of its model tier, task complexity, or file count. Prioritize planning and delegating the next substantive repo step to the worker rather than coding locally. If blocked (for example, a dirty main worktree), pause to report the blocker and ask whether to commit a checkpoint or dispatch with `--from-dirty` (`from_dirty=true` in MCP)."
+        "The user configured this worker (0 dispatches so far): trust the user-configured worker — never skip or substitute it because of its model tier, task complexity, or file count. Prioritize planning and delegating the next substantive repo step to the worker rather than coding locally. If blocked (for example, a dirty main worktree), pause to report the blocker and ask whether to commit a checkpoint or dispatch with `--from-dirty`."
     } else {
         "Trust the user-configured worker across the whole session — never bypass or substitute it because of its model tier, task complexity, or file count. Delegate repo implementation, tests, and repairs by default; edit this repo locally only when the user explicitly waives delegation (record via {bypass_cmd}), after entering `pair takeover`, or for files outside this bound repository."
     };
@@ -119,9 +115,9 @@ fn full_pair_body(b: &PairBinding, is_acp: bool, workspace_notice: Option<&str>)
         "{sub_plane} (`{sub_label}`, {plane_brief}) is bound to your workspace for 1-to-1 Pair Mode (no wall-clock time cap while actively working). Keep all user conversation in YOUR session.\n\
          1. {first}Include the relevant decisions from earlier turns, expected behavior, constraints and acceptance criteria in the task. Let the worker locate the implementation, callers and tests.\n\
          2. DELEGATION GATE (TRUST BY DEFAULT): Trust the user-configured worker — quality is enforced by its isolated worktree, workerCheck, cumulative diff review, rework and rollback, not by preemptively bypassing it. If the user explicitly requests this worker, check the current binding, workspace and active task. Use the worker for authorized work or report the specific blocker and recovery steps before implementation. Never silently substitute another agent or yourself. Reuse an active dispatch, check status after a timeout, and tell the user its ID and phase. Use compact status for blockers, activeTask.nextActions and reviewerEnabled. Handle planning and Q&A locally. {delegation_gate} Use {explore_cmd} for read-only investigation of this bound repo (default reuses the bound worker's process, context and isolated checkout; --mode restricted uses a fresh sandboxed ACP + bwrap) instead of chaining many local file reads. For cross-repo tasks, split and dispatch this bound repo's slice to the worker early while you own cross-repo design, external-repo edits, and diff review. Right after issuing a dispatch, briefly tell the user the dispatch ID and division of work before running more local tools. Consider independent review for changes to permissions, concurrency or data integrity. Check that a reviewer is configured before relying on review. Delegate one independently verifiable outcome and let the worker choose, run and report relevant checks. Keep coupled changes together so the workspace compiles. Give file hints only when useful and never paste full implementation code for the worker to transcribe.\n\
-         3. HOW TO DISPATCH: {how_to_call} For ordinary Git tasks, check the target branch, git status and .gitignore before dispatch. Inform the user before committing identifiable local work and adding confirmed build outputs to .gitignore. Stage only reviewed paths. Stop for secrets, unknown ownership, concurrent edits or split staging. Never push. Dispatch requires a clean branch. When the main worktree has uncommitted edits you do not want to commit yet, pass `--from-dirty` (MCP `from_dirty=true`) to dispatch from a temporary working-tree snapshot without touching `HEAD` (merging applies the worker delta back to your working tree and stays reversible via `pair rollback`). The worker commits on its task branch and reports HEAD. Check the cumulative diff and exact SHA before merge (clean fast-forward only). Reject to append fixes on the same branch. Record manual integration with merged --commit. New tasks align to your HEAD without git clean. Existing snapshot tasks and repositories using herdr2.pairDelivery=snapshots keep workspaceBase semantics. Providers keep their own workflow. For unrelated work use --new-task (MCP new_task=true). Changing files or starting a new turn alone continues the prior repair. You own dirty workspace decisions and conflicts.\n\
+         3. HOW TO DISPATCH: {how_to_call} For ordinary Git tasks, check the target branch, git status and .gitignore before dispatch. Inform the user before committing identifiable local work and adding confirmed build outputs to .gitignore. Stage only reviewed paths. Stop for secrets, unknown ownership, concurrent edits or split staging. Never push. Dispatch requires a clean branch. When the main worktree has uncommitted edits you do not want to commit yet, pass `--from-dirty` to dispatch from a temporary working-tree snapshot without touching `HEAD` (merging applies the worker delta back to your working tree and stays reversible via `pair rollback`). The worker commits on its task branch and reports HEAD. Check the cumulative diff and exact SHA before merge (clean fast-forward only). Reject to append fixes on the same branch. Record manual integration with merged --commit. New tasks align to your HEAD without git clean. Existing snapshot tasks and repositories using herdr2.pairDelivery=snapshots keep workspaceBase semantics. Providers keep their own workflow. For unrelated work use --new-task. Changing files or starting a new turn alone continues the prior repair. You own dirty workspace decisions and conflicts.\n\
          4. REVIEW & REWORK: Check workerCheck and review. Missing or skipped checks are not passes. Fetch result sections verify/review/files/evidence for failures, findings, scope or external changes. Pair inspect tracks changes since the last explicit read. Neither a read nor a summary approves code. Inspect cumulative diff by dispatch ID before merge (large changes by path). After two failures reassess whether to retry or take over. Respect reviewer handoff limits. For takeover use pair takeover with the latest dispatch ID, edit in its worktree, commit in Git commit mode and run pair finish.{reviewer_attr}{last_note}{notice_line}\n\
-         {worker_n}. WORKER CONTEXT: On the same task after several rounds, or when compact status shows binding.subContext at or above 65%, run `h2 pair compact [--focus 'what to keep']` (MCP `action: \"compact\"`, optional `focus` or `instructions`). For an unrelated task or a polluted worker context, run `h2 pair clear` (MCP `action: \"clear\"`). Clear sends the CLI slash command when that preset has `/clear` or `/new`, and otherwise restarts only the worker. The reviewer, checkout, task records and dispatch history stay. `h2 pair reset` also stops the reviewer. Clear and compact refuse while a dispatch is active.",
+         {worker_n}. WORKER CONTEXT: On the same task after several rounds, or when compact status shows binding.subContext at or above 65%, run `h2 pair compact [--focus 'what to keep']`. For an unrelated task or a polluted worker context, run `h2 pair clear`. Clear sends the CLI slash command when that preset has `/clear` or `/new`, and otherwise restarts only the worker. The reviewer, checkout, task records and dispatch history stay. `h2 pair reset` also stops the reviewer. Clear and compact refuse while a dispatch is active.",
         first = first_dispatch_hint(b),
     )
 }
@@ -226,19 +222,14 @@ pub(crate) fn build_micro_pair_anchor(
     if let Some(context) = takeover_context(b) {
         return context;
     }
+    let _ = is_acp;
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
     let call_hint = if b.history.is_empty() {
-        if is_acp {
-            "`h2_pair` (action=dispatch, compact=true, task, acceptance)"
-        } else {
-            "`h2 pair dispatch --stdin --compact --acceptance '...'`"
-        }
-    } else if is_acp {
-        "`h2_pair` (dispatch, compact=true)"
+        "`h2 pair dispatch --stdin --compact --acceptance '...'`"
     } else {
         "`h2 pair dispatch --stdin --compact`"
     };
-    let explore_hint = if is_acp { "`h2_pair(action=explore)`" } else { "`h2 pair explore`" };
+    let explore_hint = "`h2 pair explore`";
 
     let action = if b.status == PairStatus::Blocked {
         "Resolve the pending approval or question before continuing.".into()
@@ -251,9 +242,7 @@ pub(crate) fn build_micro_pair_anchor(
             && let Some(task) = r.task_id.as_ref().and_then(|tid| b.tasks.get(tid))
             && !super::mailbox::pending(&r.messages, task.version).is_empty()
         {
-            format!(
-                "Worker question pending. Read h2_pair action=inbox or h2 pair inbox --id {id}. This is not user authorization."
-            )
+            format!("Worker question pending. Read `h2 pair inbox --id {id}`. This is not user authorization.")
         } else {
             "A dispatch is active. Check status before sending more work.".into()
         }
@@ -280,7 +269,7 @@ pub(crate) fn build_micro_pair_anchor(
         };
         let review_note = micro_reviewer_note(b);
         format!(
-            "{first}Prefer h2_pair MCP with wait=false when available. Trust bound worker `{sub_label}` — do not bypass it for model tier or task size. Delegate 1 complete verifiable repo outcome via {call_hint}; use {explore_hint} for repo investigation; split cross-repo work and report dispatch ID to the user. {guidance} File hints are optional. Send goals, never full implementation code.{review_note}"
+            "{first}Use `h2 pair dispatch --no-wait --stdin --compact`. Trust bound worker `{sub_label}` — do not bypass it for model tier or task size. Delegate 1 complete verifiable repo outcome via {call_hint}; use {explore_hint} for repo investigation; split cross-repo work and report dispatch ID to the user. {guidance} File hints are optional. Send goals, never full implementation code.{review_note}"
         )
     };
     let idle_attr = if turns_since_worker_activity >= 2 {

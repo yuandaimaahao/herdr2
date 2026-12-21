@@ -3,7 +3,6 @@
 pub mod adapters;
 pub mod commands;
 pub mod media;
-mod pair_server;
 pub mod presets;
 pub mod proto;
 pub mod transport;
@@ -18,10 +17,10 @@ use crate::runtime::{Core, Exit};
 use crate::status::StatusReport;
 use crate::transcript::{Attachment, Entry};
 use proto::{
-    AcpAvailableCommand, AcpConfigChoice, AcpConfigOption, AcpContextUsage, EnvVar, InitializeParams, InitializeResult,
+    AcpAvailableCommand, AcpConfigChoice, AcpConfigOption, AcpContextUsage, InitializeParams, InitializeResult,
     ParsedUpdate, PromptCapabilities, SessionCancelParams, SessionLoadParams, SessionNewParams, SessionNewResult,
     SessionPromptParams, SessionPromptResult, SessionSetConfigOptionParams, SessionSetModeParams,
-    SessionSetModelParams, StdioMcpServer, elicitation_cancelled, format_asking_tool_title, parse_available_commands,
+    SessionSetModelParams, elicitation_cancelled, format_asking_tool_title, parse_available_commands,
     parse_create_elicitation, parse_request_permission, parse_session_config, parse_session_update,
     permission_cancelled, permission_selected,
 };
@@ -37,8 +36,6 @@ const TURN_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 const SLOW_SPAWN_LOG_MS: u128 = 2_000;
 const TURN0_FRESH_MS: u64 = 10_000;
 
-static UNTAGGED_MCP_ADAPTERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-    std::sync::OnceLock::new();
 static UNTYPED_CONFIG_ADAPTERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
     std::sync::OnceLock::new();
 
@@ -50,17 +47,6 @@ pub(crate) fn trace_spawn_enabled() -> bool {
 fn adapter_quirk_key(argv: &[String]) -> Option<String> {
     let idx = presets::wrapped_cmd_index(argv)?;
     argv.get(idx).map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty())
-}
-
-fn adapter_prefers_untagged_mcp(key: Option<&str>) -> bool {
-    let Some(k) = key else { return false };
-    UNTAGGED_MCP_ADAPTERS.get().is_some_and(|set| set.lock().unwrap_or_else(|p| p.into_inner()).contains(k))
-}
-
-fn remember_untagged_mcp(key: Option<&str>) {
-    let Some(k) = key else { return };
-    let set = UNTAGGED_MCP_ADAPTERS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
-    set.lock().unwrap_or_else(|p| p.into_inner()).insert(k.to_string());
 }
 
 fn adapter_prefers_untyped_config(key: Option<&str>) -> bool {
@@ -166,9 +152,6 @@ pub struct SpawnSpec {
     pub mode: Option<String>,
     pub dangerously_skip_permissions: bool,
     pub config_overrides: BTreeMap<String, Value>,
-    pub inject_mcp: bool,
-    pub mcp_profile: Option<String>,
-    pub mcp_exe: String,
     pub socket: String,
     /// Optional total deadline for `initialize` + `session/new` (or `session/load`).
     /// When `None`, each handshake RPC uses the default `HANDSHAKE_TIMEOUT` (90s).
@@ -840,7 +823,7 @@ async fn setup_session(
     let adapter_key = adapter_quirk_key(&spec.argv);
     let init_timeout = step_timeout("ACP initialize failed")?;
     let t_init = std::time::Instant::now();
-    let enable_elicitation = spec.mcp_profile.as_deref() != Some("drove-worker");
+    let enable_elicitation = !spec.env.contains_key("H2_DROVE_WORKER_TOKEN");
     let raw_init = transport
         .request("initialize", &InitializeParams::herdr2_for(enable_elicitation), init_timeout)
         .await
@@ -850,64 +833,6 @@ async fn setup_session(
     let agent_info = init.agent_info.as_ref().and_then(|a| a.display_label());
     let can_load_session = init.agent_capabilities.as_ref().is_some_and(|c| c.load_session);
     let prompt_capabilities = init.agent_capabilities.as_ref().map(|c| c.prompt_capabilities).unwrap_or_default();
-
-    let server = if spec.mcp_profile.as_deref() == Some("drove-worker") {
-        let mut env = vec![
-            EnvVar { name: "H2_AGENT_ID".into(), value: spec.address.clone() },
-            EnvVar { name: "H2_AGENT_SOCKET".into(), value: spec.socket.clone() },
-            EnvVar { name: "H2_MCP_PROFILE".into(), value: "drove-worker".into() },
-        ];
-        if let Ok(sess) = std::env::var("H2_SESSION")
-            && !sess.is_empty()
-        {
-            env.push(EnvVar { name: "H2_SESSION".into(), value: sess });
-        }
-        for k in [
-            "H2_DROVE_URL",
-            "H2_DROVE_WORKER_TOKEN",
-            "H2_DROVE_WORKER_TICKET",
-            "H2_DROVE_WORKER_ID",
-            "H2_DROVE_RUN_ID",
-            "H2_DROVE_ATTEMPT_ID",
-        ] {
-            if let Some(v) = spec.env.get(k).filter(|s| !s.is_empty()) {
-                env.push(EnvVar { name: k.into(), value: v.clone() });
-            }
-        }
-        #[cfg(windows)]
-        {
-            for win_key in ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP"] {
-                if let Some((actual_k, v)) =
-                    spec.env.iter().find(|(k, v)| k.eq_ignore_ascii_case(win_key) && !v.is_empty())
-                {
-                    env.push(EnvVar { name: actual_k.clone(), value: v.clone() });
-                }
-            }
-        }
-        Some(StdioMcpServer {
-            name: "drove".into(),
-            command: spec.mcp_exe.clone(),
-            args: vec!["mcp".into(), "--profile".into(), "drove-worker".into()],
-            env,
-        })
-    } else if spec.mcp_profile.as_deref() == Some("pair-worker") {
-        Some(pair_server::worker(spec))
-    } else if spec.inject_mcp {
-        let mut env = vec![EnvVar { name: "H2_AGENT_SOCKET".into(), value: spec.socket.clone() }];
-        if let Some(id_file) = spec.env.get("H2_AGENT_ID_FILE").filter(|s| !s.is_empty()) {
-            env.push(EnvVar { name: "H2_AGENT_ID_FILE".into(), value: id_file.clone() });
-        } else {
-            env.push(EnvVar { name: "H2_AGENT_ID".into(), value: spec.address.clone() });
-        }
-        if let Ok(sess) = std::env::var("H2_SESSION")
-            && !sess.is_empty()
-        {
-            env.push(EnvVar { name: "H2_SESSION".into(), value: sess });
-        }
-        Some(StdioMcpServer { name: "herdr2".into(), command: spec.mcp_exe.clone(), args: vec!["mcp".into()], env })
-    } else {
-        None
-    };
 
     let build_fallback_spec = |base: &SpawnSpec, lazy: &mut Option<Box<dyn FnOnce() -> Option<String> + Send>>| {
         let mut merged = SpawnSpec {
@@ -923,9 +848,6 @@ async fn setup_session(
             mode: base.mode.clone(),
             dangerously_skip_permissions: base.dangerously_skip_permissions,
             config_overrides: base.config_overrides.clone(),
-            inject_mcp: base.inject_mcp,
-            mcp_profile: base.mcp_profile.clone(),
-            mcp_exe: base.mcp_exe.clone(),
             socket: base.socket.clone(),
             handshake_timeout: base.handshake_timeout,
         };
@@ -948,9 +870,7 @@ async fn setup_session(
         match (spec.resume_session_id.as_deref(), can_load_session) {
             (Some(prev_id), true) => {
                 let load_timeout = step_timeout("ACP session/load failed")?;
-                match load_session(transport, prev_id, spec, server.as_ref(), load_timeout, adapter_key.as_deref())
-                    .await
-                {
+                match load_session(transport, prev_id, spec, load_timeout).await {
                     Ok((mut opts, mut cmds)) => {
                         let mut usage = None;
                         // Drain historical session/update notifications replayed by session/load
@@ -972,14 +892,7 @@ async fn setup_session(
                     Err(_) => {
                         let fallback_spec = build_fallback_spec(spec, &mut lazy_fallback);
                         let new_timeout = step_timeout("ACP session/new failed")?;
-                        let (sid, opts, cmds) = new_session(
-                            transport,
-                            &fallback_spec,
-                            server.as_ref(),
-                            new_timeout,
-                            adapter_key.as_deref(),
-                        )
-                        .await?;
+                        let (sid, opts, cmds) = new_session(transport, &fallback_spec, new_timeout).await?;
                         (sid, opts, cmds, None, false)
                     }
                 }
@@ -987,9 +900,7 @@ async fn setup_session(
             _ => {
                 let fallback_spec = build_fallback_spec(spec, &mut lazy_fallback);
                 let new_timeout = step_timeout("ACP session/new failed")?;
-                let (sid, opts, cmds) =
-                    new_session(transport, &fallback_spec, server.as_ref(), new_timeout, adapter_key.as_deref())
-                        .await?;
+                let (sid, opts, cmds) = new_session(transport, &fallback_spec, new_timeout).await?;
                 (sid, opts, cmds, None, false)
             }
         };
@@ -1179,79 +1090,39 @@ fn build_session_meta(spec: &SpawnSpec, include_system_prompt: bool) -> Option<V
     if include_system_prompt && let Some(s) = spec.system_prompt.as_deref().filter(|s| !s.is_empty()) {
         obj.insert("systemPrompt".into(), json!({ "append": s }));
     }
-    if presets::is_codex_agent(None, &spec.argv)
-        && (spec.mcp_profile.is_some()
-            || spec.inject_mcp
-            || workspace_quirks::codex_workspace_has_mcp_servers(&spec.cwd, &spec.env))
-    {
-        // `@agentclientprotocol/codex-acp` does not await `mcpServers` startup on `session/new`
-        // unless `_meta.mcpStartupAwaitTimeoutMs` is explicitly provided. Without it, Turn 1 can
-        // launch before `h2 mcp --profile drove-worker` (or `h2 mcp`) finishes initializing and
-        // expose 0 MCP tools for the session.
-        obj.insert("mcpStartupAwaitTimeoutMs".into(), json!(8_000));
-    }
     (!obj.is_empty()).then_some(Value::Object(obj))
 }
 
 async fn new_session(
     transport: &Transport,
     spec: &SpawnSpec,
-    mcp: Option<&StdioMcpServer>,
     timeout: Duration,
-    adapter_key: Option<&str>,
 ) -> Result<(String, Vec<AcpConfigOption>, Vec<AcpAvailableCommand>), RpcError> {
     let meta = build_session_meta(spec, true);
-    let prefer_untagged = mcp.is_some() && adapter_prefers_untagged_mcp(adapter_key);
-    let attempts = if prefer_untagged { [false, true] } else { [true, false] };
-
-    for (idx, tagged) in attempts.into_iter().enumerate() {
-        let mcp_servers = mcp.map(|m| m.to_value(tagged)).into_iter().collect();
-        let params = SessionNewParams { cwd: spec.cwd.clone(), mcp_servers, meta: meta.clone() };
-        match transport.request("session/new", &params, timeout).await {
-            Ok(val) => {
-                if !tagged && mcp.is_some() && !prefer_untagged {
-                    remember_untagged_mcp(adapter_key);
-                }
-                let config_options = parse_session_config(&val);
-                let available_commands = parse_available_commands(&val);
-                let parsed: SessionNewResult = serde_json::from_value(val)
-                    .map_err(|e| RpcError::new("spawn_failed", format!("invalid session/new result: {e}"), ""))?;
-                return Ok((parsed.session_id, config_options, available_commands));
-            }
-            Err(e) if idx == 0 && e.is_invalid_params() && mcp.is_some() => continue,
-            Err(e) => return Err(e.into_rpc_error("ACP session/new failed", &transport.recent_stderr())),
-        }
-    }
-    unreachable!()
+    // Herdr2 2.1.0 removed runtime MCP injection; ACP sessions always start with no MCP servers.
+    let params = SessionNewParams { cwd: spec.cwd.clone(), mcp_servers: Vec::new(), meta };
+    let val = transport
+        .request("session/new", &params, timeout)
+        .await
+        .map_err(|e| e.into_rpc_error("ACP session/new failed", &transport.recent_stderr()))?;
+    let config_options = parse_session_config(&val);
+    let available_commands = parse_available_commands(&val);
+    let parsed: SessionNewResult = serde_json::from_value(val)
+        .map_err(|e| RpcError::new("spawn_failed", format!("invalid session/new result: {e}"), ""))?;
+    Ok((parsed.session_id, config_options, available_commands))
 }
 
 async fn load_session(
     transport: &Transport,
     session_id: &str,
     spec: &SpawnSpec,
-    mcp: Option<&StdioMcpServer>,
     timeout: Duration,
-    adapter_key: Option<&str>,
 ) -> Result<(Vec<AcpConfigOption>, Vec<AcpAvailableCommand>), CallError> {
     let meta = build_session_meta(spec, false);
-    let prefer_untagged = mcp.is_some() && adapter_prefers_untagged_mcp(adapter_key);
-    let attempts = if prefer_untagged { [false, true] } else { [true, false] };
-    for (idx, tagged) in attempts.into_iter().enumerate() {
-        let mcp_servers = mcp.map(|m| m.to_value(tagged)).into_iter().collect();
-        let params =
-            SessionLoadParams { session_id: session_id.into(), cwd: spec.cwd.clone(), mcp_servers, meta: meta.clone() };
-        match transport.request("session/load", &params, timeout).await {
-            Ok(val) => {
-                if !tagged && mcp.is_some() && !prefer_untagged {
-                    remember_untagged_mcp(adapter_key);
-                }
-                return Ok((parse_session_config(&val), parse_available_commands(&val)));
-            }
-            Err(e) if idx == 0 && e.is_invalid_params() && mcp.is_some() => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    unreachable!()
+    let params =
+        SessionLoadParams { session_id: session_id.into(), cwd: spec.cwd.clone(), mcp_servers: Vec::new(), meta };
+    let val = transport.request("session/load", &params, timeout).await?;
+    Ok((parse_session_config(&val), parse_available_commands(&val)))
 }
 
 /// Attaches the background actor driving serial ACP turns, updates, and permissions.
@@ -1640,8 +1511,6 @@ pub async fn rollback_acp_agent(
         model,
         mode,
         config_overrides,
-        inject_mcp,
-        mcp_profile,
         skip_perms,
         current_turn,
         target_ref,
@@ -1682,7 +1551,6 @@ pub async fn rollback_acp_agent(
         }
         let target_ref = tc.checkpoints.iter().find(|c| c.turn == to_turn).map(|c| c.ref_name.clone());
         let skip_perms = a.permission_mode == permissions::PermissionMode::ApproveAll;
-        let mcp_profile = a.labels.contains_key("drove.worker").then(|| "drove-worker".to_string());
         (
             a.address,
             a.cwd,
@@ -1692,8 +1560,6 @@ pub async fn rollback_acp_agent(
             a.model,
             a.mode,
             a.config_overrides,
-            a.inject_mcp,
-            mcp_profile,
             skip_perms,
             a.turn,
             target_ref,
@@ -1759,7 +1625,6 @@ pub async fn rollback_acp_agent(
     let base_env = platform::program_env().await;
     let env = crate::api::child_env(base_env, restart_env);
     let (env, scope) = crate::api::agent_env(core, id, &cwd, env);
-    let mcp_exe = crate::client::exe_path().map(|p| p.display().to_string()).unwrap_or_else(|| "herdr2".into());
     let spec = SpawnSpec {
         address: addr.clone(),
         argv,
@@ -1773,9 +1638,6 @@ pub async fn rollback_acp_agent(
         mode,
         dangerously_skip_permissions: skip_perms,
         config_overrides,
-        inject_mcp,
-        mcp_profile,
-        mcp_exe,
         socket: core.paths.socket.display().to_string(),
         handshake_timeout: None,
     };
@@ -3053,10 +2915,6 @@ mod tests {
         assert_eq!(bypass_mode_for_options(&qodercn_opts), Some(("yolo".into(), Some("config".into()))));
 
         let key = "test-unique-adapter-quirk-bin";
-        assert!(!adapter_prefers_untagged_mcp(Some(key)));
-        remember_untagged_mcp(Some(key));
-        assert!(adapter_prefers_untagged_mcp(Some(key)));
-
         assert!(!adapter_prefers_untyped_config(Some(key)));
         remember_untyped_config(Some(key));
         assert!(adapter_prefers_untyped_config(Some(key)));
@@ -3094,8 +2952,8 @@ mod tests {
     }
 
     #[test]
-    fn build_session_meta_never_blocks_claude_user_mcp_and_sets_codex_startup_timeout() {
-        let mk_spec = |argv: Vec<&str>, profile: Option<&str>| SpawnSpec {
+    fn build_session_meta_only_sets_system_prompt() {
+        let mk_spec = |argv: Vec<&str>| SpawnSpec {
             address: "a1".into(),
             argv: argv.into_iter().map(String::from).collect(),
             env: BTreeMap::new(),
@@ -3108,29 +2966,21 @@ mod tests {
             mode: None,
             dangerously_skip_permissions: true,
             config_overrides: BTreeMap::new(),
-            inject_mcp: true,
-            mcp_profile: profile.map(String::from),
-            mcp_exe: "herdr2".into(),
             socket: "/tmp/h2.sock".into(),
             handshake_timeout: None,
         };
 
-        let claude_worker = mk_spec(vec!["claude-agent-acp"], Some("drove-worker"));
+        let claude_worker = mk_spec(vec!["claude-agent-acp"]);
         assert!(build_session_meta(&claude_worker, true).is_none());
 
-        let mut claude_with_prompt = mk_spec(vec!["claude-agent-acp"], None);
+        let mut claude_with_prompt = mk_spec(vec!["claude-agent-acp"]);
         claude_with_prompt.system_prompt = Some("extra".into());
         let meta_prompt = build_session_meta(&claude_with_prompt, true).expect("claude prompt meta");
         assert!(meta_prompt.get("claudeCode").is_none());
         assert_eq!(meta_prompt["systemPrompt"]["append"], json!("extra"));
 
-        let codex_worker = mk_spec(vec!["codex-acp"], Some("drove-worker"));
-        let meta_codex_worker = build_session_meta(&codex_worker, true).expect("codex worker meta");
-        assert_eq!(meta_codex_worker["mcpStartupAwaitTimeoutMs"], json!(8_000));
-
-        let mut codex_plain = mk_spec(vec!["codex-acp"], None);
-        codex_plain.inject_mcp = false;
-        assert!(build_session_meta(&codex_plain, true).is_none());
+        let codex_worker = mk_spec(vec!["codex-acp"]);
+        assert!(build_session_meta(&codex_worker, true).is_none());
 
         assert_eq!(
             adapter_quirk_key(&["herdr2.exe".into(), "__drove-sandbox".into(), "--".into(), "codex-acp.cmd".into()]),

@@ -2,13 +2,26 @@
 
 If AGENTS.local.md exists, read it too: the maintainer's local rules.
 
-`herdr2` (CLI command `h2`) is a persistent dual-plane background daemon and
-multi-agent orchestration runtime:
-- **Headless ACP plane (`a*`)**: spawns and drives coding agents over stdio NDJSON
-  without PTYs or terminal emulation, tracks structured state and transcripts, queues
-  prompts, mediates permissions and form elicitations, and injects an MCP coordination server.
-- **Workspace PTY plane (`t*`)**: hosts interactive shells and native CLI agents inside
-  persistent `holder` processes (`pty_reg`), bridged cleanly across local and SSH machines.
+`herdr2` (CLI command `h2`) is a persistent background daemon and
+multi-agent orchestration runtime built around **native CLI agents**:
+- **CLI + Skill plane**: native CLI agents run inside persistent `holder`/`pty_reg`
+  terminals (`t*`). Core keeps the durable communication protocol (`h2 message`,
+  `h2 task`, `h2 artifact`), Pair CLI workers, checkpoints, handoff, cron, IM,
+  Core AI and Drove; Agents learn the workflow from the bundled Skills and call
+  `h2` CLI commands.
+- **Two views, one session**: every CLI session has a native **terminal view**
+  (full TUI, keyboard, slash commands, copy/paste) and a structured
+  **conversation view** (Core event stream projected into message/task/question/
+  receipt/artifact cards). Both views share the same Core input queue and
+  history. If the event stream is empty or cannot be parsed, the conversation
+  view falls back to the transcript/raw output and offers a Terminal view jump.
+
+2.1.0 removed ACP and MCP from the product surface. Runtime code never injects an
+MCP server into agents or terminals, and `h2 mcp` returns the stable `removed`
+error. Legacy ACP modules remain only for compatibility, migration and read-only
+history export; do not add new ACP or MCP product paths. `h2 migration` archives
+old ACP sessions read-only and cleans only Herdr2-generated MCP config entries
+after explicit confirmation; third-party MCP configuration is never touched.
 
 Read the code. This file only holds what reading won't tell you: the rules,
 the traps, and the handful of decisions that look arbitrary until you know
@@ -16,18 +29,29 @@ why.
 
 `h2 --skill` prints the manual in `crates/herdr2/src/SKILL.md`. The
 installable skill is the short stub in `skills/herdr2/SKILL.md`: it says
-when to use h2 and points to `h2 --skill`, so it rarely changes.
-Keep the manual current when changing agent-facing behavior.
+when to use h2 and points to `h2 --skill`, so it rarely changes. Skill files
+declare `skill_version` and `min_core_version`; `h2 skill status` reports
+outdated or missing versions while base commands remain usable. Keep the manual
+current when changing agent-facing behavior.
 
-## The dual-plane rule
+## Core communication and session rules
 
-Keep the two execution planes strictly separated:
-- **ACP agents (`a*`)** are purely headless over stdio NDJSON. Never give `a*` sessions a PTY,
-  never pass terminal identity variables (`TERM`, `COLORTERM`, `TERM_PROGRAM`), and never scrape
-  ANSI screens for them. Advertise `terminal: false` and
-  `fs: { readTextFile: false, writeTextFile: false }` in ACP `initialize`.
-- **Workspace terminals (`t*`)** live exclusively in `holder` + `pty_reg` for human interactive
-  shells and native TUI/CLI coding agents.
+- CLI is the only agent execution path: one session, one CLI process, one
+  terminal address, one durable event record.
+- Core is the source of truth. Commands and events are separate; every write
+  has a message/task/event ID, sender, recipient, kind, body and idempotency
+  key. Conversation view state comes from `h2 message read --session <addr>
+  --after <seq> --json`, never from scraping a terminal screen.
+- Stable error kinds: `invalid_params`, `not_found`, `permission_denied`,
+  `session_unavailable`, `stale_version`, `duplicate_request`,
+  `delivery_unknown`, `task_blocked`, `verification_failed`, `merge_conflict`
+  and `recovery_required`. Keep exit codes and JSON error shapes consistent
+  across CLI, RPC and views.
+- Pair workers are CLI workers. Bindings, dispatch, wait/reply/resume, worker
+  mailbox messages and receipts all go through `h2 pair` CLI commands and the
+  shared Core queue; sub-agents cannot recurse or wait on the main synchronously.
+- Never trust free-text completion claims: delivery, verification, review and
+  merge use structured receipts.
 
 ## Rules that aren't in the code
 
@@ -53,7 +77,7 @@ Keep the two execution planes strictly separated:
   paths under `/var/tmp`. Never touch the machine's real `herdr-core` (`hc`)
   or its running sessions. Clean up scratch data.
 - `just install` replaces the installed binary and restarts core. Keeping `--keep`
-  agents resumes them via ACP `session/load`.
+  agents resumes them via ACP `session/load` (legacy compatibility path).
 - A dependency change needs `just notices`; a test fails if a crate is missing
   from the notices.
 - `rustfmt.toml` width 120 is the format and CI checks it: `just fmt`.

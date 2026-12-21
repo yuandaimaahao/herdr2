@@ -99,7 +99,7 @@ fn dispatch_prompt_is_minimal_contract_without_process_micromanagement() {
     let micro_ctx = build_micro_pair_anchor(&binding, false, None, 0);
     assert!(full_ctx.contains("independently verifiable outcome") && !full_ctx.contains("1-3 cohesive files"));
     assert!(micro_ctx.contains("1 complete verifiable repo outcome") && !micro_ctx.contains("1-3 cohesive files"));
-    assert!(full_ctx.contains("compact: true") && full_ctx.contains("cumulative diff"), "{full_ctx}");
+    assert!(full_ctx.contains("--compact") && full_ctx.contains("cumulative diff"), "{full_ctx}");
     assert!(micro_ctx.contains("--compact") && micro_ctx.contains("prior decisions"), "{micro_ctx}");
     assert!(full_ctx.contains("dispatch the agreed plan before local edits"));
     assert!(micro_ctx.contains("dispatch the agreed plan before local edits"));
@@ -113,7 +113,7 @@ fn dispatch_prompt_is_minimal_contract_without_process_micromanagement() {
     assert!(micro_ctx.len() < 640, "idle reminder grew to {} bytes", micro_ctx.len());
     let cli_ctx = build_full_pair_context(&binding, false, None);
     assert!(full_ctx.contains("never paste full implementation code"), "{full_ctx}");
-    assert!(full_ctx.contains("`files_hint` is optional"), "{full_ctx}");
+    assert!(full_ctx.contains("`--files` is optional"), "{full_ctx}");
     assert!(cli_ctx.contains("`--files` is optional"), "{cli_ctx}");
     assert!(!cli_ctx.contains("--verify"), "{cli_ctx}");
     assert!(micro_ctx.contains("never full implementation code"), "{micro_ctx}");
@@ -139,7 +139,7 @@ fn trust_by_default_applies_to_fresh_and_mature_bindings_without_cheap_edit_loop
     assert!(full.contains("Trust the user-configured worker"), "{full}");
     assert!(full.contains("cross-repo"), "{full}");
     assert!(full.contains("h2 pair explore"), "{full}");
-    assert!(full.contains("--from-dirty") && full.contains("from_dirty=true"), "{full}");
+    assert!(full.contains("--from-dirty") && !full.contains("from_dirty=true"), "{full}");
     assert!(build_micro_pair_anchor(&fresh, false, None, 0).len() < 640);
 
     let mut mature = fresh;

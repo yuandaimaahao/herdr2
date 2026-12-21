@@ -65,6 +65,18 @@ fn write_sub_patch_script(s: &Session, name: &str, edits: &str, export_files: &s
     script
 }
 
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn last_json_value(s: &Session, agent: &str) -> Value {
+    let text = s.json(&["read", "--last", agent])["text"].as_str().unwrap_or("").to_owned();
+    text.lines()
+        .rev()
+        .find_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .unwrap_or_else(|| panic!("no JSON value in last transcript: {text}"))
+}
+
 fn rpc_raw(s: &Session, method: &str, params: Value) -> Value {
     if !s.connect_ok() {
         let _ = s.json(&["ls"]);
@@ -282,23 +294,23 @@ fn pair_acp_main_calls_h2_pair_mcp_and_blocks_recursion() {
     init_git_repo(&repo_dir);
     let repo_str = repo_dir.to_str().unwrap();
 
-    // Launch an ACP Main Agent (`a*`) with built-in `h2 mcp` enabled.
+    // Launch an ACP Main Agent (`a*`) without any runtime MCP injection.
     let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
     wait_until("main ACP ready", || get(&s, &main_a)["turn"].as_u64().is_some_and(|t| t >= 1));
+    let state = s.json(&["send", "--wait", &main_a, "STATE"]);
+    let _ = state;
+    let state_text = s.json(&["read", "--last", &main_a])["text"].as_str().unwrap().to_owned();
+    assert!(!state_text.contains("herdr2_pair"), "runtime must not inject MCP servers: {state_text}");
 
     // The conversation is already in progress when the user binds a worker.
     s.json(&["send", "--wait", &main_a, "先讨论 middleware 方案"]);
-    // Main ACP agent binds its sub-agent through MCP `h2_pair`.
+    // Main ACP agent binds its sub-agent through the CLI Pair protocol.
     let bind_call = format!(
-        "MCP_CALL:h2_pair:{}",
-        serde_json::json!({
-            "action": "bind",
-            "agent": "fake",
-            "sandbox": false,
-            "auto_sync_context": false,
-        })
+        "SH:\"$H2_BIN\" --json pair bind --main {main_a} --kind acp --agent fake --sandbox false --auto-sync-context false"
     );
     s.json(&["send", "--wait", &main_a, &bind_call]);
+    let bound = last_json_value(&s, &main_a);
+    assert_eq!(bound["mainAddr"], main_a.as_str(), "{bound}");
     let st = s.json(&["pair", "status", "--main", &main_a]);
     assert_eq!(st["bound"], true, "{st}");
     assert_eq!(st["binding"]["spec"]["agent"], "fake", "{st}");
@@ -309,7 +321,10 @@ fn pair_acp_main_calls_h2_pair_mcp_and_blocks_recursion() {
         s.json(&["send", "--wait", &main_a, prompt]);
         let response = s.json(&["read", "--last", &main_a]);
         let text = response["text"].as_str().unwrap();
-        assert!(text.contains("dispatch the agreed plan before local edits") && text.contains("h2_pair"), "{text}");
+        assert!(
+            text.contains("dispatch the agreed plan before local edits") && text.contains("h2 pair dispatch"),
+            "{text}"
+        );
         assert!(!s.json(&["pair", "status", "--main", &main_a])["binding"]["activeDispatchId"].is_string());
     }
 
@@ -319,29 +334,26 @@ fn pair_acp_main_calls_h2_pair_mcp_and_blocks_recursion() {
     assert!(notice.is_string(), "{b}");
     assert_eq!(b["awareness"]["launchSource"], "acp");
     assert!(b["awareness"]["acknowledgedMs"].is_null());
-    let confirm = format!("MCP_CALL:h2_pair:{}", serde_json::json!({"action":"acknowledge","notice_id":notice}));
+    let confirm = format!("SH:\"$H2_BIN\" --json pair acknowledge --notice-id {}", notice.as_str().unwrap());
     s.json(&["send", "--wait", &main_a, &confirm]);
     let checked = status();
     assert!(checked["awareness"]["acknowledgedMs"].is_u64(), "{checked}");
     assert_eq!(checked["totalDispatches"], 0);
     assert!(checked["activeDispatchId"].is_null());
 
-    // Main ACP agent delegates coding work through MCP `h2_pair(action="dispatch")`.
+    // Main ACP agent delegates coding work through the CLI Pair dispatch command.
+    let task = reported("SH:echo via-mcp >> hello.txt", "passed");
+    let task_lines: Vec<String> = task.lines().map(shell_quote).collect();
+    let verify = shell_quote("grep -q via-mcp hello.txt");
     let dispatch_call = format!(
-        "MCP_CALL:h2_pair:{}",
-        serde_json::json!({
-            "action": "dispatch",
-            "task": reported("SH:echo via-mcp >> hello.txt", "passed"),
-            "files_hint": ["hello.txt"],
-            "verify_cmd": "grep -q via-mcp hello.txt",
-        })
+        "SH:printf '%s\\n' {} | \"$H2_BIN\" --json pair dispatch --main {main_a} --files hello.txt --verify {verify} --stdin",
+        task_lines.join(" ")
     );
     s.json(&["send", "--wait", &main_a, &dispatch_call]);
-    let reply = s.json(&["read", "--last", &main_a])["text"].as_str().unwrap().to_owned();
-    assert!(
-        reply.contains("via-mcp") && reply.contains("\"workerCheck\"") && reply.contains("\"status\": \"passed\""),
-        "unexpected MCP dispatch output: {reply}"
-    );
+    let reply_text = s.json(&["read", "--last", &main_a])["text"].as_str().unwrap().to_owned();
+    let reply = last_json_value(&s, &main_a);
+    assert_eq!(reply["workerCheck"]["status"], "passed", "{reply} ({reply_text})");
+    assert!(reply_text.contains("via-mcp"), "unexpected CLI dispatch output: {reply_text}");
 
     let st_after = s.json(&["pair", "status", "--main", &main_a]);
     let sub_a = st_after["binding"]["subAddr"].as_str().unwrap().to_owned();

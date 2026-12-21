@@ -262,13 +262,9 @@ pub(crate) fn build_explore_nudge_message(b: &PairBinding, reads: u32) -> String
     )
 }
 
-pub(crate) fn build_drift_warning_message(b: &PairBinding, files: u32, is_acp: bool) -> String {
+pub(crate) fn build_drift_warning_message(b: &PairBinding, files: u32, _is_acp: bool) -> String {
     let sub = b.sub_addr.as_deref().unwrap_or("lazy");
-    let dispatch_cmd = if is_acp {
-        "`h2_pair(action=\"dispatch\", from_dirty=true, ...)`"
-    } else {
-        "`h2 pair dispatch --from-dirty --stdin --compact`"
-    };
+    let dispatch_cmd = "`h2 pair dispatch --from-dirty --stdin --compact`";
     format!(
         "<h2-pair event=\"drift-warning\" sub=\"{sub}\" files=\"{files}\">\n\
          Previous turn modified {files} file(s) directly in the bound repository while paired worker `{sub}` stayed idle. The user configured this worker to own repo edits — trust it and delegate remaining implementation/tests via {dispatch_cmd} (or commit a checkpoint first) rather than continuing local edits.\n\

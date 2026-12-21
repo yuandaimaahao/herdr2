@@ -12,7 +12,7 @@ Herdr2 将日常研发上下文划分为清晰的三层结构：
 | --- | --- | --- | --- |
 | **工作区（Space）** | 对应一个项目仓库或服务目录（归属于某台主机） | 未手动命名时自动跟随首个终端所在仓库/目录名；按 `Shift+F2` 重命名后固定 | `order-service`、`docs-lab`、`prod-server/api` |
 | **标签页（Tab）** | 工作区内的一个子任务上下文 | 默认按序号 `1, 2, ...`；按 `F2` 重命名 | `dev-shell`、`tests`、`refactor-agent` |
-| **分栏（Pane）** | 标签页内的并排/上下视图卡片 | 支持同时混排真终端、ACP 对话与 Mod 面板 | 左边写代码/跑服务，右边跑单测或看日志 |
+| **分栏（Pane）** | 标签页内的并排/上下视图卡片 | 支持同时混排真终端、CLI 对话视图与 Mod 面板 | 左边写代码/跑服务，右边跑单测或看日志 |
 
 ### 1.1 分栏操作与自由重组
 
@@ -40,7 +40,7 @@ Herdr2 将日常研发上下文划分为清晰的三层结构：
 | 终端内搜索 / 复制 / 粘贴 | `Ctrl+Shift+F` / `Ctrl+Shift+C` / `Ctrl+Shift+V` | `terminal.search` / `copy` / `paste` |
 | AI 润色输入 / 反悔恢复原稿 | `Ctrl+Alt+P` / `Ctrl+Alt+U`（macOS 用 `Cmd`） | `prompt.polish` / `prompt.polish_undo` |
 | 上下文提示词预测 / 草稿补全 | `Ctrl+Alt+G`（macOS `Cmd+Alt+G`） | `prompt.predict` |
-| 切换交互式 Mermaid 图表预览 | `Ctrl+Shift+M`（文件面板 / ACP & CLI Peek） | — |
+| 切换交互式 Mermaid 图表预览 | `Ctrl+Shift+M`（文件面板 / 终端与对话视图） | — |
 | 折叠/展开左侧边栏 | `Ctrl+Shift+B` | `layout.toggle` (`sidebar`) |
 | 命令面板 / 设置 / 快捷键帮助 | `Ctrl+Shift+P` / `Ctrl+,` / `Ctrl+Shift+/` | `app.palette` / `app.settings` / `app.help` |
 
@@ -59,11 +59,11 @@ Herdr2 将日常研发上下文划分为清晰的三层结构：
 
 将鼠标移到终端窗格标题栏，点击 **「并排」**，或右键点击窗格，选择 **「终端与对话并排」**。左侧是实时终端，右侧是同一会话的结构化对话。可以在左侧处理 CLI 的交互提示，同时在右侧查看回复和编辑草稿。普通 Shell 没有对话记录时，右侧会显示终端快照。
 
-拖动中间的分隔线调整宽度，双击恢复等宽。点击标题栏的 **「终端」** 或 **「对话视图」** 即可回到单视图。也可以用 `herdr2 do terminal.view --view split` 打开并排模式。无头 ACP 会话没有终端，因此只提供对话视图。
+拖动中间的分隔线调整宽度，双击恢复等宽。点击标题栏的 **「终端」** 或 **「对话视图」** 即可回到单视图。也可以用 `herdr2 do terminal.view --view split` 打开并排模式。同一个 CLI 会话在两种视图间切换不会创建第二个 Agent；对话视图的事件流为空或解析失败时会自动降级显示原始输出，并提供终端视图跳转。
 
 ### 用 `h2` CLI 控制后台终端与执行命令
 
-除了直接在桌面敲命令，你或你的 AI Agent 还可以通过 `h2` 命令行执行非 Agent 命令或操控已打开的 PTY 终端（注：`h2 run` 专用于启动无头 ACP 智能体 `a*`）：
+除了直接在桌面敲命令，你或你的 AI Agent 还可以通过 `h2` 命令行执行非 Agent 命令或操控已打开的 PTY 终端，并通过 `h2 message` / `h2 task` 使用与对话视图共享的 Core 队列：
 
 ```bash
 # 直接执行一次性非 Agent 命令（精确捕获 stdout/stderr 与退出码）
@@ -72,7 +72,7 @@ h2 exec --cwd /path/to/repo -- cargo test --locked
 # 在桌面窗口新建一个持久 PTY 终端标签页跑长驻服务（或直接在已有终端中运行）
 herdr2 do tab.new '{"name":"dev-server","argv":["npm","run","dev"]}'
 
-# 查看所有终端（t*）与智能体（a*）列表
+# 查看所有托管的 CLI 会话与终端（t*）
 h2 ls
 
 # 向指定终端发送文本或命名按键（例如 enter / ctrl+c）
@@ -105,7 +105,7 @@ h2 kill t1
 - **目录树懒加载 + 完整文件管理**：修改过的文件直接标注 `M` / `A` 等 Git 状态；右键或命令支持直接在树内**新建文件（`files.new_file`）**、**新建文件夹（`files.new_folder`）**、**重命名（`files.rename`）**、**删除（`files.delete`）**、**用外部默认程序打开（`files.open_external`）** 以及 **在系统文件管理器中定位（`files.reveal`）**。
 - **`gpui-kit` 语法高亮编辑与行内展开批注卡**：点击终端或对话里的文件路径链接（如 `src/pricing.py:22`），或执行 `herdr2 do files.open '{"path":"...","line":22}'`，会自动定位并高亮目标行。审阅代码时可在任意行添加批注——编辑器支持**行号侧栏标记（Gutter Markers）与行内展开式批注卡片**，攒好多处修改意见后一键批量发送给当前活跃的 Agent（`agent.send_review`）精准修复。
 - **Markdown 左右分屏（双向垂直滚动同步）与交互式 Mermaid 图表**：打开 `.md` 文档时支持**源码与渲染预览左右分屏并双向同步垂直滚动**，内置数学公式排版与**交互式 Mermaid 图表渲染器**——图表支持放大/缩小、预览/源码一键切换、底部横向滚动条与鼠标按住拖拽平移。
-  > **小技巧**：同样的交互式 Mermaid 图表能力也内置在 **ACP 对话与结构化 CLI `Peek` 视图**中，遇到含流程图/时序图的回复按 **`Ctrl+Shift+M`** 即可原地切换交互式图表预览！
+  > **小技巧**：同样的交互式 Mermaid 图表能力也内置在 **终端视图与对话视图**中，遇到含流程图/时序图的回复按 **`Ctrl+Shift+M`** 即可原地切换交互式图表预览！
 
 ---
 
@@ -146,20 +146,20 @@ h2 session read <session_id> --cwd /path/to/repo --agent claude
 
 ## 6. 右侧「任务（Tasks）」面板：手动与自然语言定时编排（`h2 cron`）
 
-点击右上角的 **「任务」** 按钮（对应内置 `cron` Mod 与 `h2 cron` / `h2_cron` MCP），可以把重复性的代码巡检、每日回归、依赖审计或待办开发沉淀为可自动调度的工程任务：
+点击右上角的 **「任务」** 按钮（对应内置 `cron` Mod 与 `h2 cron` CLI），可以把重复性的代码巡检、每日回归、依赖审计或待办开发沉淀为可自动调度的工程任务：
 
 - **手动任务 + 自然语言 / Cron 定时任务**：
   - 既可以创建随时点击运行的**手动任务**，也可以直接输入**中英文自然语言时间计划**（如 `'每天早上9点'`、`'工作日 9:30'`、`'每30分钟'`、`'10分钟后'`、`'every monday 9am'`）或标准 5 段式 Cron（`'0 9 * * *'`）；
   - 点击 **「AI 优化」**（或运行 `h2 cron optimize-schedule`），Core AI 会自动校验并规范化你的自然语言时间描述与时区规则。
-- **`#1` 唯一短编号与 ACP / CLI 双平面执行**：
-  - 每个任务自动分配简洁的唯一编号（如 `#1`、`#2`），支持派发给无头 ACP 智能体（`--kind acp`，默认无人值守自动放行或按策略控制）或交互式 CLI（`--kind cli`），也支持复用固定热会话（`--reuse-session`）、携带上次运行输出（`--continuity`）或串联上游任务结果（`--context-from`）；
+- **`#1` 唯一短编号与 CLI 会话执行**：
+  - 每个任务自动分配简洁的唯一编号（如 `#1`、`#2`），派发给原生 CLI 会话（`--kind cli`，选择 `--agent` CLI 预设），也支持复用固定热会话（`--reuse-session`）、携带上次运行输出（`--continuity`）或串联上游任务结果（`--context-from`）；
   - 未勾选保留会话时，任务每次临时派生的空闲目标会话会在归档清理时**自动关闭回收**，不会在侧栏堆积僵尸进程。
 - **完整 Markdown 报告归档与运行历史回收站**：每次触发的执行记录与完整输出自动归档保存；历史记录支持移入**回收站**、随时还原或彻底清空。
 
 ```bash
-# 创建一个工作日早上 9:30 自动跑无头 ACP 巡检的定时任务
+# 创建一个工作日早上 9:30 自动跑 CLI 巡检的定时任务
 h2 cron create "工作日 9:30" "检查昨天的提交是否有潜在并发退化并输出简报" \
-  --name daily-audit --kind acp --agent claude --cwd /path/to/repo
+  --name daily-audit --kind cli --agent claude --cwd /path/to/repo
 
 # 查看任务列表与调度器状态，或按 #1 编号立即手动触发一次
 h2 cron ls
@@ -184,4 +184,4 @@ h2 cron runs --trash
 
 ---
 
-**上一篇**：[← 01. 安装、快速上手与界面导览](./01-getting-started.md) ｜ **下一篇**：[03. 无头 ACP 智能体、权限控制与 Pair 副手 →](./03-headless-acp-agents.md)
+**上一篇**：[← 01. 安装、快速上手与界面导览](./01-getting-started.md) ｜ **下一篇**：[03. CLI 会话、双视图与 Pair 副手 →](./03-headless-acp-agents.md)

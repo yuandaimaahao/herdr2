@@ -721,9 +721,14 @@ fn main_acp_is_metered_once_and_plan_aliases_compact_status() {
             s.json(&["pair", "plan", "--main", &main, "--risk", risk, "--files", "auth.rs", "--verify", "exit 9"]);
         assert_eq!(plan, idle);
     }
-    let dispatch = serde_json::json!({"action":"dispatch","compact":true,"sync_context":false,
-        "task":"TOKENS:46:13\nSH:echo pending >> hello.txt","verify_cmd":"grep pending hello.txt"});
-    s.json(&["send", "--wait", &main, &format!("MCP_CALL:h2_pair:{dispatch}\nTOKENS:107:19")]);
+    let task = "TOKENS:46:13\nSH:echo pending >> hello.txt";
+    let task_lines: Vec<String> = task.lines().map(shell_quote).collect();
+    let verify = shell_quote("grep pending hello.txt");
+    let prompt = format!(
+        "TOKENS:107:19\nSH:printf '%s\\n' {} | \"$H2_BIN\" --json pair dispatch --main {main} --compact --sync-context false --verify {verify} --stdin",
+        task_lines.join(" ")
+    );
+    s.json(&["send", "--wait", &main, &prompt]);
     let state = s.json(&["pair", "status", "--main", &main]);
     let record = &state["binding"]["history"][0];
     assert_eq!(record["status"], "pending", "{record}");
