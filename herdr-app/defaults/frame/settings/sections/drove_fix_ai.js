@@ -9,7 +9,7 @@ export const droveFixAiMethods = {
       return [
         needSeparateAcp
           ? `请帮我在目标主机「${machineLabel}」上安装并配置 ${row.name}（${row.id}）对应的 ACP 组件（${row.acpCommand || row.id}）。`
-          : `请帮我在目标主机「${machineLabel}」上安装 ${row.name}（${row.id}${row.cli ? `，CLI 命令：${row.cli}` : ""}${row.acpCommand ? `，ACP 命令：${row.acpCommand}` : ""}）。`,
+          : `请帮我在目标主机「${machineLabel}」上安装 ${row.name}（${row.id}${row.cli ? `，CLI 命令：${row.cli}` : ""}）。`,
         "",
         "请按以下步骤处理：",
         "1. 先检查当前操作系统、包管理器（npm / uv / brew / curl / winget 等）与 PATH/代理环境。",
@@ -20,7 +20,7 @@ export const droveFixAiMethods = {
     return [
       needSeparateAcp
         ? `Please help install and configure the ACP component (${row.acpCommand || row.id}) for ${row.name} (${row.id}) on "${machineLabel}".`
-        : `Please help install ${row.name} (${row.id}${row.cli ? `, CLI: ${row.cli}` : ""}${row.acpCommand ? `, ACP: ${row.acpCommand}` : ""}) on "${machineLabel}".`,
+        : `Please help install ${row.name} (${row.id}${row.cli ? `, CLI: ${row.cli}` : ""}) on "${machineLabel}".`,
       "",
       "Please follow these steps:",
       "1. Check the OS, available package managers (npm / uv / brew / curl / winget), PATH, and proxy environment first.",
@@ -131,8 +131,8 @@ export const droveFixAiMethods = {
     notify({
       title: this.tr(`Opened ${row.name} sign-in terminal`, `已打开 ${row.name} 终端登录`),
       body: this.tr(
-        `Complete sign-in (${spec.display}) on ${machineText}, then return to Settings → Agents & ACP and click Detect Environment.`,
-        `请在「${machineText}」终端完成登录或配置 API Key（${spec.display}），完成后返回「设置 → 智能体与 ACP」点击「一键检测环境」。`,
+        `Complete sign-in (${spec.display}) on ${machineText}, then return to Settings → CLI Agents and click Detect Environment.`,
+        `请在「${machineText}」终端完成登录或配置 API Key（${spec.display}），完成后返回「设置 → CLI 智能体」点击「一键检测环境」。`,
       ),
     });
     cx?.notify?.();
@@ -163,8 +163,8 @@ export const droveFixAiMethods = {
     notify({
       title: this.tr(`Installing ${row.name} in terminal`, `已在终端启动 ${row.name} 安装`),
       body: this.tr(
-        `Running \`${row.install.display}\` on ${machineText}. Once finished, return to Settings → Agents & ACP and click Detect Environment.`,
-        `正在「${machineText}」执行 \`${row.install.display}\`。安装完成后，返回「设置 → 智能体与 ACP」点击「一键检测环境」即可更新状态。`,
+        `Running \`${row.install.display}\` on ${machineText}. Once finished, return to Settings → CLI Agents and click Detect Environment.`,
+        `正在「${machineText}」执行 \`${row.install.display}\`。安装完成后，返回「设置 → CLI 智能体」点击「一键检测环境」即可更新状态。`,
       ),
     });
     cx?.notify?.();
@@ -313,7 +313,7 @@ export const droveFixAiMethods = {
         }
         const prompt = this.buildAgentInstallPrompt(row);
         const tabName = needSeparateAcp
-          ? this.tr(`Install ${row.name} ACP`, `AI 安装 ${row.name} ACP`)
+          ? this.tr(`Install ${row.name}`, `AI 安装 ${row.name}`)
           : this.tr(`Install ${row.name}`, `AI 安装 ${row.name}`);
         const targetSpace = this.targetHomeSpaceForMachine(targetMachine);
         const baseLaunchArgs = {
@@ -339,15 +339,15 @@ export const droveFixAiMethods = {
         const metaParts = [cleanModel, cleanEffort ? this.effortLabel(cleanEffort) : null].filter(Boolean);
         const metaEn = metaParts.length > 0 ? ` (${metaParts.join(" · ")})` : "";
         const metaZh = metaParts.length > 0 ? `（${metaParts.join(" · ")}）` : "";
-        const targetLabel = needSeparateAcp ? `${row.name} ACP` : row.name;
+        const targetLabel = row.name;
         notify({
           title: this.tr(
             `Launched ${picked.name}${metaEn} to install ${targetLabel}`,
             `已启动 ${picked.name}${metaZh} 协助安装 ${targetLabel}`,
           ),
           body: this.tr(
-            "After installation finishes, return to Settings → Agents & ACP and click Detect Environment.",
-            "安装完成后，返回「设置 → 智能体与 ACP」点击「一键检测环境」即可更新状态。",
+            "After installation finishes, return to Settings → CLI Agents and click Detect Environment.",
+            "安装完成后，返回「设置 → CLI 智能体」点击「一键检测环境」即可更新状态。",
           ),
         });
       } catch (e) {
@@ -868,7 +868,7 @@ export const droveFixAiMethods = {
     if (topErr && !out.some((it) => String(it.error ?? "").includes(topErr))) {
       out.push({
         id: "environment",
-        name: this.tr("Environment / ACP", "环境与 ACP 检测"),
+        name: this.tr("Environment / Agent", "环境与智能体检测"),
         command: ["h2", "drove", "probe", "--refresh"],
         path: null,
         error: topErr,
@@ -929,7 +929,7 @@ export const droveFixAiMethods = {
           cleanEffort = resolvedCursor.effort;
         }
         const prompt = this.buildDroveProbeFixPrompt(effectiveIssues);
-        const tabName = this.tr("Fix Agent / ACP Issues", "AI 排查智能体异常");
+        const tabName = this.tr("Fix Agent Issues", "AI 排查智能体异常");
         const targetSpace = this.targetHomeSpaceForMachine(targetMachine);
         const baseLaunchArgs = {
           folder: this.defaultHomeFolderForMachine(targetMachine),
@@ -954,8 +954,8 @@ export const droveFixAiMethods = {
         notify({
           title: this.tr(`Launched ${picked.name}${metaEn} to troubleshoot`, `已启动 ${picked.name}${metaZh} 协助排查`),
           body: this.tr(
-            "After fixing, return to Settings → Agents & ACP and click Detect Environment.",
-            "处理完成后，返回「设置 → 智能体与 ACP」点击「一键检测环境」即可验证。",
+            "After fixing, return to Settings → CLI Agents and click Detect Environment.",
+            "处理完成后，返回「设置 → CLI 智能体」点击「一键检测环境」即可验证。",
           ),
         });
       } catch (e) {

@@ -12,6 +12,8 @@ fn pair_surgical_rollback_preserves_staged_and_unrelated_edits_conflict_guard_an
     let cfg_ws = s.json(&[
         "pair",
         "config-set",
+        "--kind",
+        "acp",
         "--workspace",
         repo_str,
         "--agent",
@@ -24,7 +26,7 @@ fn pair_surgical_rollback_preserves_staged_and_unrelated_edits_conflict_guard_an
     assert!(!cfg_ws["workspaces"].as_object().unwrap().is_empty(), "{cfg_ws}");
 
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
-    let bound = s.json(&["pair", "bind", "--main", &main_t]);
+    let bound = s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t]);
     assert_eq!(bound["spec"]["model"], "ws-model-v1", "workspace default must win: {bound}");
 
     // Stage `staged.txt` in `.git/index` BEFORE dispatch.
@@ -96,7 +98,7 @@ fn pair_reject_preserves_edits_and_manual_mixed_commit_cannot_be_reverted() {
     let repo = s.root.join("repo");
     init_git_repo(&repo);
     let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let d = s.json(&["pair", "dispatch", "--main", &main, "SH:echo foo > new.txt"]);
     assert_eq!(d["status"], "pending");
     assert!(!s.h2(&["pair", "dispatch", "--main", &main, "--new-task", "unrelated"]).status.success());
@@ -141,7 +143,7 @@ fn pair_discard_does_not_depend_on_truncated_display_patch() {
     init_git_repo(&repo_dir);
     let repo_str = repo_dir.to_str().unwrap();
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
 
     // The sub creates a >2 MiB file and exports it: the saved `.patch` is capped at the 2 MiB
     // safety limit. Discard uses the isolated workspace and does not depend on preview bytes.
@@ -174,7 +176,7 @@ fn pair_uses_whole_isolated_tree_including_edits_after_patch_export() {
     init_git_repo(&repo_dir);
     let repo_str = repo_dir.to_str().unwrap();
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
 
     // The sub exports its scoped patch, THEN another edit lands on the SAME file before Core
     // captures the post snapshot (simulating a user edit inside the dispatch window). The patch
@@ -222,7 +224,7 @@ fn compact_dispatch_retains_details_across_rework_and_explicit_merge() {
     let repo = s.root.join("repo-compact");
     init_git_repo(&repo);
     let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let dispatch = |task: &str| {
         s.json(&[
             "pair",
@@ -283,7 +285,7 @@ fn compact_mcp_background_failure_can_be_inspected_without_redispatch() {
     init_git_repo(&repo);
     let main = run_fake(&s, &["--cwd", repo.to_str().unwrap(), "--prompt", "ready"]);
     wait_until("main ready", || get(&s, &main)["turn"].as_u64().is_some_and(|t| t >= 1));
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let mcp = |args: Value| {
         let msg = format!("MCP_CALL:h2_pair:{args}");
         s.json(&["send", "--wait", &main, &msg]);

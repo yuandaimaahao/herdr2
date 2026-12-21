@@ -4,7 +4,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { run, openOverlay, shared } from "herdr";
-import { buildWorktreeCloseOverlaySpec, formatWorktreeMergeStatus, summarizeGroupWorktreeMerge } from "./worktree_tree.js";
+import { buildWorktreeCloseOverlaySpec, formatWorktreeMergeStatus, summarizeGroupWorktreeMerge, tempWorktreeSubLabel, formatTempWorktreeTooltip } from "./worktree_tree.js";
 
 export function renderSpaceGroupHeader(g, inDevice, {
   t,
@@ -154,6 +154,8 @@ export function renderWorktreeSubHeader(wt, {
   const ms = isTemp ? null : formatWorktreeMergeStatus(wt.mergeStatus, tr);
   const key = wt.spaceId || wt.id;
   const hovered = hoveredKey != null && hoveredKey === key;
+  const tempSub = isTemp ? tempWorktreeSubLabel(wt) : "";
+  const tempTooltip = isTemp ? formatTempWorktreeTooltip(wt, tr) : "";
 
   return h_flex()
     .id(wt.id)
@@ -172,6 +174,7 @@ export function renderWorktreeSubHeader(wt, {
       openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: wt.spaceId } } });
     }))
     .when(typeof onHover === "function", (el) => el.on_hover((on, cx) => onHover(key, on, cx)))
+    .when(Boolean(tempTooltip), (el) => el.tooltip(tempTooltip))
     .on_click((_e, cx) => {
       if (isTemp) {
         const target = (wt.hasLiveSub ? wt.subAgentAddr : null) || wt.mainAgentAddr || null;
@@ -183,7 +186,12 @@ export function renderWorktreeSubHeader(wt, {
       onNotify(cx);
     })
     .child(svg("mods/workspace-chrome/branch.svg").size(11.5).flex_none().text_color(isTemp ? "#f59e0b" : (ms?.needsMerge ? ms.color : t.dim)))
-    .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(wt.label))
+    .child(div().flex_initial().min_w(0).truncate().text_color(isTemp ? t.foreground : t.muted).child(wt.label))
+    .when(Boolean(tempSub), (el) => el.child(
+      div().flex_none().min_w(0).truncate().text_size(10).text_color(t.dim)
+        .child(`${tr("sub", "副手")} · ${tempSub}`),
+    ))
+    .child(div().flex_1())
     .when(isTemp, (el) => el.child(
       div().flex_none().px(4).py(0.5).rounded(3).bg("#f59e0b22").text_size(9.5).font_semibold().text_color("#f59e0b")
         .child(tr("Temp", "临时")),

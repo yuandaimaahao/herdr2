@@ -134,7 +134,7 @@ export const skillsAlertsMethods = {
   skills(t, cx) {
     const data = this.skillData ?? {};
     const rawBundled = Array.isArray(data.bundledSkills) ? data.bundledSkills : [
-      { id: "herdr2", summaryEn: "Core h2 CLI orchestration & ACP sub-agents", summaryZh: "核心 h2 CLI 编排与无头 ACP 子智能体" },
+      { id: "herdr2", summaryEn: "Core h2 CLI orchestration & CLI sub-agents", summaryZh: "核心 h2 CLI 编排与 CLI 副手" },
       { id: "pair", summaryEn: "1-to-1 Master/Sub-Agent Pair Mode coordination", summaryZh: "1 对 1 主从协同（Pair Mode）" },
       { id: "drove", summaryEn: "Multi-agent DAG orchestration", summaryZh: "Drove 多智能体 DAG 编排" },
       { id: "drove-add", summaryEn: "Append tasks to active Drove Runs", summaryZh: "向 Drove Run 追加新任务" },
@@ -144,7 +144,7 @@ export const skillsAlertsMethods = {
       ? rawBundled
       : rawBundled.filter((sk) => !isDroveSkillId(sk?.id ?? sk?.name));
     const rawAgents = Array.isArray(data.agents) ? data.agents : [];
-    // Cross-reference Agents & ACP detection when targeting the same machine so detected agents stay aligned.
+    // Cross-reference CLI agent detection when targeting the same machine so detected agents stay aligned.
     const sameMachine = (this.skillMachine ?? null) === (this.droveMachine ?? null);
     const acpRowsById = new Map();
     if (sameMachine) {

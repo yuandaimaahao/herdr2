@@ -302,9 +302,7 @@ mod skill_cli {
         assert!(
             std::fs::read_to_string(s.root.join(".claude/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2")
         );
-        assert!(
-            std::fs::read_to_string(custom_dir.join("pair/SKILL.md")).unwrap().contains("name: pair")
-        );
+        assert!(std::fs::read_to_string(custom_dir.join("pair/SKILL.md")).unwrap().contains("name: pair"));
         assert!(
             std::fs::read_to_string(s.root.join(".agents/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2")
         );

@@ -952,7 +952,7 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
             "Terminals and agents that stay alive in the background",
             "Choose your panels",
             "Core AI & other machines",
-            "Detect agents & configure ACP",
+            "CLI Agents and Herdr2 Skills",
             "Make it yours & h2 CLI",
         ][page - 1];
         assert!(tree.contains(expected), "welcome page {page}: {tree}");
@@ -985,24 +985,16 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
         }
         if page == 4 {
             assert!(
-                tree.contains("w-agents-card"),
-                "welcome page 4 Agents & ACP detection card: {tree}"
+                tree.contains("welcome-install-skills"),
+                "welcome page 4 install skills button: {tree}"
             );
             assert!(
-                tree.contains("w-acp-config-card"),
-                "welcome page 4 ACP configuration card: {tree}"
+                tree.contains("Herdr2 starts native CLI agents"),
+                "welcome page 4 CLI agent explanation: {tree}"
             );
             assert!(
-                tree.contains("Auto-install managed ACP adapters"),
-                "welcome page 4 auto-install option: {tree}"
-            );
-            assert!(
-                tree.contains("Default ACP permissions"),
-                "welcome page 4 default permissions option: {tree}"
-            );
-            assert!(
-                tree.contains("Auto-inject herdr2 MCP server"),
-                "welcome page 4 inject-mcp option: {tree}"
+                !tree.contains("w-acp-config-card") && !tree.contains("Auto-inject herdr2 MCP server"),
+                "welcome page 4 must not show ACP/MCP configuration: {tree}"
             );
         }
     }

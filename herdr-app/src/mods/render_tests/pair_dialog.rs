@@ -139,14 +139,14 @@ fn pair_dialog_renders_config_body_on_tall_window_by_default(cx: &mut TestAppCon
         json!({"main":"t1","overlay":"ov-pair-default"}),
         updates("current", "current"),
     );
-    // Tall desktop window (`height = 960`) with default state (`reviewerEnabled = false`, `kind = acp`):
+    // Tall desktop window (`height = 960`) with default state (`reviewerEnabled = false`, `kind = cli`):
     // `#pair-dialog-scroll` MUST keep an explicit height and render clickable config controls
     // (must NOT collapse to 0px inside a fit-content Dialog).
     vals.insert("window".into(), json!({"platform":"linux","width":1440,"height":960}));
     let calls = Rc::new(RefCell::new(Calls::default()));
     std::fs::write(
         staged.0.join("main.js"),
-        "import Real from './mods/pair/main.js'; import { setShared } from 'herdr'; export default class S extends Real { async refresh() {} init(p, cx) { super.init(p, cx); this.loading = false; } render(cx) { setShared('test.kind', this.kind); return super.render(cx); } }",
+        "import Real from './mods/pair/main.js'; import { setShared } from 'herdr'; export default class S extends Real { async refresh() {} init(p, cx) { super.init(p, cx); this.loading = false; } render(cx) { setShared('test.kind', this.kind); setShared('test.agent', this.agent); return super.render(cx); } }",
     )
     .unwrap();
     let wrapper_dir = staged.0.clone();
@@ -200,26 +200,27 @@ fn pair_dialog_renders_config_body_on_tall_window_by_default(cx: &mut TestAppCon
         });
         visual.run_until_parked();
     }
-    assert_eq!(calls.borrow().shared.get("test.kind"), Some(&json!("acp")));
+    assert_eq!(calls.borrow().shared.get("test.kind"), Some(&json!("cli")));
+    assert_eq!(calls.borrow().shared.get("test.agent"), Some(&json!("codex")));
 
-    // Click the "Background CLI (PTY)" mode pill near the top of the config body (`y = 80..180`).
-    // If `#pair-dialog-scroll` collapsed to 0px, no click in the body can hit `pair-kind-cli`.
-    let mut switched_to_cli = false;
-    for y in (80..=180).step_by(12) {
-        for x in [210.0_f32, 260.0_f32, 310.0_f32] {
+    // Click the CLI preset pill (`claude`) near the top of the config body (`y = 80..260`).
+    // If `#pair-dialog-scroll` collapsed to 0px, no click in the body can hit `pair-ag-claude`.
+    let mut switched_preset = false;
+    for y in (60..=400).step_by(10) {
+        for x in (12..=480).step_by(8).map(|x| x as f32) {
             visual.simulate_click(gpui::point(gpui::px(x), gpui::px(y as f32)), Default::default());
             visual.run_until_parked();
-            if calls.borrow().shared.get("test.kind") == Some(&json!("cli")) {
-                switched_to_cli = true;
+            if calls.borrow().shared.get("test.agent") == Some(&json!("claude")) {
+                switched_preset = true;
                 break;
             }
         }
-        if switched_to_cli {
+        if switched_preset {
             break;
         }
     }
     assert!(
-        switched_to_cli,
+        switched_preset,
         "default PairDialog on a tall window must render visible, clickable config body controls (not 0px collapse)"
     );
     visual.update(|window, _| window.remove_window());

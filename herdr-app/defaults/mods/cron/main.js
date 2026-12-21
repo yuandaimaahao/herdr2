@@ -213,7 +213,7 @@ export default class CronPanel extends View {
     this.editingJob = null;
     this.editingInitialSchedule = "";
     this.scheduleForceDirty = false;
-    this.formKind = "acp";
+    this.formKind = "cli";
     this.formMachine = activeSpaceContext().machine;
     this.formInitialMachine = this.formMachine;
     this.formAgent = "claude";
@@ -703,7 +703,7 @@ export default class CronPanel extends View {
         ? deviceFromKey(this.deviceFilter)
         : activeSpaceContext().machine;
     const defaultFolder = defaultFolderForDevice(targetMachine, sp, foc);
-    const draftKind = isDraft && draft.kind === "cli" ? "cli" : "acp";
+    const draftKind = "cli";
     const draftAgent = isDraft && typeof draft.agent === "string" && draft.agent.trim()
       ? stripMachineAgentPreset(draft.agent, targetMachine)
       : "claude";
@@ -754,7 +754,7 @@ export default class CronPanel extends View {
     this.scheduleForceDirty = false;
     this.formMachine = jobMachine;
     this.formInitialMachine = jobMachine;
-    this.formKind = job.kind || "acp";
+    this.formKind = "cli";
     this.formAgent = cleanAgent;
     this.formModel = job.model || "";
     this.formEffort = String(job.effort || "").trim().toLowerCase();
@@ -891,7 +891,7 @@ export default class CronPanel extends View {
         "polish-prompt",
         "--json",
         "--kind",
-        this.formKind,
+        "cli",
         "--lang",
         isZh() ? "zh-CN" : "en",
         "--context",
@@ -946,7 +946,7 @@ export default class CronPanel extends View {
       const common = {
         schedule: schedule || extractInitialScheduleInput(this.editingJob) || "manual",
         prompt,
-        kind: this.formKind,
+        kind: "cli",
         agent,
         name,
         cwd,
@@ -1510,14 +1510,7 @@ export default class CronPanel extends View {
           .gap(6)
           .items_center()
           .child(fieldLabel(tr("Plane:", "类型:")))
-          .child(chip("cron-kind-acp", tr("ACP Agent (Headless)", "ACP 无头智能体"), this.formKind === "acp", (_e, cx) => {
-            this.formKind = "acp";
-            cx.notify();
-          }))
-          .child(chip("cron-kind-cli", tr("CLI Agent (PTY)", "CLI 终端智能体"), this.formKind === "cli", (_e, cx) => {
-            this.formKind = "cli";
-            cx.notify();
-          })),
+          .child(chip("cron-kind-cli", tr("CLI Agent (PTY)", "CLI 终端智能体"), true, () => {})),
       )
       .child(
         v_flex()
@@ -2282,7 +2275,7 @@ export default class CronPanel extends View {
       || (Array.isArray(job.argv) && job.argv[0])
       || job.target
       || "shell";
-    const planeTag = `${String(job.kind || "acp").toUpperCase()}:${agentLabel}`;
+    const planeTag = `CLI:${agentLabel}`;
     const effLabels = effortLabels(zh);
     const modelTag = job.model || job.effort
       ? [
@@ -2581,7 +2574,7 @@ export default class CronPanel extends View {
                           `No tasks on ${deviceLabel(deviceFromKey(this.deviceFilter), false)}. Click '+ New' to create one on this device.`,
                           `「${deviceLabel(deviceFromKey(this.deviceFilter), true)}」上暂无任务。点击「+ 新建」在此设备上创建任务。`,
                         )
-                      : tr("No tasks yet. Click '+ New' to create a manual or scheduled ACP/CLI agent task.", "暂无任务。点击「+ 新建」为 ACP 或 CLI Agent 创建手动或定时执行的任务。"),
+                      : tr("No tasks yet. Click '+ New' to create a manual or scheduled CLI agent task.", "暂无任务。点击「+ 新建」为 CLI Agent 创建手动或定时执行的任务。"),
                 ),
             ),
           ),

@@ -262,7 +262,7 @@ export function buildHoverTooltip(agent, rec, { isZh = false, now = Date.now(), 
       : since > 0 && now >= since
         ? ` ${formatShortDuration(now - since)}`
         : "";
-  const prog = agent?.program?.name ?? rec?.program?.name ?? (agent?.acp || rec?.acp ? "ACP" : "CLI");
+  const prog = agent?.program?.name ?? rec?.program?.name ?? "CLI";
   const title =
     String(displayLabel || agent?.semantic_title || rec?.semantic_title || cleanTitle(agent?.title || rec?.title) || prog).trim();
 

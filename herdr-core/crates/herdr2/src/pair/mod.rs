@@ -612,7 +612,7 @@ fn validate_sub_spec(spec: &PairSubSpec) -> Result<(), RpcError> {
     reviewer_access::validate(spec)?;
     if spec.agent.trim().is_empty() && (spec.kind != PairSubKind::Cli || spec.argv.is_empty()) {
         return Err(RpcError::invalid_params(
-            "pair sub-agent requires `agent` (ACP preset), or `argv` when kind is `cli`",
+            "pair sub-agent requires `agent` (CLI preset), or `argv` when kind is `cli`",
         ));
     }
     if let Some(rev) = spec.active_reviewer()
@@ -620,7 +620,7 @@ fn validate_sub_spec(spec: &PairSubSpec) -> Result<(), RpcError> {
         && (rev.kind != PairSubKind::Cli || rev.argv.is_empty())
     {
         return Err(RpcError::invalid_params(
-            "pair reviewer requires `agent` (ACP preset), or `argv` when reviewer kind is `cli`",
+            "pair reviewer requires `agent` (CLI preset), or `argv` when reviewer kind is `cli`",
         ));
     }
     Ok(())

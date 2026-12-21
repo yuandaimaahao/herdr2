@@ -10,7 +10,7 @@ fn bound_main(prompt: &str) -> (Session, String) {
         let g = get(&s, &main);
         g["status"]["state"] == "blocked" || (g["turn"].as_u64().unwrap_or(0) > 0 && g["status"]["state"] == "idle")
     });
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     (s, main)
 }
 
@@ -113,7 +113,7 @@ fn restart_preserves_unread_completion_and_never_replays_it() {
     init_git_repo(&repo);
     let main = run_fake(&s, &["--keep", "--cwd", repo.to_str().unwrap(), "--prompt", "ready"]);
     wait_until("ready", || get(&s, &main)["turn"] == 1);
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let id = dispatch(&s, &main, false);
     for expected in [true, false] {
         let previous = get(&s, &main)["pid"].clone();

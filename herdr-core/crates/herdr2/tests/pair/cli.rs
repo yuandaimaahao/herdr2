@@ -259,7 +259,7 @@ fn pair_unlimited_working_liveness_and_p1_p2_p4_p5_foundation_fixes() {
     );
 
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
-    let bound = s.json(&["pair", "bind", "--main", &main_t]);
+    let bound = s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t]);
     assert_eq!(bound["spec"]["dispatchTimeoutSec"], 0, "{bound}");
     let sub_1 = bound["subAddr"].as_str().unwrap().to_owned();
 

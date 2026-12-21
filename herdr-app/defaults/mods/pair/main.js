@@ -1,5 +1,5 @@
 // 1-to-1 Master / Sub-Agent (Pair Mode) binding and management dialog.
-// Main agent may be a CLI terminal (t*) or ACP session (a*); sub-agent may be headless ACP (a*, default) or background CLI PTY (t*).
+// Main agent is a CLI terminal (t*); sub-agent runs as a background CLI PTY (t*).
 // Optional reviewer access settings live in reviewer_ui.js.
 // Props: { overlay, main }.
 
@@ -22,6 +22,7 @@ import {
   renderUsageRow,
   renderHistorySection,
   renderReviewerConfigCard,
+  normalizeCliPreset,
 } from "./reviewer_ui.js";
 import { DEFAULT_ACP_ALIAS, normalizeCatalogMap, extractLiveAcpCatalog, mergeAgentCatalogs, needsCatalogFullProbe } from "@herdr/shared/agent_catalog.js";
 
@@ -99,7 +100,7 @@ export default class PairDialog extends View {
     this.catalog = {};
     this.probingModels = false;
 
-    this.kind = "acp";
+    this.kind = "cli";
     this.agent = "codex";
     this.model = "";
     this.effort = "";
@@ -114,7 +115,7 @@ export default class PairDialog extends View {
 
     // Reviewer agent state (off by default; hydrated from `spec.reviewer` in refresh).
     this.reviewerEnabled = false;
-    this.reviewerKind = "acp";
+    this.reviewerKind = "cli";
     this.reviewerAgent = "claude";
     this.reviewerModel = "";
     this.reviewerEffort = "";
@@ -385,15 +386,16 @@ export default class PairDialog extends View {
 
       const spec = this.binding?.spec ?? statusData?.suggestedDefault ?? null;
       if (spec) {
-        this.kind = String(spec.kind || "acp").toLowerCase() === "cli" ? "cli" : "acp";
-        this.agent = String(spec.agent || "codex");
+        // Legacy specs may still carry kind=acp or ACP-only presets/permissions; normalize to CLI.
+        this.kind = "cli";
+        this.agent = normalizeCliPreset(spec.agent || "codex", "codex");
         this.model = String(spec.model || "");
         this.effort = String(spec.effort || "");
         this.hadModel = Boolean(this.model);
         this.hadEffort = Boolean(this.effort);
-        this.fast = Boolean(spec.fast);
+        this.fast = false;
         this.permissions = String(spec.permissions || "approve-all");
-        if (this.kind === "cli" && this.permissions === "approve-reads") {
+        if (!["approve-all", "ask"].includes(this.permissions)) {
           this.permissions = "ask";
         }
         this.sandbox = spec.sandbox !== false;
@@ -404,7 +406,7 @@ export default class PairDialog extends View {
       }
       const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
       if (caps.disableEffort) this.effort = "";
-      if (caps.disableFast) this.fast = false;
+      this.fast = false;
 
       // Reviewer config rides on the same spec (`spec.reviewer`); off when absent.
       Object.assign(this, hydrateReviewerState(spec, this));
@@ -415,7 +417,8 @@ export default class PairDialog extends View {
       );
       const revCaps = resolvePairModelCapabilities(this.reviewerAgent, this.reviewerModel, this.catalog);
       if (revCaps.disableEffort) this.reviewerEffort = "";
-      if (revCaps.disableFast) this.reviewerFast = false;
+      this.reviewerKind = "cli";
+      this.reviewerFast = false;
     } catch (e) {
       this.taskStale = true;
       this.error = String(e?.message || e);
@@ -435,7 +438,7 @@ export default class PairDialog extends View {
     try {
       const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
       const model = String(this.model ?? "").trim();
-      const isCli = this.kind === "cli";
+      const isCli = true;
       const common = buildSubBindArgs(this, caps);
       // Reviewer flags (`--no-reviewer` when the toggle is off, keeping earlier config explicit).
       common.push(
@@ -443,7 +446,7 @@ export default class PairDialog extends View {
       );
 
       const kindBadge = isCli ? " [CLI]" : "";
-      const fastTag = !isCli && !caps.disableFast && this.fast ? " ⚡Fast" : "";
+      const fastTag = "";
       const revTag = this.reviewerEnabled
         ? ` + ${tr("Rev", "审")}:${this.reviewerAgent} (${clampReviewRounds(this.reviewerMaxRounds)}${tr("rounds", "轮")})`
         : "";
@@ -506,7 +509,7 @@ export default class PairDialog extends View {
           : "";
         if (typeof notify === "function") {
           notify({
-            title: isCli ? tr("Paired CLI Sub-Agent", "已绑定 CLI 副 Agent") : tr("Paired ACP Sub-Agent", "已绑定 ACP 副 Agent"),
+            title: tr("Paired CLI Sub-Agent", "已绑定 CLI 副 Agent"),
             body: `${this.mainFull} → ${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}${revTag}${subTag}${hookHint}`,
             level: "info",
           });
@@ -885,9 +888,8 @@ export default class PairDialog extends View {
                       .text_size(14.5)
                       .font_semibold()
                       .child(
-                        this.manualCliMain ? tr("Pair Mode", "主从协同") : this.kind === "cli"
-                          ? tr("Pair Mode · CLI Sub-Agent", "主从双 Agent 协同（CLI 副手）")
-                          : tr("Pair Mode · ACP Sub-Agent", "主从双 Agent 协同（ACP 副手）"),
+                        this.manualCliMain ? tr("Pair Mode", "主从协同")
+                          : tr("Pair Mode · CLI Sub-Agent", "主从双 Agent 协同（CLI 副手）"),
                       ),
                   )
                   .child(
@@ -895,9 +897,8 @@ export default class PairDialog extends View {
                       .text_size(11.8)
                       .text_color(t.muted)
                       .child(
-                        this.manualCliMain ? mainTitle : this.kind === "cli"
-                          ? tr(`Main session: ${mainTitle} · Sub-agent runs in background CLI PTY`, `主会话：${mainTitle} · 副 Agent 运行于后台静默 CLI 终端`)
-                          : tr(`Main session: ${mainTitle} · Sub-agent runs as headless ACP`, `主会话：${mainTitle} · 副 Agent 运行于无头 ACP 会话`),
+                        this.manualCliMain ? mainTitle
+                          : tr(`Main session: ${mainTitle} · Sub-agent runs in background CLI PTY`, `主会话：${mainTitle} · 副 Agent 运行于后台静默 CLI 终端`),
                       ),
                   ),
               )
@@ -981,7 +982,7 @@ export default class PairDialog extends View {
                         .child(
                           pairMains.length > 0
                             ? tr("Select a running main agent below to bind a sub-agent, or save global defaults.", "请选择下方运行中的主智能体绑定副手，或先预设全局默认配置。")
-                            : tr("Start an ACP or supported CLI main agent first to bind a Pair sub-agent.", "请先启动 ACP 或受支持的 CLI 主智能体，即可为其绑定专属副手。"),
+                            : tr("Start a supported CLI main agent first to bind a Pair sub-agent.", "请先启动受支持的 CLI 主智能体，即可为其绑定专属副手。"),
                         ),
                     )
                     .when(pairMains.length > 0, (mEl) =>

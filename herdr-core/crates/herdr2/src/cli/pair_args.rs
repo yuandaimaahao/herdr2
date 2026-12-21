@@ -34,10 +34,10 @@ pub enum PairSub {
     },
     /// Update global Pair Mode default sub-agent configuration (`pair.json`).
     ConfigSet {
-        /// Default ACP sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...).
+        /// Default CLI sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...).
         #[arg(long)]
         agent: Option<String>,
-        /// Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`).
+        /// Sub-agent execution plane: `cli` (default, background PTY CLI `t*`) or legacy `acp` (headless ACP `a*`).
         #[arg(long, value_enum)]
         kind: Option<PairSubKind>,
         /// Shorthand for `--kind cli` (background PTY CLI sub-agent).
@@ -58,7 +58,7 @@ pub enum PairSub {
         /// Enable or disable fast execution mode for adapters supporting it (e.g. Codex).
         #[arg(long)]
         fast: Option<bool>,
-        /// Default ACP permission policy (`approve-all`, `approve-reads`, `ask`, `deny-all`).
+        /// Default permission policy (`approve-all`, `ask`, or legacy `approve-reads`/`deny-all`).
         #[arg(long, value_enum)]
         permissions: Option<PermissionMode>,
         /// Enable or disable OS process sandboxing for paired sub-agents.
@@ -82,10 +82,10 @@ pub enum PairSub {
         /// Delegation guardrail for direct local edits inside the bound repo (`confirm-once`, `strict`, `nudge`).
         #[arg(long, value_enum)]
         guard_mode: Option<crate::pair::types::PairGuardMode>,
-        /// Reviewer access. Restricted requires ACP and Linux bwrap on the target.
+        /// Legacy reviewer access policy (`prompt` is the only supported mode).
         #[arg(long, value_enum)]
         reviewer_access: Option<crate::pair::types::PairReviewerAccess>,
-        /// Enable an independent reviewer agent (`<AGENT>` ACP preset).
+        /// Enable an independent reviewer agent (`<AGENT>` CLI preset).
         #[arg(long, value_name = "AGENT")]
         reviewer: Option<String>,
         /// Enable/disable the reviewer (`--no-reviewer` removes it entirely).
@@ -94,7 +94,7 @@ pub enum PairSub {
         /// Shorthand for `--reviewer-no-reviewer`: disable and remove the bound reviewer.
         #[arg(long)]
         no_reviewer: bool,
-        /// Reviewer execution plane: `acp` (default) or `cli`.
+        /// Reviewer execution plane: `cli` (default) or legacy `acp`.
         #[arg(long, value_enum)]
         reviewer_kind: Option<PairSubKind>,
         /// Shorthand for `--reviewer-kind cli`.
@@ -131,15 +131,15 @@ pub enum PairSub {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
-    /// Bind a sub-agent (headless ACP by default, or background PTY CLI via `--kind cli`) to a main CLI (`t*`) or ACP (`a*`) session. Prepares the isolated checkout and starts the worker immediately; failures and interactive startup prompts are reported on the binding.
+    /// Bind a background PTY CLI sub-agent to a main CLI (`t*`) session (legacy `--kind acp` still parses). Prepares the isolated checkout and starts the worker immediately; failures and interactive startup prompts are reported on the binding.
     Bind {
         /// Main agent or terminal (`t*`, `a*`, or name). Defaults to current `$H2_AGENT_ID` / `$H2_TERMINAL_ID`.
         #[arg(long)]
         main: Option<String>,
-        /// ACP sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...) or custom command spec. Omit to use default.
+        /// CLI sub-agent preset (`codex`, `claude`, `agy`, `qwen`, ...) or custom command spec. Omit to use default.
         #[arg(long)]
         agent: Option<String>,
-        /// Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`).
+        /// Sub-agent execution plane: `cli` (default, background PTY CLI `t*`) or legacy `acp` (headless ACP `a*`).
         #[arg(long, value_enum)]
         kind: Option<PairSubKind>,
         /// Shorthand for `--kind cli` (background PTY CLI sub-agent).
@@ -160,7 +160,7 @@ pub enum PairSub {
         /// Enable or disable fast execution mode for adapters supporting it (e.g. Codex).
         #[arg(long)]
         fast: Option<bool>,
-        /// ACP permission policy (`approve-all` by default).
+        /// Permission policy (`approve-all` by default).
         #[arg(long, value_enum)]
         permissions: Option<PermissionMode>,
         /// Run the sub-agent under Herdr2's OS sandbox (default true).
@@ -181,10 +181,10 @@ pub enum PairSub {
         /// Optional system prompt appended to the sub-agent.
         #[arg(long)]
         system_prompt: Option<String>,
-        /// Reviewer access. Restricted requires ACP and Linux bwrap on the target.
+        /// Legacy reviewer access policy (`prompt` is the only supported mode).
         #[arg(long, value_enum)]
         reviewer_access: Option<crate::pair::types::PairReviewerAccess>,
-        /// Enable an independent reviewer agent (`<AGENT>` ACP preset).
+        /// Enable an independent reviewer agent (`<AGENT>` CLI preset).
         #[arg(long, value_name = "AGENT")]
         reviewer: Option<String>,
         /// Enable/disable the reviewer (`--no-reviewer` removes it entirely).
@@ -193,7 +193,7 @@ pub enum PairSub {
         /// Disable and remove the bound reviewer.
         #[arg(long)]
         no_reviewer: bool,
-        /// Reviewer execution plane: `acp` (default) or `cli`.
+        /// Reviewer execution plane: `cli` (default) or legacy `acp`.
         #[arg(long, value_enum)]
         reviewer_kind: Option<PairSubKind>,
         /// Shorthand for `--reviewer-kind cli`.

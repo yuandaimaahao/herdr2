@@ -11,7 +11,6 @@ import { formatModelCountBadge, renderModelDropdownPanel } from "@herdr/shared/m
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
 
-export const ACP_PRESETS = ["codex", "claude", "agy", "cursor", "grok", "opencode", "qwen", "kimi", "copilot", "hermes", "glm", "zcode", "pi", "dsh", "trae", "qodercn", "codebuddy"];
 export const CLI_PRESETS = ["claude", "codex", "agy", "cursor", "gemini", "opencode", "qwen", "kimi", "grok", "copilot", "zcode", "dsh", "pi", "kiro", "qoder", "qodercn", "codebuddy", "crush", "amp"];
 const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
 const EFFORT_SUFFIXES = ["-extra-high", "-xhigh", "-high", "-medium", "-med", "-low", "-max", "-minimal", "-off"];
@@ -214,20 +213,26 @@ export function clampReviewRounds(n) {
 }
 
 /** Hydrates PairDialog reviewer state from a sub-agent `spec` (off by default). */
+export function normalizeCliPreset(agent, fallback = "claude") {
+  const key = String(agent ?? "").trim().toLowerCase();
+  if (CLI_PRESETS.includes(key)) return key;
+  return CLI_PRESETS.includes(fallback) ? fallback : CLI_PRESETS[0];
+}
+
 export function hydrateReviewerState(spec, prev = {}) {
   const rev = spec?.reviewer;
   if (rev && rev.enabled !== false && String(rev.agent || "").trim()) {
     return {
       reviewerEnabled: true,
-      reviewerAccess: rev.access === "restricted" ? "restricted" : "prompt",
+      reviewerAccess: "prompt",
       hadRestrictedReviewer: rev.access === "restricted",
-      reviewerKind: String(rev.kind || "acp").toLowerCase() === "cli" ? "cli" : "acp",
-      reviewerAgent: String(rev.agent || "claude"),
+      reviewerKind: "cli",
+      reviewerAgent: normalizeCliPreset(rev.agent, "claude"),
       reviewerModel: String(rev.model || ""),
       reviewerEffort: String(rev.effort || ""),
       hadReviewerModel: Boolean(String(rev.model || "").trim()),
       hadReviewerEffort: Boolean(String(rev.effort || "").trim()),
-      reviewerFast: Boolean(rev.fast),
+      reviewerFast: false,
       reviewerMaxRounds: clampReviewRounds(rev.maxRounds),
     };
   }
@@ -235,13 +240,13 @@ export function hydrateReviewerState(spec, prev = {}) {
     reviewerEnabled: false,
     reviewerAccess: "prompt",
     hadRestrictedReviewer: false,
-    reviewerKind: String(prev.reviewerKind || "acp").toLowerCase() === "cli" ? "cli" : "acp",
-    reviewerAgent: String(prev.reviewerAgent || "claude"),
+    reviewerKind: "cli",
+    reviewerAgent: normalizeCliPreset(prev.reviewerAgent, "claude"),
     reviewerModel: String(prev.reviewerModel || ""),
     reviewerEffort: String(prev.reviewerEffort || ""),
     hadReviewerModel: false,
     hadReviewerEffort: false,
-    reviewerFast: Boolean(prev.reviewerFast),
+    reviewerFast: false,
     reviewerMaxRounds: 2,
   };
 }
@@ -257,16 +262,15 @@ export function pickHeterogeneousReviewerAgent(subAgent, currentReviewer) {
 /** Builds the reviewer CLI args for `h2 pair bind` / `config-set` (`--no-reviewer` when disabled). */
 export function buildReviewerBindArgs(s, catalog, cliArgs = "") {
   if (!s?.reviewerEnabled) return ["--no-reviewer"];
-  const revIsCli = s.reviewerKind === "cli";
   const caps = resolvePairModelCapabilities(s.reviewerAgent, s.reviewerModel, catalog);
   const args = [
     "--reviewer", String(s.reviewerAgent || "claude"),
-    "--reviewer-kind", revIsCli ? "cli" : "acp",
+    "--reviewer-kind", "cli",
     "--review-rounds", String(clampReviewRounds(s.reviewerMaxRounds)),
   ];
-  // Omit the default on older CLIs. Explicit changes must survive rebinding.
+  // Explicitly downgrade legacy restricted binds to prompt review.
   if (s.reviewerAccess === "restricted" || s.hadRestrictedReviewer) {
-    args.push("--reviewer-access", s.reviewerAccess);
+    args.push("--reviewer-access", "prompt");
   }
   if (s.reviewerModel) args.push("--reviewer-model", s.reviewerModel);
   else if (s.hadReviewerModel) args.push("--reviewer-model", "");
@@ -274,12 +278,9 @@ export function buildReviewerBindArgs(s, catalog, cliArgs = "") {
     if (s.reviewerEffort) args.push("--reviewer-effort", s.reviewerEffort);
     else if (s.hadReviewerEffort) args.push("--reviewer-effort", "");
   }
-  if (!revIsCli && !caps.disableFast) args.push("--reviewer-fast", String(Boolean(s.reviewerFast)));
-  if (revIsCli) {
-    const extra = String(cliArgs ?? "").trim().split(/\s+/).filter(Boolean);
-    if (extra.length > 0) for (const a of extra) args.push("--reviewer-arg", a);
-    else args.push("--clear-reviewer-args");
-  }
+  const extra = String(cliArgs ?? "").trim().split(/\s+/).filter(Boolean);
+  if (extra.length > 0) for (const a of extra) args.push("--reviewer-arg", a);
+  else args.push("--clear-reviewer-args");
   return args;
 }
 
@@ -621,13 +622,10 @@ export function renderHistorySection(d, t) {
 /** The indented, bordered Reviewer configuration card shown when the reviewer toggle is on. */
 export function renderReviewerConfigCard(d, t) {
   const accent = t.accent ?? "#3b82f6";
-  const revIsCli = d.reviewerKind === "cli";
-  const restricted = d.reviewerAccess === "restricted";
   const revCaps = resolvePairModelCapabilities(d.reviewerAgent, d.reviewerModel, d.catalog);
   const sameModelFamily = d.reviewerAgent === d.agent && (!d.reviewerModel || d.reviewerModel === d.model);
   const effortLabels = EFFORT_LABELS();
   const effortChoices = ["", ...revCaps.efforts];
-  const revFastActive = !revCaps.disableFast && Boolean(d.reviewerFast);
 
   return v_flex()
     .id("pair-reviewer-card")
@@ -662,7 +660,7 @@ export function renderReviewerConfigCard(d, t) {
             .text_size(9.5)
             .font_semibold()
             .text_color("#06b6d4")
-            .child(restricted ? tr("Restricted ACP", "受限 ACP") : tr("Read-only by prompt", "按提示只读")),
+            .child(tr("Read-only by prompt", "按提示只读")),
         ),
     )
     .child(
@@ -670,59 +668,20 @@ export function renderReviewerConfigCard(d, t) {
         .text_size(11.2)
         .text_color(t.muted)
         .child(
-          restricted
-            ? tr("Requires ACP, sandbox and Linux bwrap. Protects both checkouts and denies non-read permission requests. Remote rights are separate.",
-                "需启用 ACP 和沙盒，目标机器需支持 Linux bwrap。两个工作区只读，拒绝非读取权限请求。远端需单独授权。")
-            : tr("Core checks local changes after review. Tools can still write files or affect remote services.",
-                "审查后检查本地改动。工具仍能写入文件或影响远端服务。"),
-        ),
-    )
-    .child(
-      h_flex()
-        .gap(6)
-        .child(d.pill("pair-review-prompt", tr("Prompt + local checks", "按提示只读 · 本地修改检查"), !restricted, (_e, cx) => {
-          d.reviewerAccess = "prompt";
-          cx.notify();
-        }))
-        .child(d.pill("pair-review-restricted", tr("Restricted ACP", "受限 ACP"), restricted, (_e, cx) => {
-          d.reviewerAccess = "restricted";
-          cx.notify();
-        })),
-    )
-    .child(
-      v_flex()
-        .gap(5)
-        .child(div().text_size(11.8).text_color(t.muted).child(tr("Reviewer Execution Mode", "审查员运行形态")))
-        .child(
-          h_flex()
-            .gap(6)
-            .child(
-              d.pill("pair-rev-kind-acp", tr("Headless ACP (Recommended)", "无头 ACP（推荐）"), !revIsCli, (_e, cx) => {
-                d.reviewerKind = "acp";
-                if (!ACP_PRESETS.includes(d.reviewerAgent)) {
-                  d.selectReviewerAgent("claude");
-                }
-                cx.notify();
-              }),
-            )
-            .child(
-              d.pill("pair-rev-kind-cli", tr("Background CLI (PTY)", "后台 CLI（PTY）"), revIsCli, (_e, cx) => {
-                d.reviewerKind = "cli";
-                cx.notify();
-              }),
-            ),
+          tr("Core checks local changes after review. Tools can still write files or affect remote services.",
+              "审查后检查本地改动。工具仍能写入文件或影响远端服务。"),
         ),
     )
     .child(
       v_flex()
         .gap(5)
-        .child(div().text_size(11.8).text_color(t.muted).child(revIsCli ? tr("Reviewer CLI Preset", "审查员 CLI 预设") : tr("Reviewer Preset", "审查员预设")))
+        .child(div().text_size(11.8).text_color(t.muted).child(tr("Reviewer CLI Preset", "审查员 CLI 预设")))
         .child(
           h_flex()
             .flex_wrap()
             .gap(6)
             .children(
-              (revIsCli ? CLI_PRESETS : ACP_PRESETS).map((preset) => {
+              CLI_PRESETS.map((preset) => {
                 const inst = d.catalog?.[preset]?.installed;
                 const label = inst ? `${preset} ●` : preset;
                 return d.pill(`pair-rev-ag-${preset}`, label, d.reviewerAgent === preset, (_e, cx) => {
@@ -826,62 +785,24 @@ export function renderReviewerConfigCard(d, t) {
                 ),
             ),
         )
-        .when(!revIsCli, (el) =>
-          el.child(
-            v_flex()
-              .w(104)
-              .flex_none()
-              .gap(5)
-              .child(div().text_size(11.8).text_color(revCaps.disableFast ? t.dim : t.muted).child(tr("Fast Mode", "Fast 加速")))
-              .child(
-                h_flex()
-                  .id("pair-rev-fast-toggle")
-                  .w_full()
-                  .h(26)
-                  .px(8)
-                  .rounded(7)
-                  .border_1()
-                  .border_color(revFastActive ? accent : t.border)
-                  .bg(revFastActive ? accent : t.raised)
-                  .items_center()
-                  .justify_center()
-                  .text_size(11)
-                  .when(revFastActive, (s) => s.font_semibold())
-                  .text_color(revCaps.disableFast ? t.dim : (revFastActive ? (t.solid_foreground ?? "#ffffff") : t.muted))
-                  .when(revCaps.disableFast, (fel) => fel.opacity(0.35).tooltip(revCaps.disabledFastTip))
-                  .when(!revCaps.disableFast, (fel) =>
-                    fel
-                      .cursor_pointer()
-                      .when(!revFastActive, (s) => s.hover((h) => h.bg(t.hover).text_color(t.foreground)))
-                      .on_click((_e, cx) => {
-                        d.reviewerFast = !d.reviewerFast;
-                        cx.notify();
-                      }),
-                  )
-                  .child(revCaps.fastEmbedded ? tr("⚡ Built-in", "⚡ 模型自带") : "⚡ Fast"),
-              ),
-          ),
-        ),
     )
-    .when(revIsCli, (el) =>
-      el.child(
-        v_flex()
-          .gap(5)
-          .child(div().text_size(11.8).text_color(t.muted).child(tr("Reviewer Custom CLI Arguments (optional)", "审查员自定义 CLI 参数（可选）")))
-          .child(
-            Input.new(d.reviewerCustomArgsInput)
-              .id("pair-rev-cli-args-input")
-              .w_full()
-              .h(26)
-              .px(9)
-              .rounded(7)
-              .border_1()
-              .border_color(t.input ?? t.border)
-              .bg(t.raised)
-              .text_size(11.5)
-              .text_color(t.foreground),
-          ),
-      ),
+    .child(
+      v_flex()
+        .gap(5)
+        .child(div().text_size(11.8).text_color(t.muted).child(tr("Reviewer Custom CLI Arguments (optional)", "审查员自定义 CLI 参数（可选）")))
+        .child(
+          Input.new(d.reviewerCustomArgsInput)
+            .id("pair-rev-cli-args-input")
+            .w_full()
+            .h(26)
+            .px(9)
+            .rounded(7)
+            .border_1()
+            .border_color(t.input ?? t.border)
+            .bg(t.raised)
+            .text_size(11.5)
+            .text_color(t.foreground),
+        ),
     )
     .child(
       v_flex()

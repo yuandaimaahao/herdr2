@@ -35,7 +35,7 @@ const reviewerUi = await loadStripped(
   ["div", "svg", "v_flex", "h_flex", "Input", "settings", "DEFAULT_ACP_ALIAS", "filterCatalogModels", "formatModelCountBadge", "renderModelDropdownPanel"],
   [element, element, element, element, { new: () => element() }, () => ({ language: "en" }), DEFAULT_ACP_ALIAS, filterCatalogModels, modelPicker.formatModelCountBadge, modelPicker.renderModelDropdownPanel],
   [
-    "ACP_PRESETS", "CLI_PRESETS", "EFFORT_LABELS",
+    "CLI_PRESETS", "EFFORT_LABELS", "normalizeCliPreset",
     "statusMeta", "formatCompactTokens", "clampReviewRounds", "hydrateReviewerState", "pickHeterogeneousReviewerAgent",
     "buildReviewerBindArgs", "reviewBadgeInfo", "resolvePairModelCapabilities", "modelHasEmbeddedEffort", "modelHasEmbeddedFast",
     "modelDropdown", "renderUsageRow", "renderHistorySection", "renderReviewerConfigCard",
@@ -49,7 +49,6 @@ const taskGlobals = {
   Input: { new: () => element() },
   settings: () => ({ language: "en" }),
   statusMeta: reviewerUi.statusMeta,
-  ACP_PRESETS: reviewerUi.ACP_PRESETS,
   CLI_PRESETS: reviewerUi.CLI_PRESETS,
   EFFORT_LABELS: reviewerUi.EFFORT_LABELS,
 };
@@ -97,12 +96,13 @@ test("hydrateReviewerState is off by default and hydrates from spec.reviewer", (
   expect(on.reviewerAgent).toBe("claude");
   expect(on.reviewerModel).toBe("sonnet");
   expect(on.reviewerEffort).toBe("high");
-  expect(on.reviewerFast).toBe(true);
+  expect(on.reviewerFast).toBe(false);
   expect(on.reviewerMaxRounds).toBe(5); // clamped
 
   // A reviewer object without `enabled` counts as enabled (core semantics).
   const implicit = reviewerUi.hydrateReviewerState({ reviewer: { agent: "codex", maxRounds: 3 } }, {});
   expect(implicit.reviewerEnabled).toBe(true);
+  expect(implicit.reviewerKind).toBe("cli");
   expect(implicit.reviewerMaxRounds).toBe(3);
 
   // Disabled state keeps prior selection so re-enabling feels sticky.
@@ -126,7 +126,7 @@ test("buildReviewerBindArgs emits --no-reviewer when disabled and full flags whe
   const base = reviewerUi.buildReviewerBindArgs({
     reviewerEnabled: true, reviewerKind: "acp", reviewerAgent: "claude", reviewerModel: "", reviewerEffort: "", reviewerFast: false, reviewerMaxRounds: 2,
   }, {}, "");
-  expect(base).toEqual(["--reviewer", "claude", "--reviewer-kind", "acp", "--review-rounds", "2"]);
+  expect(base).toEqual(["--reviewer", "claude", "--reviewer-kind", "cli", "--review-rounds", "2", "--clear-reviewer-args"]);
 
   const full = reviewerUi.buildReviewerBindArgs({
     reviewerEnabled: true, reviewerKind: "cli", reviewerAgent: "codex", reviewerModel: "gpt-5.3", reviewerEffort: "high", reviewerFast: false, reviewerMaxRounds: 3,
@@ -147,7 +147,7 @@ test("buildReviewerBindArgs emits --no-reviewer when disabled and full flags whe
   const noFast = reviewerUi.buildReviewerBindArgs({
     reviewerEnabled: true, reviewerKind: "acp", reviewerAgent: "claude", reviewerModel: "", reviewerEffort: "", reviewerFast: true, reviewerMaxRounds: 2,
   }, {}, "");
-  expect(noFast).toEqual(["--reviewer", "claude", "--reviewer-kind", "acp", "--review-rounds", "2"]);
+  expect(noFast).toEqual(["--reviewer", "claude", "--reviewer-kind", "cli", "--review-rounds", "2", "--clear-reviewer-args"]);
 });
 
 test("reviewBadgeInfo maps verdicts to compact round badges", () => {
@@ -895,14 +895,13 @@ test("PairDialog exposes full cursor/grok model catalog, filters live, and runs 
   expect(findById(filteredTree, "pair-model-opt-1")).toBeNull();
 });
 
-test("reviewer access preserves restricted binds and sends explicit downgrades", () => {
+test("reviewer access normalizes legacy restricted binds to prompt and sends explicit downgrades", () => {
   const spec = { reviewer: { agent: "claude", access: "restricted" } };
   const state = reviewerUi.hydrateReviewerState(spec);
-  expect(state.reviewerAccess).toBe("restricted");
+  expect(state.reviewerAccess).toBe("prompt");
+  expect(state.hadRestrictedReviewer).toBe(true);
   const args = reviewerUi.buildReviewerBindArgs(state, {});
-  expect(args.slice(-2)).toEqual(["--reviewer-access", "restricted"]);
-  state.reviewerAccess = "prompt";
-  expect(reviewerUi.buildReviewerBindArgs(state, {}).slice(-2)).toEqual(["--reviewer-access", "prompt"]);
+  expect(args[args.indexOf("--reviewer-access") + 1]).toBe("prompt");
   expect(reviewerUi.hydrateReviewerState({ reviewer: { agent: "claude" } }).reviewerAccess).toBe("prompt");
 });
 
@@ -935,11 +934,12 @@ test("takeover suppresses synthetic pair-pending rows and model/effort resets em
   };
   expect(pairHelpers.synthesizePairPendingKids([mainInTakeover], "t10", [])).toEqual([]);
 
-  // #9: Clearing previously set model/effort emits explicit empty strings so Core clears overrides.
   const subArgs = reviewerUi.buildSubBindArgs(
     { kind: "acp", agent: "codex", model: "", effort: "", hadModel: true, hadEffort: true, fast: false, permissions: "approve-all", sandbox: true, autoCheckpoint: true, autoSyncContext: true },
     { disableEffort: false, disableFast: false },
   );
+  expect(subArgs[subArgs.indexOf("--kind") + 1]).toBe("cli");
+  expect(subArgs).not.toContain("--fast");
   expect(subArgs).toContain("--model");
   expect(subArgs[subArgs.indexOf("--model") + 1]).toBe("");
   expect(subArgs).toContain("--effort");

@@ -226,7 +226,7 @@ impl PairRuntime {
                 prev.spec.clone()
             } else if let Some(def) = resolve_default_sub(&inner.config, &effective_cwd) {
                 def
-            } else if p.kind == Some(PairSubKind::Cli) && p.argv.as_ref().is_some_and(|a| !a.is_empty()) {
+            } else if p.argv.as_ref().is_some_and(|a| !a.is_empty()) {
                 PairSubSpec::with_agent("")
             } else {
                 return Err(RpcError::invalid_params(

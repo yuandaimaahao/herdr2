@@ -29,7 +29,22 @@ fn reviewer_timeout_kills_orphan_preserves_worker_budget_and_head_mutation_fails
     let repo_dir = s.root.join("repo-rev-hardening");
     init_git_repo(&repo_dir);
     let main_t = spawn_mock_claude_terminal(&s, repo_dir.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+    s.json(&[
+        "pair",
+        "bind",
+        "--kind",
+        "acp",
+        "--reviewer-kind",
+        "acp",
+        "--main",
+        &main_t,
+        "--agent",
+        "fake",
+        "--reviewer",
+        "fakerev",
+        "--sandbox",
+        "false",
+    ]);
 
     // 1. Long reply > 18 KiB: trailing JSON parsed cleanly (not truncated).
     let d1 = s.json(&[
@@ -102,7 +117,22 @@ fn reset_interrupts_hung_reviewer_without_blocking() {
     let repo_dir = s.root.join("repo-rev-reset");
     init_git_repo(&repo_dir);
     let main_t = spawn_mock_claude_terminal(&s, repo_dir.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+    s.json(&[
+        "pair",
+        "bind",
+        "--kind",
+        "acp",
+        "--reviewer-kind",
+        "acp",
+        "--main",
+        &main_t,
+        "--agent",
+        "fake",
+        "--reviewer",
+        "fakerev",
+        "--sandbox",
+        "false",
+    ]);
 
     let _ = s.json(&[
         "pair",

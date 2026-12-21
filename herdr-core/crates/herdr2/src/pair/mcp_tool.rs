@@ -243,7 +243,7 @@ pub(crate) fn pair_tool_definition() -> Value {
         "idle_ttl_sec": { "type": "integer", "minimum": 0 },
         "reviewer_agent": { "type": "string", "description": "Enable an independent reviewer, prompt-only by default (ACP preset)" },
         "reviewer_enabled": { "type": "boolean", "description": "Enable/disable the bound reviewer (false removes it)" },
-        "reviewer_kind": { "type": "string", "enum": ["acp", "cli"], "description": "Reviewer execution plane (acp default)" },
+        "reviewer_kind": { "type": "string", "enum": ["acp", "cli"], "description": "Reviewer execution plane (cli default)" },
         "reviewer_argv": { "type": "array", "items": { "type": "string" }, "description": "Custom CLI command when reviewer kind='cli'" },
         "reviewer_model": { "type": "string" },
         "reviewer_effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] },

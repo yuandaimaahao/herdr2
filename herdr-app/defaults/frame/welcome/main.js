@@ -291,9 +291,6 @@ export default class Welcome extends View {
     if ("defaultPermissions" in patch && patch.defaultPermissions) {
       args.push("--default-permissions", String(patch.defaultPermissions));
     }
-    if ("injectMcp" in patch) {
-      args.push("--inject-mcp", patch.injectMcp ? "true" : "false");
-    }
     if (args.length <= 2) return;
     args.push("--json");
     this.acpConfigSaving = true;
@@ -1598,8 +1595,8 @@ export default class Welcome extends View {
       ))
       .child(v_flex().gap(8).p(14).rounded(10).border_1().border_color(t.border).bg(t.surface)
         .child(div().text_size(12.5).text_color(t.foreground).child(this.tr(
-          "The processing view keeps the native terminal. The conversation view projects the same session events and message queue.",
-          "处理视图保留原生终端，对话视图展示同一会话的事件流和消息队列。",
+          "The terminal view keeps the native terminal. The conversation view projects the same session events and message queue.",
+          "终端视图保留原生终端，对话视图展示同一会话的事件流和消息队列。",
         )))
         .child(div().text_size(12).text_color(t.muted).child(this.tr(
           "Use Settings → Skills to install or update the bundled Skills. Existing third-party agent configuration is preserved.",
@@ -1745,8 +1742,8 @@ export default class Welcome extends View {
             this.para(
               t,
               this.tr(
-                "Use `h2 ls` / `h2 run` from any shell (and built-in `h2 mcp` from agents). Every layout and panel is plain files under ~/.config/herdr2-app/:",
-                "在任意终端可用 `h2 ls` / `h2 run` 管理会话（Agent 内置 `h2 mcp`）。所有布局与面板都是 ~/.config/herdr2-app/ 下的纯文本文件：",
+                "Use `h2 ls` / `h2 run` from any shell. Every layout and panel is plain files under ~/.config/herdr2-app/:",
+                "在任意终端可用 `h2 ls` / `h2 run` 管理会话。所有布局与面板都是 ~/.config/herdr2-app/ 下的纯文本文件：",
               ),
             ),
           )

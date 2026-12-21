@@ -408,8 +408,8 @@ for (const sort of ["priority", "grouped"]) test(`${sort}: headless ACP sub-agen
   walk(agents.render({}).node);
 
   expect(texts.get("sub-a7")).toContain("sub-reviewer");
-  expect(texts.get("sub-a7")).toContain("ACP");
-  expect(texts.get("ag-wsl/a6")).toContain("ACP");
+  expect(texts.get("sub-a7")).toContain("CLI");
+  expect(texts.get("ag-wsl/a6")).toContain("CLI");
   if (sort === "priority") {
     expect(texts.get("ag-wsl/a6")).toContain("wsl");
     // Blocked ACP child a7 promotes idle parent t1 ahead of done/working peers.
@@ -736,7 +736,7 @@ test("selecting a sub-agent in a tab or split pane highlights its subRow in the 
   expect(texts.has("sub-wsl/a48")).toBe(false);
   expect(texts.get("ag-id-wsl/a48")).toBe("a48");
   expect(texts.get("ag-kind-wsl/a48")).toContain("Handoff ← t2t");
-  expect(texts.get("ag-rt-wsl/a48")).toBe("ACP");
+  expect(texts.get("ag-rt-wsl/a48")).toBe("CLI");
   expect(texts.has("ag-wsl/a49")).toBe(true);
   expect(texts.has("sub-wsl/a49")).toBe(false);
   expect(texts.get("ag-id-wsl/a49")).toBe("a49");
@@ -746,7 +746,7 @@ test("selecting a sub-agent in a tab or split pane highlights its subRow in the 
   // Side Chat stays nested as a sub-agent under t2t, with selection highlight when focused.
   expect(fills.get("sub-wsl/a50")).toBe("selected-bg");
   expect(texts.get("sub-id-wsl/a50")).toBe("a50");
-  expect(texts.get("sub-rt-wsl/a50")).toBe("ACP");
+  expect(texts.get("sub-rt-wsl/a50")).toBe("CLI");
   expect(texts.get("sub-kind-wsl/a50")).toContain("Side");
 });
 
@@ -1724,7 +1724,7 @@ test("recycle bin rows display agent ID badge, semantic title over generic agent
   expect(row1Text).toContain("生成单日工作总结");
   expect(row1Text).toContain("a1h");
   expect(row1Text).toContain("分叉 ← a1c");
-  expect(row1Text).toContain("ACP");
+  expect(row1Text).toContain("CLI");
   expect(row1Text).toContain("Claude Code");
   expect(row1Text).toContain("已生成 2026-11-30 单日总结");
   expect(findById(tree, "trash-id-a1h")).toBeTruthy();
@@ -1851,7 +1851,7 @@ test("paired ACP sub-agent nests under main agent with dedicated agent ID badge 
     expect(kindBadge).toBeTruthy();
     expect(textOf(kindBadge).trim()).toBe("副手");
     expect(textOf(subRow)).toContain("codex · gpt-5.3-codex");
-    expect(textOf(subRow)).toContain("ACP");
+    expect(textOf(subRow)).toContain("CLI");
 
     // Clicking the nested sub-agent opens it as a Tab so the user can view its live work process.
     subRow.click({}, { notify() {}, stop_propagation() {} });

@@ -50,7 +50,7 @@ fn fixture() -> (Session, PathBuf, PathBuf) {
 
 fn bind(s: &Session, owner: &Path) -> String {
     let main = spawn_mock_claude_terminal(s, owner.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     main
 }
 

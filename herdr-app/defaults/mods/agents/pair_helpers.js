@@ -86,7 +86,7 @@ export function synthesizePairPendingKids(all, addr, kids = []) {
   if (!kids.some((k) => k.labels?.["pair.role"] === "sub")) {
     const pairAgent = String(parentRec.labels?.["pair.agent"] || "").trim();
     if (pairAgent) {
-      const pairKind = String(parentRec.labels?.["pair.kind"] || "acp").trim().toLowerCase() === "cli" ? "cli" : "acp";
+      const pairKind = String(parentRec.labels?.["pair.kind"] || "cli").trim().toLowerCase() === "acp" ? "acp" : "cli";
       const rawModel = String(parentRec.labels?.["pair.model"] || "").trim();
       const shortModel = rawModel ? rawModel.split("/").pop() : "";
       const display = shortModel ? `${pairAgent} · ${shortModel}` : pairAgent;
@@ -122,7 +122,7 @@ export function synthesizePairPendingKids(all, addr, kids = []) {
   if (!kids.some((k) => k.labels?.["pair.role"] === "reviewer")) {
     const revAgent = String(parentRec.labels?.["pair.reviewer.agent"] || "").trim();
     if (revAgent) {
-      const revKind = String(parentRec.labels?.["pair.reviewer.kind"] || "acp").trim().toLowerCase() === "cli" ? "cli" : "acp";
+      const revKind = String(parentRec.labels?.["pair.reviewer.kind"] || "cli").trim().toLowerCase() === "acp" ? "acp" : "cli";
       const rawModel = String(parentRec.labels?.["pair.reviewer.model"] || "").trim();
       const shortModel = rawModel ? rawModel.split("/").pop() : "";
       const display = shortModel ? `${revAgent} · ${shortModel}` : revAgent;
@@ -297,7 +297,7 @@ export function renderEmptyPairCard({ v_flex, h_flex, div, svg, t, tr, pairUi, o
         .text_color(t.muted)
         .child(
           pairUi.hasSpaces
-            ? tr("Start or focus an ACP/CLI agent, then attach a dedicated sub-agent with isolated worktrees.", "启动或聚焦 ACP/CLI 主智能体，即可绑定独立 Worktree 副手。")
+            ? tr("Start or focus a CLI agent, then attach a dedicated sub-agent with isolated worktrees.", "启动或聚焦 CLI 主智能体，即可绑定独立 Worktree 副手。")
             : tr("Open a workspace or start a main agent to pair with a dedicated sub-agent.", "新建工作区或启动主智能体，即可开启 1 对 1 Pair 协同。"),
         ),
     )

@@ -427,7 +427,7 @@ fn cron_panel_renders_jobs_runs_and_create_form_cleanly(cx: &mut TestAppContext)
     .unwrap();
     assert!(tree.contains("cron-panel"), "{tree}");
     assert!(tree.contains("Morning CI Brief"), "{tree}");
-    assert!(tree.contains("ACP:claude"), "{tree}");
+    assert!(tree.contains("CLI:claude"), "{tree}");
     assert!(tree.contains("claude-opus-4-7"), "{tree}");
     assert!(tree.contains("0 9 * * 1-5"), "{tree}");
     assert!(tree.contains("cron-runs-pane"), "{tree}");
@@ -452,7 +452,7 @@ fn cron_panel_renders_jobs_runs_and_create_form_cleanly(cx: &mut TestAppContext)
     )
     .unwrap();
     assert!(form_tree.contains("cron-form"), "{form_tree}");
-    assert!(form_tree.contains("cron-kind-acp"), "{form_tree}");
+    assert!(!form_tree.contains("cron-kind-acp"), "ACP option must be removed: {form_tree}");
     assert!(form_tree.contains("cron-kind-cli"), "{form_tree}");
     assert!(form_tree.contains("cron-model-toggle"), "{form_tree}");
     assert!(form_tree.contains("cron-model-dropdown"), "{form_tree}");

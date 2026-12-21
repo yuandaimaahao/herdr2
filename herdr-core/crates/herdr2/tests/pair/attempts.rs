@@ -12,7 +12,7 @@ fn setup_session(s: Session, subdir: &str) -> (Session, String) {
     let cwd = repo.join(subdir);
     std::fs::create_dir_all(&cwd).unwrap();
     let main = spawn_mock_claude_terminal(&s, cwd.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     (s, main)
 }
 
@@ -197,7 +197,7 @@ fn commit_delivery_works_without_a_patch_directory() {
     let repo = s.root.join("repo");
     init_git_repo(&repo);
     let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let blocked = temp.join("herdr2-pair-diffs");
     std::fs::write(&blocked, "not a directory").unwrap();
     let first = dispatch(&s, &main, &["SH:echo retained >> hello.txt"]);
@@ -227,7 +227,7 @@ fn isolated_daemon_restart_retires_a_running_attempt_exactly_once() {
     init_git_repo(&repo);
     let main = run_fake(&s, &["--keep", "--cwd", repo.to_str().unwrap(), "--prompt", "ready"]);
     wait_until("main ready", || get(&s, &main)["turn"].as_u64().is_some_and(|n| n >= 1));
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let started = dispatch(&s, &main, &["--no-wait", "SH:echo kept >> hello.txt; sleep 15"]);
     let wt = Path::new(started["worktree"].as_str().unwrap());
     wait_until("worker write", || std::fs::read_to_string(wt.join("hello.txt")).unwrap_or_default().contains("kept"));
@@ -561,7 +561,7 @@ fn workspace_provider_refuses_retired_owner_and_missing_route() {
     std::fs::write(owner.join("harness.json"), "{}").unwrap();
     std::fs::write(owner.join(".harness-target.json"), "{}").unwrap();
     let main = spawn_mock_claude_terminal(&s, owner.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
     let blocked = s.h2(&["pair", "dispatch", "--main", &main, "SH:echo wrong > note"]);
     assert!(!blocked.status.success(), "{blocked:?}");
     assert!(String::from_utf8_lossy(&blocked.stderr).contains("workspace-provider"), "{blocked:?}");
@@ -594,7 +594,7 @@ fn workspace_provider_without_git_is_explicit_and_versioned() {
     configure_fake_preset(&s);
     let owner = workspace::fixture(&s);
     let main = spawn_mock_claude_terminal(&s, owner.to_str().unwrap());
-    let bind = ["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"];
+    let bind = ["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"];
     let (_, err) = s.err(&[&["--json"], &bind[..]].concat());
     assert_eq!(err["error"]["kind"], "cannot_isolate", "{err}");
     assert!(err["error"]["message"].as_str().unwrap().contains("untrusted workspace provider"), "{err}");
@@ -607,7 +607,22 @@ fn workspace_provider_without_git_is_explicit_and_versioned() {
     assert_eq!(labels["pair.status"], "error", "{labels}");
     assert!(labels["pair.error"].as_str().unwrap().contains("untrusted workspace provider"), "{labels}");
 
-    let lazy_args = ["pair", "bind", "--main", &main, "--agent", "fake", "--reviewer", "fake", "--sandbox", "false"];
+    let lazy_args = [
+        "pair",
+        "bind",
+        "--kind",
+        "acp",
+        "--reviewer-kind",
+        "acp",
+        "--main",
+        &main,
+        "--agent",
+        "fake",
+        "--reviewer",
+        "fake",
+        "--sandbox",
+        "false",
+    ];
     let lazy = s.json(&[&lazy_args[..], &["--lazy"]].concat());
     assert!(lazy["subAddr"].is_null() && lazy["activeWorktree"].is_null(), "{lazy}");
     assert!(!owner.join("calls").exists(), "lazy bind executed untrusted provider");
@@ -647,7 +662,19 @@ fn workspace_provider_without_git_is_explicit_and_versioned() {
     assert_eq!(labels["pair.status"], "ready", "{labels}");
     assert!(labels["pair.error"].is_null(), "{labels}");
 
-    let resumed = s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--no-reviewer"]);
+    let resumed = s.json(&[
+        "pair",
+        "bind",
+        "--kind",
+        "acp",
+        "--main",
+        &main,
+        "--agent",
+        "fake",
+        "--sandbox",
+        "false",
+        "--no-reviewer",
+    ]);
     assert_eq!(resumed["status"], "ready", "{resumed}");
     assert!(resumed["subAddr"].is_string(), "{resumed}");
     assert!(resumed["lastError"].is_null(), "{resumed}");
@@ -677,7 +704,8 @@ fn plain_non_git_without_workspace_provider_requires_lazy_or_explicit_isolation_
     let dir = s.root.join("plain");
     std::fs::create_dir_all(&dir).unwrap();
     let main = spawn_mock_claude_terminal(&s, dir.to_str().unwrap());
-    let lazy = s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
+    let lazy =
+        s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false", "--lazy"]);
     assert_eq!(lazy["status"], "ready", "{lazy}");
     assert!(lazy["subAddr"].is_null() && lazy["activeWorktree"].is_null(), "{lazy}");
     assert!(lazy["lastError"].is_null(), "{lazy}");
@@ -688,7 +716,22 @@ fn plain_non_git_without_workspace_provider_requires_lazy_or_explicit_isolation_
     assert_eq!(b["status"], "error", "{b}");
     assert!(b["lastError"].as_str().unwrap().contains("cannot be isolated"), "{b}");
 
-    let lazy_args = ["pair", "bind", "--main", &main, "--agent", "fake", "--reviewer", "fake", "--sandbox", "false"];
+    let lazy_args = [
+        "pair",
+        "bind",
+        "--kind",
+        "acp",
+        "--reviewer-kind",
+        "acp",
+        "--main",
+        &main,
+        "--agent",
+        "fake",
+        "--reviewer",
+        "fake",
+        "--sandbox",
+        "false",
+    ];
     let lazy = s.json(&[&lazy_args[..], &["--lazy"]].concat());
     assert_eq!(lazy["status"], "ready", "{lazy}");
     let (_, err) = s.err(&["--json", "pair", "bind", "--main", &main, "--spawn-reviewer"]);
@@ -709,7 +752,7 @@ fn workspace_provider_preserves_changed_overlay_until_restored() {
     workspace::trust(&s, &owner);
     std::fs::write(owner.join("mode"), "mapped").unwrap();
     let main = spawn_mock_claude_terminal(&s, owner.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let result = dispatch(&s, &main, &["SH:echo published > note"]);
     let work = Path::new(result["worktree"].as_str().unwrap());
     let id = result["candidate"]["commit"].as_str().unwrap();
@@ -744,7 +787,7 @@ fn provider_v2_safe_release_quarantines_extra_files_and_retries_partial_release(
     std::fs::write(owner.join("mode"), "v2-partial").unwrap();
 
     let main = spawn_mock_claude_terminal(&s, owner.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let result = dispatch(&s, &main, &["--verify", "provider:check", "SH:echo hello > note"]);
     assert_eq!(result["status"], "pending", "{result}");
     let id = result["candidate"]["commit"].as_str().unwrap();
@@ -873,7 +916,7 @@ fn workspace_provider_pins_repository_locations_and_refuses_drift() {
         workspace::trust(&s, &owner);
         std::fs::write(owner.join("mode"), mode).unwrap();
         let main = spawn_mock_claude_terminal(&s, owner.to_str().unwrap());
-        let bind = ["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"];
+        let bind = ["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"];
         if matches!(mode, "mixed-duplicate" | "mixed-escape" | "mixed-backends-invalid" | "mixed-backends-missing") {
             let (_, err) = s.err(&[&["--json"][..], &bind[..]].concat());
             assert!(

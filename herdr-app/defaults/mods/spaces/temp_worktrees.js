@@ -48,6 +48,35 @@ function displayNameOf(rec, agentRec, paneRec) {
   return String(custom || semantic || (rawTitle && rawTitle !== addr ? rawTitle : "") || prog || shortId(addr)).trim();
 }
 
+
+/** Worktree's own display name: branch short name when attached, else directory/entry name. */
+export function tempWorktreeDisplayName(wt, fallbackPath = "") {
+  const branch = String(wt?.branch ?? "").trim();
+  if (!wt?.detached && branch && branch !== "(detached)") return branch;
+  const name = String(wt?.name ?? "").trim();
+  if (name) return name;
+  return baseName(wt?.path || fallbackPath);
+}
+
+/** Secondary sub-agent label for a temp worktree, only when a live sub-agent is bound. */
+export function tempWorktreeSubLabel(wt) {
+  if (!wt?.subAgentName) return "";
+  const hasLive = Boolean(wt.hasLiveSub) || (Array.isArray(wt.subAgents) && wt.subAgents.some((s) => s?.live));
+  return hasLive ? String(wt.subAgentName) : "";
+}
+
+/** Full tooltip for a temp worktree row: worktree name, path, bound sub-agent and main session. */
+export function formatTempWorktreeTooltip(wt, tr = (en) => en) {
+  if (!wt) return "";
+  const title = tempWorktreeDisplayName(wt) || baseName(wt.path);
+  const lines = [tr(`Temp worktree: ${title}`, `副手临时工作树：${title}`)];
+  if (wt.path) lines.push(tr(`Path: ${wt.path}`, `路径：${wt.path}`));
+  if (wt.subAgentName) lines.push(tr(`Sub-agent: ${wt.subAgentName}`, `副手：${wt.subAgentName}`));
+  const main = wt.mainAgentName || wt.mainSpaceName || "";
+  if (main) lines.push(tr(`Main session: ${main}`, `主会话：${main}`));
+  return lines.join("\n");
+}
+
 export function isSubAgentTempWorktreePath(path) {
   return isManagedWorkerWorktreePath(path);
 }
@@ -336,7 +365,7 @@ export function buildTempWorktreeCloseOverlaySpec(wt, { mainSpace = null } = {})
       action: "close",
       space: null,
       worktreeSpaceId: null,
-      worktreeName: wt.subAgentName || wt.name || "",
+      worktreeName: tempWorktreeDisplayName(wt) || wt.name || "",
       worktreeFolder: wtPath,
       worktreeBranch: wt.detached ? "" : (wt.branch || ""),
       mainSpaceId: wt.mainSpaceId ?? mainSpace?.id ?? null,

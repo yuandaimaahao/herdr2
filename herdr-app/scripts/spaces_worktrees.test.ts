@@ -2,7 +2,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { base, isManagedWorkerWorktreePath, managedWorkerSpaces, place, where, ScrollKeep } from "../defaults/mods/spaces/list_model.js";
-import { mergeWorktreeRows, parseWorktreeListPorcelain, probeMergeStatus } from "../defaults/mods/spaces/worktree_discovery.js";
+import { mergeWorktreeRows, parseWorktreeListPorcelain, probeMergeStatus, virtualWorktreeRow } from "../defaults/mods/spaces/worktree_discovery.js";
 import { closeSpaceEntry, openDiscoveredWorktreeClose, renderSpaceCloseButton } from "../defaults/mods/spaces/close_helper.js";
 import {
   FOLDED_SPACES_KEY,
@@ -21,6 +21,8 @@ import {
   parsePairWorktreesJson,
   refreshPairWorktreesCache,
   renderWorktreeCategoryRow,
+  tempWorktreeSubLabel,
+  formatTempWorktreeTooltip,
 } from "../defaults/mods/spaces/temp_worktrees.js";
 
 const source = (await readFile(new URL("../defaults/mods/spaces/main.js", import.meta.url), "utf8"))
@@ -74,7 +76,7 @@ function harness(
     "ScrollHandle", "theme", "layout", "setShared", "ScrollKeep",
     "isManagedWorkerWorktreePath", "managedWorkerSpaces", "place", "where", "base",
     "closeSpaceEntry", "openDiscoveredWorktreeClose", "renderSpaceCloseButton", "parseWorktreeListPorcelain", "mergeWorktreeRows", "probeMergeStatus",
-    "buildAndPublishDiscoveredWorktrees", "focusTempWorktree", "refreshPairWorktreesCache", "renderWorktreeCategoryRow",
+    "buildAndPublishDiscoveredWorktrees", "focusTempWorktree", "refreshPairWorktreesCache", "renderWorktreeCategoryRow", "tempWorktreeSubLabel", "formatTempWorktreeTooltip",
     "filterFoldedWorkspaceRows", "isFoldedActiveParent", "loadFoldedSpaces", "renderSpaceFoldToggle", "toggleFoldedSpace",
     `${source}; return Spaces;`,
   )(
@@ -89,7 +91,7 @@ function harness(
     (k: string, v: unknown) => { sharedMap[k] = v; }, ScrollKeep,
     isManagedWorkerWorktreePath, managedWorkerSpaces, place, where, base,
     closeSpaceEntry, openDiscoveredWorktreeClose, renderSpaceCloseButton, parseWorktreeListPorcelain, mergeWorktreeRows, probeMergeStatus,
-    buildAndPublishDiscoveredWorktrees, focusTempWorktree, refreshPairWorktreesCache, renderWorktreeCategoryRow,
+    buildAndPublishDiscoveredWorktrees, focusTempWorktree, refreshPairWorktreesCache, renderWorktreeCategoryRow, tempWorktreeSubLabel, formatTempWorktreeTooltip,
     filterFoldedWorkspaceRows, isFoldedActiveParent, loadFoldedSpaces, renderSpaceFoldToggle, toggleFoldedSpace,
   );
   const view = new Spaces();
@@ -661,4 +663,42 @@ test("renderSpaceFoldToggle displays count + accent highlight when folded with a
   expect(floatingEl.handlers.on_mouse_down).toBeUndefined();
   expect(floatingEl.handlers.on_mouse_up).toBeUndefined();
   expect(renderSpaceFoldToggle(makeEl, makeEl, makeEl, { w: { id: "leaf" }, childCount: 0, t, tr: (en: string) => en })).toBeNull();
+});
+
+test("virtual temp worktree row uses worktree name as title and exposes sub-agent only when live", () => {
+  const [enriched] = enrichDiscoveredWorktrees(
+    [{ path: "/state/herdr2/default/pair/worktrees/herdr2-wt-1", branch: "herdr2/task/dp_1", detached: false, name: "herdr2-wt-1", mainFolder: "/repo/herdr2", category: "temp", isTempWorktree: true }],
+    {
+      pairEntries: [{ path: "/state/herdr2/default/pair/worktrees/herdr2-wt-1", kind: "active", state: "worker_live", mainAddr: "t9c", subAddr: "a_sub", owner: "/repo/herdr2", machine: null }],
+      agentsList: [
+        { address: "a_sub", status: "working", title: "Codex Sub" },
+        { address: "t9c", space: "sp-main", status: "idle", title: "Main CLI" },
+      ],
+      terminalsList: [
+        { address: "a_sub", state: "live", cwd: "/state/herdr2/default/pair/worktrees/herdr2-wt-1", labels: { "pair.role": "sub", "pair.main": "t9c" } },
+        { address: "t9c", state: "live", cwd: "/repo/herdr2", labels: {} },
+      ],
+      spacesList: [{ id: "sp-main", name: "herdr2", folder: "/repo/herdr2", machine: null }],
+    },
+  );
+  const row = virtualWorktreeRow(enriched, "repo-key");
+  expect(row.w.name).toBe("herdr2/task/dp_1");
+  expect(row.g.branch).toBe("herdr2/task/dp_1");
+  expect(tempWorktreeSubLabel(row.wt)).toContain("Codex Sub");
+  const tip = formatTempWorktreeTooltip(row.wt, (en: string) => en);
+  expect(tip).toContain("herdr2/task/dp_1");
+  expect(tip).toContain("/state/herdr2/default/pair/worktrees/herdr2-wt-1");
+  expect(tip).toContain("Codex Sub");
+  expect(tip).toContain("Main CLI");
+
+  const detached = virtualWorktreeRow(
+    enrichDiscoveredWorktrees(
+      [{ path: "/state/herdr2/default/pair/worktrees/herdr2-wt-2", branch: "(detached)", detached: true, name: "herdr2-wt-2", mainFolder: "/repo/herdr2", category: "temp", isTempWorktree: true }],
+      {},
+    )[0],
+    "repo-key",
+  );
+  expect(detached.w.name).toBe("herdr2-wt-2");
+  expect(detached.g.branch).toBe("");
+  expect(tempWorktreeSubLabel(detached.wt)).toBe("");
 });

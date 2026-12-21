@@ -360,7 +360,7 @@ export function renderFormDevicePicker(ui, opts) {
 export function buildCronCreateArgs({
   schedule,
   prompt = "",
-  kind = "acp",
+  kind = "cli",
   agent = "",
   name = "",
   cwd = "",
@@ -393,7 +393,7 @@ export function buildCronEditArgs({
   schedule = "",
   scheduleChanged = false,
   prompt = "",
-  kind = "acp",
+  kind = "cli",
   agent = "",
   name = "",
   cwd = "",

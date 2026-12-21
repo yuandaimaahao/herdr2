@@ -16,7 +16,7 @@ fn closing_paired_sub_agent_terminates_sub_and_clears_main_binding() {
     let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
     wait_until("main ACP ready", || get(&s, &main_a)["turn"].as_u64().is_some_and(|t| t >= 1));
 
-    let bound = s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
+    let bound = s.json(&["pair", "bind", "--kind", "acp", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
     let sub_a = bound["subAddr"].as_str().expect("eager pair sub").to_owned();
     // Simulate UI tab open (`keep = true`) and inject full Pair spec on main.
     rpc_ok(&s, "agent.keep", serde_json::json!({ "agent": sub_a, "keep": true }));
@@ -44,7 +44,8 @@ fn closing_paired_sub_agent_terminates_sub_and_clears_main_binding() {
     //    trashing the sub-agent via `agent.label(herdr.trashed)` must still terminate it (not park/keep alive)
     //    and synchronously unbind the main terminal.
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
-    let bound_t = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    let bound_t =
+        s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
     let sub_t = bound_t["subAddr"].as_str().expect("eager pair sub for terminal").to_owned();
     rpc_ok(&s, "agent.keep", serde_json::json!({ "agent": sub_t, "keep": true }));
     let d2 = s.json(&["pair", "dispatch", "--main", &main_t, "--sync-context", "false", "ping-cli"]);
@@ -69,7 +70,8 @@ fn closing_paired_sub_agent_terminates_sub_and_clears_main_binding() {
 
     // 3. `pair.reset` and `pair.unbind` must permanently kill a `keep=true` (tab-opened) sub-agent
     //    instead of triggering `keep` auto-restart ("signaled"), leaving no duplicate sub-agents.
-    let bound_k = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    let bound_k =
+        s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
     let sub_k1 = bound_k["subAddr"].as_str().unwrap().to_owned();
     rpc_ok(&s, "agent.keep", serde_json::json!({ "agent": sub_k1, "keep": true }));
 
@@ -106,7 +108,7 @@ fn rebind_after_closing_sub_agent_matches_first_bind_flow() {
     let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
     wait_until("main ACP ready", || get(&s, &main_a)["turn"].as_u64().is_some_and(|t| t >= 1));
 
-    let bound1 = s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
+    let bound1 = s.json(&["pair", "bind", "--kind", "acp", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
     let sub1 = bound1["subAddr"].as_str().expect("first sub").to_owned();
     assert_eq!(bound1["subLive"], true, "{bound1}");
     let d1 = s.json(&["pair", "dispatch", "--main", &main_a, "--sync-context", "false", "first-turn"]);
@@ -123,7 +125,7 @@ fn rebind_after_closing_sub_agent_matches_first_bind_flow() {
     assert!(main_labels_after_close.get("pair.sub").is_none(), "pair.sub cleared: {main_labels_after_close}");
 
     // Re-bind via the exact same first-bind flow (no leftover history / epoch / pending unbind notice).
-    let bound2 = s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
+    let bound2 = s.json(&["pair", "bind", "--kind", "acp", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
     let sub2 = bound2["subAddr"].as_str().expect("second sub").to_owned();
     assert_ne!(sub2, sub1, "re-bind must spawn a fresh sub-agent");
     assert_eq!(bound2["subLive"], true, "{bound2}");
@@ -159,7 +161,7 @@ fn rebind_after_closing_sub_agent_matches_first_bind_flow() {
     assert_eq!(st_after_rm["bound"], false, "explicit rm of crashed sub must unbind: {st_after_rm}");
     assert!(get(&s, &main_a)["labels"].get("pair.agent").is_none());
 
-    let bound3 = s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
+    let bound3 = s.json(&["pair", "bind", "--kind", "acp", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
     let sub3 = bound3["subAddr"].as_str().expect("third sub").to_owned();
     assert_ne!(sub3, sub2);
     assert_eq!(bound3["subLive"], true, "{bound3}");
@@ -168,7 +170,7 @@ fn rebind_after_closing_sub_agent_matches_first_bind_flow() {
 
     // 3. `pair.unbind` followed by immediate re-bind on a CLI main terminal.
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
-    let cli_b1 = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    let cli_b1 = s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
     let cli_sub1 = cli_b1["subAddr"].as_str().unwrap().to_owned();
     let unbind = s.json(&["pair", "unbind", "--main", &main_t]);
     assert_eq!(unbind["unbound"], true, "{unbind}");
@@ -177,7 +179,7 @@ fn rebind_after_closing_sub_agent_matches_first_bind_flow() {
         rpc_ok(&s, "terminal.get", serde_json::json!({ "terminal": main_t }))["labels"].get("pair.agent").is_none()
     );
 
-    let cli_b2 = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    let cli_b2 = s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
     let cli_sub2 = cli_b2["subAddr"].as_str().unwrap().to_owned();
     assert_ne!(cli_sub2, cli_sub1);
     assert_eq!(cli_b2["subLive"], true, "{cli_b2}");

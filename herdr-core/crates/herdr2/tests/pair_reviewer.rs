@@ -51,6 +51,18 @@ fn cmd_json_parts(spec: &str) -> String {
     spec.split_whitespace().map(|p| format!("{p:?}")).collect::<Vec<_>>().join(", ")
 }
 
+fn pair_acp(s: &Session, sub: &str, args: &[&str]) -> Value {
+    let mut all = vec!["pair", sub, "--kind", "acp"];
+    all.extend_from_slice(args);
+    s.json(&all)
+}
+
+fn pair_acp_rev(s: &Session, sub: &str, args: &[&str]) -> Value {
+    let mut all = vec!["pair", sub, "--kind", "acp", "--reviewer-kind", "acp"];
+    all.extend_from_slice(args);
+    s.json(&all)
+}
+
 fn write_review_plan(dir: &std::path::Path, entries: &[Value]) -> std::path::PathBuf {
     let path = dir.join(format!("review-plan-{}.json", std::process::id()));
     std::fs::write(&path, serde_json::to_string(entries).unwrap()).unwrap();
@@ -102,7 +114,7 @@ fn reviewer_defaults_off_persists_config_and_mirrors_labels() {
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
 
     // 1. Default bind has no reviewer (off by default).
-    let bound = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    let bound = pair_acp(&s, "bind", &["--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
     assert!(bound["spec"]["reviewer"].is_null(), "reviewer must default to null: {bound}");
     assert_eq!(bound["reviewerAddr"], Value::Null, "{bound}");
     assert_eq!(bound["reviewerLive"], false, "{bound}");
@@ -117,17 +129,17 @@ fn reviewer_defaults_off_persists_config_and_mirrors_labels() {
     assert_eq!(err["error"]["kind"], "invalid_params", "reviewer alone cannot bind: {err}");
 
     // 2. config-set persists reviewer + rounds (default 2, clamped 1..=5).
-    let cfg = s.json(&["pair", "config-set", "--agent", "fake", "--sandbox", "false", "--reviewer", "fakerev"]);
+    let cfg = pair_acp_rev(&s, "config-set", &["--agent", "fake", "--sandbox", "false", "--reviewer", "fakerev"]);
     assert_eq!(cfg["defaultSub"]["reviewer"]["agent"], "fakerev", "{cfg}");
     assert_eq!(cfg["defaultSub"]["reviewer"]["maxRounds"], 2, "{cfg}");
     assert_eq!(cfg["defaultSub"]["reviewer"]["kind"], "acp", "{cfg}");
-    let cfg2 = s.json(&["pair", "config-set", "--review-rounds", "9"]);
+    let cfg2 = pair_acp(&s, "config-set", &["--review-rounds", "9"]);
     assert_eq!(cfg2["defaultSub"]["reviewer"]["maxRounds"], 5, "clamped to 5: {cfg2}");
-    let cfg3 = s.json(&["pair", "config-set", "--review-rounds", "1"]);
+    let cfg3 = pair_acp(&s, "config-set", &["--review-rounds", "1"]);
     assert_eq!(cfg3["defaultSub"]["reviewer"]["maxRounds"], 1, "clamped to 1: {cfg3}");
 
     // 3. Rebind via configured default picks the reviewer up and mirrors `pair.reviewer.*` labels.
-    let rebound = s.json(&["pair", "bind", "--main", &main_t]);
+    let rebound = pair_acp(&s, "bind", &["--main", &main_t]);
     assert_eq!(rebound["spec"]["reviewer"]["agent"], "fakerev", "{rebound}");
     let term_info = rpc_ok(&s, "terminal.get", json!({ "terminal": main_t }));
     assert_eq!(term_info["labels"]["pair.reviewer.agent"], "fakerev", "{term_info}");
@@ -164,8 +176,11 @@ fn reviewer_runs_unrestricted_tools_with_local_snapshot_guard_and_recursion_bloc
     let repo_str = repo_dir.to_str().unwrap();
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
 
-    let bound =
-        s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+    let bound = pair_acp_rev(
+        &s,
+        "bind",
+        &["--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"],
+    );
     assert_eq!(bound["spec"]["reviewer"]["agent"], "fakerev", "{bound}");
     assert!(bound["reviewerAddr"].is_null(), "default bind keeps reviewer lazy: {bound}");
 
@@ -247,7 +262,7 @@ fn two_round_review_rework_loop_then_fresh_subtask_resets() {
     let repo_str = repo_dir.to_str().unwrap();
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
 
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+    pair_acp_rev(&s, "bind", &["--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
 
     // Round 1: sub edits, verify passes, reviewer requests changes.
     let d1 = s.json(&[
@@ -349,7 +364,7 @@ fn two_round_review_rework_loop_then_fresh_subtask_resets() {
     // Only the latest disposition controls whether the binding can switch repositories.
     let other = s.root.join("other");
     init_git_repo(&other);
-    let bind = ["pair", "bind", "--main", &main_t, "--cwd", other.to_str().unwrap()];
+    let bind = ["pair", "bind", "--kind", "acp", "--main", &main_t, "--cwd", other.to_str().unwrap()];
     assert!(!s.h2(&bind).status.success());
     s.json(&["pair", "rollback", "--main", &main_t]);
     let rebound = s.json(&bind);
@@ -375,7 +390,7 @@ fn review_handoff_after_max_rounds_and_new_task_escape() {
     let main_t = run_fake(&s, &["--cwd", repo_str, "--prompt", "first turn"]);
     wait_until("main ready", || get(&s, &main_t)["turn"].as_u64().is_some_and(|t| t >= 1));
 
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+    pair_acp_rev(&s, "bind", &["--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
 
     let d1 = s.json(&[
         "pair",
@@ -490,7 +505,7 @@ fn failed_verify_skips_review_and_reviewer_lifecycle_stays_clean() {
     let repo_str = repo_dir.to_str().unwrap();
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
 
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+    pair_acp_rev(&s, "bind", &["--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
 
     // Failing verify: no reviewer turn at all.
     let d1 = s.json(&[
@@ -564,7 +579,7 @@ fn failed_verify_skips_review_and_reviewer_lifecycle_stays_clean() {
 
     s.json(&["pair", "merge", "--main", &main_t]);
     // Killing the MAIN terminates both the sub-agent and any live reviewer.
-    s.json(&["pair", "bind", "--main", &main_t, "--reviewer", "fakerev", "--sandbox", "false"]);
+    pair_acp_rev(&s, "bind", &["--main", &main_t, "--reviewer", "fakerev", "--sandbox", "false"]);
     let d4 = s.json(&[
         "pair",
         "dispatch",
@@ -603,7 +618,7 @@ fn reviewer_spawn_failure_keeps_valid_sub_work() {
     let repo_str = repo_dir.to_str().unwrap();
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
 
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "revbad", "--sandbox", "false"]);
+    pair_acp_rev(&s, "bind", &["--main", &main_t, "--agent", "fake", "--reviewer", "revbad", "--sandbox", "false"]);
     let d = s.json(&[
         "pair",
         "dispatch",
@@ -640,7 +655,7 @@ fn review_mode_skip_skips_reviewer_and_reports_reason() {
     let repo_str = repo_dir.to_str().unwrap();
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
 
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+    pair_acp_rev(&s, "bind", &["--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
 
     let d = s.json(&[
         "pair",
@@ -675,7 +690,7 @@ fn review_mode_force_audits_zero_file_change_dispatch() {
     let repo_str = repo_dir.to_str().unwrap();
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
 
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+    pair_acp_rev(&s, "bind", &["--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
 
     // `SH:true` changes no local file: `auto` would skip review, `force` must audit anyway.
     let d = s.json(&[
@@ -786,7 +801,7 @@ fn multi_repo_remote_patch_ledger_triggers_auto_review_and_pair_diff_fallback() 
     std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 
     let main_t = spawn_mock_claude_terminal(&s, local_dir.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+    pair_acp_rev(&s, "bind", &["--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
 
     // Default `--review auto` (no `--review force` needed!) must automatically trigger the reviewer.
     let d = s.json(&[
@@ -858,7 +873,7 @@ fn isolated_candidates_exclude_owner_edits_and_generate_review_diff() {
     let repo_dir = s.root.join("repo-multi-uncommitted");
     init_git_repo(&repo_dir);
     let main_t = spawn_mock_claude_terminal(&s, repo_dir.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+    pair_acp_rev(&s, "bind", &["--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
 
     let r1_script = s.root.join("r1_sub.sh");
     std::fs::write(
@@ -986,7 +1001,7 @@ fn local_candidate_does_not_require_manual_patch_export() {
     std::fs::set_permissions(&nudge_hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 
     let main_t = spawn_mock_claude_terminal(&s, repo_dir.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+    pair_acp_rev(&s, "bind", &["--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
 
     // Turn 1 edits files without exporting `.patch`; Core's 1-shot nudge triggers `.test_on_nudge.sh`.
     let d = s.json(&[
@@ -1056,7 +1071,7 @@ fn isolated_pair_does_not_follow_uncommitted_owner_symlinks() {
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 
     let main_t = spawn_mock_claude_terminal(&s, harness_dir.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
+    pair_acp_rev(&s, "bind", &["--main", &main_t, "--agent", "fake", "--reviewer", "fakerev", "--sandbox", "false"]);
 
     let d = s.json(&[
         "pair",

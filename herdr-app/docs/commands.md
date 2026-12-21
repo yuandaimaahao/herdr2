@@ -73,7 +73,7 @@ Open a space's folder (default: the active space) in VS Code or the configured e
 
 ## `tab.new`
 
-Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv), model, reasoning effort, its first message (task), and attached image file paths (images); or with a mod as its only pane (`mod`, its `props`: a file, a board); or an ACP agent (`acp: true`, `agent`, optional `model`, `effort`, `task`, and `images`). `worktree` (`"auto"`, `"always"` or `"off"`) isolates an agent session in a Core-owned Git worktree (optional `worktree_name` customizes the branch/worktree name); without folder it launches from the space's origin checkout instead of another session worktree. It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).
+Make a tab in a space with a native CLI agent. `view` selects `terminal` for the full terminal view or `conversation` for the structured conversation view (`processing` is accepted as a legacy alias for `terminal`). Both views share one session and Core queue. `worktree` (`"auto"`, `"always"` or `"off"`) isolates an agent session in a Core-owned Git worktree. With no space open, a person's new tab starts a space.
 
 | Argument | Required |
 |---|---|
@@ -93,6 +93,7 @@ Make a tab in a space (default: the selected one; name default: none, so it's ca
 | `focus` | no |
 | `worktree` | no |
 | `worktree_name` | no |
+| `view` | no |
 
 ## `tab.close`
 
@@ -211,7 +212,7 @@ Where right-clicks in a terminal (default: the focused one) go when its program 
 
 ## `terminal.view`
 
-Switch how a terminal displays in its tab pane: "peek" (structured conversation view, like ACP), "terminal" (terminal grid), "split" (terminal left, chat right), or "toggle" (chat to terminal, terminal to chat). Targets terminal, all non-ACP terminals in tab, or the focused terminal.
+Switch how a terminal displays in its tab pane: "peek" (structured conversation view), "terminal" (terminal grid), "split" (terminal left, chat right), or "toggle" (chat to terminal, terminal to chat). Targets terminal, all CLI terminals in tab, or the focused terminal.
 
 | Argument | Required |
 |---|---|
@@ -510,7 +511,7 @@ Hand off, fork (optionally in an isolated git worktree), open a floating side-ch
 
 ## `agent.send`
 
-Send a message to a live ACP agent or CLI terminal (default target: focused or active session).
+Send a message to a live CLI agent or terminal (default target: focused or active session).
 
 | Argument | Required |
 |---|---|
@@ -522,7 +523,7 @@ Send a message to a live ACP agent or CLI terminal (default target: focused or a
 
 ## `agent.approve`
 
-Approve a pending permission request on an ACP agent (default target: focused or active session).
+Approve a pending permission request on a CLI agent (default target: focused or active session).
 
 | Argument | Required |
 |---|---|
@@ -532,7 +533,7 @@ Approve a pending permission request on an ACP agent (default target: focused or
 
 ## `agent.deny`
 
-Deny a pending permission request on an ACP agent (default target: focused or active session).
+Deny a pending permission request on a CLI agent (default target: focused or active session).
 
 | Argument | Required |
 |---|---|
@@ -542,7 +543,7 @@ Deny a pending permission request on an ACP agent (default target: focused or ac
 
 ## `agent.interrupt`
 
-Interrupt the active turn or waiting prompt on an ACP agent or CLI terminal.
+Interrupt the active turn or waiting prompt on a CLI agent or CLI terminal.
 
 | Argument | Required |
 |---|---|
@@ -551,7 +552,7 @@ Interrupt the active turn or waiting prompt on an ACP agent or CLI terminal.
 
 ## `agent.send_review`
 
-Send structured line-level diff review comments to a live ACP agent or PTY terminal (default target: focused or active session).
+Send structured line-level diff review comments to a live CLI agent or PTY terminal (default target: focused or active session).
 
 | Argument | Required |
 |---|---|
@@ -579,7 +580,7 @@ No arguments.
 
 ## `prompt.polish`
 
-Polish the active prompt with Core AI (inline in ACP/CLI chat, Flash Note, or directly in-place in a CLI terminal).
+Polish the active prompt with Core AI (inline in CLI chat, Flash Note, or directly in-place in a CLI terminal).
 
 | Argument | Required |
 |---|---|
@@ -587,7 +588,7 @@ Polish the active prompt with Core AI (inline in ACP/CLI chat, Flash Note, or di
 
 ## `prompt.polish_undo`
 
-Undo the last AI prompt polish and restore the pre-polish input (inline in ACP/CLI chat, Flash Note, Prompt modal, or directly in-place in a CLI terminal).
+Undo the last AI prompt polish and restore the pre-polish input (inline in CLI chat, Flash Note, Prompt modal, or directly in-place in a CLI terminal).
 
 | Argument | Required |
 |---|---|
@@ -601,7 +602,7 @@ No arguments.
 
 ## `prompt.predict`
 
-Predict contextual follow-up prompts or inline draft completions with Core AI (ACP chat or CLI terminal).
+Predict contextual follow-up prompts or inline draft completions with Core AI (conversation view or CLI terminal).
 
 | Argument | Required |
 |---|---|
@@ -841,7 +842,7 @@ No arguments.
 
 ## `app.settings`
 
-Open the settings (section: look, keyboard, machines, ai, agents, drove, skills, alerts, updates).
+Open the settings (section: look, keyboard, machines, ai, agents, skills, alerts, updates).
 
 | Argument | Required |
 |---|---|

@@ -97,7 +97,7 @@ fn pre_invocation_hook_deduplicates_intra_turn_steps_and_refreshes_on_new_turn()
     let repo_dir = s.root.join("repo-preinv");
     init_git_repo(&repo_dir);
     let main_t = spawn_mock_claude_terminal(&s, repo_dir.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
 
     let hook = |payload: Value| -> Value { run_hook(&s, &main_t, "agy", &["--event", "PreInvocation"], payload) };
     let sys_msg = |h: &Value| -> String {
@@ -161,7 +161,7 @@ fn strict_files_and_vendor_collateral_protection_revert_unhinted_edits() {
     run_git(&["commit", "-m", "vendor"]);
 
     let main_t = spawn_mock_claude_terminal(&s, repo_dir.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
 
     // Dispatch 1 (default): vendor tree edits are auto-reverted before verification, while other
     // out-of-hint files stay audited in `unhintedFiles`.
@@ -316,7 +316,7 @@ fn core_does_not_repeat_the_workers_command() {
     let repo_dir = s.root.join("repo-twice");
     init_git_repo(&repo_dir);
     let main_t = spawn_mock_claude_terminal(&s, repo_dir.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
 
     let marker = s.root.join("runs");
     let verify_cmd = format!("echo run >> {}", marker.display());
@@ -345,7 +345,7 @@ fn strict_files_cleanup_invalidates_sub_verify_run() {
     let repo_dir = s.root.join("repo-strict-verify");
     init_git_repo(&repo_dir);
     let main_t = spawn_mock_claude_terminal(&s, repo_dir.to_str().unwrap());
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
 
     let task = r#"SH:touch rogue.txt && test -f rogue.txt && echo '<pair-result>{"changed":true,"workerCheck":{"status":"passed","summary":"rogue exists"}}</pair-result>'"#;
     let d = s.json(&[
@@ -377,7 +377,7 @@ fn workspace_conflict_detector_warns_when_sibling_terminal_runs_cargo_clean() {
     let repo_str = repo_dir.to_str().unwrap();
 
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
-    s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
 
     // Sibling session in the same workspace running a heavy build-target operation.
     let sibling = rpc_ok(

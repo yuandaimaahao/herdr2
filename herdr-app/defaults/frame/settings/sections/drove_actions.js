@@ -469,9 +469,6 @@ export const droveActionsMethods = {
     if ("defaultPermissions" in patch && patch.defaultPermissions) {
       args.push("--default-permissions", String(patch.defaultPermissions));
     }
-    if ("injectMcp" in patch) {
-      args.push("--inject-mcp", patch.injectMcp ? "true" : "false");
-    }
     if (args.length <= 2) return;
     this.adapterConfigSaving = true;
     this.adapterError = null;
@@ -488,7 +485,7 @@ export const droveActionsMethods = {
         if (this.droveMachine === targetMachine) {
           this.adapterError = String(e?.message ?? e);
           notify({
-            title: this.tr("ACP configuration not saved", "ACP 配置保存失败"),
+            title: this.tr("Agent configuration not saved", "智能体配置保存失败"),
             body: this.adapterError,
             level: "error",
           });
@@ -517,7 +514,7 @@ export const droveActionsMethods = {
         if (res?.registry_error) {
           this.adapterError = String(res.registry_error);
           notify({
-            title: this.tr("Failed to check ACP updates", "检查 ACP 更新失败"),
+            title: this.tr("Failed to check Agent updates", "检查智能体更新失败"),
             body: this.adapterError,
             level: "error",
           });
@@ -538,8 +535,8 @@ export const droveActionsMethods = {
             .join(", ");
           notify({
             title: this.tr(
-              `${updatable.length} ACP adapter update${updatable.length > 1 ? "s" : ""} available`,
-              `发现 ${updatable.length} 个 ACP 适配器可更新`,
+              `${updatable.length} agent update${updatable.length > 1 ? "s" : ""} available`,
+              `发现 ${updatable.length} 个智能体可更新`,
             ),
             body: summary,
             level: "info",
@@ -555,10 +552,10 @@ export const droveActionsMethods = {
           }
           this.adapterActionFeedback = nextFeedback;
           notify({
-            title: this.tr("ACP adapters are up to date", "ACP 适配器已是最新版本"),
+            title: this.tr("Agents are up to date", "智能体已是最新版本"),
             body: managed.length > 0
               ? managed.map((m) => `${m.preset_id}${m.version ? ` v${m.version}` : ""}`).join(", ")
-              : this.tr("No managed ACP adapters installed yet.", "当前尚未安装托管 ACP 适配器。"),
+              : this.tr("No managed agents installed yet.", "当前尚未安装托管智能体。"),
             level: "info",
           });
         }
@@ -566,7 +563,7 @@ export const droveActionsMethods = {
         if (this.droveMachine === targetMachine) {
           this.adapterError = String(e?.message ?? e);
           notify({
-            title: this.tr("Failed to check ACP updates", "检查 ACP 更新失败"),
+            title: this.tr("Failed to check Agent updates", "检查智能体更新失败"),
             body: this.adapterError,
             level: "error",
           });
@@ -629,11 +626,11 @@ export const droveActionsMethods = {
           notify({
             title: isUpdate
               ? partial
-                ? this.tr("ACP adapter update partially failed", "ACP 适配器部分更新失败")
-                : this.tr("ACP adapter update failed", "ACP 适配器更新失败")
+                ? this.tr("Agent update partially failed", "智能体部分更新失败")
+                : this.tr("Agent update failed", "智能体更新失败")
               : partial
-                ? this.tr("ACP adapter install partially failed", "ACP 适配器部分安装失败")
-                : this.tr("ACP adapter install failed", "ACP 适配器安装失败"),
+                ? this.tr("Agent install partially failed", "智能体部分安装失败")
+                : this.tr("Agent install failed", "智能体安装失败"),
             body: failed.map((f) => `${f.preset_id}: ${f.error || "failed"}`).join("; "),
             level: partial ? "warning" : "error",
           });
@@ -648,22 +645,22 @@ export const droveActionsMethods = {
               : "";
           notify({
             title: isUpdate
-              ? this.tr("ACP adapters updated", "ACP 适配器已更新")
-              : this.tr("ACP adapters ready", "ACP 适配器已就绪"),
+              ? this.tr("Agents updated", "智能体已更新")
+              : this.tr("Agents ready", "智能体已就绪"),
             body: `${changedSummary}${extraUpToDate}`,
             level: "success",
           });
         } else if (upToDate.length > 0) {
           notify({
-            title: this.tr("ACP adapters already up to date", "ACP 适配器已是最新版本"),
+            title: this.tr("Agents already up to date", "智能体已是最新版本"),
             body: upToDate.map((u) => `${u.preset_id}${u.version ? ` v${u.version}` : ""}`).join(", "),
             level: "info",
           });
         } else {
           notify({
             title: isUpdate
-              ? this.tr("No managed ACP adapters to update", "没有需要更新的托管 ACP 适配器")
-              : this.tr("No ACP adapters needed installation", "没有需要安装的 ACP 适配器"),
+              ? this.tr("No managed agents to update", "没有需要更新的托管智能体")
+              : this.tr("No agents needed installation", "没有需要安装的智能体"),
             level: "info",
           });
         }
@@ -690,8 +687,8 @@ export const droveActionsMethods = {
           }
           notify({
             title: isUpdate
-              ? this.tr("ACP adapter update failed", "ACP 适配器更新失败")
-              : this.tr("ACP adapter install failed", "ACP 适配器安装失败"),
+              ? this.tr("Agent update failed", "智能体更新失败")
+              : this.tr("Agent install failed", "智能体安装失败"),
             body: this.adapterError,
             level: "error",
           });
@@ -720,7 +717,7 @@ export const droveActionsMethods = {
 
     if (this.lang() === "zh-CN") {
       return [
-        `请帮我排查 Herdr2 在目标主机「${machineLabel}」上检测到的智能体与 ACP 异常：`,
+        `请帮我排查 Herdr2 在目标主机「${machineLabel}」上检测到的智能体异常：`,
         "",
         ...errLines,
         "",
@@ -728,8 +725,8 @@ export const droveActionsMethods = {
         "",
         "请严格按以下阶段推进：",
         "1. **只读排查与解读错误原因**：",
-        "   - 对比守护进程 `herdr2 serve` 与当前交互式 Shell 的环境差异（尤其是 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY、PATH、Node/npm、认证凭据文件如 `~/.pi/agent/auth.json` / `models.json`、Windows 注册表用户环境变量 vs PowerShell `$PROFILE` / `~/.bashrc`、以及 ACP 适配器是否已安装）。",
-        "   - 区分哪些是“工作区 CLI 正常但守护进程无头 ACP 探测环境缺失”导致的假阳性，哪些是需要登录、修配置、设代理镜像或安装适配器的真实问题。",
+        "   - 对比守护进程 `herdr2 serve` 与当前交互式 Shell 的环境差异（尤其是 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY、PATH、Node/npm、认证凭据文件如 `~/.pi/agent/auth.json` / `models.json`、Windows 注册表用户环境变量 vs PowerShell `$PROFILE` / `~/.bashrc`、以及 CLI 依赖是否已安装）。",
+        "   - 区分哪些是“工作区 CLI 正常但守护进程探测环境缺失”导致的假阳性，哪些是需要登录、修配置、设代理镜像或安装适配器的真实问题。",
         "   - 逐项向我清楚解读每个异常 Agent 的报错含义与根本原因。",
         "2. **制定修复方案并等待确认**：",
         "   - 针对每个问题给出具体、可执行的修复方案（说明拟执行的命令、会改动的配置或文件、是否需要我手动交互登录如 `claude` / `cursor-agent login` / `grok login` 或重启服务，以及潜在影响）。",
@@ -740,7 +737,7 @@ export const droveActionsMethods = {
       ].join("\n");
     }
     return [
-      `Please help investigate the Herdr2 Agents & ACP errors on "${machineLabel}":`,
+      `Please help investigate the Herdr2 CLI agent errors on "${machineLabel}":`,
       "",
       ...errLines,
       "",
@@ -748,8 +745,8 @@ export const droveActionsMethods = {
       "",
       "Please follow these phases strictly:",
       "1. **Read-only diagnosis & explain root causes**:",
-      "   - Compare the `herdr2 serve` daemon environment against the interactive shell (HTTP_PROXY/HTTPS_PROXY/ALL_PROXY, PATH, Node/npm, persistent auth files like `~/.pi/agent/auth.json` / `models.json`, Windows Registry user env vars vs PowerShell `$PROFILE` / `~/.bashrc`, and installed ACP adapters).",
-      "   - Distinguish workspace-CLI vs headless-ACP false positives from genuine missing-adapter, network/mirror, config, or login issues.",
+      "   - Compare the `herdr2 serve` daemon environment against the interactive shell (HTTP_PROXY/HTTPS_PROXY/ALL_PROXY, PATH, Node/npm, persistent auth files like `~/.pi/agent/auth.json` / `models.json`, Windows Registry user env vars vs PowerShell `$PROFILE` / `~/.bashrc`, and installed CLI dependencies).",
+      "   - Distinguish workspace-CLI vs daemon-probe false positives from genuine missing-adapter, network/mirror, config, or login issues.",
       "   - Clearly explain what each error means and its root cause.",
       "2. **Propose a fix plan & wait for confirmation**:",
       "   - Draft a concrete, actionable fix plan for each issue (commands to run, files/configs to change, any manual interactive login steps such as `claude` / `cursor-agent login` / `grok login` or daemon restarts, and potential impact).",

@@ -136,10 +136,6 @@ pub struct AdapterStatusItem {
     pub error: Option<String>,
 }
 
-fn default_true() -> bool {
-    true
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct AdapterStatusResult {
     pub adapters_dir: String,
@@ -153,7 +149,7 @@ pub struct AdapterStatusResult {
     pub registry_error: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub default_permissions: String,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub inject_mcp: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub config_path: String,
@@ -170,7 +166,7 @@ impl Default for AdapterStatusResult {
             registry_checked_at_ms: None,
             registry_error: None,
             default_permissions: String::new(),
-            inject_mcp: true,
+            inject_mcp: false,
             config_path: String::new(),
             adapters: Vec::new(),
         }
@@ -1684,8 +1680,8 @@ printf '{"name":"@agentclientprotocol/codex-acp","version":"2.12.1"}' > "$prefix
         let mgr = AdapterManager::new();
         let st = mgr.status_in_env(&crate::config::Config::default(), &env);
         assert!(st.auto_install);
-        assert!(st.inject_mcp);
-        assert!(AdapterStatusResult::default().inject_mcp);
+        assert!(!st.inject_mcp);
+        assert!(!AdapterStatusResult::default().inject_mcp);
         let parsed: AdapterStatusResult = serde_json::from_value(serde_json::json!({
             "adapters_dir": "/tmp/adapters",
             "auto_install": true,
@@ -1693,7 +1689,7 @@ printf '{"name":"@agentclientprotocol/codex-acp","version":"2.12.1"}' > "$prefix
             "adapters": []
         }))
         .unwrap();
-        assert!(parsed.inject_mcp);
+        assert!(!parsed.inject_mcp);
 
         let claude = st.adapters.iter().find(|a| a.preset_id == "claude").unwrap();
         assert!(claude.installed);

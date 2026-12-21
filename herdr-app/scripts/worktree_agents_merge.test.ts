@@ -11,6 +11,8 @@ import {
   focusTempWorktree as realFocusTempWorktree,
   refreshPairWorktreesCache as realRefreshPairWorktreesCache,
   renderWorktreeCategoryRow as realRenderWorktreeCategoryRow,
+  tempWorktreeSubLabel as realTempWorktreeSubLabel,
+  formatTempWorktreeTooltip as realFormatTempWorktreeTooltip,
 } from "../defaults/mods/spaces/temp_worktrees.js";
 import {
   buildGroupedSpaceTree,
@@ -696,6 +698,8 @@ test("WorktreeMergeController launches new agent in main workspace or sends to e
   expect(findById(tree, "wt-merge-preset-claude")).not.toBeNull();
   expect(findById(tree, "wt-merge-model-trigger")).not.toBeNull();
   expect(findById(tree, "wt-merge-eff-high")).not.toBeNull();
+  expect(findById(tree, "wt-merge-rt-acp")).toBeNull();
+  expect(findById(tree, "wt-merge-rt-cli")).toBeNull();
 
   // Select model + effort and submit in "new" mode -> launches in main space with worktree: "off".
   ctrl.selectModel("claude-opus-4-6");
@@ -706,8 +710,9 @@ test("WorktreeMergeController launches new agent in main workspace or sends to e
   expect(ran[1][0]).toBe("tab.new");
   expect(ran[1][1].space).toBe("sp-main");
   expect(ran[1][1].folder).toBe("/home/u/Project/herdr2");
-  expect(ran[1][1].acp).toBe(true);
-  expect(ran[1][1].agent).toBe("claude");
+  expect(ran[1][1].argv).toEqual(["claude"]);
+  expect(ran[1][1].acp).toBeUndefined();
+  expect(ran[1][1].agent).toBeUndefined();
   expect(ran[1][1].model).toBe("claude-opus-4-6");
   expect(ran[1][1].effort).toBe("high");
   expect(ran[1][1].worktree).toBe("off");
@@ -807,7 +812,7 @@ test("spaces check() tracks real git worktree mergeStatus across dirty, committe
       "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared", "ScrollKeep",
       "isManagedWorkerWorktreePath", "managedWorkerSpaces", "place", "where", "base",
       "openDiscoveredWorktreeClose", "parseWorktreeListPorcelain", "mergeWorktreeRows", "probeMergeStatus",
-      "buildAndPublishDiscoveredWorktrees", "focusTempWorktree", "refreshPairWorktreesCache", "renderWorktreeCategoryRow",
+      "buildAndPublishDiscoveredWorktrees", "focusTempWorktree", "refreshPairWorktreesCache", "renderWorktreeCategoryRow", "tempWorktreeSubLabel", "formatTempWorktreeTooltip",
       "agents", "h2", "loadFoldedSpaces",
       `${spacesSource}; return Spaces;`,
     )(
@@ -820,7 +825,7 @@ test("spaces check() tracks real git worktree mergeStatus across dirty, committe
       class { userMoved() {} reveal() { return null; } shrank() { return null; } },
       realIsManagedWorkerWorktreePath, realManagedWorkerSpaces, realPlace, realWhere, realBase,
       realOpenDiscoveredWorktreeClose, realParseWorktreeListPorcelain, realMergeWorktreeRows, realProbeMergeStatus,
-      realBuildAndPublishDiscoveredWorktrees, realFocusTempWorktree, realRefreshPairWorktreesCache, realRenderWorktreeCategoryRow,
+      realBuildAndPublishDiscoveredWorktrees, realFocusTempWorktree, realRefreshPairWorktreesCache, realRenderWorktreeCategoryRow, realTempWorktreeSubLabel, realFormatTempWorktreeTooltip,
       () => [], async () => ({ code: 0, stdout: "{}" }), () => new Set(),
     );
 

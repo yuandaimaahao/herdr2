@@ -33,7 +33,6 @@ import {
   KNOWN_AGENTS_KEY,
   AGENT_CATALOG_KEY,
   CRON_DRAFT_KEY,
-  ACP_PRESETS,
   ACP_AGENT_KEY,
   withAlpha,
   normalizeImages,
@@ -182,7 +181,7 @@ export default class FlashNote extends View {
 
     const activeSp = spaces().find((s) => s.active) ?? spaces()[0] ?? null;
     this.selectedSpaceId = activeSp?.id ?? null;
-    this.newRuntimeMode = "acp";
+    this.newRuntimeMode = "cli";
 
     const where = activeSp?.machine ?? "";
     const cachedKnown = shared(KNOWN_AGENTS_KEY)?.[where];
@@ -656,7 +655,7 @@ export default class FlashNote extends View {
     const candidates = resolveExistingAgents(terminals(), agents(), panes(), focused());
     const targetKind = this.targetMode === "existing"
       ? (candidates.find((c) => c.address === this.selectedExisting)?.kind === "acp" ? "acp" : "cli")
-      : (this.newRuntimeMode === "cli" ? "cli" : "acp");
+      : "cli";
     this.polishing = true;
     this.error = null;
     try { cx?.notify?.(); } catch {}
@@ -795,12 +794,7 @@ export default class FlashNote extends View {
 
   availablePresets() {
     const raw = this.knownList.length > 0 ? this.knownList : FALLBACK_PRESETS;
-    const isAcp = this.newRuntimeMode === "acp";
-    const filtered = raw.filter((a) => {
-      if (!a?.key) return false;
-      if (isAcp && !ACP_PRESETS.has(a.key)) return false;
-      return true;
-    });
+    const filtered = raw.filter((a) => Boolean(a?.key));
     const installed = filtered.filter((a) => a.installed);
     const others = filtered.filter((a) => !a.installed);
     const ordered = installed.length > 0 ? [...installed, ...others] : filtered;
@@ -913,7 +907,7 @@ export default class FlashNote extends View {
     const list = Array.isArray(this.knownList) && this.knownList.length > 0
       ? this.knownList
       : (Array.isArray(cached) ? cached : []);
-    const installed = list.find((a) => a?.key && a.installed && ACP_PRESETS.has(a.key));
+    const installed = list.find((a) => a?.key && a.installed);
     const rawKey = installed?.key || "claude";
     return ACP_AGENT_KEY[rawKey] ?? rawKey;
   }
@@ -942,7 +936,7 @@ export default class FlashNote extends View {
       title: note.title || "",
       entries: rawEntries,
       text: note.text || "",
-      kind: "acp",
+      kind: "cli",
       agent: this.defaultCronAgentKey(activeSp),
       cwd: folder,
       machine: activeSp?.machine ?? null,
@@ -976,9 +970,9 @@ export default class FlashNote extends View {
     const folder = resolveSpaceFolder(space, panes());
     const useNewConfig = this.targetMode === "new";
     const preset = useNewConfig ? this.chosenPreset() : null;
-    const kind = useNewConfig && this.newRuntimeMode === "cli" ? "cli" : "acp";
+    const kind = "cli";
     const agent = useNewConfig && preset?.key
-      ? (kind === "acp" ? (ACP_AGENT_KEY[preset.key] ?? preset.key) : preset.key)
+      ? preset.key
       : this.defaultCronAgentKey(space);
     const model = useNewConfig ? String(this.selectedModel ?? "").trim() : "";
     const effort = useNewConfig ? String(this.selectedEffort ?? "").trim() : "";
@@ -1037,7 +1031,6 @@ export default class FlashNote extends View {
       }
       const space = this.activeSpace();
       const folder = resolveSpaceFolder(space, panes());
-      const acpMode = this.newRuntimeMode === "acp" && ACP_PRESETS.has(preset.key);
       const effectiveModel = resolveEffectiveModel(
         this.agentCatalog,
         preset.key,
@@ -1045,31 +1038,19 @@ export default class FlashNote extends View {
         this.selectedEffort,
       );
       const effectiveEffort = String(this.selectedEffort ?? "").trim();
-      if (acpMode) {
-        const agentKey = ACP_AGENT_KEY[preset.key] ?? preset.key;
-        const args = { acp: true, agent: agentKey };
-        if (text) args.task = text;
-        if (imagePaths.length > 0) args.images = imagePaths;
-        if (effectiveModel) args.model = effectiveModel;
-        if (effectiveEffort) args.effort = effectiveEffort;
-        if (space?.id) args.space = space.id;
-        if (folder) args.folder = folder;
-        run("tab.new", args);
-      } else {
-        const runArgv =
-          preset.key === "cursor" && Array.isArray(preset.run) && preset.run[0] === "agent"
-            ? ["cursor-agent", ...preset.run.slice(1)]
-            : preset.run;
-        const args = { name: preset.name, argv: runArgv };
-        if (text) args.task = text;
-        if (imagePaths.length > 0) args.images = imagePaths;
-        if (effectiveModel) args.model = effectiveModel;
-        if (effectiveEffort) args.effort = effectiveEffort;
-        if (space?.id) args.space = space.id;
-        if (folder) args.folder = folder;
-        run("tab.new", args);
-      }
-      const sentLabel = buildSentToLabel(preset.name, acpMode, this.selectedModel, effectiveEffort);
+      const runArgv =
+        preset.key === "cursor" && Array.isArray(preset.run) && preset.run[0] === "agent"
+          ? ["cursor-agent", ...preset.run.slice(1)]
+          : preset.run;
+      const args = { name: preset.name, argv: runArgv };
+      if (text) args.task = text;
+      if (imagePaths.length > 0) args.images = imagePaths;
+      if (effectiveModel) args.model = effectiveModel;
+      if (effectiveEffort) args.effort = effectiveEffort;
+      if (space?.id) args.space = space.id;
+      if (folder) args.folder = folder;
+      run("tab.new", args);
+      const sentLabel = buildSentToLabel(preset.name, false, this.selectedModel, effectiveEffort);
       notify({
         title: sentCount > 1
           ? tr(`Started ${preset.name} with ${sentCount} ideas`, `已新建 ${preset.name} 并发送 ${sentCount} 条闪念`)
@@ -1909,7 +1890,7 @@ export default class FlashNote extends View {
             .bg(t.raised)
             .text_size(9.5)
             .text_color(t.dim)
-            .child(chosenExisting.kind === "acp" ? "ACP" : "CLI"),
+            .child("CLI"),
         ),
       )
       .child(svg("mods/workspace-chrome/chevron-down.svg").size(11).flex_none().text_color(t.dim));
@@ -2050,39 +2031,6 @@ export default class FlashNote extends View {
           .child(chosenSpace ? `${chosenSpace.name || tr("Space", "工作区")}${chosenSpace.folder ? ` · ${chosenSpace.folder}` : ""}` : tr("Default workspace", "默认工作区")),
       )
       .child(svg("mods/workspace-chrome/chevron-down.svg").size(11).flex_none().text_color(t.dim));
-
-    const rtChip = (id, rt, label) => {
-      const active = this.newRuntimeMode === rt;
-      return h_flex()
-        .id(id)
-        .h(30)
-        .px(9)
-        .flex_none()
-        .items_center()
-        .rounded(7)
-        .border_1()
-        .border_color(active ? accent : t.border)
-        .bg(active ? t.selected : t.background)
-        .text_size(11)
-        .font_medium()
-        .text_color(active ? t.foreground : t.muted)
-        .cursor_pointer()
-        .hover((s) => s.bg(active ? t.selected : t.hover))
-        .on_mouse_down("left", stop)
-        .on_click((_e, cx) => {
-          const prevKey = this.chosenPreset()?.key ?? null;
-          this.newRuntimeMode = rt;
-          const nextKey = this.chosenPreset()?.key ?? null;
-          if (prevKey !== nextKey) {
-            this.selectedModel = "";
-            this.selectedEffort = "";
-            this.customModelInput?.set_value?.("");
-          }
-          this.closeAllPopups();
-          cx.notify();
-        })
-        .child(label);
-    };
 
     return v_flex()
       .id("flash-note-window")
@@ -2849,7 +2797,7 @@ export default class FlashNote extends View {
                                                 .bg(t.raised)
                                                 .text_size(9.5)
                                                 .text_color(t.dim)
-                                                .child(c.kind === "acp" ? "ACP" : "CLI"),
+                                                .child("CLI"),
                                             );
                                         })
                                       : [div().p(8).text_size(11.5).text_color(t.dim).child(tr("No live agents running", "暂无运行中的 Agent"))],
@@ -2942,8 +2890,7 @@ export default class FlashNote extends View {
                               ),
                           ),
                       )
-                      .child(rtChip("fn-new-rt-acp", "acp", "ACP"))
-                      .child(rtChip("fn-new-rt-cli", "cli", tr("CLI", "终端"))),
+
                   )
                   .child(
                     h_flex()

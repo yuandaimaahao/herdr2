@@ -133,14 +133,14 @@ impl PairTokenUsage {
     }
 }
 
-/// Execution plane of a paired sub-agent: headless ACP (`a*`, default) or background PTY CLI (`t*`).
+/// Execution plane of a paired sub-agent: background PTY CLI (`t*`, default) or legacy headless ACP (`a*`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum PairSubKind {
-    /// Headless ACP agent session (`a*`); `agent` names an ACP preset or command spec.
-    #[default]
+    /// Legacy headless ACP agent session (`a*`); `agent` names an ACP preset or command spec.
     Acp,
     /// Background PTY CLI session (`t*`); `agent` may stay empty and `argv` carries the command line.
+    #[default]
     Cli,
 }
 
@@ -174,10 +174,10 @@ pub struct PairReviewerSpec {
     /// Master switch: `false` disables the reviewer entirely (no spec is persisted then).
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// ACP reviewer preset or command spec (may stay empty when `kind` is `cli` and `argv` carries it).
+    /// CLI reviewer preset or command spec (may stay empty when `kind` is `cli` and `argv` carries it).
     #[serde(default)]
     pub agent: String,
-    /// Reviewer execution plane (`acp` headless `a*` default, or `cli` background PTY `t*`).
+    /// Reviewer execution plane (`cli` background PTY `t*` default, or legacy `acp` headless `a*`).
     #[serde(default)]
     pub kind: PairSubKind,
     /// Custom CLI command/arguments used when reviewer `kind` is `cli`.
@@ -200,7 +200,7 @@ impl PairReviewerSpec {
             enabled: true,
             access: PairReviewerAccess::Prompt,
             agent: agent.into(),
-            kind: PairSubKind::Acp,
+            kind: PairSubKind::Cli,
             argv: Vec::new(),
             model: None,
             effort: None,
@@ -215,14 +215,14 @@ impl PairReviewerSpec {
     }
 }
 
-/// Configuration for a paired sub-agent (headless ACP by default, or a background PTY CLI session).
+/// Configuration for a paired sub-agent (background PTY CLI by default; legacy ACP specs still parse).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairSubSpec {
-    /// ACP agent preset (`codex`, `claude`, `agy`, `qwen`, `opencode`, ...) or command spec.
+    /// CLI agent preset (`codex`, `claude`, `agy`, `qwen`, `opencode`, ...) or command spec.
     /// May be empty when `kind` is `cli` and `argv` carries the CLI command line.
     pub agent: String,
-    /// Sub-agent execution plane (`acp` = headless ACP `a*` by default, `cli` = background PTY `t*`).
+    /// Sub-agent execution plane (`cli` = background PTY `t*` by default; legacy `acp` = headless ACP `a*`).
     #[serde(default)]
     pub kind: PairSubKind,
     /// Custom CLI command/arguments used when `kind` is `cli` (empty for ACP sub-agents).
@@ -267,7 +267,7 @@ impl PairSubSpec {
     pub fn with_agent(agent: impl Into<String>) -> Self {
         Self {
             agent: agent.into(),
-            kind: PairSubKind::Acp,
+            kind: PairSubKind::Cli,
             argv: Vec::new(),
             model: None,
             effort: None,
@@ -904,9 +904,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pair_sub_spec_defaults_to_acp_and_zero_timeout() {
+    fn pair_sub_spec_defaults_to_cli_and_zero_timeout() {
         let spec: PairSubSpec = serde_json::from_str(r#"{"agent":"codex"}"#).unwrap();
-        assert_eq!(spec.kind, PairSubKind::Acp);
+        assert_eq!(spec.kind, PairSubKind::Cli);
         assert_eq!(spec.dispatch_timeout_sec, DEFAULT_DISPATCH_TIMEOUT_SEC);
         assert!(spec.auto_checkpoint);
         assert!(spec.sandbox);

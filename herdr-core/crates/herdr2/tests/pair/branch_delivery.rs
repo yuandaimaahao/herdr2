@@ -73,9 +73,9 @@ fn write_commit_script(s: &Session, name: &str, edits: &str, check: &str) -> std
 fn setup_binding(s: &Session, repo_dir: &std::path::Path) -> String {
     configure_fake_preset(s);
     commits_repo(repo_dir);
-    s.json(&["pair", "config-set", "--agent", "fake", "--model", "sub-fast-v1", "--sandbox", "false"]);
+    s.json(&["pair", "config-set", "--kind", "acp", "--agent", "fake", "--model", "sub-fast-v1", "--sandbox", "false"]);
     let main_t = spawn_mock_claude_terminal(s, repo_dir.to_str().unwrap());
-    let bound = s.json(&["pair", "bind", "--main", &main_t]);
+    let bound = s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t]);
     assert_eq!(bound["status"], "ready", "{bound}");
     main_t
 }

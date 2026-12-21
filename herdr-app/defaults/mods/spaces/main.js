@@ -1,7 +1,4 @@
-// Workspace spaces: stable colored avatars, worktrees under their checkout,
-// grouped by machine when more than one is known. After a space's name, the repo
-// its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
-// switch, right-click for its menu, drag to reorder.
+// Workspace spaces sidebar: avatars, worktrees, machine grouping, git tail.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
@@ -10,7 +7,7 @@ import { closeSpaceEntry, openDiscoveredWorktreeClose, renderSpaceCloseButton } 
 import { isHarnessRepo, pairedStatus, mergeStatusFromPaired } from "@herdr/shared/harness_paired.js";
 import { base, isManagedWorkerWorktreePath, managedWorkerSpaces, place, ScrollKeep, where } from "./list_model.js";
 import { mergeWorktreeRows, parseWorktreeListPorcelain, probeMergeStatus } from "./worktree_discovery.js";
-import { buildAndPublishDiscoveredWorktrees, focusTempWorktree, refreshPairWorktreesCache, renderWorktreeCategoryRow } from "./temp_worktrees.js";
+import { buildAndPublishDiscoveredWorktrees, focusTempWorktree, refreshPairWorktreesCache, renderWorktreeCategoryRow, tempWorktreeSubLabel, formatTempWorktreeTooltip } from "./temp_worktrees.js";
 import { filterFoldedWorkspaceRows, isFoldedActiveParent, loadFoldedSpaces, renderSpaceFoldToggle, toggleFoldedSpace } from "./fold_helper.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
@@ -690,8 +687,7 @@ export default class Spaces extends View {
     const rows = collapsed ? all.filter((r) => !r.virtual) : filterFoldedWorkspaceRows(all, this.foldedSpaces);
     const isActiveRow = (r) => Boolean(r.w.active || isFoldedActiveParent(r, this.foldedSpaces, collapsed));
     const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
-    // Where the active space's row lands among the children this returns: the list scrolls by its direct
-    // children, and machine headers, login notes and loading rows count too.
+    // Active space row index among list children.
     this.activeAt = -1;
     let before = 0;
     let yCursor = 0;
@@ -786,10 +782,7 @@ export default class Spaces extends View {
     });
   }
 
-  // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or
-  // branch goes when the name already says it (a worktree is named after its branch),
-  // and master/main go: nearly every space is on one. When the row is full, it
-  // and the name both start from their text's width and give way in proportion.
+  // Unusual repo/branch tail after the name.
   gitTail(g, tree, name, t) {
     const raw = g.branch ?? "detached";
     const same = (a) => a.toLowerCase() === name.toLowerCase();
@@ -863,7 +856,7 @@ export default class Spaces extends View {
         .tooltip(tr("Open worktree \u00b7 " + wt.path, "打开工作树 \u00b7 " + wt.path))
         .on_click(() => run("space.new", { folder: wt.path, machine: wt.machine ?? "" })))
       .when(virtual && Boolean(wt?.isTempWorktree), (n) => n
-        .tooltip(tr("Temp worktree \u00b7 " + wt.path, "副手临时工作树 \u00b7 " + wt.path))
+        .tooltip(formatTempWorktreeTooltip(wt, tr))
         .on_click(() => focusTempWorktree(wt, { run, openOverlay, mainSpace: this.mainByRepo?.get(g.repo) ?? null })))
       .on_mouse_down("left", (e) => {
         if (virtual || isFloating || isHiddenSource) return;
@@ -937,7 +930,8 @@ export default class Spaces extends View {
           .items_center()
           .when(Boolean(tree), n => n.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
           .when(!tree, n => n.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...(w.name ?? "")][0]?.toUpperCase() ?? "?")))
-          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(virtual ? t.muted : t.foreground).child(w.name))
+          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(virtual && !wt?.isTempWorktree ? t.muted : t.foreground).child(w.name))
+          .when(Boolean(wt?.isTempWorktree && tempWorktreeSubLabel(wt)), n => n.child(div().flex_none().text_size(10).text_color(t.dim).child(`${tr("sub", "副手")} \u00b7 ${tempWorktreeSubLabel(wt)}`)))
           .when(Boolean(wt?.isTempWorktree), n => n.child(div().flex_none().px(4).py(0.5).rounded(3).bg("#f59e0b22").text_size(9.5).font_semibold().text_color("#f59e0b").child(tr("Temp", "临时"))))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
           .when(!tree && childCount > 0, (n) => n.child(renderSpaceFoldToggle(h_flex, div, svg, {
@@ -1022,9 +1016,7 @@ export default class Spaces extends View {
       .child(v_flex().id("spaces-list").relative().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // Wheel and trackpad over the list are the person's: the reveal policy then leaves the list alone.
         .on_scroll_wheel(() => { this.keep.userMoved(); })
-        // A block above (another mod's) growing, or the window resizing, can shrink this list and
-        // push the active space out — but only a real shrink after a known height reveals it, and
-        // never once the person has scrolled.
+        // Reveal active space on shrink unless the person scrolled.
         .on_size_change((size, cx) => {
           if (this.drag || this.settling) return;
           const h = size && typeof size.height === "number" ? size.height : 0;

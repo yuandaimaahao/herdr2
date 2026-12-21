@@ -120,6 +120,8 @@ fn pair_cli_main_to_acp_sub_dispatch_diff_verify_and_rollback() {
     let cfg = s.json(&[
         "pair",
         "config-set",
+        "--kind",
+        "acp",
         "--agent",
         "fake",
         "--model",
@@ -137,7 +139,7 @@ fn pair_cli_main_to_acp_sub_dispatch_diff_verify_and_rollback() {
     assert!(main_t.starts_with('t'), "{main_t}");
 
     // 3. Bind using the configured default (eager spawn: allocates a dedicated `a*` ID immediately).
-    let bound = s.json(&["pair", "bind", "--main", &main_t]);
+    let bound = s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t]);
     assert_eq!(bound["mainAddr"], main_t, "{bound}");
     assert_eq!(bound["spec"]["agent"], "fake", "{bound}");
     let bound_sub = bound["subAddr"].as_str().expect("bind should eagerly allocate subAddr").to_owned();
@@ -380,6 +382,8 @@ fn pair_sub_blocked_permission_propagates_to_main() {
     s.json(&[
         "pair",
         "bind",
+        "--kind",
+        "acp",
         "--main",
         &main_a,
         "--agent",
@@ -427,7 +431,7 @@ fn closing_main_agent_automatically_closes_all_sub_agents() {
     let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
     wait_until("main ACP ready", || get(&s, &main_a)["turn"].as_u64().is_some_and(|t| t >= 1));
 
-    let bound = s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
+    let bound = s.json(&["pair", "bind", "--kind", "acp", "--main", &main_a, "--agent", "fake", "--sandbox", "false"]);
     let sub_pair = bound["subAddr"].as_str().expect("eager pair sub").to_owned();
 
     // Extra paired sub-agent labeled with pair.role=sub & pair.main=<main> (even without parent/die_with_parent).
@@ -476,7 +480,8 @@ fn closing_main_agent_automatically_closes_all_sub_agents() {
     // 2. ACP main agent closed by trashing (`herdr.trashed` label): paired sub-agent must close immediately.
     let main_a2 = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
     wait_until("main ACP 2 ready", || get(&s, &main_a2)["turn"].as_u64().is_some_and(|t| t >= 1));
-    let bound2 = s.json(&["pair", "bind", "--main", &main_a2, "--agent", "fake", "--sandbox", "false"]);
+    let bound2 =
+        s.json(&["pair", "bind", "--kind", "acp", "--main", &main_a2, "--agent", "fake", "--sandbox", "false"]);
     let sub_pair2 = bound2["subAddr"].as_str().expect("eager pair sub 2").to_owned();
 
     rpc_ok(
@@ -496,7 +501,7 @@ fn closing_main_agent_automatically_closes_all_sub_agents() {
 
     // 3. CLI terminal main agent closed by trashing (`herdr.trashed` label): paired sub-agent must close immediately.
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
-    let bound3 = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    let bound3 = s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
     let sub_t = bound3["subAddr"].as_str().expect("eager pair sub for terminal").to_owned();
 
     rpc_ok(
@@ -540,7 +545,7 @@ fn pair_rejects_unsupported_cli_terminals_and_auto_binds_only_supported_mains() 
 
     // Enable `auto_bind_new_sessions`: supported ACP & Claude CLI sessions auto-bind lazily,
     // whereas unsupported CLI terminals and child sub-agents do NOT auto-bind.
-    s.json(&["pair", "config-set", "--agent", "fake", "--sandbox", "false", "--auto-bind", "true"]);
+    s.json(&["pair", "config-set", "--kind", "acp", "--agent", "fake", "--sandbox", "false", "--auto-bind", "true"]);
 
     let unsupported_t2 = rpc_ok(
         &s,
@@ -584,7 +589,19 @@ fn pair_bind_mid_turn_notifies_working_acp_main_once_and_preserves_authorization
     // ACP main is actively working when the user binds a lazy sub-agent.
     let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "HOLD"]);
     wait_until("ACP main working", || get(&s, &main_a)["status"]["state"] == "working");
-    let bound = s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--lazy", "--sandbox", "false"]);
+    let bound = s.json(&[
+        "pair",
+        "bind",
+        "--kind",
+        "acp",
+        "--main",
+        &main_a,
+        "--agent",
+        "fake",
+        "--lazy",
+        "--sandbox",
+        "false",
+    ]);
     assert_eq!(bound["mainAddr"], main_a, "{bound}");
     assert_eq!(bound["subAddr"], Value::Null, "lazy binding must not spawn a worker yet: {bound}");
     wait_until("queued automatic mid-turn Pair notice", || {
@@ -616,7 +633,7 @@ fn pair_bind_mid_turn_notifies_working_acp_main_once_and_preserves_authorization
     // Binding while an ACP main is idle must not auto-start a turn.
     let idle = run_fake(&s, &["--cwd", repo_str, "--prompt", "ready"]);
     wait_until("idle ACP main ready", || get(&s, &idle)["turn"].as_u64().is_some_and(|t| t >= 1));
-    s.json(&["pair", "bind", "--main", &idle, "--agent", "fake", "--lazy", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &idle, "--agent", "fake", "--lazy", "--sandbox", "false"]);
     assert_eq!(
         get(&s, &idle)["inbox_len"].as_u64().unwrap_or(0),
         0,
@@ -628,7 +645,7 @@ fn pair_bind_mid_turn_notifies_working_acp_main_once_and_preserves_authorization
     // Unbinding before the queued notice runs cancels the stale notice.
     let blocked = run_fake(&s, &["--cwd", repo_str, "--prompt", "HOLD"]);
     wait_until("blocked ACP main working", || get(&s, &blocked)["status"]["state"] == "working");
-    s.json(&["pair", "bind", "--main", &blocked, "--agent", "fake", "--lazy", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &blocked, "--agent", "fake", "--lazy", "--sandbox", "false"]);
     wait_until("queued notice before unbind", || {
         get(&s, &blocked)["inbox"].as_array().is_some_and(|items| items.iter().any(|item| item["from"] == "pair"))
     });
@@ -655,7 +672,7 @@ fn pair_live_worktree_context_follows_pending_candidate() {
     init_git_repo(&repo);
     let main = run_fake(&s, &["--cwd", repo.to_str().unwrap(), "--prompt", "hello"]);
     wait_until("main agent ready", || get(&s, &main)["turn"].as_u64().is_some_and(|t| t >= 1));
-    s.json(&["pair", "bind", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
     let pending = s.json(&[
         "pair",
         "dispatch",
@@ -700,8 +717,20 @@ fn pair_acp_per_turn_injection_preserves_clean_ui_and_survives_compact_clear_and
     let main_a = run_fake(&s, &["--cwd", repo_str, "--prompt", "hello"]);
     wait_until("main ACP ready", || get(&s, &main_a)["turn"].as_u64().is_some_and(|t| t >= 1));
 
-    let bound =
-        s.json(&["pair", "bind", "--main", &main_a, "--agent", "fake", "--model", "gpt-test-1", "--sandbox", "false"]);
+    let bound = s.json(&[
+        "pair",
+        "bind",
+        "--kind",
+        "acp",
+        "--main",
+        &main_a,
+        "--agent",
+        "fake",
+        "--model",
+        "gpt-test-1",
+        "--sandbox",
+        "false",
+    ]);
     let sub_1 = bound["subAddr"].as_str().unwrap().to_owned();
 
     // 1. First turn after bind: receives FULL `<h2-pair event="bound" ...>` onboarding spec on the wire,
@@ -794,7 +823,7 @@ fn pair_cli_hooks_inject_invisible_context_across_claude_codex_agy_and_support_s
     let repo_str = repo_dir.to_str().unwrap();
 
     let main_t = spawn_mock_claude_terminal(&s, repo_str);
-    let bound = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
+    let bound = s.json(&["pair", "bind", "--kind", "acp", "--main", &main_t, "--agent", "fake", "--sandbox", "false"]);
     let sub_a = bound["subAddr"].as_str().unwrap().to_owned();
 
     let run_hook = |source: &str, extra_args: &[&str], payload: Value| -> Value {
@@ -917,7 +946,8 @@ fn pair_cli_hooks_inject_invisible_context_across_claude_codex_agy_and_support_s
         "expected dsh-herdr2.patch.yml path: {dsh_argv:?}"
     );
 
-    let dsh_bound = s.json(&["pair", "bind", "--main", &dsh_t, "--agent", "fake", "--sandbox", "false"]);
+    let dsh_bound =
+        s.json(&["pair", "bind", "--kind", "acp", "--main", &dsh_t, "--agent", "fake", "--sandbox", "false"]);
     let dsh_sub = dsh_bound["subAddr"].as_str().unwrap().to_owned();
 
     let h_dsh_1 = {
@@ -965,7 +995,19 @@ fn pair_async_dispatch_timeout_interrupt_verify_failed_breaker_and_scope_audit()
 
     // 1. Explicit `--lazy` bind defers spawn (`subAddr: null`), then `--no-wait` async dispatch
     //    settles cleanly in the background (`status == "done"`, `postRef` captured, `pair.status == "ready"`).
-    let lazy_bound = s.json(&["pair", "bind", "--main", &main_t, "--agent", "fake", "--sandbox", "false", "--lazy"]);
+    let lazy_bound = s.json(&[
+        "pair",
+        "bind",
+        "--kind",
+        "acp",
+        "--main",
+        &main_t,
+        "--agent",
+        "fake",
+        "--sandbox",
+        "false",
+        "--lazy",
+    ]);
     assert!(lazy_bound["subAddr"].is_null(), "expected lazy bind subAddr=null: {lazy_bound}");
 
     let d_async = s.json(&[

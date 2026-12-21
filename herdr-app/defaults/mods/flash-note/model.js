@@ -298,8 +298,8 @@ export function resolveEffectiveModel(agentCatalog, presetKey, selectedModel, se
   return model;
 }
 
-export function buildSentToLabel(presetName, isAcp, selectedModel, selectedEffort) {
-  const details = [isAcp ? "ACP" : "CLI"];
+export function buildSentToLabel(presetName, _isAcp, selectedModel, selectedEffort) {
+  const details = ["CLI"];
   const m = String(selectedModel ?? "").trim();
   const e = String(selectedEffort ?? "").trim();
   if (m) details.push(m);
@@ -843,7 +843,7 @@ export function buildTaskDraftFromFlashNote({
   title = "",
   entries = null,
   text = "",
-  kind = "acp",
+  kind = "cli",
   agent = "claude",
   model = "",
   effort = "",
@@ -874,9 +874,9 @@ export function buildTaskDraftFromFlashNote({
   if (!prompt) return null;
 
   const taskName = cleanTitle || noteDisplayTitle({ title: "", entries: normalizedEntries, text: prompt }, 48);
-  const resolvedKind = kind === "cli" ? "cli" : "acp";
+  const resolvedKind = "cli";
   const rawAgent = String(agent ?? "").trim() || "claude";
-  const resolvedAgent = resolvedKind === "acp" ? (ACP_AGENT_KEY[rawAgent] ?? rawAgent) : rawAgent;
+  const resolvedAgent = ACP_AGENT_KEY[rawAgent] ?? rawAgent;
 
   const cleanMachine = typeof machine === "string" && machine.trim() && machine.trim().toLowerCase() !== "local"
     ? machine.trim()

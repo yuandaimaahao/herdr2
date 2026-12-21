@@ -124,7 +124,7 @@ for (const lang of ["en", "zh-CN"]) {
     delete rec.verify;
     expect(textOf(tree())).toContain(zh ? "无独立验证记录" : "No independent check");
     binding.subModel.source = "acp_config";
-    expect(textOf(tree())).toContain(zh ? "ACP 配置" : "ACP config");
+    expect(textOf(tree())).toContain(zh ? "智能体配置" : "Agent config");
     binding.subAddr = "a9";
     expect(textOf(tree())).not.toContain("observed-model");
     delete rec.workerCheck;
@@ -450,7 +450,7 @@ test("binding confirmation is independent of hook delivery, fallback and a live 
   d.mainLocal = "a2";
   d.binding.awareness = { launchSource: "acp", noticeId: "n2" };
   d.binding.bindNotice = "queued";
-  expect(textOf(tree())).toContain("ACP 提醒已排队");
+  expect(textOf(tree())).toContain("Pair 提醒已排队");
   expect(textOf(tree())).not.toContain("/hooks");
   expect(calls).toEqual([]);
 });

@@ -232,6 +232,7 @@ function loadPairDialog({
     pickHeterogeneousReviewerAgent: (a: any) => a,
     buildReviewerBindArgs: () => [],
     hydrateReviewerState: () => ({}),
+    normalizeCliPreset: (a: any) => a,
     modelDropdown: () => null,
     renderUsageRow: () => null,
     renderHistorySection: () => null,
