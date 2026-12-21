@@ -67,8 +67,6 @@ use config::{
     save_endpoint_caps, save_models_cache, write_ai_key,
 };
 use prompts::{HERDR2_CONTROL_PLANE_SYSTEM, compact_system_for_op, format_op_user_message, op_expects_json};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use session::{AiSessionPool, ChatMessage, MAX_SESSION_TOKENS, build_seeded_stateless_messages};
 use std::collections::{BTreeMap, HashMap};
