@@ -273,7 +273,8 @@ fn delegation_prompts_require_small_bounded_slices_without_weakening_anti_bypass
         "{full}"
     );
     assert!(micro.contains("never bypass for model tier or size"), "{micro}");
-    assert!(micro.contains("Prefer h2_pair MCP (wait=false)."), "{micro}");
+    assert!(micro.contains("h2 pair dispatch --no-wait"), "{micro}");
+    assert!(!micro.contains("h2_pair"), "{micro}");
     // Trust does not justify dumping a whole multi-module plan into one dispatch.
     assert!(full.contains("Trust does NOT mean dumping an entire multi-module feature into one dispatch"), "{full}");
     assert!(

@@ -225,9 +225,9 @@ pub(crate) fn build_micro_pair_anchor(
     let _ = is_acp;
     let sub_label = b.sub_addr.as_deref().unwrap_or("lazy");
     let call_hint = if b.history.is_empty() {
-        "`h2 pair dispatch --stdin --compact --acceptance '...'`"
+        "`h2 pair dispatch --no-wait --stdin --compact --acceptance '...'`"
     } else {
-        "`h2 pair dispatch --stdin --compact`"
+        "`h2 pair dispatch --no-wait --stdin --compact`"
     };
     let explore_hint = "`h2 pair explore`";
 
@@ -269,7 +269,7 @@ pub(crate) fn build_micro_pair_anchor(
         };
         let review_note = micro_reviewer_note(b);
         format!(
-            "{first}Use `h2 pair dispatch --no-wait --stdin --compact`. Trust bound worker `{sub_label}` — never bypass for model tier or size. Delegate 1 small, bounded, verifiable slice (split multi-module plans; state out-of-scope boundaries) via {call_hint}; use {explore_hint} for seams/boundaries. {guidance} File hints are optional. Send goals, never full implementation code.{review_note}"
+            "{first}Trust bound worker `{sub_label}` — never bypass for model tier or size. Delegate 1 small, bounded, verifiable slice (split multi-module plans; state out-of-scope boundaries) via {call_hint}; use {explore_hint} for seams/boundaries. {guidance} File hints are optional. Send goals, never full implementation code.{review_note}"
         )
     };
     let idle_attr = if turns_since_worker_activity >= 2 {

@@ -1,5 +1,33 @@
 # Changelog
 
+## v2.1.1
+
+### 中文
+
+#### 新增功能
+
+- **原生 Rust Merman Mermaid 图表渲染引擎**：桌面端集成 `merman` 原生 SVG 渲染器（通过 `herdr.renderMermaid` 暴露给 QuickJS 宿主），在对话视图（Peek）与文件预览（Files）中优先使用原生渲染，支持 35 种 Mermaid 图族、平滑曲线与边标签避让、深浅主题与中文字体栈自适应，且在旧宿主缺失接口时自动降级回退到纯 JS 渲染器。
+- **Core 持久通信一阶段完善与对话视图事件投影**：补齐 Core 持久通信投递、CLI 契约与 Skill 版本校验，并在对话视图中直接投影 Core 事件及旧配置迁移卡片。
+- **旧版 ACP 会话归档与 MCP 配置清理迁移**：启动时自动归档历史 ACP 会话并清理残留的 Herdr2 MCP 注入配置，减少旧协议干扰。
+
+#### 问题修复
+
+- **新建标签默认统一打开终端视图**：移除新建智能体菜单中的对话视图选项，新建标签页统一默认在终端视图打开。
+- **彻底移除运行时 MCP 注入并迁移 Pair 测试至 CLI 协议**：清理运行时 MCP 注入残留，将 Pair 集成测试与核心模块拆分对齐 v2.1.0 CLI 协议，同时清理 `ai` 模块拆分后的未使用导入。
+
+### English
+
+#### New Features
+
+- **Native Rust Merman Mermaid Renderer**: Integrate `merman` as a native SVG rendering engine exposed to QuickJS via `herdr.renderMermaid`, used by default in Conversation View (Peek) and File Preview (Files) with support for 35 Mermaid diagram families, smooth edge routing and label avoidance, light/dark theme + CJK font adaptation, and automatic fallback to the legacy JS renderer on older hosts.
+- **Core Durable Communication Phase 1 & Conversation Event Projection**: Complete Phase 1 Core message delivery, CLI contract, and Skill versioning, and project Core events alongside an in-app migration card in Conversation View.
+- **Legacy ACP Session Archival & MCP Config Cleanup Migration**: Archive legacy ACP sessions and clean up stale Herdr2 MCP configuration entries automatically on migration.
+
+#### Bug Fixes
+
+- **Default New Tabs to Terminal View**: Remove the chat-view choice from the New Agent menu and always open new tabs in Terminal View by default.
+- **Remove Runtime MCP Injection & Align Pair Tests to CLI**: Remove remaining runtime MCP injection paths, migrate Pair tests to the CLI protocol, split oversized `ai` and `terminal` modules, and remove unused imports.
+
 ## v2.1.0
 
 ### 中文
