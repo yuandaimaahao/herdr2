@@ -102,7 +102,8 @@ impl PairRuntime {
             }
             (p, None)
         };
-        let is_rework = !p.new_task && binding.history.last().is_some_and(|r| isolation::repairable_status(&r.status));
+        let is_rework = resume.is_some()
+            || (!p.new_task && binding.history.last().is_some_and(|r| isolation::repairable_status(&r.status)));
         let split_advisory = sizing::evaluate_dispatch(self.config_get().split_guard_mode, &p, &binding, is_rework)?;
         // A persisted reviewer policy must still be enforceable after a restart.
         reviewer_access::validate(&binding.spec)?;

@@ -55,14 +55,15 @@ fn file_prefix(path: &str) -> Option<String> {
 
 fn layer_count(task: &str) -> usize {
     let lower = task.to_ascii_lowercase();
+    let tokens: BTreeSet<&str> = lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).collect();
     const LAYERS: [&[&str]; 5] = [
-        &["schema", "protocol", "openrpc", "rpc"],
-        &["core", "backend", "runtime", "daemon"],
-        &["ui", "frontend", "webview", "mod"],
-        &["cli", "mcp", "subcommand", "flag"],
-        &["docs", "qa", "changelog", "catalog"],
+        &["schema", "schemas", "protocol", "protocols", "openrpc", "rpc", "rpcs"],
+        &["core", "cores", "backend", "backends", "runtime", "runtimes", "daemon", "daemons"],
+        &["ui", "uis", "frontend", "frontends", "webview", "webviews", "mod", "mods"],
+        &["cli", "clis", "mcp", "mcps", "subcommand", "subcommands", "flag", "flags"],
+        &["doc", "docs", "qa", "changelog", "changelogs", "catalog", "catalogs"],
     ];
-    LAYERS.iter().filter(|keywords| keywords.iter().any(|kw| lower.contains(kw))).count()
+    LAYERS.iter().filter(|keywords| keywords.iter().any(|kw| tokens.contains(kw))).count()
 }
 
 /// Deterministic pre-dispatch scorer; never calls AI.
@@ -236,6 +237,19 @@ mod tests {
         assert_eq!(advisory.score, 0);
         assert_eq!(advisory.level, "normal");
         assert_eq!(evaluate_dispatch(PairSplitGuardMode::ConfirmOnce, &p, &b, false).unwrap(), None);
+    }
+
+    #[test]
+    fn layer_keywords_match_whole_tokens_only() {
+        let p = PairDispatchParams { task: "Modify the client build to fix the score".into(), ..Default::default() };
+        let b = binding_with_context(0, 0);
+        assert_eq!(layer_count(&p.task), 0);
+        let advisory = assess_dispatch(&p, &b, false);
+        assert_eq!(advisory.score, 0);
+        assert_eq!(advisory.level, "normal");
+        assert!(advisory.reasons.is_empty(), "{advisory:?}");
+        // Plural/singular tokens still match on word boundaries.
+        assert_eq!(layer_count("Update docs, flags, subcommands and mods"), 3);
     }
 
     #[test]
