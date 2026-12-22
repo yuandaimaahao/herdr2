@@ -1,5 +1,39 @@
 # Changelog
 
+## v2.1.2
+
+### 中文
+
+#### 新增功能
+
+- **Pair 体验与可观测性增强**：支持 `--id` 统一参数、`pair wait --until-settled` 长等待、`pair diff` 过滤/统计/分页、任务更新桥接到邮箱与事件投影；Pair 弹窗支持首帧秒开缓存，并展示当前 `busyOp` / `busyPhase` / 耗时；`h2 pair dispatch` 暴露 WorkspaceProvider `verification` 校验参数；支持取消阻塞中的 `worktree revert` 与受保护忽略文件扫描。
+- **Core 持久通信与性能提升**：通信投递改为响应式且感知远端状态，支持大 Artifact / 事件外置存储与索引查询。
+- **终端鼠标捕获卡死恢复**：新增 `terminal.reset_mouse` RPC 与桌面端 `terminal.release_mouse` 命令，Shift+滚轮在异常鼠标追踪下仍可本地滚动。
+- **更新产物就绪探测与 PTY 转录媒体解析**：在提示 App / Core 更新前先探测目标平台产物是否已上传就绪，并完善 PTY 转录中的图片/媒体提取。
+- **彻底移除旧版 Drove 实现**：从 Core、桌面端、脚本、CI、QA 与文档中移除 Drove 残留并抽离中立原语（`probe`、`sandbox`、`crypto` 等）。
+
+#### 问题修复
+
+- **不再在重绘时回放过期鼠标追踪模式**：修复 `vendor/ghostty` 在重绘时重新触发陈旧鼠标模式的问题。
+- **后台 PTY 智能体状态推断修复**：在 Peek 视图中保留活跃 PTY 智能体的 `TerminalView`，并剥离 Claude 静止标题前缀，避免误判运行状态。
+- **Pair 回执对账与远端测试隔离**：修复 RPC 回执对账并保留合入漂移豁免；补齐多处 Rust 1.95 Clippy 清理。
+
+### English
+
+#### New Features
+
+- **Pair Workflow & Observability Enhancements**: Unify `--id` flags, add `pair wait --until-settled`, `pair diff` filtering/sizing/pagination, mailbox event projection, and task update bridging. Cache the Pair dialog for instant frame-1 interaction and display active `busyOp` / `busyPhase` / elapsed time. Expose WorkspaceProvider `verification` flags on `h2 pair dispatch`, and make `worktree revert` and protected ignored-path scans cancellable.
+- **Reactive, Offloaded Core Communication**: Make communication delivery reactive and remote-aware, offload large artifacts/events, and index lookups.
+- **Terminal Mouse Capture Recovery**: Add `terminal.reset_mouse` RPC and desktop `terminal.release_mouse` command so stuck TUI mouse tracking can be cleared safely; Shift+wheel scrolls local history while tracking is stuck.
+- **Update Artifact Readiness Probe & Transcript Media Parsing**: Probe target artifact availability before advertising app/core updates, and extract inline/block images in PTY transcripts.
+- **Complete Removal of Legacy Drove**: Remove Drove from Core, App, scripts, CI, QA, and docs while extracting neutral primitives (`probe`, `sandbox`, `crypto`).
+
+#### Bug Fixes
+
+- **Stop Replaying Stale Mouse Modes on Paint**: Fix `vendor/ghostty` replaying obsolete mouse modes during terminal repaint.
+- **Detached PTY Agent Status Inference**: Retain live PTY agent `TerminalView` instances in Peek view and strip static Claude idle title prefixes.
+- **Pair Receipt Reconciliation & Clippy Cleanup**: Reconcile RPC receipts while preserving merge drift exemptions, and resolve Rust 1.95 Clippy lints.
+
 ## v2.1.1
 
 ### 中文

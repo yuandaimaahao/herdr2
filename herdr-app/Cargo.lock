@@ -3814,7 +3814,7 @@ dependencies = [
 
 [[package]]
 name = "herdr2-app"
-version = "2.1.1"
+version = "2.1.2"
 dependencies = [
  "anyhow",
  "async-channel",
