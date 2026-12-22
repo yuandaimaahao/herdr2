@@ -259,6 +259,65 @@ fn terminal_chat_split(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn peek_retains_live_agent_terminal_view() {
+    in_own_process("peek_retains_live_agent_terminal_view_impl");
+}
+
+#[gpui::test]
+fn peek_retains_live_agent_terminal_view_impl(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("peek_retains_live_agent_terminal_view_impl") { return; }
+    let layout = json!({"id": "context", "type": "block", "content": {"tab": "active"}});
+    let (view, cx) = open_window(cx, "peek", "export default () => null;", layout);
+    view.update_in(cx, |this, window, cx| {
+        this.model = crate::model::Model::default();
+        this.model.add_space("space", "test", "/", super::Tab::new("tab", "", "p-agent", "t-agent"));
+        this.live.insert("t-agent".into(), json!({
+            "state": "live", "address": "t-agent",
+            "labels": {"herdr.view": "peek"},
+            "program": {"agent": true}, "status": "working"
+        }));
+        this.sync(window, cx);
+        assert!(this.is_copy_shown("p-agent#peek"), "conversation view is shown");
+        assert!(this.terms.contains_key("p-agent"), "live PTY agent in Peek keeps its hidden TerminalView");
+
+        // Parked agents stay unattached in peek mode.
+        this.live.get_mut("t-agent").unwrap()["reason"] = json!("parked");
+        this.sync(window, cx);
+        assert!(!this.terms.contains_key("p-agent"), "parked peek agent must not retain a TerminalView");
+        this.live.get_mut("t-agent").unwrap().as_object_mut().unwrap().remove("reason");
+
+        let set_view = |live: &mut std::collections::HashMap<String, serde_json::Value>, view: &str| {
+            if let Some(labels) = live.get_mut("t-agent").and_then(|r| r.get_mut("labels")).and_then(|v| v.as_object_mut()) {
+                labels.insert("herdr.view".into(), json!(view));
+            }
+        };
+        // External Split -> Peek label change (no focus on the grid) retains the view.
+        set_view(&mut this.live, "split");
+        this.sync(window, cx);
+        assert!(this.terms.contains_key("p-agent"));
+        assert!(this.is_copy_shown("p-agent#peek"));
+        set_view(&mut this.live, "peek");
+        this.tend_terminals(false, window, cx);
+        assert!(this.terms.contains_key("p-agent"), "Split -> Peek keeps the retained view");
+        assert!(this.is_copy_shown("p-agent#peek"));
+
+        // A hidden Peek TerminalView that still holds keyboard focus triggers one sync that blurs it.
+        set_view(&mut this.live, "split");
+        this.sync(window, cx);
+        this.terms["p-agent"].focus.focus(window, cx);
+        assert!(this.terms["p-agent"].view.read(cx).owns_keyboard_focus(window, cx));
+        set_view(&mut this.live, "peek");
+        this.tend_terminals(false, window, cx);
+        assert!(this.terms.contains_key("p-agent"));
+        assert!(
+            !this.terms["p-agent"].view.read(cx).owns_keyboard_focus(window, cx),
+            "hidden focused Peek terminal is blurred by its one sync"
+        );
+    });
+}
+
+#[test]
 fn tab_switch_reuses_acp_and_pty_peek_copies() {
     in_own_process("tab_switch_reuses_peek_copies_inner");
 }

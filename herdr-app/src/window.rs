@@ -2362,9 +2362,11 @@ impl AppWindow {
             }
         }
         // Keep active-tab terminals attached plus non-settled background tabs in the active space
-        // (unlimited while host RAM is abundant, capped at 2 under memory pressure; excludes
-        // `#peek`-mode structured panes and parked sessions so background tabs never allocate
-        // unused client `Vt`s or wake parked CLI processes).
+        // (unlimited while host RAM is abundant, capped at 2 under memory pressure). Live non-ACP
+        // non-parked PTY agents in `PtyView::Peek` keep their hidden, blurred `TerminalView` so
+        // VT-backed status inference stays live; parked sessions, ACP panes and plain shells in
+        // peek mode stay unattached so background tabs never allocate unused client `Vt`s or wake
+        // parked CLI processes.
         let max_warm_bg_tabs = Self::max_warm_bg_tabs();
         if let Some(active_tab) = self.model.active_tab() {
             for n in active_tab.root.terminals() {
@@ -2372,8 +2374,9 @@ impl AppWindow {
                     && !terms.iter().any(|(id, _)| *id == n.id)
                 {
                     let is_peek_pane = self.tab_pty_view(&n.id, a) == PtyView::Peek;
+                    let retain_peek = is_peek_pane && term_retention::should_retain_peek_term(a, self.live.get(a));
                     let is_parked = self.live.get(a).and_then(|r| r.get("reason")).and_then(Value::as_str) == Some("parked");
-                    if !is_peek_pane && (!is_parked || displayed.contains(&n.id)) {
+                    if (!is_peek_pane || retain_peek) && (!is_parked || displayed.contains(&n.id)) {
                         terms.push((n.id.clone(), a.to_owned()));
                     }
                 }
@@ -2395,9 +2398,10 @@ impl AppWindow {
                         && !terms.iter().any(|(id, _)| *id == n.id)
                     {
                         let is_peek_pane = self.tab_pty_view(&n.id, a) == PtyView::Peek;
+                        let retain_peek = is_peek_pane && term_retention::should_retain_peek_term(a, self.live.get(a));
                         let is_parked =
                             self.live.get(a).and_then(|r| r.get("reason")).and_then(Value::as_str) == Some("parked");
-                        if !is_peek_pane && !is_parked {
+                        if (!is_peek_pane || retain_peek) && !is_parked {
                             terms.push((n.id.clone(), a.to_owned()));
                             added_tab = true;
                         }
@@ -4059,7 +4063,13 @@ impl AppWindow {
                 let term = self.terms.get(&n.id);
                 view.has_chat() != self.is_copy_shown(&format!("{}#peek", n.id))
                     || (view == PtyView::Split && term.is_none())
-                    || (view == PtyView::Peek && term.is_some_and(|t| !t.view.read(cx).has_open_search()))
+                    || (view == PtyView::Peek
+                        && term_retention::peek_term_needs_sync(
+                            term_retention::should_retain_peek_term(addr, self.live.get(addr)),
+                            term.is_some(),
+                            term.is_some_and(|t| t.view.read(cx).has_open_search()),
+                            term.is_some_and(|t| t.view.read(cx).owns_keyboard_focus(window, cx)),
+                        ))
             })
         });
         if changed {

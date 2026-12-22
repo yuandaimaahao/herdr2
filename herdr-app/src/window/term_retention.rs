@@ -22,7 +22,10 @@ pub(super) const MAX_CROSS_SPACE_AGENT_TERMS: usize = 16;
 pub(super) struct CrossSpacePane<'a> {
     pub pane_id: &'a str,
     pub addr: &'a str,
-    /// Structured `#peek` pane: rendered from the ACP transcript, no client VT needed.
+    /// Structured `#peek` (conversation) pane. It no longer excludes retention by
+    /// itself: a live non-ACP non-parked PTY agent keeps a hidden `TerminalView`
+    /// so VT-backed status inference stays live; ACP / parked / plain-shell / dead
+    /// records are still excluded by [`should_retain_peek_term`].
     pub is_peek_pane: bool,
     /// The terminal's live record; `None` means it is not live at all.
     pub rec: Option<&'a Value>,
@@ -32,6 +35,33 @@ pub(super) struct CrossSpacePane<'a> {
 pub(super) struct RetainedPane {
     pub pane_id: String,
     pub addr: String,
+}
+
+/// Whether a `PtyView::Peek` pane keeps its hidden, blurred `TerminalView` attached.
+/// A live non-ACP, non-parked PTY agent (`program.agent` or a string `status`) does,
+/// so `best_terminal_view` keeps observing VT output/cues instead of falling back to
+/// the title-only detached path; ACP panes, parked sessions, plain shells and dead
+/// records do not.
+pub(super) fn should_retain_peek_term(addr: &str, rec: Option<&Value>) -> bool {
+    let Some(rec) = rec else { return false };
+    if crate::window::is_acp_addr(addr) || rec.get("acp").and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
+    if rec.get("reason").and_then(Value::as_str) == Some("parked") {
+        return false;
+    }
+    rec.pointer("/program/agent").and_then(Value::as_bool) == Some(true)
+        || rec.get("status").and_then(Value::as_str).is_some()
+}
+
+/// Whether the external label-change check should re-sync a `PtyView::Peek` pane.
+/// The sync keeps a hidden view attached when it is a retainable live agent (or an
+/// open search holds it); it detaches when neither applies, and still re-syncs once
+/// while an attached view holds keyboard focus (e.g. an external `Split -> Peek`
+/// switch left focus on the grid) so `sync_inner` can blur it.
+pub(super) fn peek_term_needs_sync(want_term: bool, has_term: bool, has_open_search: bool, owns_focus: bool) -> bool {
+    let expected = want_term || has_open_search;
+    expected != has_term || (has_term && owns_focus)
 }
 
 /// Lower sorts first: non-reported agents (they depend 100% on client VT state),
@@ -46,9 +76,10 @@ fn pane_priority(pane: &CrossSpacePane<'_>, attached: &HashSet<&str>) -> [u8; 3]
     [u8::from(reported), u8::from(!active), u8::from(!attached.contains(pane.pane_id))]
 }
 
-/// Picks live PTY agent panes in inactive spaces to keep attached: never `#peek`
-/// panes, ACP addresses/records, parked sessions (they must not be woken), or
-/// plain shells; capped at `limit`, best candidates first.
+/// Picks live PTY agent panes in inactive spaces to keep attached: never ACP
+/// addresses/records, parked sessions (they must not be woken), plain shells, or
+/// dead records; a live PTY agent in `PtyView::Peek` is retained too so VT-backed
+/// status inference stays live. Capped at `limit`, best candidates first.
 pub(super) fn select_cross_space_agent_panes<'a>(
     candidates: impl IntoIterator<Item = CrossSpacePane<'a>>,
     already_wanted: &HashSet<&str>,
@@ -58,18 +89,14 @@ pub(super) fn select_cross_space_agent_panes<'a>(
     let mut picks: Vec<(CrossSpacePane<'a>, [u8; 3])> = candidates
         .into_iter()
         .filter(|p| {
-            let Some(rec) = p.rec else { return false };
-            if already_wanted.contains(p.pane_id) || p.is_peek_pane || crate::window::is_acp_addr(p.addr) {
+            if already_wanted.contains(p.pane_id) {
                 return false;
             }
-            if rec.get("acp").and_then(Value::as_bool) == Some(true) {
+            let retain = should_retain_peek_term(p.addr, p.rec);
+            if p.is_peek_pane && !retain {
                 return false;
             }
-            if rec.get("reason").and_then(Value::as_str) == Some("parked") {
-                return false;
-            }
-            rec.pointer("/program/agent").and_then(Value::as_bool) == Some(true)
-                || rec.get("status").and_then(Value::as_str).is_some()
+            retain
         })
         .map(|p| {
             let key = pane_priority(&p, attached);
@@ -157,6 +184,10 @@ mod tests {
         CrossSpacePane { pane_id, addr, is_peek_pane: false, rec }
     }
 
+    fn peek<'a>(pane_id: &'a str, addr: &'a str, rec: Option<&'a Value>) -> CrossSpacePane<'a> {
+        CrossSpacePane { pane_id, addr, is_peek_pane: true, rec }
+    }
+
     #[test]
     fn cross_space_retention_keeps_live_agents_and_skips_the_rest() {
         let agent_unreported = json!({"program": {"agent": true}, "status": "working"});
@@ -171,17 +202,57 @@ mod tests {
             pane("w4", "t4", Some(&shell)),
             pane("w5", "a3", Some(&acp_rec)),
             pane("w6", "t6", None),
-            CrossSpacePane { is_peek_pane: true, ..pane("w7", "t7", Some(&agent_unreported)) },
+            peek("w7", "t7", Some(&agent_unreported)),
+            peek("w8", "t8", Some(&parked)),
+            peek("w9", "t9", Some(&shell)),
+            peek("w10", "a4", Some(&acp_rec)),
+            peek("w11", "t10", None),
         ];
         let wanted: HashSet<&str> = HashSet::new();
         let attached: HashSet<&str> = HashSet::new();
         let picks = select_cross_space_agent_panes(cands.iter().copied(), &wanted, &attached, MAX_CROSS_SPACE_AGENT_TERMS);
         let ids: Vec<&str> = picks.iter().map(|p| p.pane_id.as_str()).collect();
-        assert_eq!(ids, vec!["w1", "w2"], "only live non-parked non-ACP non-peek agents");
+        assert_eq!(
+            ids,
+            vec!["w1", "w7", "w2"],
+            "live non-parked non-ACP agents are kept in both grid and peek views; parked/ACP/shell/dead records are skipped"
+        );
         // Already-wanted panes never duplicate.
         let wanted: HashSet<&str> = HashSet::from(["w1"]);
         let picks = select_cross_space_agent_panes(cands.iter().copied(), &wanted, &attached, MAX_CROSS_SPACE_AGENT_TERMS);
-        assert_eq!(picks.iter().map(|p| p.pane_id.as_str()).collect::<Vec<_>>(), vec!["w2"]);
+        assert_eq!(picks.iter().map(|p| p.pane_id.as_str()).collect::<Vec<_>>(), vec!["w7", "w2"]);
+    }
+
+    #[test]
+    fn should_retain_peek_term_only_live_non_acp_non_parked_agents() {
+        let agent = json!({"program": {"agent": true}, "status": "working"});
+        let status_only = json!({"status": "idle"});
+        let acp = json!({"program": {"agent": true}, "acp": true, "status": "idle"});
+        let parked = json!({"program": {"agent": true}, "reason": "parked"});
+        let shell = json!({"program": {"key": "bash"}});
+        assert!(should_retain_peek_term("t1", Some(&agent)));
+        assert!(should_retain_peek_term("t2", Some(&status_only)));
+        assert!(!should_retain_peek_term("a3", Some(&agent)), "ACP address");
+        assert!(!should_retain_peek_term("t4", Some(&acp)), "ACP record");
+        assert!(!should_retain_peek_term("t5", Some(&parked)), "parked session");
+        assert!(!should_retain_peek_term("t6", Some(&shell)), "plain shell");
+        assert!(!should_retain_peek_term("t7", None), "dead record");
+    }
+
+    #[test]
+    fn peek_term_needs_sync_matches_retention_state() {
+        // Retained live agent with its view attached and unfocused: no re-sync loop.
+        assert!(!peek_term_needs_sync(true, true, false, false));
+        // Retained agent missing its view must attach.
+        assert!(peek_term_needs_sync(true, false, false, false));
+        // Non-retained pane still holding a view must detach.
+        assert!(peek_term_needs_sync(false, true, false, false));
+        // An open search keeps the view attached, so no sync is needed.
+        assert!(!peek_term_needs_sync(false, true, true, false));
+        assert!(peek_term_needs_sync(false, false, true, false), "open search with no view must attach");
+        // A still-focused Peek view re-syncs once so sync_inner can blur it (e.g. Split -> Peek).
+        assert!(peek_term_needs_sync(true, true, false, true));
+        assert!(peek_term_needs_sync(false, true, true, true));
     }
 
     #[test]
