@@ -30,6 +30,7 @@ mod retention;
 mod sessions;
 
 pub(crate) mod diff_parse;
+pub(crate) mod diff_view;
 mod dispatch;
 mod eligibility;
 pub(crate) use eligibility::MANUAL_CLI_MESSAGE;

@@ -1460,3 +1460,6 @@ mod receipt_channel;
 
 #[path = "pair/mailbox.rs"]
 mod mailbox;
+
+#[path = "pair/diff_view.rs"]
+mod diff_view;

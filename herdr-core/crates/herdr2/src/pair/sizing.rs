@@ -122,6 +122,24 @@ pub fn assess_dispatch(p: &PairDispatchParams, binding: &PairBinding, is_rework:
         reasons.push("worker context is at least 50% full; run `h2 pair compact` or `h2 pair clear`".into());
     }
 
+    let has_slice = p.slice.is_some();
+    let has_guardrails = p.out_of_scope.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || p.constraints.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let has_acceptance = p.acceptance.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let scope_focused = hint_count <= 15 && prefixes.len() <= 2 && chars <= 5000;
+    if has_slice && has_guardrails && has_acceptance && scope_focused {
+        score = score.saturating_sub(4);
+        if score >= 4 {
+            reasons.push("well-specified bounded slice (--slice + guardrails + acceptance)".into());
+        }
+    } else if !has_slice && has_guardrails && has_acceptance && hint_count <= 8 && prefixes.len() <= 2 && chars <= 3500
+    {
+        score = score.saturating_sub(2);
+        if score >= 4 {
+            reasons.push("well-specified bounded dispatch with guardrails and acceptance".into());
+        }
+    }
+
     let level = if score >= 6 {
         "oversized"
     } else if score >= 4 {
@@ -300,6 +318,48 @@ mod tests {
         assert!(evaluate_dispatch(PairSplitGuardMode::ConfirmOnce, &p, &b, true).is_ok());
         assert!(evaluate_dispatch(PairSplitGuardMode::Warn, &p, &b, false).unwrap().is_some());
         assert_eq!(evaluate_dispatch(PairSplitGuardMode::Off, &p, &b, false).unwrap(), None);
+    }
+
+    #[test]
+    fn well_specified_bounded_slices_are_discounted_but_unbounded_dumps_stay_oversized() {
+        let task = format!(
+            "Implement slice in schema, core runtime and cli wiring.\n{}\n{}\n{}\n{}\n{}",
+            "- update the schema types and regenerate docs",
+            "- wire the core runtime handler and error mapping",
+            "- add cli flags and human-readable output",
+            "- cover tests and update changelog",
+            "- keep scope bounded to this slice only"
+        );
+        let detailed = PairDispatchParams {
+            task: format!("{task}\n{}", "Detailed requirement line with rationale. ".repeat(40)),
+            files_hint: vec!["crates/a/src/x.rs".into(), "crates/a/src/y.rs".into()],
+            acceptance: Some("all targeted tests and clippy pass".into()),
+            out_of_scope: Some("do not touch unrelated crates".into()),
+            slice: Some(PairSliceSpec { index: 1, total: Some(3), ..Default::default() }),
+            ..Default::default()
+        };
+        assert!(detailed.task.chars().count() > 1800);
+        let b = binding_with_context(60, 100);
+        let advisory = assess_dispatch(&detailed, &b, false);
+        assert_ne!(advisory.level, "oversized", "{advisory:?}");
+        assert!(advisory.score < 6, "{advisory:?}");
+        assert!(evaluate_dispatch(PairSplitGuardMode::ConfirmOnce, &detailed, &b, false).is_ok());
+
+        let mut unbounded = detailed;
+        unbounded.slice = None;
+        unbounded.out_of_scope = None;
+        unbounded.acceptance = None;
+        unbounded.files_hint = vec![
+            "crates/a/x.rs".into(),
+            "crates/b/y.rs".into(),
+            "crates/c/z.rs".into(),
+            "crates/d/w.rs".into(),
+            "crates/e/v.rs".into(),
+            "crates/f/u.rs".into(),
+        ];
+        let raw = assess_dispatch(&unbounded, &b, false);
+        assert_eq!(raw.level, "oversized", "{raw:?}");
+        assert!(evaluate_dispatch(PairSplitGuardMode::ConfirmOnce, &unbounded, &b, false).is_err());
     }
 
     #[test]

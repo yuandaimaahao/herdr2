@@ -19,6 +19,8 @@ mod pair_args;
 pub use pair_args::*;
 #[path = "pair_context.rs"]
 mod pair_context;
+#[path = "pair_diff.rs"]
+mod pair_diff;
 #[path = "pair_mail.rs"]
 mod pair_mail;
 #[path = "pair_progress.rs"]
@@ -834,62 +836,35 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             "pair.inspect",
             json!({"main":main,"caller":caller,"on":on,"dispatchId":dispatch_id,"candidate":candidate,"evidenceDigest":evidence_digest}),
         )?)),
-        PairSub::Diff { attempt, main, dispatch_id, live, path, on, external_repo } => {
-            let mut params = json!({});
-            if let Some(m) = main {
-                params["main"] = json!(m);
-            }
-            if let Some(c) = caller {
-                params["caller"] = json!(c);
-            }
-            if let Some(d) = dispatch_id {
-                params["dispatchId"] = json!(d);
-            }
-            if live {
-                params["live"] = json!(true);
-            }
-            if let Some(p) = path {
-                params["path"] = json!(p);
-            }
-            if let Some(m) = on {
-                params["on"] = json!(m);
-            }
-            if let Some(repo) = &external_repo {
-                params["externalRepo"] = json!(repo);
-            }
-            if attempt {
-                params["attempt"] = json!(true);
-            }
-            let r = rpc_call(paths, "pair.diff", params)?;
-            if attempt && r["attempt"] != true {
-                return Err(RpcError::invalid_params("target daemon lacks attempt diffs"));
-            }
-            if let Some(repo) = external_repo
-                && r["postRef"] != format!("external:{repo}")
-            {
-                return Err(RpcError::invalid_params("target daemon does not support external diffs"));
-            }
-            let patch = r["patch"].as_str().unwrap_or("");
-            if live && r["live"] != true {
-                return Err(RpcError::new(
-                    "unavailable",
-                    "The daemon did not return a live diff",
-                    "upgrade the target daemon",
-                ));
-            }
-            let mut human = if patch.is_empty() {
-                format!("No diff changes for dispatch {}", r["dispatchId"].as_str().unwrap_or("?"))
-            } else {
-                patch.to_string()
-            };
-            if live {
-                human = format!("LIVE (unverified)  {}\n{human}", r["worktree"].as_str().unwrap_or(""));
-                if r["truncated"] == true {
-                    human.push_str("\n[patch truncated — use --path to narrow the diff]");
-                }
-            }
-            Ok(Out { json: r, human })
-        }
+        PairSub::Diff {
+            attempt,
+            main,
+            dispatch_id,
+            live,
+            path,
+            exclude,
+            stat,
+            offset,
+            max_bytes,
+            on,
+            external_repo,
+        } => pair_diff::execute(
+            paths,
+            caller,
+            pair_diff::DiffArgs {
+                attempt,
+                main,
+                dispatch_id,
+                live,
+                path,
+                exclude,
+                stat,
+                offset,
+                max_bytes,
+                on,
+                external_repo,
+            },
+        ),
         PairSub::Takeover { main, dispatch_id, on } => {
             let r = rpc_call(
                 paths,

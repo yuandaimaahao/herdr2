@@ -445,9 +445,24 @@ pub struct PairDiffParams {
     /// Dispatch ID to inspect (defaults to latest dispatch).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_id: Option<String>,
-    /// Optional relative file path filter.
+    /// Optional relative file path filter (legacy single-path wire field).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Repeatable path/prefix/glob include filters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// Repeatable path/prefix/glob exclude filters (exclude wins over include).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+    /// Return per-file stats without unified diff hunks.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stat: bool,
+    /// UTF-8-safe byte offset into the filtered unified patch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<usize>,
+    /// Maximum patch bytes to return in this page (capped at `MAX_SAVED_PATCH_BYTES`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<usize>,
     /// Diff the ACTIVE dispatch's live isolated worktree (pending staged + unstaged +
     /// untracked edits against its base) instead of its pinned candidate. Never falls back to
     /// the owner checkout or an older dispatch.
@@ -470,6 +485,15 @@ pub struct PairDiffResult {
     pub files: Vec<CheckpointFileStat>,
     pub patch: String,
     pub truncated: bool,
+    /// `true` when `--stat` requested per-file stats without unified diff hunks.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stat: bool,
+    /// Total byte length of the filtered unified patch before `--stat`/page slicing.
+    #[serde(default)]
+    pub total_bytes: usize,
+    /// Byte offset to continue reading when the patch page ends before `total_bytes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
     /// `true` when this diff was computed live from the active dispatch's isolated worktree
     /// instead of its pinned candidate.
     #[serde(default, skip_serializing_if = "is_false")]

@@ -247,9 +247,21 @@ pub enum PairSub {
         /// Read only the named external repository's saved review patches.
         #[arg(long, conflicts_with = "live")]
         external_repo: Option<String>,
-        /// Filter unified diff to a specific relative file path.
-        #[arg(long)]
-        path: Option<String>,
+        /// Filter unified diff to matching relative file path(s), directory prefixes, or globs (repeatable).
+        #[arg(long = "path")]
+        path: Vec<String>,
+        /// Exclude files matching path, directory prefix, or glob (repeatable).
+        #[arg(long = "exclude", value_name = "GLOB")]
+        exclude: Vec<String>,
+        /// Show per-file +added/-deleted summary without unified diff hunks.
+        #[arg(long, conflicts_with_all = ["offset", "max_bytes"])]
+        stat: bool,
+        /// Start reading the unified diff at this byte offset.
+        #[arg(long, value_name = "BYTES")]
+        offset: Option<usize>,
+        /// Maximum unified diff bytes to return in one page.
+        #[arg(long, value_name = "BYTES")]
+        max_bytes: Option<usize>,
         /// Target remote machine (`h2 machine ls`).
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,

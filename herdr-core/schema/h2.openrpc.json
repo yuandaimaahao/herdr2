@@ -7777,6 +7777,15 @@
           "mainAddr": {
             "type": "string"
           },
+          "nextOffset": {
+            "description": "Byte offset to continue reading when the patch page ends before `total_bytes`.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "patch": {
             "type": "string"
           },
@@ -7785,6 +7794,17 @@
           },
           "preRef": {
             "type": "string"
+          },
+          "stat": {
+            "description": "`true` when `--stat` requested per-file stats without unified diff hunks.",
+            "type": "boolean"
+          },
+          "totalBytes": {
+            "default": 0,
+            "description": "Total byte length of the filtered unified patch before `--stat`/page slicing.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
           },
           "truncated": {
             "type": "boolean"
@@ -29999,6 +30019,18 @@
           }
         },
         {
+          "description": "Repeatable path/prefix/glob exclude filters (exclude wins over include).",
+          "name": "exclude",
+          "required": false,
+          "schema": {
+            "description": "Repeatable path/prefix/glob exclude filters (exclude wins over include).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
           "description": "Select a single external repository, in export order.",
           "name": "externalRepo",
           "required": false,
@@ -30031,6 +30063,34 @@
           }
         },
         {
+          "description": "Maximum patch bytes to return in this page (capped at `MAX_SAVED_PATCH_BYTES`).",
+          "name": "maxBytes",
+          "required": false,
+          "schema": {
+            "description": "Maximum patch bytes to return in this page (capped at `MAX_SAVED_PATCH_BYTES`).",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "UTF-8-safe byte offset into the filtered unified patch.",
+          "name": "offset",
+          "required": false,
+          "schema": {
+            "description": "UTF-8-safe byte offset into the filtered unified patch.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
           "name": "on",
           "required": false,
           "schema": {
@@ -30041,15 +30101,36 @@
           }
         },
         {
-          "description": "Optional relative file path filter.",
+          "description": "Optional relative file path filter (legacy single-path wire field).",
           "name": "path",
           "required": false,
           "schema": {
-            "description": "Optional relative file path filter.",
+            "description": "Optional relative file path filter (legacy single-path wire field).",
             "type": [
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Repeatable path/prefix/glob include filters.",
+          "name": "paths",
+          "required": false,
+          "schema": {
+            "description": "Repeatable path/prefix/glob include filters.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "description": "Return per-file stats without unified diff hunks.",
+          "name": "stat",
+          "required": false,
+          "schema": {
+            "description": "Return per-file stats without unified diff hunks.",
+            "type": "boolean"
           }
         }
       ],

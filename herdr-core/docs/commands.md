@@ -2761,7 +2761,11 @@ Options:
       --dispatch-id <DISPATCH_ID>      Specific dispatch ID (`dp_...`). Defaults to the latest dispatch
       --live                           Read staged, unstaged and untracked edits in the active isolated worktree
       --external-repo <EXTERNAL_REPO>  Read only the named external repository's saved review patches
-      --path <PATH>                    Filter unified diff to a specific relative file path
+      --path <PATH>                    Filter unified diff to matching relative file path(s), directory prefixes, or globs (repeatable)
+      --exclude <GLOB>                 Exclude files matching path, directory prefix, or glob (repeatable)
+      --stat                           Show per-file +added/-deleted summary without unified diff hunks
+      --offset <BYTES>                 Start reading the unified diff at this byte offset
+      --max-bytes <BYTES>              Maximum unified diff bytes to return in one page
       --on <MACHINE>                   Target remote machine (`h2 machine ls`)
   -h, --help                           Print help
 ```

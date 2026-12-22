@@ -3,6 +3,8 @@ use super::*;
 
 impl PairRuntime {
     pub async fn diff(&self, core: &Arc<Core>, p: PairDiffParams) -> Result<PairDiffResult, RpcError> {
+        diff_view::validate(&p)?;
+        let view = diff_view::DiffView::from_params(&p);
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
         if p.attempt && (p.live || p.external_repo.is_some()) {
             return Err(RpcError::invalid_params("attempt diff requires a frozen local candidate"));
@@ -56,7 +58,7 @@ impl PairRuntime {
             (b.cwd.clone(), rec, previous_multi)
         };
         if let Some(repo) = p.external_repo.as_deref() {
-            return evidence::diff(main_addr, rec, Some(repo), p.path.as_deref());
+            return evidence::diff(main_addr, rec, Some(repo), &view);
         }
         if let Some(c) = rec.candidate.as_ref().filter(|c| !c.provider_repos.is_empty()) {
             let from = if p.attempt {
@@ -67,28 +69,33 @@ impl PairRuntime {
             let pre_ref = from.clone().unwrap_or_else(|| c.base_commit.clone());
             let post_ref = c.commit.clone();
             let id = post_ref.clone();
+            let push = diff_view::push_down_path(&p);
             let d = tokio::task::spawn_blocking(move || {
-                provider::diff(Path::new(&cwd), &id, from.as_deref(), p.path.as_deref())
+                provider::diff(Path::new(&cwd), &id, from.as_deref(), push.as_deref())
             })
             .await
             .map_err(|e| RpcError::internal(e.to_string()))?
             .map_err(RpcError::internal)?;
-            return Ok(PairDiffResult {
+            let files = {
+                let mut stats = isolation::changed_file_stats(&d.files);
+                isolation::fill_diff_stats(&mut stats, &d.patch);
+                stats
+            };
+            return Ok(view.apply(PairDiffResult {
                 attempt: p.attempt,
                 dispatch_id: rec.id,
                 main_addr,
                 pre_ref,
                 post_ref,
-                files: {
-                    let mut stats = isolation::changed_file_stats(&d.files);
-                    isolation::fill_diff_stats(&mut stats, &d.patch);
-                    stats
-                },
+                files,
                 patch: d.patch,
                 truncated: d.truncated,
+                stat: false,
+                total_bytes: 0,
+                next_offset: None,
                 live: false,
                 worktree: None,
-            });
+            }));
         }
         let mut rec = rec;
         let mut attempt_previous_multi: Option<crate::worktree::Candidate> = None;
@@ -125,7 +132,6 @@ impl PairRuntime {
                 );
             }
         }
-        let path_filter = p.path.clone();
         // Approval must show the exact object Git will land, even if the display patch
         // was truncated, removed or edited after verification.
         if let Some(candidate) = &rec.candidate {
@@ -139,61 +145,49 @@ impl PairRuntime {
             } else {
                 crate::worktree::diff_patch(Path::new(&cwd), candidate, &[]).map_err(RpcError::internal)?
             };
-            let (files, filtered) = if let Some(filter) =
-                path_filter.as_deref().map(str::trim).filter(|s| !s.is_empty())
-            {
-                let files = rec.files.into_iter().filter(|f| verify::path_matches_filter(&f.path, filter)).collect();
-                (files, filter_patch_for_path(&raw, filter))
-            } else {
-                (rec.files, raw)
-            };
-            let (patch, truncated) =
-                patch_file::truncate_patch_bytes_safely(filtered.as_bytes(), patch_file::MAX_SAVED_PATCH_BYTES);
             let pre_ref = if p.attempt {
                 rec.attempt_base.clone().unwrap_or_else(|| candidate.base_commit.clone())
             } else {
                 candidate.base_commit.clone()
             };
-            return Ok(PairDiffResult {
+            return Ok(view.apply(PairDiffResult {
                 attempt: p.attempt,
                 dispatch_id: rec.id,
                 main_addr,
                 pre_ref,
                 post_ref: candidate.commit.clone(),
-                files,
-                patch,
-                truncated,
+                files: rec.files,
+                patch: raw,
+                truncated: false,
+                stat: false,
+                total_bytes: 0,
+                next_offset: None,
                 live: false,
                 worktree: None,
-            });
+            }));
         }
         if !rec.external_patches.is_empty() {
-            return evidence::diff(main_addr, rec, None, path_filter.as_deref());
+            return evidence::diff(main_addr, rec, None, &view);
         }
         if let Some(ref pf) = rec.patch_file
             && let Some((saved_patch, patch_truncated)) = patch_file::read_patch_file_bounded_with_status(Path::new(pf))
         {
             let all_files = patch_file::parse_unified_diff_stats(&saved_patch);
-            let (files, patch) = if let Some(filter) = path_filter.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                let filtered_files: Vec<CheckpointFileStat> =
-                    all_files.into_iter().filter(|f| verify::path_matches_filter(&f.path, filter)).collect();
-                let filtered_patch = filter_patch_for_path(&saved_patch, filter);
-                (filtered_files, filtered_patch)
-            } else {
-                (all_files, saved_patch)
-            };
-            return Ok(PairDiffResult {
+            return Ok(view.apply(PairDiffResult {
                 attempt: p.attempt,
                 dispatch_id: rec.id,
                 main_addr,
                 pre_ref: rec.pre_ref.unwrap_or_else(|| "patch-file:pre".into()),
                 post_ref: rec.post_ref.unwrap_or_else(|| pf.clone()),
-                files,
-                patch,
+                files: all_files,
+                patch: saved_patch,
                 truncated: patch_truncated || rec.patch_truncated,
+                stat: false,
+                total_bytes: 0,
+                next_offset: None,
                 live: false,
                 worktree: None,
-            });
+            }));
         }
         let (Some(pre_ref), Some(post_ref)) = (rec.pre_ref.clone(), rec.post_ref.clone()) else {
             return Err(RpcError::new(
@@ -214,28 +208,21 @@ impl PairRuntime {
         .map_err(|e| RpcError::internal(format!("diff task failed: {e}")))?
         .map_err(|e| RpcError::internal(format!("diff failed: {e}")))?;
 
-        let (files, patch, truncated) =
-            if let Some(filter) = path_filter.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                let filtered_files: Vec<CheckpointFileStat> =
-                    diff.files.into_iter().filter(|f| verify::path_matches_filter(&f.path, filter)).collect();
-                let filtered_patch = filter_patch_for_path(&diff.patch, filter);
-                (filtered_files, filtered_patch, diff.truncated)
-            } else {
-                (diff.files, diff.patch, diff.truncated)
-            };
-
-        Ok(PairDiffResult {
+        Ok(view.apply(PairDiffResult {
             attempt: p.attempt,
             dispatch_id: rec.id,
             main_addr,
             pre_ref: diff.from_ref,
             post_ref: diff.to_ref,
-            files,
-            patch,
-            truncated,
+            files: diff.files,
+            patch: diff.patch,
+            truncated: diff.truncated,
+            stat: false,
+            total_bytes: 0,
+            next_offset: None,
             live: false,
             worktree: None,
-        })
+        }))
     }
 
     pub(super) fn live_view(&self, main: &str) -> Option<crate::worktree::visibility::View> {
@@ -250,14 +237,16 @@ impl PairRuntime {
         if p.dispatch_id.as_deref().map(str::trim).is_some_and(|id| !id.is_empty() && id != view.id) {
             return Err(RpcError::new("not_found", "not the active dispatch", "drop --live to inspect a pinned diff"));
         }
+        let diff_view = diff_view::DiffView::from_params(&p);
+        let push = diff_view::push_down_path(&p);
         let dir = view.worktree.clone();
         let base = view.base.clone();
         let live = tokio::task::spawn_blocking(move || {
             if provider::managed(Path::new(&dir)) {
                 let root = Path::new(&view.owner);
-                return provider::live(root, Path::new(&dir), &base, p.path.as_deref());
+                return provider::live(root, Path::new(&dir), &base, push.as_deref());
             }
-            crate::worktree::live_diff(Path::new(&view.owner), Path::new(&dir), &base, p.path.as_deref())
+            crate::worktree::live_diff(Path::new(&view.owner), Path::new(&dir), &base, push.as_deref())
         })
         .await
         .map_err(|e| RpcError::internal(format!("live diff task failed: {e}")))?
@@ -265,22 +254,26 @@ impl PairRuntime {
         if !self.live_view(&main_addr).is_some_and(|v| v.id == view.id && v.worktree == view.worktree) {
             return Err(RpcError::new("unavailable", "dispatch changed during inspection", "retry the live diff"));
         }
-        Ok(PairDiffResult {
+        let files = {
+            let mut stats = isolation::changed_file_stats(&live.files);
+            isolation::fill_diff_stats(&mut stats, &live.patch);
+            stats
+        };
+        Ok(diff_view.apply(PairDiffResult {
             attempt: p.attempt,
             dispatch_id: view.id,
             main_addr,
             pre_ref: view.base,
             post_ref: "live".into(),
-            files: {
-                let mut stats = isolation::changed_file_stats(&live.files);
-                isolation::fill_diff_stats(&mut stats, &live.patch);
-                stats
-            },
+            files,
             patch: live.patch,
             truncated: live.truncated,
+            stat: false,
+            total_bytes: 0,
+            next_offset: None,
             live: true,
             worktree: Some(view.worktree),
-        })
+        }))
     }
 
     pub async fn rollback(&self, core: &Arc<Core>, p: PairRollbackParams) -> Result<PairRollbackResult, RpcError> {
