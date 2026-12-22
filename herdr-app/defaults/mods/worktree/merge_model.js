@@ -467,7 +467,7 @@ function buildCleanupLines({
 
   if (isZh) {
     const parts = [];
-    if (unbindCmd) parts.push(`先执行 \`${unbindCmd}\` 解绑副手`);
+    if (unbindCmd) parts.push(`先执行 \`${unbindCmd}\` 解绑 Pair`);
     if (uniqueAgents.length > 0) {
       const idList = uniqueAgents.map((ag) => ag.address).join("、");
       parts.push(`${unbindCmd ? "再" : "先"}彻底移除对应的智能体（${idList}，直接删除不进回收站）：依次执行 ${cmds.map((c) => `\`${c}\``).join("；")}`);

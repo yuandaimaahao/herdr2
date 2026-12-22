@@ -402,9 +402,9 @@ export function renderUsageRow(d, t) {
   const totalIn = inp + cached;
   const cachePct = totalIn > 0 && cached > 0 ? ` (${Math.min(100, Math.round((cached / totalIn) * 100))}% cache)` : "";
   const usageText = (totalIn > 0 || out > 0)
-    ? tr(`Sub-agent tokens: in ${formatCompactTokens(totalIn)}${cachePct} · out ${formatCompactTokens(out)}`, `副手累计 Token：输入 ${formatCompactTokens(totalIn)}${cachePct} · 输出 ${formatCompactTokens(out)}`)
+    ? tr(`Pair tokens: in ${formatCompactTokens(totalIn)}${cachePct} · out ${formatCompactTokens(out)}`, `Pair 累计 Token：输入 ${formatCompactTokens(totalIn)}${cachePct} · 输出 ${formatCompactTokens(out)}`)
     : ctxUsed > 0
-      ? tr(`Sub-agent context window: ${formatCompactTokens(ctxUsed)}`, `副手当前上下文占用：${formatCompactTokens(ctxUsed)}`)
+      ? tr(`Pair context window: ${formatCompactTokens(ctxUsed)}`, `Pair 当前上下文占用：${formatCompactTokens(ctxUsed)}`)
       : "";
   const rIn = revHas ? Number(revUsage.inputTokens || 0) + Number(revUsage.cachedReadTokens || 0) : 0;
   const rOut = revHas ? Number(revUsage.outputTokens || 0) : 0;
@@ -554,7 +554,7 @@ export function renderHistorySection(d, t) {
                   ),
                 )
                 .when(Boolean(rec.workerCheck), (s) =>
-                  s.child(div().text_size(12).child(tr("Worker check · ", "副手自验 · ") +
+                  s.child(div().text_size(12).child(tr("Worker check · ", "Pair 自验 · ") +
                     [rec.workerCheck?.status, rec.workerCheck?.summary].filter(Boolean).join(" · "))))
                 .when(Boolean(rec.verify), (s) =>
                   s.child(
@@ -699,7 +699,7 @@ export function renderReviewerConfigCard(d, t) {
               .child(
                 tr(
                   "Tip: Pick a different model family from sub-agent for cross-model review",
-                  "建议选择与副手不同厂商的异构模型以提升交叉审查效果",
+                  "建议选择与 Pair 不同厂商的异构模型以提升交叉审查效果",
                 ),
               ),
           ),

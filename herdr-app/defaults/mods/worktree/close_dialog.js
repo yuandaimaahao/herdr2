@@ -437,7 +437,7 @@ export class WorktreeCloseController {
       const args = ["pair", "unbind", "--main", localMain, "--force", ...(this.machine ? ["--on", this.machine] : [])];
       const unbindRes = await h2(args, { timeout: 15000 });
       if (unbindRes && unbindRes.code !== 0 && !isNotBoundPairError(unbindRes)) {
-        throw new Error(parseH2ErrorMessage(unbindRes, tr("Failed to unbind paired sub-agent.", "解绑副手失败。")));
+        throw new Error(parseH2ErrorMessage(unbindRes, tr("Failed to unbind Pair.", "解绑 Pair 失败。")));
       }
     }
 
@@ -727,10 +727,10 @@ export class WorktreeCloseController {
       .when(this.isTempWorktree && wtAgents.length > 0, (el) => el.child(
         this.renderAgentsList(t, mono, {
           sectionId: "wt-close-sub-agents",
-          title: tr(`Paired sub-agent(s) (${wtAgents.length})`, `关联副手智能体（${wtAgents.length}）`),
+          title: tr(`Paired Pair(s) (${wtAgents.length})`, `关联 Pair 智能体（${wtAgents.length}）`),
           warning: tr(
             `Closing this temporary worktree will also close ${wtAgents.length} paired sub-agent(s) simultaneously.`,
-            `关闭此临时工作树将同步关闭以下 ${wtAgents.length} 个关联副手智能体。`,
+            `关闭此临时工作树将同步关闭以下 ${wtAgents.length} 个关联 Pair 智能体。`,
           ),
           list: wtAgents,
           accentColor: "#f59e0b",
@@ -910,7 +910,7 @@ export class WorktreeCloseController {
               .when(!this.loading && d.dirtyCount > 0, (el) => el.child(badge(tr(`${d.dirtyCount} uncommitted`, `${d.dirtyCount} 处未提交`), "#f59e0b", "#f59e0b22")))
               .when(!this.loading && !d.hasDiff, (el) => el.child(badge(tr("No diff with parent", "与上级无差异"), "#22c55e", "#22c55e1c")))
               .when(wtAgents.length > 0, (el) => el.child(badge(
-                this.isTempWorktree ? tr(`${wtAgents.length} sub-agent(s)`, `${wtAgents.length} 个副手`) : tr(`${wtAgents.length} agent(s)`, `${wtAgents.length} 个智能体`),
+                this.isTempWorktree ? tr(`${wtAgents.length} Pair(s)`, `${wtAgents.length} 个 Pair`) : tr(`${wtAgents.length} agent(s)`, `${wtAgents.length} 个智能体`),
                 t.muted, t.background,
               ))),
           ),

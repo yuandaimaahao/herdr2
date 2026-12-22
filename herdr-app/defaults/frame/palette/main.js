@@ -84,7 +84,7 @@ const TITLE_ZH = {
   "Show terminal and chat side by side": "左右并排显示终端和对话",
   "Toggle chat & terminal view": "切换对话视图 / 原始终端",
   "Context Handoff": "上下文接力",
-  "Pair Mode (CLI Sub-Agent)": "主从协同（CLI 副手）",
+  "Pair Mode (CLI Sub-Agent)": "Pair 协同（CLI）",
   "Catch-up Briefing": "打开待办简报",
 };
 

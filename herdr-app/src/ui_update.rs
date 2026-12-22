@@ -289,6 +289,20 @@ pub fn check_manifest_from(app_dir: &Path, releases: &str) -> Result<Option<UiMa
         st.available = None;
         return Ok(None);
     }
+    let already_staged = staged_receipt(app_dir)
+        .is_some_and(|s| s.version == manifest.version && s.sha256.eq_ignore_ascii_case(&manifest.sha256));
+    if !already_staged
+        && (manifest.url.trim().is_empty()
+            || manifest.sha256.trim().is_empty()
+            || !crate::update_probe::artifact_ready(&manifest.url)?)
+    {
+        tracing::info!("ui_update: artifact not ready for {} at {}; suppressing notice", manifest.version, manifest.url);
+        let mut st = STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.ready = None;
+        st.ready_notes = None;
+        st.available = None;
+        return Ok(None);
+    }
     let mut st = STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     st.ready = Some(manifest.version.clone());
     st.ready_notes = manifest.notes.clone();

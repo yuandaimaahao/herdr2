@@ -52,6 +52,12 @@ function normalizeWsKey(cwd) {
   return !stripped && s.startsWith("/") ? "/" : stripped;
 }
 
+const _pairDialogCache = {
+  configByMachine: new Map(),
+  catalogByMachine: new Map(),
+  statusByMain: new Map(),
+};
+
 export default class PairDialog extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -79,6 +85,8 @@ export default class PairDialog extends View {
     this.mainLocal = local;
     this.mainFull = resolvedMain;
     this.loading = true;
+    this._statusPromise = null;
+    this._userEdited = false;
     this.busy = null;
     this.error = null;
     this.notice = null;
@@ -89,7 +97,9 @@ export default class PairDialog extends View {
     this.worktreeDiscardConfirmId = null;
     this.pairConfig = {};
     this.autoBindNew = false;
-    this.mainCwd = "";
+    const liveTerms = typeof terminals === "function" ? terminals() : [];
+    const initTerm = liveTerms.find((x) => x.address === this.mainFull);
+    this.mainCwd = String(initTerm?.cwd || "").trim();
     this.hasWorkspaceOverride = false;
     this.expandedDispatchId = null;
     this.diffCache = {};
@@ -97,7 +107,11 @@ export default class PairDialog extends View {
     this.rollbackPreview = null;
     this.rollbackForceConfirmId = null;
     this.rollbackErrorHint = null;
-    this.catalog = {};
+    const machineKey = this.machine || "";
+    this.catalog = mergeAgentCatalogs(
+      _pairDialogCache.catalogByMachine.get(machineKey) || {},
+      extractLiveAcpCatalog(liveTerms, this.machine, DEFAULT_ACP_ALIAS),
+    );
     this.probingModels = false;
 
     this.kind = "cli";
@@ -124,7 +138,7 @@ export default class PairDialog extends View {
     this.reviewerModelPickerOpen = false;
 
     this.taskRead = 0;
-    this.replyInput = InputState.new({ value: "", placeholder: tr("Reply to worker…", "答复副手…") });
+    this.replyInput = InputState.new({ value: "", placeholder: tr("Reply to worker…", "答复 Pair…") });
     this.replyTargetId = null;
     this.replySelectedByMsg = Object.create(null);
     this.replySubmittedIds = Object.create(null);
@@ -139,11 +153,13 @@ export default class PairDialog extends View {
       value: "",
       placeholder: tr("Optional custom CLI launch args (e.g. my-cli --yolo)…", "可选自定义 CLI 启动命令或附加参数…"),
     });
+    this.customArgsInput.on?.("change", () => { this._userEdited = true; });
 
     this.reviewerCustomArgsInput = InputState.new({
       value: "",
       placeholder: tr("Optional reviewer CLI args (e.g. --strict)…", "可选审查员 CLI 附加参数…"),
     });
+    this.reviewerCustomArgsInput.on?.("change", () => { this._userEdited = true; });
 
     this.customModelInput = InputState.new({
       value: "",
@@ -179,6 +195,24 @@ export default class PairDialog extends View {
 
     this.handle = cx.focus_handle();
     this.handle.focus();
+    const cachedCfg = _pairDialogCache.configByMachine.get(machineKey);
+    if (cachedCfg) this.applyConfigMeta(cachedCfg);
+    const cachedStatus = (!p.awaitUnbind && this.mainFull) ? _pairDialogCache.statusByMain.get(this.mainFull) : null;
+    if (cachedStatus) {
+      taskUi.install(this, cachedStatus);
+      this.applyHydratedSpec(this.binding?.spec ?? cachedStatus?.suggestedDefault ?? null);
+    } else if (!p.awaitUnbind) {
+      const lblAgent = String(initTerm?.labels?.["pair.agent"] || "").trim();
+      if (lblAgent) {
+        this.bound = true;
+        this.agent = normalizeCliPreset(lblAgent, "codex");
+      } else if (cachedCfg) {
+        const wsMap = cachedCfg?.workspaces && typeof cachedCfg.workspaces === "object" ? cachedCfg.workspaces : {};
+        const normCwd = normalizeWsKey(this.mainCwd);
+        const wsKey = normCwd ? Object.keys(wsMap).find((k) => normalizeWsKey(k) === normCwd) : null;
+        this.applyHydratedSpec((wsKey ? wsMap[wsKey] : null) ?? cachedCfg?.defaultSub ?? null);
+      }
+    }
 
     cx.spawn(async (cx) => {
       await this.refresh(cx);
@@ -216,61 +250,98 @@ export default class PairDialog extends View {
   }
 
   selectAgent(preset) {
+    this._userEdited = true;
     if (this.agent === preset) return;
     this.agent = preset;
-    this.model = "";
-    this.effort = "";
-    this.fast = false;
-    this.modelPickerOpen = false;
+    this.model = this.effort = "";
+    this.fast = this.modelPickerOpen = false;
     this.customModelInput?.set_value?.("");
   }
 
-  selectModel(modelId) {
+  _setModel(isRev, modelId) {
+    this._userEdited = true;
     const clean = String(modelId ?? "").trim();
-    this.model = clean;
-    this.customModelInput?.set_value?.("");
-    const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
-    if (caps.disableEffort) {
-      this.effort = "";
-    } else if (this.effort && !caps.efforts.includes(this.effort)) {
-      this.effort = "";
+    const agent = isRev ? this.reviewerAgent : this.agent;
+    const effortKey = isRev ? "reviewerEffort" : "effort";
+    if (isRev) {
+      this.reviewerModel = clean;
+      this.reviewerCustomModelInput?.set_value?.("");
+    } else {
+      this.model = clean;
+      this.customModelInput?.set_value?.("");
     }
-    if (caps.disableFast) {
-      this.fast = false;
-    }
+    const caps = resolvePairModelCapabilities(agent, clean, this.catalog);
+    if (caps.disableEffort || (this[effortKey] && !caps.efforts.includes(this[effortKey]))) this[effortKey] = "";
+    if (caps.disableFast) this[isRev ? "reviewerFast" : "fast"] = false;
   }
+
+  selectModel(modelId) { this._setModel(false, modelId); }
 
   selectReviewerAgent(preset) {
+    this._userEdited = true;
     this.reviewerAgent = preset;
-    this.reviewerModel = "";
-    this.reviewerEffort = "";
-    this.reviewerFast = false;
-    this.reviewerModelPickerOpen = false;
+    this.reviewerModel = this.reviewerEffort = "";
+    this.reviewerFast = this.reviewerModelPickerOpen = false;
     this.reviewerCustomModelInput?.set_value?.("");
   }
 
-  selectReviewerModel(modelId) {
-    const clean = String(modelId ?? "").trim();
-    this.reviewerModel = clean;
-    this.reviewerCustomModelInput?.set_value?.("");
-    const caps = resolvePairModelCapabilities(this.reviewerAgent, this.reviewerModel, this.catalog);
-    if (caps.disableEffort) {
-      this.reviewerEffort = "";
-    } else if (this.reviewerEffort && !caps.efforts.includes(this.reviewerEffort)) {
-      this.reviewerEffort = "";
-    }
-    if (caps.disableFast) {
-      this.reviewerFast = false;
-    }
-  }
+  selectReviewerModel(modelId) { this._setModel(true, modelId); }
 
   toggleReviewer(cx) {
+    this._userEdited = true;
     this.reviewerEnabled = !this.reviewerEnabled;
     if (this.reviewerEnabled) {
       // Cross-model default: prefer a reviewer from a different vendor than the sub-agent.
       this.reviewerAgent = pickHeterogeneousReviewerAgent(this.agent, this.reviewerAgent);
     }
     cx.notify();
+  }
+
+  applyConfigMeta(cfgData) {
+    this.pairConfig = cfgData ?? {};
+    this.autoBindNew = Boolean(cfgData?.autoBindNewSessions);
+    const curTerm = typeof terminals === "function" ? terminals().find((x) => x.address === this.mainFull) : null;
+    this.mainCwd = String(this.binding?.cwd || curTerm?.cwd || this.mainCwd || "").trim();
+    const normCwd = normalizeWsKey(this.mainCwd);
+    const wsMap = cfgData?.workspaces && typeof cfgData.workspaces === "object" ? cfgData.workspaces : {};
+    this.hasWorkspaceOverride = Boolean(
+      normCwd && Object.keys(wsMap).some((k) => normalizeWsKey(k) === normCwd),
+    );
+  }
+
+  applyHydratedSpec(spec) {
+    if (spec) {
+      this.kind = "cli";
+      this.agent = normalizeCliPreset(spec.agent || "codex", "codex");
+      this.model = String(spec.model || "");
+      this.effort = String(spec.effort || "");
+      this.hadModel = Boolean(this.model);
+      this.hadEffort = Boolean(this.effort);
+      this.fast = false;
+      this.permissions = String(spec.permissions || "approve-all");
+      if (!["approve-all", "ask"].includes(this.permissions)) {
+        this.permissions = "ask";
+      }
+      this.sandbox = spec.sandbox !== false;
+      this.autoCheckpoint = spec.autoCheckpoint !== false;
+      this.autoSyncContext = spec.autoSyncContext !== false;
+      this.customModelInput?.set_value?.("");
+      this.customArgsInput?.set_value?.(Array.isArray(spec.argv) ? spec.argv.join(" ") : "");
+    }
+    const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
+    if (caps.disableEffort) this.effort = "";
+    this.fast = false;
+    if (typeof hydrateReviewerState === "function") {
+      Object.assign(this, hydrateReviewerState(spec, this));
+      this.reviewerCustomModelInput?.set_value?.("");
+      this.reviewerCustomArgsInput?.set_value?.(
+        Array.isArray(spec?.reviewer?.argv) ? spec.reviewer.argv.join(" ") : "",
+      );
+      const revCaps = resolvePairModelCapabilities(this.reviewerAgent, this.reviewerModel, this.catalog);
+      if (revCaps.disableEffort) this.reviewerEffort = "";
+      this.reviewerKind = "cli";
+      this.reviewerFast = false;
+    }
   }
 
   async callPair(args, timeout = 30000) {
@@ -300,41 +371,52 @@ export default class PairDialog extends View {
   }
 
   async refresh(cx) {
-    this.taskRead++;
-    this.loading = true;
+    const serial = ++this.taskRead;
+    this.loading = false;
     this.error = null;
-    // Seed Grok/Cursor models from live ACP sessions immediately, before `drove probe` resolves.
+    const machineKey = this.machine || "";
     this.catalog = mergeAgentCatalogs(this.catalog, extractLiveAcpCatalog(terminals(), this.machine, DEFAULT_ACP_ALIAS));
     cx?.notify?.();
-    try {
-      let statusData = this.mainLocal ? await this.callPair(["status", "--main", this.mainLocal]) : { bound: false };
 
-      // If the user just closed the previous sub-agent and immediately clicked `+ Pair` while
-      // `pair.unbind` is still finishing on Core, wait briefly until Core reflects the unbind so
-      // re-adding opens with the exact same clean `Bind Sub-Agent` flow as the first time.
+    const statusJob = (async () => {
+      let statusData = this.mainLocal ? await this.callPair(["status", "--main", this.mainLocal]) : { bound: false };
       if (this.mainLocal && Boolean(props()?.awaitUnbind) && Boolean(statusData?.bound)) {
         for (let attempt = 0; attempt < 25 && Boolean(statusData?.bound); attempt++) {
-          if (typeof cx?.sleep === "function") {
-            await cx.sleep(100);
-          } else {
-            break;
-          }
+          if (typeof cx?.sleep === "function") await cx.sleep(100);
+          else break;
           const next = await this.callPair(["status", "--main", this.mainLocal]).catch(() => null);
           if (next) statusData = next;
         }
       }
-
+      if (serial !== this.taskRead) return null;
+      if (this.mainFull) _pairDialogCache.statusByMain.set(this.mainFull, statusData);
       taskUi.install(this, statusData);
+      this.loading = false;
+      const curTerm = terminals().find((x) => x.address === this.mainFull);
+      this.mainCwd = String(this.binding?.cwd || curTerm?.cwd || this.mainCwd || "").trim();
+      if (!this.manualCliMain && !this._userEdited) {
+        this.applyHydratedSpec(this.binding?.spec ?? statusData?.suggestedDefault ?? null);
+      }
+      cx?.notify?.();
+      return statusData;
+    })();
+    this._statusPromise = statusJob;
+
+    try {
+      const statusData = await statusJob;
+      if (!statusData || serial !== this.taskRead) return;
       if (this.manualCliMain) {
         this.worktreeReport = this.bound ? await this.callPair(["worktrees"]).catch(() => null) : null;
         return;
       }
 
+      // Secondary metadata (`config`, `worktrees`, `drove probe`) never blocks binding.
       const [cfgData, worktreesData, probeRes] = await Promise.all([
         this.callPair(["config"]).catch(() => ({})),
         this.callPair(["worktrees"]).catch(() => null),
         h2(["drove", "probe", ...(this.machine ? ["--on", this.machine] : []), "--json"], { timeout: 15000 }).catch(() => null),
       ]);
+      if (serial !== this.taskRead) return;
       this.worktreeReport = worktreesData;
       let shouldRefreshProbe = false;
       if (probeRes?.code === 0 && probeRes.stdout) {
@@ -344,7 +426,10 @@ export default class PairDialog extends View {
             normalizeCatalogMap(probe?.agents, DEFAULT_ACP_ALIAS),
             extractLiveAcpCatalog(terminals(), this.machine, DEFAULT_ACP_ALIAS),
           );
-          this.catalog = Object.keys(merged).length > 0 ? merged : this.catalog;
+          if (Object.keys(merged).length > 0) {
+            this.catalog = merged;
+            _pairDialogCache.catalogByMachine.set(machineKey, merged);
+          }
           cx?.notify?.();
           shouldRefreshProbe = needsCatalogFullProbe(probe, this.catalog) && !checking();
         } catch {}
@@ -365,6 +450,7 @@ export default class PairDialog extends View {
               );
               if (Object.keys(fresh).length > 0) {
                 this.catalog = fresh;
+                _pairDialogCache.catalogByMachine.set(machineKey, fresh);
               }
             }
           } catch {} finally {
@@ -374,73 +460,43 @@ export default class PairDialog extends View {
         });
       }
 
-      this.pairConfig = cfgData ?? {};
-      this.autoBindNew = Boolean(cfgData?.autoBindNewSessions);
-      const curTerm = terminals().find((x) => x.address === this.mainFull);
-      this.mainCwd = String(this.binding?.cwd || curTerm?.cwd || "").trim();
-      const normCwd = normalizeWsKey(this.mainCwd);
-      const wsMap = cfgData?.workspaces && typeof cfgData.workspaces === "object" ? cfgData.workspaces : {};
-      this.hasWorkspaceOverride = Boolean(
-        normCwd && Object.keys(wsMap).some((k) => normalizeWsKey(k) === normCwd),
-      );
-
-      const spec = this.binding?.spec ?? statusData?.suggestedDefault ?? null;
-      if (spec) {
-        // Legacy specs may still carry kind=acp or ACP-only presets/permissions; normalize to CLI.
-        this.kind = "cli";
-        this.agent = normalizeCliPreset(spec.agent || "codex", "codex");
-        this.model = String(spec.model || "");
-        this.effort = String(spec.effort || "");
-        this.hadModel = Boolean(this.model);
-        this.hadEffort = Boolean(this.effort);
-        this.fast = false;
-        this.permissions = String(spec.permissions || "approve-all");
-        if (!["approve-all", "ask"].includes(this.permissions)) {
-          this.permissions = "ask";
-        }
-        this.sandbox = spec.sandbox !== false;
-        this.autoCheckpoint = spec.autoCheckpoint !== false;
-        this.autoSyncContext = spec.autoSyncContext !== false;
-        this.customModelInput?.set_value?.("");
-        this.customArgsInput?.set_value?.(Array.isArray(spec.argv) ? spec.argv.join(" ") : "");
+      if (cfgData && Object.keys(cfgData).length > 0) {
+        _pairDialogCache.configByMachine.set(machineKey, cfgData);
       }
-      const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
-      if (caps.disableEffort) this.effort = "";
-      this.fast = false;
-
-      // Reviewer config rides on the same spec (`spec.reviewer`); off when absent.
-      Object.assign(this, hydrateReviewerState(spec, this));
-      this.reviewerCustomModelInput?.set_value?.("");
-      // Backfill reviewer CLI custom args so saving/updating never wipes existing reviewer argv (#9).
-      this.reviewerCustomArgsInput?.set_value?.(
-        Array.isArray(spec?.reviewer?.argv) ? spec.reviewer.argv.join(" ") : "",
-      );
-      const revCaps = resolvePairModelCapabilities(this.reviewerAgent, this.reviewerModel, this.catalog);
-      if (revCaps.disableEffort) this.reviewerEffort = "";
-      this.reviewerKind = "cli";
-      this.reviewerFast = false;
+      this.applyConfigMeta(cfgData);
+      if (!this._userEdited) {
+        const spec = this.binding?.spec ?? statusData?.suggestedDefault ?? null;
+        if (spec) this.applyHydratedSpec(spec);
+      }
     } catch (e) {
-      this.taskStale = true;
-      this.error = String(e?.message || e);
+      if (serial === this.taskRead) {
+        this.taskStale = true;
+        this.error = String(e?.message || e);
+      }
     } finally {
+      if (this._statusPromise === statusJob) this._statusPromise = null;
       this.loading = false;
       cx?.notify?.();
     }
   }
 
   async doBind(cx, saveMode = "bind") {
-    if (this.busy || this.loading || this.manualCliMain || taskUi.unavailable(this.binding)) return;
+    if (this.busy || this.manualCliMain || taskUi.unavailable(this.binding)) return;
     if ((saveMode === "bind" || !saveMode) && !this.mainLocal) return;
+    if (this.loading && !this._statusPromise) return;
     this.busy = saveMode;
     this.error = null;
     this.notice = null;
     cx.notify();
     try {
+      if (this.loading && this._statusPromise) {
+        await this._statusPromise.catch(() => {});
+        if (this.manualCliMain || taskUi.unavailable(this.binding)) return;
+      }
       const caps = resolvePairModelCapabilities(this.agent, this.model, this.catalog);
       const model = String(this.model ?? "").trim();
       const isCli = true;
       const common = buildSubBindArgs(this, caps);
-      // Reviewer flags (`--no-reviewer` when the toggle is off, keeping earlier config explicit).
       common.push(
         ...buildReviewerBindArgs(this, this.catalog, String(this.reviewerCustomArgsInput?.value?.() ?? "")),
       );
@@ -452,16 +508,12 @@ export default class PairDialog extends View {
         : "";
       if (saveMode === "save_default" || saveMode === true) {
         await this.callPair(["config-set", "--auto-bind", String(this.autoBindNew), ...common]);
-        this.notice = tr("Saved as global default Pair sub-agent.", "已保存为全局默认副 Agent 配置。");
-        if (typeof notify === "function") {
-          notify({ title: tr("Pair Default Saved", "默认副手已保存"), body: `${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}${revTag}`, level: "info" });
-        }
+        this.notice = tr("Saved as global default Pair sub-agent.", "已保存为全局默认 Pair 配置。");
+        notify?.({ title: tr("Pair Default Saved", "默认 Pair 已保存"), body: `${this.agent}${kindBadge}${model ? ` (${model})` : ""}${revTag}`, level: "info" });
       } else if (saveMode === "save_workspace" && this.mainCwd) {
         await this.callPair(["config-set", "--workspace", this.mainCwd, ...common]);
-        this.notice = tr(`Saved default Pair sub-agent for ${this.mainCwd}.`, `已保存当前工作区 (${this.mainCwd}) 默认副手配置。`);
-        if (typeof notify === "function") {
-          notify({ title: tr("Workspace Pair Saved", "工作区默认副手已保存"), body: `${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}${revTag}`, level: "info" });
-        }
+        this.notice = tr(`Saved default Pair sub-agent for ${this.mainCwd}.`, `已保存当前工作区 (${this.mainCwd}) 默认 Pair 配置。`);
+        notify?.({ title: tr("Workspace Pair Saved", "工作区默认 Pair 已保存"), body: `${this.agent}${kindBadge}${model ? ` (${model})` : ""}${revTag}`, level: "info" });
       } else {
         const bindArgs = ["bind", "--main", this.mainLocal, ...common];
         if (this.mainCwd) bindArgs.push("--cwd", this.mainCwd);
@@ -469,51 +521,40 @@ export default class PairDialog extends View {
         if (!res?.subAddr) {
           this.error = String(res?.lastError || "").trim() || tr(
             "Binding saved, but the sub-agent could not start because the isolated workspace is not ready.",
-            "绑定已保存，但隔离工作区尚未就绪，副手未能启动。",
+            "绑定已保存，但隔离工作区尚未就绪，Pair 未能启动。",
           );
-          if (typeof notify === "function") {
-            notify({
-              title: tr("Pair Sub-Agent Not Started", "副手未能启动"),
-              body: this.error,
-              level: "error",
-            });
-          }
+          notify?.({ title: tr("Pair Sub-Agent Not Started", "Pair 未能启动"), body: this.error, level: "error" });
           return;
         }
         const subTag = res?.subAddr ? ` [${res.subAddr}]` : "";
         const bindStatus = String(res?.status || "").toLowerCase();
+        if (this.mainFull) {
+          _pairDialogCache.statusByMain.set(this.mainFull, { bound: true, binding: res, manualCliMain: false });
+        }
         if (bindStatus === "awaiting_user" || bindStatus === "starting") {
-          this.bound = true;
-          this.binding = res;
-          this.taskStale = false;
           taskUi.install?.(this, { bound: true, binding: res, manualCliMain: false });
           this.bound = true;
           this.binding = res;
+          this.taskStale = false;
           this.notice = String(res?.startupMessage || "").trim() || (bindStatus === "awaiting_user"
-            ? tr("Worker started but needs your action in its terminal.", "副手已启动，但需要在终端中处理启动确认。")
-            : tr("Worker is starting…", "副手正在启动…"));
-          if (typeof notify === "function") {
-            notify({
-              title: bindStatus === "awaiting_user"
-                ? tr("Worker Awaiting Action", "副手等待处理")
-                : tr("Worker Starting", "副手启动中"),
-              body: `${this.mainFull} → ${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}${revTag}${subTag} · ${this.notice}`,
-              level: "info",
-            });
-          }
+            ? tr("Worker started but needs your action in its terminal.", "Pair 已启动，但需要在终端中处理启动确认。")
+            : tr("Worker is starting…", "Pair 正在启动…"));
+          notify?.({
+            title: bindStatus === "awaiting_user" ? tr("Worker Awaiting Action", "Pair 等待处理") : tr("Worker Starting", "Pair 启动中"),
+            body: `${this.mainFull} → ${this.agent}${kindBadge}${model ? ` (${model})` : ""}${revTag}${subTag} · ${this.notice}`,
+            level: "info",
+          });
           cx.notify();
           return;
         }
         const hookHint = taskUi.awaitingFirstDispatch(this.mainLocal, res) && res.fullSpecInjectedEpoch < res.bindingEpoch
           ? tr(" · If the next message misses Pair, check the Pair panel for hook status.", " · 若下一轮未收到协作提示，可在 Pair 面板查看钩子状态。")
           : "";
-        if (typeof notify === "function") {
-          notify({
-            title: tr("Paired CLI Sub-Agent", "已绑定 CLI 副 Agent"),
-            body: `${this.mainFull} → ${this.agent}${kindBadge}${model ? ` (${model})` : ""}${fastTag}${revTag}${subTag}${hookHint}`,
-            level: "info",
-          });
-        }
+        notify?.({
+          title: tr("Paired CLI Sub-Agent", "已绑定 CLI Pair"),
+          body: `${this.mainFull} → ${this.agent}${kindBadge}${model ? ` (${model})` : ""}${revTag}${subTag}${hookHint}`,
+          level: "info",
+        });
         closeOverlay(props()?.overlay);
         return;
       }
@@ -522,9 +563,7 @@ export default class PairDialog extends View {
       const msg = String(e?.message || e);
       const hint = String(e?.hint || "").trim();
       this.error = hint && !msg.includes(hint) ? `${msg}\n${hint}` : msg;
-      if (typeof notify === "function") {
-        notify({ title: tr("Pair Bind Failed", "绑定副手失败"), body: this.error, level: "error" });
-      }
+      notify?.({ title: tr("Pair Bind Failed", "绑定 Pair 失败"), body: this.error, level: "error" });
     } finally {
       this.busy = null;
       cx.notify();
@@ -653,7 +692,7 @@ export default class PairDialog extends View {
       : res?.mode === "v2-discard" ? tr("Isolated checkout discarded.", "已丢弃隔离工作区。")
       : tr(
       `Rolled back dispatch ${res?.dispatchId || dispatchId || ""}${res?.surgical ? " (sub-authored patch reversed)" : " (full snapshot)"}.`,
-      `已回滚派发 ${res?.dispatchId || dispatchId || ""}${res?.surgical ? "（仅反转副手补丁）" : "（完整快照恢复）"}。`,
+      `已回滚派发 ${res?.dispatchId || dispatchId || ""}${res?.surgical ? "（仅反转 Pair 补丁）" : "（完整快照恢复）"}。`,
     );
     this.notice = msg;
     if (typeof notify === "function") {
@@ -888,8 +927,8 @@ export default class PairDialog extends View {
                       .text_size(14.5)
                       .font_semibold()
                       .child(
-                        this.manualCliMain ? tr("Pair Mode", "主从协同")
-                          : tr("Pair Mode · CLI Sub-Agent", "主从双 Agent 协同（CLI 副手）"),
+                        this.manualCliMain ? tr("Pair Mode", "Pair 协同")
+                          : tr("Pair Mode · CLI Sub-Agent", "Pair 协同（CLI）"),
                       ),
                   )
                   .child(
@@ -898,7 +937,7 @@ export default class PairDialog extends View {
                       .text_color(t.muted)
                       .child(
                         this.manualCliMain ? mainTitle
-                          : tr(`Main session: ${mainTitle} · Sub-agent runs in background CLI PTY`, `主会话：${mainTitle} · 副 Agent 运行于后台静默 CLI 终端`),
+                          : tr(`Main session: ${mainTitle} · Sub-agent runs in background CLI PTY`, `主会话：${mainTitle} · Pair 运行于后台静默 CLI 终端`),
                       ),
                   ),
               )
@@ -981,8 +1020,8 @@ export default class PairDialog extends View {
                         .text_color(t.muted)
                         .child(
                           pairMains.length > 0
-                            ? tr("Select a running main agent below to bind a sub-agent, or save global defaults.", "请选择下方运行中的主智能体绑定副手，或先预设全局默认配置。")
-                            : tr("Start a supported CLI main agent first to bind a Pair sub-agent.", "请先启动受支持的 CLI 主智能体，即可为其绑定专属副手。"),
+                            ? tr("Select a running main agent below to bind a sub-agent, or save global defaults.", "请选择下方运行中的主智能体绑定 Pair，或先预设全局默认配置。")
+                            : tr("Start a supported CLI main agent first to bind a Pair sub-agent.", "请先启动受支持的 CLI 主智能体，即可为其绑定 Pair。"),
                         ),
                     )
                     .when(pairMains.length > 0, (mEl) =>
@@ -1060,7 +1099,7 @@ export default class PairDialog extends View {
               .gap(6)
               .when(subLive, (el) =>
                 el.child(
-                  this.pill("pair-act-peek", tr("Peek Sub-Agent", "查看副手"), false, () => {
+                  this.pill("pair-act-peek", tr("Peek Pair", "查看 Pair"), false, () => {
                     closeOverlay(props()?.overlay);
                     run("terminal.peek", { terminal: subAddrFull });
                   }),
@@ -1091,7 +1130,7 @@ export default class PairDialog extends View {
               .when(this.bound && !blocked, (el) =>
                 el.child(
                   this.pill("pair-act-reset", tr("Reset", "重置上下文"), false, (_e, cx) => {
-                    this.doSimpleAction(cx, "reset", ["reset", "--main", this.mainLocal], tr("Sub-agent context reset.", "已重置副手上下文。"));
+                    this.doSimpleAction(cx, "reset", ["reset", "--main", this.mainLocal], tr("Pair context reset.", "已重置 Pair 上下文。"));
                   }),
                 ),
               )
@@ -1131,15 +1170,15 @@ export default class PairDialog extends View {
                 el.child(
                   this.pill(
                     "pair-act-bind",
-                    this.loading ? tr("Checking Pair…", "正在检查 Pair…") : this.busy === "bind"
+                    this.busy === "bind"
                       ? tr("Binding…", "绑定中…")
                       : this.bound
                         ? (String(this.binding?.status || "").toLowerCase() === "error"
-                          ? tr("Retry Sub-Agent", "重试启动副手")
+                          ? tr("Retry Pair", "重试启动 Pair")
                           : String(this.binding?.status || "").toLowerCase() === "starting"
-                            ? tr("Restart Sub-Agent", "重新启动副手")
-                            : tr("Update Pair", "更新副手"))
-                        : tr("Bind Sub-Agent", "绑定副手"),
+                            ? tr("Restart Pair", "重新启动 Pair")
+                            : tr("Update Pair", "更新 Pair"))
+                        : tr("Bind Pair", "绑定 Pair"),
                     true,
                     (_e, cx) => {
                       this.doBind(cx, "bind");

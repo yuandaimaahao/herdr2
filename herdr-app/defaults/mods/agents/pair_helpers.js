@@ -41,7 +41,7 @@ export function lineageBadgeInfo(rec) {
     return { label: tr("Review", "审查"), color: "#06b6d4", bg: "#06b6d422", border: "#06b6d455" };
   }
   if (rec?.labels?.["pair.role"] === "sub") {
-    return { label: tr("Pair", "副手"), color: "#f59e0b", bg: "#f59e0b22", border: "#f59e0b55" };
+    return { label: "Pair", color: "#f59e0b", bg: "#f59e0b22", border: "#f59e0b55" };
   }
   const kind = String(rec?.lineage?.kind || "").toLowerCase();
   if (kind === "side-chat" || kind === "side_chat") {
@@ -100,11 +100,11 @@ export function synthesizePairPendingKids(all, addr, kids = []) {
       if (parentPairStatus) labels["pair.status"] = parentPairStatus;
       if (parentPairError) labels["pair.error"] = parentPairError;
       const pendingReason = parentPairStatus === "starting"
-        ? tr("Preparing and starting paired sub-agent…", "正在准备并启动副手…")
+        ? tr("Preparing and starting paired Pair…", "正在准备并启动 Pair…")
         : parentPairStatus === "awaiting_user"
-          ? tr("Paired sub-agent needs your action in its terminal", "副手等待你在终端中处理启动确认")
+          ? tr("Pair needs your action in its terminal", "Pair 等待你在终端中处理启动确认")
           : parentPairStatus === "error"
-            ? tr("Paired sub-agent failed to start", "副手启动失败")
+            ? tr("Pair failed to start", "Pair 启动失败")
             : null;
       out.push({
         address: `pair-pending:${addr}`,
@@ -170,10 +170,10 @@ function launchPendingPairChild(k, ctx, cx, isReviewer) {
   const localMain = slashIdx > 0 ? mainFull.slice(slashIdx + 1) : mainFull;
   const errTitle = isReviewer
     ? tr("Pair Reviewer Launch Failed", "启动审查员失败")
-    : tr("Pair Sub-Agent Launch Failed", "启动副手失败");
+    : tr("Pair Launch Failed", "启动 Pair 失败");
   const errFallback = isReviewer
     ? tr("Could not launch independent reviewer agent.", "无法启动独立审查员 Agent。")
-    : tr("Could not launch paired sub-agent.", "无法启动绑定的副手。");
+    : tr("Could not launch Pair.", "无法启动绑定的 Pair。");
   cx.spawn(async (scx) => {
     try {
       const args = ["pair", "bind", "--main", localMain];
@@ -207,7 +207,7 @@ function launchPendingPairChild(k, ctx, cx, isReviewer) {
             )
             : tr(
               "Workspace isolation is not ready; paired sub-agent could not start.",
-              "隔离工作区尚未就绪，无法启动绑定的副手。",
+              "隔离工作区尚未就绪，无法启动绑定的 Pair。",
             );
           if (typeof notify === "function") {
             notify({ title: errTitle, body: detail || fallback, level: "error" });
@@ -297,7 +297,7 @@ export function renderEmptyPairCard({ v_flex, h_flex, div, svg, t, tr, pairUi, o
         .text_color(t.muted)
         .child(
           pairUi.hasSpaces
-            ? tr("Start or focus a CLI agent, then attach a dedicated sub-agent with isolated worktrees.", "启动或聚焦 CLI 主智能体，即可绑定独立 Worktree 副手。")
+            ? tr("Start or focus a CLI agent, then attach a dedicated Pair with isolated worktrees.", "启动或聚焦 CLI 主智能体，即可绑定独立 Worktree Pair。")
             : tr("Open a workspace or start a main agent to pair with a dedicated sub-agent.", "新建工作区或启动主智能体，即可开启 1 对 1 Pair 协同。"),
         ),
     )
@@ -320,7 +320,7 @@ export function renderEmptyPairCard({ v_flex, h_flex, div, svg, t, tr, pairUi, o
             .cursor_pointer()
             .hover((s) => s.opacity(0.9))
             .on_click(onOpenPair)
-            .child(pairUi.targetMain ? tr("Bind Pair", "绑定副手") : tr("+ Start Agent", "+ 启动智能体")),
+            .child(pairUi.targetMain ? tr("Bind Pair", "绑定 Pair") : tr("+ Start Agent", "+ 启动智能体")),
         )
         .when(!pairUi.hasSpaces, (b) =>
           b.child(

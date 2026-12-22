@@ -57,10 +57,10 @@ export function tempWorktreeSubLabel(wt) {
 export function formatTempWorktreeTooltip(wt, tr = (en) => en) {
   if (!wt) return "";
   const title = wt.label || tempWorktreeLabel(wt) || folderBaseName(wt.worktreeFolder || wt.path || "");
-  const lines = [tr(`Temp worktree: ${title}`, `副手临时工作树：${title}`)];
+  const lines = [tr(`Temp worktree: ${title}`, `Pair 临时工作树：${title}`)];
   const path = wt.worktreeFolder || wt.path || "";
   if (path) lines.push(tr(`Path: ${path}`, `路径：${path}`));
-  if (wt.subAgentName) lines.push(tr(`Sub-agent: ${wt.subAgentName}`, `副手：${wt.subAgentName}`));
+  if (wt.subAgentName) lines.push(tr(`Pair: ${wt.subAgentName}`, `Pair：${wt.subAgentName}`));
   const main = wt.mainAgentName || wt.mainName || "";
   if (main) lines.push(tr(`Main session: ${main}`, `主会话：${main}`));
   return lines.join("\n");

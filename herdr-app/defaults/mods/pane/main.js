@@ -838,13 +838,13 @@ export default class Pane extends View {
                             ? tr(" · error", " · 异常")
                             : "";
           const label = bound
-            ? `${tr("Pair", "副手")} · ${pairAgent}${pairRevAgent ? ` + ${tr("Rev", "审")}:${pairRevAgent}` : ""}${statusSuffix}`
-            : tr("+ Pair", "+ 副手");
+            ? `Pair · ${pairAgent}${pairRevAgent ? ` + ${tr("Rev", "审")}:${pairRevAgent}` : ""}${statusSuffix}`
+            : "+ Pair";
           const tip = bound
             ? (pairSubFull && (pairStatus === "dispatching" || pairStatus === "blocked")
-              ? tr(`Click to Peek live ${pairKind} sub-agent (${pairSubFull}); right-click to manage Pair`, `点击直接 Peek ${pairKind} 副手 (${pairSubFull})；右键管理主从配置`)
-              : tr(`Paired ${pairKind} sub-agent: ${pairAgent} (${pairPhase || "ready"}). Click to manage or Peek.`, `已绑定 ${pairKind} 副手：${pairAgent}（${pairPhase || "ready"}）。点击配置、Peek 或回滚。`))
-            : tr("Bind a paired CLI sub-agent to this main session (1-to-1 Pair Mode)", "为当前主会话绑定一个 CLI 副手（1 对 1 主从协同）");
+              ? tr(`Click to Peek live ${pairKind} Pair (${pairSubFull}); right-click to manage Pair`, `点击直接 Peek ${pairKind} Pair (${pairSubFull})；右键管理 Pair 配置`)
+              : tr(`Paired ${pairKind} Pair: ${pairAgent} (${pairPhase || "ready"}). Click to manage or Peek.`, `已绑定 ${pairKind} Pair：${pairAgent}（${pairPhase || "ready"}）。点击配置、Peek 或回滚。`))
+            : tr("Bind a paired CLI Pair to this main session (1-to-1 Pair Mode)", "为当前主会话绑定一个 CLI Pair（1 对 1 协同）");
           return el.child(
             h_flex()
               .id(`ph-pair-${pane}`)
@@ -1092,7 +1092,7 @@ export default class Pane extends View {
           term?.labels?.["pair.role"] === "reviewer"
             ? tr("Close & disable reviewer", "关闭并停用审查员")
             : term?.labels?.["pair.role"] === "sub"
-              ? tr("Close & unbind sub-agent", "关闭并解绑副手")
+              ? tr("Close & unbind Pair", "关闭并解绑 Pair")
               : tr("Move to recycle bin", "移入回收站"),
           true,
         )))

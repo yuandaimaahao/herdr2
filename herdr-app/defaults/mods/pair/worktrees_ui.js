@@ -119,7 +119,7 @@ export function renderWorktreeAlerts(d, t) {
           .child(
             tr(
               `Protected worktrees retained (${alerts.length})`,
-              `受保护的残留副手工作区（${alerts.length}）`,
+              `受保护的残留 Pair 工作区（${alerts.length}）`,
             ),
           ),
       ),

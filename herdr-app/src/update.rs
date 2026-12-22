@@ -871,9 +871,13 @@ fn check_core_from(base_url: &str) -> Result<(), String> {
             return Err(e);
         }
     };
+    let needs_artifact = core_self_update_capabilities(&core()).0;
     let same = latest.generation == Some(crate::hc::GENERATION);
+    let target_ok = same
+        && newer(&latest.version, have_clean)
+        && (!needs_artifact || crate::update_probe::target_artifact_ready(&latest.targets, &target())?);
     let mut c = CORE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if same && newer(&latest.version, have_clean) {
+    if target_ok {
         c.ready = Some(latest.version);
         c.notes = latest.notes;
     } else if let Some(disk) = disk_ver.as_deref().filter(|d| !have_clean.is_empty() && newer(d, have_clean)) {
@@ -1582,6 +1586,10 @@ fn check_app_manifest_from(root: &Path, releases: &str) -> Result<Option<AppAvai
     let (Some(dl_url), Some(sha)) = (entry["url"].as_str(), entry["sha256"].as_str()) else {
         return Ok(None);
     };
+    if dl_url.trim().is_empty() || sha.trim().is_empty() || !crate::update_probe::artifact_ready(dl_url)? {
+        tracing::info!("app update {version} artifact not ready at {dl_url}; suppressing notice");
+        return Ok(None);
+    }
     Ok(Some(AppAvailable {
         version: version.to_owned(),
         url: dl_url.to_owned(),
@@ -2205,7 +2213,7 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn curl_command() -> Command {
+pub(crate) fn curl_command() -> Command {
     let mut cmd = crate::spawn::command(system("curl"));
     // Windows System32 curl.exe uses Schannel, which fails with CRYPT_E_REVOCATION_OFFLINE
     // when firewalls/proxies block CRL/OCSP endpoints (still verifies TLS certs & hostnames).
@@ -2781,6 +2789,13 @@ fn after_update_managed(status: Result<serde_json::Value, String>) -> bool {
             false
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn current_target() -> String { target() }
+#[cfg(test)]
+pub(crate) fn probe_app_update_for_test(root: &Path, releases: &str) -> Result<Option<String>, String> {
+    Ok(check_app_manifest_from(root, releases)?.map(|a| a.version))
 }
 
 #[cfg(test)]

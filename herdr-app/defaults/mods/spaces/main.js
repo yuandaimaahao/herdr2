@@ -931,7 +931,7 @@ export default class Spaces extends View {
           .when(Boolean(tree), n => n.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
           .when(!tree, n => n.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...(w.name ?? "")][0]?.toUpperCase() ?? "?")))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(virtual && !wt?.isTempWorktree ? t.muted : t.foreground).child(w.name))
-          .when(Boolean(wt?.isTempWorktree && tempWorktreeSubLabel(wt)), n => n.child(div().flex_none().text_size(10).text_color(t.dim).child(`${tr("sub", "副手")} \u00b7 ${tempWorktreeSubLabel(wt)}`)))
+          .when(Boolean(wt?.isTempWorktree && tempWorktreeSubLabel(wt)), n => n.child(div().flex_none().text_size(10).text_color(t.dim).child(`Pair \u00b7 ${tempWorktreeSubLabel(wt)}`)))
           .when(Boolean(wt?.isTempWorktree), n => n.child(div().flex_none().px(4).py(0.5).rounded(3).bg("#f59e0b22").text_size(9.5).font_semibold().text_color("#f59e0b").child(tr("Temp", "临时"))))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
           .when(!tree && childCount > 0, (n) => n.child(renderSpaceFoldToggle(h_flex, div, svg, {

@@ -42,6 +42,7 @@ mod sprites;
 mod terminal;
 mod ui_update;
 mod update;
+mod update_probe;
 #[allow(dead_code)]
 mod vt;
 #[allow(dead_code)]

@@ -298,7 +298,7 @@ export default class NewMenu extends View {
             .border_color(t.accent ?? t.border)
             .text_size(11)
             .text_color(t.foreground)
-            .child(tr("Pair: start an agent below, then attach a sub-agent.", "Pair：请先启动一个智能体作为主会话，即可绑定副手。")),
+            .child(tr("Pair: start an agent below, then attach a Pair.", "Pair：请先启动一个智能体作为主会话，即可绑定 Pair。")),
         ),
       )
       .when(!pairGuide, (el) =>

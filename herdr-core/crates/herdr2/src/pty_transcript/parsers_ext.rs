@@ -23,9 +23,11 @@ pub(crate) fn parse_gemini_json(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
         match m.get("type").and_then(Value::as_str) {
             Some("user") => {
                 let text = extract_gemini_text(m.get("content"));
-                if !text.is_empty() {
+                let mut attachments = media::extract_content_images(m.get("content"));
+                media::merge_dedup_attachments(&mut attachments, media::extract_inline_image_paths(&text));
+                if !text.is_empty() || !attachments.is_empty() {
                     turn += 1;
-                    entries.push(Entry::User { turn, from: None, text, attachments: vec![], ts_ms });
+                    entries.push(Entry::User { turn, from: None, text, attachments, ts_ms });
                 }
             }
             Some("gemini" | "assistant" | "model") => {
@@ -272,9 +274,11 @@ pub(crate) fn parse_pi_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
         match msg.get("role").and_then(Value::as_str) {
             Some("user") => {
                 let text = extract_gemini_text(msg.get("content"));
-                if !text.is_empty() {
+                let mut attachments = media::extract_content_images(msg.get("content"));
+                media::merge_dedup_attachments(&mut attachments, media::extract_inline_image_paths(&text));
+                if !text.is_empty() || !attachments.is_empty() {
                     turn += 1;
-                    entries.push(Entry::User { turn, from: None, text, attachments: vec![], ts_ms });
+                    entries.push(Entry::User { turn, from: None, text, attachments, ts_ms });
                 }
             }
             Some("assistant") => {
@@ -397,9 +401,10 @@ pub(crate) fn parse_agy_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
                 complete_pending_questions(&mut entries, &mut pending_question_indices);
                 let raw = v.get("content").and_then(Value::as_str).unwrap_or("");
                 let clean = strip_user_request_wrapper(raw);
-                if !clean.is_empty() {
+                let attachments = media::extract_inline_image_paths(&clean);
+                if !clean.is_empty() || !attachments.is_empty() {
                     turn += 1;
-                    entries.push(Entry::User { turn, from: None, text: clean, attachments: vec![], ts_ms });
+                    entries.push(Entry::User { turn, from: None, text: clean, attachments, ts_ms });
                 }
             }
             Some("PLANNER_RESPONSE") => {
@@ -817,15 +822,12 @@ pub(crate) fn parse_cursor_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
                     }
                     _ => {}
                 }
-                if !text_parts.is_empty() {
+                let joined = text_parts.join("\n\n");
+                let mut attachments = media::extract_content_images(Some(content));
+                media::merge_dedup_attachments(&mut attachments, media::extract_inline_image_paths(&joined));
+                if !joined.is_empty() || !attachments.is_empty() {
                     turn += 1;
-                    entries.push(Entry::User {
-                        turn,
-                        from: None,
-                        text: text_parts.join("\n\n"),
-                        attachments: vec![],
-                        ts_ms: last_ts_ms,
-                    });
+                    entries.push(Entry::User { turn, from: None, text: joined, attachments, ts_ms: last_ts_ms });
                 }
             }
             Some("assistant") => {
@@ -1020,15 +1022,12 @@ pub(crate) fn parse_grok_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
                     }
                     _ => {}
                 }
-                if !text_parts.is_empty() {
+                let joined = text_parts.join("\n\n");
+                let mut attachments = media::extract_content_images(Some(content));
+                media::merge_dedup_attachments(&mut attachments, media::extract_inline_image_paths(&joined));
+                if !joined.is_empty() || !attachments.is_empty() {
                     turn += 1;
-                    entries.push(Entry::User {
-                        turn,
-                        from: None,
-                        text: text_parts.join("\n\n"),
-                        attachments: vec![],
-                        ts_ms: last_ts_ms,
-                    });
+                    entries.push(Entry::User { turn, from: None, text: joined, attachments, ts_ms: last_ts_ms });
                 }
             }
             Some("reasoning") => {

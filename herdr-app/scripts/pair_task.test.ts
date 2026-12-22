@@ -96,7 +96,7 @@ for (const lang of ["en", "zh-CN"]) {
     });
     expect(copied).toContain("h2 pair status --compact");
     expect(copied).toContain(zh ? "核实当前会话的 Pair 绑定" : "verify the Pair binding");
-    expect(copied).toContain(zh ? "报告是否已绑定副手及已有任务" : "report any existing task");
+    expect(copied).toContain(zh ? "报告是否已绑定 Pair 及已有任务" : "report any existing task");
     expect(copied).not.toContain("h2 pair dispatch");
     expect(copied).not.toContain(zh ? "开始实施" : "Implement the agreed plan");
     expect(d.notice).toContain(zh ? "请粘贴到主会话" : "Paste into the main session");
@@ -119,7 +119,7 @@ for (const lang of ["en", "zh-CN"]) {
       workerCheck: { status: "passed" }, verify: { ok: false, reason: "assertion failed" } });
     const both = textOf(tree());
     for (const label of ["1.9 s", "requested-model", "observed-model", "assertion failed", ...(zh
-      ? ["已收回执", "副手自验 · 通过", "独立验证 · 未通过", "CLI 状态栏"]
+      ? ["已收回执", "Pair 自验 · 通过", "独立验证 · 未通过", "CLI 状态栏"]
       : ["Receipt received", "Worker check · Passed", "Core check · Failed", "CLI status bar"])]) expect(both).toContain(label);
     delete rec.verify;
     expect(textOf(tree())).toContain(zh ? "无独立验证记录" : "No independent check");
@@ -131,12 +131,12 @@ for (const lang of ["en", "zh-CN"]) {
     rec.receiptState = "not_submitted";
     task.phase = rec.status = "error";
     expect(textOf(tree())).toContain(zh ? "任务未发送" : "Prompt not sent");
-    expect(textOf(tree())).not.toContain(zh ? "副手未报告验证结果" : "No worker report");
+    expect(textOf(tree())).not.toContain(zh ? "Pair 未报告验证结果" : "No worker report");
     rec.receiptState = "stale";
     expect(textOf(tree())).toContain(zh ? "回执不属本次派单" : "Stale receipt");
     delete rec.receiptState;
     task.phase = rec.status = "dispatching";
-    expect(textOf(tree())).not.toContain(zh ? "副手未报告验证结果" : "No worker report");
+    expect(textOf(tree())).not.toContain(zh ? "Pair 未报告验证结果" : "No worker report");
   });
 
   test(lang + " surfaces local-edit drift warning and copies a worker handoff reminder", async () => {
@@ -149,7 +149,7 @@ for (const lang of ["en", "zh-CN"]) {
       localEditDriftFiles: 3,
     };
     const rendered = textOf(tree());
-    expect(rendered).toContain(zh ? "绕过副手直接修改了 3 个本仓文件" : "Main edited 3 repo file(s) directly while worker stayed idle");
+    expect(rendered).toContain(zh ? "绕过 Pair 直接修改了 3 个本仓文件" : "Main edited 3 repo file(s) directly while worker stayed idle");
     let copied = "";
     findById(tree(), "pair-copy-worker-reminder").click({}, { ...cx, write_to_clipboard: (s: string) => { copied = s; } });
     expect(copied).toContain("h2 pair dispatch --from-dirty");
@@ -161,11 +161,11 @@ for (const lang of ["en", "zh-CN"]) {
   test(lang + " distinguishes starting, awaiting-user, ready, failure and not-started worker states", async () => {
     const { ui, tree, d } = await fixture(lang);
     const label = (binding: any) => ui.worker(binding).label;
-    expect(label({ status: "starting", subAddr: null, subLive: false })).toBe(zh ? "副手启动中" : "Worker starting");
-    expect(label({ status: "awaiting_user", subLive: true, subAddr: "a2" })).toBe(zh ? "副手等待处理" : "Awaiting your action");
-    expect(label({ status: "error", subLive: true, subAddr: "a2" })).toBe(zh ? "副手启动失败" : "Worker failed");
-    expect(label({ status: "ready", subLive: true, subAddr: "a2", subState: "idle" })).toBe(zh ? "副手空闲" : "Worker idle");
-    expect(label({ status: "ready", subLive: false, subAddr: null })).toBe(zh ? "副手未启动" : "Worker not started");
+    expect(label({ status: "starting", subAddr: null, subLive: false })).toBe(zh ? "Pair 启动中" : "Worker starting");
+    expect(label({ status: "awaiting_user", subLive: true, subAddr: "a2" })).toBe(zh ? "Pair 等待处理" : "Awaiting your action");
+    expect(label({ status: "error", subLive: true, subAddr: "a2" })).toBe(zh ? "Pair 启动失败" : "Worker failed");
+    expect(label({ status: "ready", subLive: true, subAddr: "a2", subState: "idle" })).toBe(zh ? "Pair 空闲" : "Worker idle");
+    expect(label({ status: "ready", subLive: false, subAddr: null })).toBe(zh ? "Pair 未启动" : "Worker not started");
 
     d.doBind = async () => {};
     d.openWorker = () => {};
@@ -189,7 +189,7 @@ for (const lang of ["en", "zh-CN"]) {
 
   test(lang + " separates idle, waiting, pending and integration outcomes", async () => {
     const { ui, binding, tree, rec, task, click, d } = await fixture(lang);
-    expect(ui.worker(binding).label).toBe(zh ? "副手空闲" : "Worker idle");
+    expect(ui.worker(binding).label).toBe(zh ? "Pair 空闲" : "Worker idle");
     for (const s of zh ? ["待合入", "第 2 轮", "验证通过", "审查已跳过"] : ["Awaiting merge", "Round 2", "Verified", "Review skipped"]) {
       expect(textOf(tree())).toContain(s);
     }
@@ -197,7 +197,7 @@ for (const lang of ["en", "zh-CN"]) {
     task.nextActions = ["live"];
     binding.pendingPermission = { title: "Read config?" };
     binding.pendingQuestion = { questions: [{ question: "Which directory?" }] };
-    expect(ui.worker(binding).label).toBe(zh ? "副手等待回复" : "Worker waiting");
+    expect(ui.worker(binding).label).toBe(zh ? "Pair 等待回复" : "Worker waiting");
     for (const s of ["builder/a2", "Read config?", "Which directory?"]) expect(textOf(tree())).toContain(s);
     for (const id of ["merge", "steer", "finish"]) expect(findById(tree(), "pair-" + id)).toBeNull();
     delete binding.pendingPermission;
@@ -255,7 +255,7 @@ for (const lang of ["en", "zh-CN"]) {
     await click("finish");
     expect(d.notice).toContain(zh ? "无改动" : "no changes");
     rec.workerCheck = { status: "skipped", summary: "missing SDK" };
-    expect(textOf(tree())).toContain(zh ? "副手自验 · 跳过" : "Worker check · Skipped");
+    expect(textOf(tree())).toContain(zh ? "Pair 自验 · 跳过" : "Worker check · Skipped");
     expect(textOf(tree())).toContain("missing SDK");
   });
 
@@ -273,7 +273,7 @@ for (const lang of ["en", "zh-CN"]) {
       newCandidate: "abcdef1234567890", resolvedByWorker: true,
     }, rec);
     expect(rebased).toContain("abcdef123456");
-    expect(rebased).toContain(zh ? "冲突已由副手解决" : "conflicts resolved by worker");
+    expect(rebased).toContain(zh ? "冲突已由 Pair 解决" : "conflicts resolved by worker");
     const conflicted = ui.resultText("rebase", {
       dispatchId: "dp2", status: "conflict", conflictFiles: ["left.rs", "right.rs"],
     }, rec);
@@ -284,7 +284,7 @@ for (const lang of ["en", "zh-CN"]) {
     await click("rebase");
     expect(calls[0]).toEqual(["rebase", "--main", "a1", "--dispatch-id", "dp2"]);
     expect(d.notice).toContain("1234abcd5678");
-    expect(d.notice).toContain(zh ? "冲突已由副手解决" : "resolved by worker");
+    expect(d.notice).toContain(zh ? "冲突已由 Pair 解决" : "resolved by worker");
     expect(d.error).toBeNull();
     expect(findById(tree(), "pair-rebase-delegate")).toBeNull();
 
@@ -304,7 +304,7 @@ for (const lang of ["en", "zh-CN"]) {
       expect(textOf(conflictTree)).toContain(s);
     }
     expect(findById(conflictTree, "pair-rebase-delegate")).toBeTruthy();
-    expect(textOf(findById(conflictTree, "pair-rebase-delegate"))).toContain(zh ? "交给副手解冲突" : "Delegate conflicts");
+    expect(textOf(findById(conflictTree, "pair-rebase-delegate"))).toContain(zh ? "交给 Pair 解冲突" : "Delegate conflicts");
 
     d.reply = () => ({ dispatchId: "dp2", status: "rebased", newBase: "fedcba98765432", newCandidate: "9999abcd0000ffff", resolvedByWorker: true });
     await click("rebase-delegate");

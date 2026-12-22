@@ -4,6 +4,7 @@
 
 mod codebuddy;
 mod discovery;
+mod media;
 mod parsers;
 mod parsers_ext;
 mod pin_heal;
@@ -928,7 +929,7 @@ pub(crate) fn merge_sent_prompts(entries: &mut Vec<Entry>, sent_prompts: &[(u64,
                 turn: (*turn).max(1),
                 from: None,
                 text: text.clone(),
-                attachments: vec![],
+                attachments: media::extract_inline_image_paths(trimmed),
                 ts_ms: *ts_ms,
             });
             recent_user_texts.push(trimmed.to_string());

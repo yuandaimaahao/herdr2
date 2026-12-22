@@ -997,7 +997,7 @@ pub fn record_manual_merge(
     Ok(record)
 }
 
-mod revert;
+pub(crate) mod revert;
 pub use revert::revert_landed;
 pub(crate) use revert::{
     ROUND_FILE_MAX_BYTES, WorktreeState, commit_tree, drop_round_ref, git_attributes_convert, ignored_untracked_path,

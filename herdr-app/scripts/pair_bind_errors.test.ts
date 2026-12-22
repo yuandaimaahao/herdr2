@@ -161,7 +161,7 @@ describe("pair pending row synthesis error propagation", () => {
     const fallback = helpers
       .synthesizePairPendingKids([noErrorMain], "t10", [])
       .find((r: any) => r.address === "pair-pending:t10");
-    expect(fallback.status_reason).toBe("Paired sub-agent failed to start");
+    expect(fallback.status_reason).toBe("Pair failed to start");
   });
 });
 

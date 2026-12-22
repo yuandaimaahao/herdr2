@@ -229,7 +229,7 @@ export async function submitReply(d, cx, rec, msg) {
     }
     d.notice = tr(
       "Reply recorded. Resume the worker explicitly if it is stopped.",
-      "答复已记录。若副手已停止，请主动恢复。",
+      "答复已记录。若 Pair 已停止，请主动恢复。",
     );
   } catch (e) {
     failure = [e?.message || String(e), e?.hint].filter(Boolean).join(" · ");

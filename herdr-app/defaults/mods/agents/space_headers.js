@@ -189,7 +189,7 @@ export function renderWorktreeSubHeader(wt, {
     .child(div().flex_initial().min_w(0).truncate().text_color(isTemp ? t.foreground : t.muted).child(wt.label))
     .when(Boolean(tempSub), (el) => el.child(
       div().flex_none().min_w(0).truncate().text_size(10).text_color(t.dim)
-        .child(`${tr("sub", "副手")} · ${tempSub}`),
+        .child(`Pair · ${tempSub}`),
     ))
     .child(div().flex_1())
     .when(isTemp, (el) => el.child(
@@ -287,7 +287,7 @@ export function renderWorktreeCategoryChildren(group, { t, tr, folded, worktreeH
     .text_size(10)
     .font_medium()
     .text_color(isTemp ? "#f59e0b" : t.dim)
-    .child(isTemp ? tr("Sub-agent temp worktrees", "副手临时工作树") : tr("Formal worktrees", "正式工作树"))
+    .child(isTemp ? tr("Pair temp worktrees", "Pair 临时工作树") : tr("Formal worktrees", "正式工作树"))
     .child(div().text_color(t.dim).child(String(count)));
   const renderWt = (wt) => (wt.isTempWorktree || folded.has(wt.id) ? [worktreeHeader(wt)] : [worktreeHeader(wt), renderGroupBody(wt)]);
   return [

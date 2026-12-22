@@ -106,6 +106,7 @@ export function renderEffortAndFastRow(d, t, caps) {
                       .cursor_pointer()
                       .when(!active, (s) => s.hover((h) => h.bg(t.hover).text_color(t.foreground)))
                       .on_click((_e, cx) => {
+                        d._userEdited = true;
                         d.effort = ef;
                         cx.notify();
                       }),
@@ -127,7 +128,7 @@ export function renderSubConfigFields(d, t, caps) {
           div()
             .text_size(12)
             .text_color(t.muted)
-            .child(tr("CLI Sub-Agent Preset", "选择 CLI 副 Agent 预设")),
+            .child(tr("CLI Pair Preset", "选择 CLI Pair 预设")),
         )
         .child(
           h_flex()
@@ -176,6 +177,7 @@ export function renderSubConfigFields(d, t, caps) {
             .children(
               CLI_PERMS.map((pm) =>
                 d.pill(`pair-pm-${pm.id}`, tr(pm.en, pm.zh), d.permissions === pm.id, (_e, cx) => {
+                  d._userEdited = true;
                   d.permissions = pm.id;
                   cx.notify();
                 }),
@@ -192,16 +194,16 @@ export function renderSubConfigFields(d, t, caps) {
             tr("Auto Checkpoint & Diff", "派发前后自动快照与增量 Diff"),
             tr("Capture hidden Git Refs around every dispatch for clean review & 1-click rollback.", "每次委派自动记录隐藏 Git Ref，返回精准 Diff 并支持一键回滚。"),
             d.autoCheckpoint,
-            (_e, cx) => { d.autoCheckpoint = !d.autoCheckpoint; cx.notify(); },
+            (_e, cx) => { d._userEdited = true; d.autoCheckpoint = !d.autoCheckpoint; cx.notify(); },
           ),
         )
         .child(
           d.toggleRow(
             "pair-tg-sync",
             tr("Auto Sync Main Context on First Turn", "首次委派自动同步主会话上下文"),
-            tr("Distill recent main-agent decisions into the sub-agent on first dispatch.", "首次派发时自动蒸馏主会话近期设计结论，避免副手冷启动失忆。"),
+            tr("Distill recent main-agent decisions into the sub-agent on first dispatch.", "首次派发时自动蒸馏主会话近期设计结论，避免 Pair 冷启动失忆。"),
             d.autoSyncContext,
-            (_e, cx) => { d.autoSyncContext = !d.autoSyncContext; cx.notify(); },
+            (_e, cx) => { d._userEdited = true; d.autoSyncContext = !d.autoSyncContext; cx.notify(); },
           ),
         )
         .child(
@@ -210,14 +212,14 @@ export function renderSubConfigFields(d, t, caps) {
             tr("OS Process Sandbox", "OS 级进程沙盒隔离"),
             tr("Isolate daemon secrets while keeping the current workspace writable.", "屏蔽敏感密钥与后台状态目录写入，同时保留当前工作区可写。"),
             d.sandbox,
-            (_e, cx) => { d.sandbox = !d.sandbox; cx.notify(); },
+            (_e, cx) => { d._userEdited = true; d.sandbox = !d.sandbox; cx.notify(); },
           ),
         )
         .child(
           d.toggleRow(
             "pair-tg-autobind",
-            tr("Auto-Bind New Main Sessions", "新开主会话自动绑定默认副手"),
-            tr("Bind and immediately start your default sub-agent for new supported CLI sessions.", "新启动的受支持 CLI 主会话自动绑定并立即启动默认副手。"),
+            tr("Auto-Bind New Main Sessions", "新开主会话自动绑定默认 Pair"),
+            tr("Bind and immediately start your default sub-agent for new supported CLI sessions.", "新启动的受支持 CLI 主会话自动绑定并立即启动默认 Pair。"),
             d.autoBindNew,
             (_e, cx) => { d.toggleAutoBindNew(cx); },
           ),
@@ -226,7 +228,7 @@ export function renderSubConfigFields(d, t, caps) {
           d.toggleRow(
             "pair-tg-reviewer",
             tr("Independent Reviewer Agent", "开启独立审查员 Agent"),
-            tr("Review the work before integration. Choose access below.", "合入前独立审查副手产出，可在下方选择权限。"),
+            tr("Review the work before integration. Choose access below.", "合入前独立审查 Pair 产出，可在下方选择权限。"),
             d.reviewerEnabled,
             (_e, cx) => { d.toggleReviewer(cx); },
           ),

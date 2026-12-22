@@ -134,7 +134,7 @@ export const skillsAlertsMethods = {
   skills(t, cx) {
     const data = this.skillData ?? {};
     const rawBundled = Array.isArray(data.bundledSkills) ? data.bundledSkills : [
-      { id: "herdr2", summaryEn: "Core h2 CLI orchestration & CLI sub-agents", summaryZh: "核心 h2 CLI 编排与 CLI 副手" },
+      { id: "herdr2", summaryEn: "Core h2 CLI orchestration & CLI Pair", summaryZh: "核心 h2 CLI 编排与 CLI Pair" },
       { id: "pair", summaryEn: "1-to-1 Master/Sub-Agent Pair Mode coordination", summaryZh: "1 对 1 主从协同（Pair Mode）" },
       { id: "drove", summaryEn: "Multi-agent DAG orchestration", summaryZh: "Drove 多智能体 DAG 编排" },
       { id: "drove-add", summaryEn: "Append tasks to active Drove Runs", summaryZh: "向 Drove Run 追加新任务" },

@@ -41,7 +41,7 @@ test("agents temp worktree header shows worktree name as title, sub-agent as sec
   }).node;
   const liveText = textOf(live);
   expect(liveText).toContain("herdr2/task/dp_1");
-  expect(liveText).toContain("副手 · Codex (a_sub)");
+  expect(liveText).toContain("Pair · Codex (a_sub)");
   expect(liveText).toContain("临时");
   expect(liveText).not.toContain("Main CLI");
   expect(live.tooltip).toContain("herdr2/task/dp_1");
@@ -60,6 +60,6 @@ test("agents temp worktree header shows worktree name as title, sub-agent as sec
   const offlineText = textOf(offline);
   expect(offlineText).toContain("herdr2/task/dp_1");
   expect(offlineText).toContain("临时");
-  expect(offlineText).not.toContain("副手 ·");
+  expect(offlineText).not.toContain("Pair ·");
   expect(offline.tooltip).toContain("Codex (a_sub)");
 });

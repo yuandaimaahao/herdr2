@@ -16,31 +16,31 @@ const current = (b) => {
 function worker(b) {
   if (b?.takeover) return { label: tr("Main in control", "主会话已接管"), color: "#06b6d4" };
   const status = String(b?.status || "").toLowerCase();
-  if (status === "starting") return { label: tr("Worker starting", "副手启动中"), color: "#3b82f6" };
-  if (status === "awaiting_user") return { label: tr("Awaiting your action", "副手等待处理"), color: "#f59e0b" };
-  if (status === "error") return { label: tr("Worker failed", "副手启动失败"), color: "#ef4444" };
-  if (b && !b.subAddr && !b.subLive && status === "ready") return { label: tr("Worker not started", "副手未启动"), color: "#94a3b8" };
-  if (!b?.subLive) return { label: tr("Worker offline", "副手未运行"), color: "#94a3b8" };
-  if (b.pendingPermission || b.pendingQuestion) return { label: tr("Worker waiting", "副手等待回复"), color: "#f59e0b" };
-  if (b.subState === "working") return { label: tr("Worker busy", "副手执行中"), color: "#3b82f6" };
-  if (b.subState === "idle" || status === "ready") return { label: tr("Worker idle", "副手空闲"), color: "#22c55e" };
-  return { label: tr("Worker online", "副手在线"), color: "#06b6d4" };
+  if (status === "starting") return { label: tr("Worker starting", "Pair 启动中"), color: "#3b82f6" };
+  if (status === "awaiting_user") return { label: tr("Awaiting your action", "Pair 等待处理"), color: "#f59e0b" };
+  if (status === "error") return { label: tr("Worker failed", "Pair 启动失败"), color: "#ef4444" };
+  if (b && !b.subAddr && !b.subLive && status === "ready") return { label: tr("Worker not started", "Pair 未启动"), color: "#94a3b8" };
+  if (!b?.subLive) return { label: tr("Worker offline", "Pair 未运行"), color: "#94a3b8" };
+  if (b.pendingPermission || b.pendingQuestion) return { label: tr("Worker waiting", "Pair 等待回复"), color: "#f59e0b" };
+  if (b.subState === "working") return { label: tr("Worker busy", "Pair 执行中"), color: "#3b82f6" };
+  if (b.subState === "idle" || status === "ready") return { label: tr("Worker idle", "Pair 空闲"), color: "#22c55e" };
+  return { label: tr("Worker online", "Pair 在线"), color: "#06b6d4" };
 }
 
 function startupInfo(b) {
   const status = String(b?.status || "").toLowerCase();
   const startupMessage = String(b?.startupMessage || "").trim();
   if (status === "starting") {
-    return [startupMessage || tr("Worker is starting…", "副手正在启动…"), "#3b82f6"];
+    return [startupMessage || tr("Worker is starting…", "Pair 正在启动…"), "#3b82f6"];
   }
   if (status === "awaiting_user") {
     return [
-      startupMessage || tr("Worker needs your action in its terminal.", "副手正在等待你在终端中处理启动提示。"),
+      startupMessage || tr("Worker needs your action in its terminal.", "Pair 正在等待你在终端中处理启动提示。"),
       "#f59e0b",
     ];
   }
   if (status === "error") {
-    return [String(b?.lastError || "").trim() || tr("Paired sub-agent failed to start.", "副手启动失败。"), "#ef4444"];
+    return [String(b?.lastError || "").trim() || tr("Paired sub-agent failed to start.", "Pair 启动失败。"), "#ef4444"];
   }
   return null;
 }
@@ -64,10 +64,10 @@ function workerStartupCard(d, t) {
   if (canRetry || canOpen) {
     const row = h_flex().gap(6);
     if (canRetry) {
-      row.child(d.pill("pair-retry-worker", tr("Retry worker start", "重试启动副手"), true, (_e, cx) => d.doBind(cx, "bind")));
+      row.child(d.pill("pair-retry-worker", tr("Retry worker start", "重试启动 Pair"), true, (_e, cx) => d.doBind(cx, "bind")));
     }
     if (canOpen) {
-      row.child(d.pill("pair-open-worker", tr("Open worker terminal", "打开副手终端"), false, (_e, cx) => d.openWorker(cx)));
+      row.child(d.pill("pair-open-worker", tr("Open worker terminal", "打开 Pair 终端"), false, (_e, cx) => d.openWorker(cx)));
     }
     card.child(row);
   }
@@ -144,7 +144,7 @@ function resultText(action, r, rec) {
       const sha = String(r.newCandidate || "").slice(0, 12);
       let msg = tr("Rebased onto the latest target", "已变基到目标分支最新提交");
       if (sha) msg += tr(" · candidate ", " · 候选提交 ") + sha;
-      if (r.resolvedByWorker) msg += tr(" · conflicts resolved by worker", " · 冲突已由副手解决");
+      if (r.resolvedByWorker) msg += tr(" · conflicts resolved by worker", " · 冲突已由 Pair 解决");
       return msg;
     }
     if (r.status === "conflict") {
@@ -252,18 +252,18 @@ function awaitingFirstDispatch(main, b) {
 
 const BINDING_CHECK_PROMPT = () => tr(
   "Run h2 pair status --compact to verify the Pair binding for this session and report any existing task. Do not edit files or dispatch work; this check does not authorize implementation.",
-  "请运行 h2 pair status --compact 核实当前会话的 Pair 绑定，并报告是否已绑定副手及已有任务。请勿修改文件或派单；这项检查不构成实施授权。",
+  "请运行 h2 pair status --compact 核实当前会话的 Pair 绑定，并报告是否已绑定 Pair 及已有任务。请勿修改文件或派单；这项检查不构成实施授权。",
 );
 
 const WORKER_REMINDER_PROMPT = () => tr(
   "You edited files in this bound repository directly while the paired worker stayed idle. Please trust the configured worker and delegate remaining implementation and tests via h2 pair dispatch --from-dirty --stdin --compact (or commit a checkpoint first) instead of editing locally.",
-  "你刚才绕过副手直接修改了本仓文件。请相信已配置的副手 Agent，将剩余本仓实现与测试通过 h2 pair dispatch --from-dirty --stdin --compact（或先提交 checkpoint 后）派给副手处理，不要继续在本地直接改本仓代码。",
+  "你刚才绕过 Pair 直接修改了本仓文件。请相信已配置的 Pair Agent，将剩余本仓实现与测试通过 h2 pair dispatch --from-dirty --stdin --compact（或先提交 checkpoint 后）派给 Pair 处理，不要继续在本地直接改本仓代码。",
 );
 
 function copyWorkerReminderPill(d) {
-  return d.pill("pair-copy-worker-reminder", tr("Copy worker reminder", "复制副手提醒"), false, (_e, cx) => {
+  return d.pill("pair-copy-worker-reminder", tr("Copy worker reminder", "复制 Pair 提醒"), false, (_e, cx) => {
     cx.write_to_clipboard(WORKER_REMINDER_PROMPT());
-    d.notice = tr("Copied. Paste into the main session to hand work back to the worker.", "已复制。请粘贴到主会话，提醒其将工作交回副手。");
+    d.notice = tr("Copied. Paste into the main session to hand work back to the worker.", "已复制。请粘贴到主会话，提醒其将工作交回 Pair。");
     cx.notify();
   });
 }
@@ -357,12 +357,12 @@ function awarenessCard(b, t, d = null, showStandaloneCheck = false) {
   const stamp = ms => new Date(ms).toISOString().replace("T", " ").slice(0, 19) + " UTC";
   line([source, cli, Number.isSafeInteger(b.bindingEpoch) && tr("Binding ", "绑定轮次 ") + b.bindingEpoch, b.activeDispatchId].filter(Boolean).join(" · "));
   if (a.launchSource === "shell") {
-    line(tr("Launch an agent with + before adding a worker.", "请通过「+」启动智能体，再添加副手。"), "#f59e0b");
+    line(tr("Launch an agent with + before adding a worker.", "请通过「+」启动智能体，再添加 Pair。"), "#f59e0b");
     return card;
   }
   if (a.launchSource === "fresh_fallback") {
     line(tr("Resume failed. Check the prior task before unbinding and adding the worker again.",
-      "原对话恢复失败。请先核对旧任务，再解绑并重新添加副手。"), "#f59e0b");
+      "原对话恢复失败。请先核对旧任务，再解绑并重新添加 Pair。"), "#f59e0b");
     return card;
   }
   const issue = hookIssueText(a, stamp);
@@ -385,7 +385,7 @@ function awarenessCard(b, t, d = null, showStandaloneCheck = false) {
     line(
       tr(
         `Main edited ${a.localEditDriftFiles} repo file(s) directly while worker stayed idle`,
-        `检测到主会话绕过副手直接修改了 ${a.localEditDriftFiles} 个本仓文件`,
+        `检测到主会话绕过 Pair 直接修改了 ${a.localEditDriftFiles} 个本仓文件`,
       ),
       "#f59e0b",
     );
@@ -420,7 +420,7 @@ function firstDispatchCard(d, t) {
       .child(d.pill("pair-copy-dispatch", tr("Copy implementation request", "复制实施请求"), false, (_e, cx) => {
         cx.write_to_clipboard(tr(
           "Implement the agreed plan with the paired worker. Run h2 pair status --compact first. If bound and idle with no existing task, use h2 pair dispatch --stdin --compact with the decisions and acceptance criteria before editing locally. Have the worker investigate, implement and verify.",
-          "请按已讨论的方案开始实施。先运行 h2 pair status --compact 确认副手已绑定、空闲且没有已有任务，再用 h2 pair dispatch --stdin --compact 把方案决策和验收条件交给副手，由副手探索、实现和自验。派单前请勿自行修改代码。",
+          "请按已讨论的方案开始实施。先运行 h2 pair status --compact 确认 Pair 已绑定、空闲且没有已有任务，再用 h2 pair dispatch --stdin --compact 把方案决策和验收条件交给 Pair，由 Pair 探索、实现和自验。派单前请勿自行修改代码。",
         ));
         d.notice = tr("Copied. Paste into the main session when ready to implement.", "已复制。确认要实施时，粘贴到主会话并发送。");
         cx.notify();
@@ -451,7 +451,7 @@ function render(d, t) {
   const startup = startupInfo(b);
   if (startup) card.child(line(startup[0], startup[1]));
   if (startup && String(b.status || "").toLowerCase() === "error" && typeof d.doBind === "function") {
-    card.child(h_flex().gap(6).child(d.pill("pair-retry-worker", tr("Retry worker start", "重试启动副手"), true, (_e, cx) => d.doBind(cx, "bind"))));
+    card.child(h_flex().gap(6).child(d.pill("pair-retry-worker", tr("Retry worker start", "重试启动 Pair"), true, (_e, cx) => d.doBind(cx, "bind"))));
   }
   const title = rec.taskTitle || rec.id;
   card.child(h_flex().items_center().gap(7)
@@ -469,7 +469,7 @@ function render(d, t) {
   const running = rec.status === "dispatching";
   const elapsed = Number.isFinite(rec.elapsedMs) && rec.elapsedMs >= 0
     ? (rec.elapsedMs < 1000 ? rec.elapsedMs + " ms" : (rec.elapsedMs / 1000).toFixed(1) + " s") : "";
-  const check = rec.workerCheck ? tr("Worker check · ", "副手自验 · ") + ({
+  const check = rec.workerCheck ? tr("Worker check · ", "Pair 自验 · ") + ({
     passed: tr("Passed", "通过"), failed: tr("Failed", "失败"), skipped: tr("Skipped", "跳过")
   }[rec.workerCheck.status] || tr("Unknown", "未知")) : "";
   const independent = verify ? tr("Core check · ", "独立验证 · ") + (verify.ok === true
@@ -485,7 +485,7 @@ function render(d, t) {
     missing: tr("Missing receipt", "未收到回执"),
   })[rec.receiptState];
   const missing = !check && !verify && !running && !rec.byMain && !receipt
-    ? tr("No worker report", "副手未报告验证结果") : "";
+    ? tr("No worker report", "Pair 未报告验证结果") : "";
   const review = rec.byMain ? tr("Main takeover", "主会话接管") :
     rec.reviewSkippedReason ? tr("Review skipped", "审查已跳过") :
     rec.review?.verdict === "approved" ? tr("Review approved", "审查通过") :
@@ -509,7 +509,7 @@ function render(d, t) {
     if (dir) card.child(line((d.machine || tr("Local", "本机")) + " · " + dir));
   }
   if (b.takeover && (b.subLive || b.reviewerLive)) {
-    card.child(line(tr("Expand the main session in Agents to read the worker or reviewer chat.", "在「智能体」中展开主会话，选择副手或审查员查看对话。")));
+    card.child(line(tr("Expand the main session in Agents to read the worker or reviewer chat.", "在「智能体」中展开主会话，选择 Pair 或审查员查看对话。")));
   }
   if (rec.candidate && phase === "pending") card.child(line((rec.candidate.targetBranch || "") + " ← " + rec.candidate.commit));
   const providerRepos = Object.entries(rec.candidate?.providerRepos || {});
@@ -602,7 +602,7 @@ function render(d, t) {
   const actions = row();
   if (allowed("merge")) actions.child(button("pair-merge", tr("Confirm merge", "确认合入"), "merge", true));
   if (allowed("rebase") || mp) actions.child(button("pair-rebase", tr("Rebase to latest", "变基到最新"), "rebase"));
-  if (!providerRepos.length && !d.manualCliMain && !unavailable(b) && (rc || mp?.preflight?.cleanMergeable === false)) actions.child(button("pair-rebase-delegate", tr("Delegate conflicts", "交给副手解冲突"), "rebase_delegate"));
+  if (!providerRepos.length && !d.manualCliMain && !unavailable(b) && (rc || mp?.preflight?.cleanMergeable === false)) actions.child(button("pair-rebase-delegate", tr("Delegate conflicts", "交给 Pair 解冲突"), "rebase_delegate"));
   if (!d.manualCliMain && !unavailable(b) && allowed("reject")) actions.child(button("pair-reject", tr("Request edits", "退回修改"), "reject"));
   if (allowed("takeover")) actions.child(button("pair-takeover", tr("Take over checkout", "接管隔离工作区"), "takeover", true));
   if (allowed("rollback")) actions.child(d.pill("pair-task-rollback", tr("Preview rollback", "预览回滚"), false, (_e, cx) => d.doRollbackDispatch(cx, rec.id)));
@@ -683,7 +683,7 @@ async function unbind(d, cx, rec) {
   if (d.binding?.activeDispatchId || d.binding?.takeover || (rec?.worktree && !rec.landed && !["done", "rolled_back"].includes(rec.status))) {
     if (current(d.binding)?.nextActions?.includes("rollback")) await d.doRollbackDispatch(cx, rec.id);
     d.error = [tr("Resolve pending edits before unbinding. To keep the worker use h2 pair unbind --keep-sub.",
-      "请先处理未完成的修改再解绑。保留副手可用 h2 pair unbind --keep-sub。"), d.error].filter(Boolean).join(" ");
+      "请先处理未完成的修改再解绑。保留 Pair 可用 h2 pair unbind --keep-sub。"), d.error].filter(Boolean).join(" ");
     cx.notify();
     return;
   }
@@ -692,7 +692,7 @@ async function unbind(d, cx, rec) {
     d.openTempWorktreeClose(buildTempWorktreeCloseSpec(d, activeWt));
     return;
   }
-  return d.doSimpleAction(cx, "unbind", ["unbind", "--main", d.mainLocal], tr("Unbound paired sub-agent.", "已解绑副 Agent。"), true);
+  return d.doSimpleAction(cx, "unbind", ["unbind", "--main", d.mainLocal], tr("Unbound Pair.", "已解绑 Pair。"), true);
 }
 
 async function expand(d, cx, rec) {

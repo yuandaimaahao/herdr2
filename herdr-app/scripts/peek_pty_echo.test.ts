@@ -510,4 +510,64 @@ describe("Peek PTY optimistic echo integration", () => {
     await p;
     expect(inst.ptyEcho.size("a1")).toBe(0);
   });
+
+  test("displays terminal-originated user images (text+image and image-only) and deduplicates optimistic echoes", async () => {
+    const { inst } = await loadPeekHarness({
+      props: { terminal: "t1", acp: true, pty: true, tab: true, pane: "p1" },
+      terminals: [{ address: "t1", acp: false, state: "live", status: "idle", turn: 2, cwd: "/repo", program: { key: "claude", agent: true } }],
+      panes: [{ pane: "p1", tab: "tab1", terminal: "t1", structured: true, focused: true }],
+    });
+
+    // Simulate Core transcript entries carrying terminal-pasted images (staged to transcript-media).
+    inst.entries = [
+      {
+        kind: "user",
+        turn: 1,
+        text: "look at this bug",
+        attachments: [{ kind: "image", mime_type: "image/png", name: "img-abc.png", path: "/state/transcript-media/img-abc.png", bytes: 2048 }],
+        ts_ms: 10_000,
+      },
+      {
+        kind: "user",
+        turn: 2,
+        text: "",
+        attachments: [{ kind: "image", mime_type: "image/png", name: "img-only.png", path: "/state/transcript-media/img-only.png", bytes: 1024 }],
+        ts_ms: 11_000,
+      },
+    ];
+    inst.loadedOnce = true;
+
+    const conv = inst.getConversationItems(inst.term(), inst.status(), inst.isPtyMode());
+    const userItems = conv.items.filter((it: any) => it.kind === "user");
+    expect(userItems).toHaveLength(2);
+    expect(userItems[0].body).toBe("look at this bug");
+    expect(userItems[0].attachments).toHaveLength(1);
+    expect(userItems[0].attachments[0].path).toBe("/state/transcript-media/img-abc.png");
+    expect(userItems[1].body).toBe("");
+    expect(userItems[1].attachments).toHaveLength(1);
+    expect(userItems[1].attachments[0].path).toBe("/state/transcript-media/img-only.png");
+    expect(userItems[1].foldSummary).toBe("[1 attachment]");
+
+    // Optimistic image-only echo from composer reconciles cleanly against staged transcript image.
+    inst.ptyEcho.add("t1", {
+      text: "",
+      matchText: "",
+      attachments: [{ kind: "image", name: "clip.png", path: "/tmp/clip.png", mimeType: "image/png", bytes: 1024 }],
+      serverEntries: inst.entries,
+      turn: 3,
+      ts_ms: 12_000,
+    });
+    const nextEntries = [
+      ...inst.entries,
+      {
+        kind: "user",
+        turn: 3,
+        text: "",
+        attachments: [{ kind: "image", mime_type: "image/png", name: "img-clip.png", path: "/state/transcript-media/img-clip.png", bytes: 1024 }],
+        ts_ms: 12_100,
+      },
+    ];
+    inst.ptyEcho.reconcile("t1", nextEntries);
+    expect(inst.ptyEcho.size("t1")).toBe(0);
+  });
 });

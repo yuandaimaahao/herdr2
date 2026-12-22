@@ -1621,7 +1621,7 @@ export default class Peek extends View {
       if (!supportsPairMain(curTerm, curPane) && pairCmd.action !== "unbind" && pairCmd.action !== "ls" && pairCmd.action !== "config") {
         this.error = tr(
           "Pair Mode is only supported on Claude Code, Codex, Antigravity (agy), ZCode, and DeepSeek Harness (dsh-tui) CLIs.",
-          "副手协同仅支持 Claude Code、Codex、Antigravity (agy)、ZCode、DeepSeek Harness (dsh-tui) 命令行。",
+          "Pair 协同仅支持 Claude Code、Codex、Antigravity (agy)、ZCode、DeepSeek Harness (dsh-tui) 命令行。",
         );
         this.cx?.notify?.();
         return;
@@ -1701,11 +1701,11 @@ export default class Peek extends View {
         const stKind = String(parsed?.binding?.spec?.kind || "cli").toLowerCase() === "cli" ? " [CLI]" : "";
         const phase = parsed?.binding?.activeTask?.phase || parsed?.binding?.status;
         const body = pairCmd.action === "bind"
-          ? tr(`Bound ${boundKind} sub-agent: ${parsed?.spec?.agent || pairCmd.agent || "default"}`, `已绑定 ${boundKind} 副手：${parsed?.spec?.agent || pairCmd.agent || "默认"}`)
+          ? tr(`Bound ${boundKind} Pair: ${parsed?.spec?.agent || pairCmd.agent || "default"}`, `已绑定 ${boundKind} Pair：${parsed?.spec?.agent || pairCmd.agent || "默认"}`)
           : pairCmd.action === "unbind"
-            ? tr("Unbound paired sub-agent", "已解绑副 Agent")
+            ? tr("Unbound Pair", "已解绑 Pair")
             : pairCmd.action === "reset"
-              ? tr("Reset paired sub-agent context", "已重置副手上下文")
+              ? tr("Reset Pair context", "已重置 Pair 上下文")
                 : pairCmd.action === "diff"
                   ? (() => {
                       const files = (parsed?.files || []).map((f) => f.path).filter(Boolean);
@@ -1719,14 +1719,14 @@ export default class Peek extends View {
                       return `${head}${fileList}${preview}`;
                     })()
                   : pairCmd.action === "ls"
-                    ? tr(`${(parsed?.bindings || []).length} active pair binding(s)`, `当前共有 ${(parsed?.bindings || []).length} 个活跃副手绑定`)
+                    ? tr(`${(parsed?.bindings || []).length} active Pair binding(s)`, `当前共有 ${(parsed?.bindings || []).length} 个活跃 Pair 绑定`)
                     : pairCmd.action === "config"
-                      ? tr(`Default sub-agent: ${parsed?.defaultSub?.agent || "(none)"}${cfgKind}`, `默认副手：${parsed?.defaultSub?.agent || "未配置"}${cfgKind}`)
+                      ? tr(`Default Pair: ${parsed?.defaultSub?.agent || "(none)"}${cfgKind}`, `默认 Pair：${parsed?.defaultSub?.agent || "未配置"}${cfgKind}`)
                       : parsed?.manualCliMain
                         ? manualPairHint(tr)
                         : parsed?.bound
                           ? tr(`Paired with ${parsed?.binding?.spec?.agent}${stKind} (${phase})`, `已绑定 ${parsed?.binding?.spec?.agent}${stKind}（${phase}）`)
-                          : tr("No paired sub-agent bound. Run /pair <agent>.", "当前未绑定副手，输入 /pair <agent> 绑定。");
+                          : tr("No Pair bound. Run /pair <agent>.", "当前未绑定 Pair，输入 /pair <agent> 绑定。");
         if (typeof notify === "function") {
           notify({ title: tr("Pair Mode", "主从协同"), body, level: "info" });
         }
@@ -3528,7 +3528,7 @@ export default class Peek extends View {
                 ),
               ),
           )
-          .when(Boolean(fullBody) || Boolean(time), (b) => {
+          .when(Boolean(fullBody) || Boolean(time) || attachments.length > 0, (b) => {
             const canRewind = item.turn >= 1 && item.turn < (this.maxConversationTurn || 0) && this.status() !== "working" && this.term()?.state !== "finished";
             const toTurn = Number(item.turn ?? 0);
             const confirmThis = this.rollbackPromptItem?.id === item.id;
@@ -4397,7 +4397,7 @@ export default class Peek extends View {
       "side-chat": { label: tr("Side Chat", "旁路讨论"), color: "#14b8a6" },
       "merge-back": { label: tr("Merge Back", "合回上下文"), color: "#3b82f6" },
       "send-context": { label: tr("Shared Context", "发送上下文"), color: "#10b981" },
-      pair: { label: tr("Pair Sync", "副手协同"), color: "#f59e0b" },
+      pair: { label: tr("Pair Sync", "Pair 协同"), color: "#f59e0b" },
     };
     const meta = kindMeta[item.handoff_kind] || { label: item.handoff_kind || tr("Handoff", "上下文接力"), color: t.accent ?? "#3b82f6" };
     const accent = meta.color;
@@ -8046,7 +8046,7 @@ export default class Peek extends View {
                 k?.labels?.["pair.role"] === "reviewer"
                   ? tr("Close Reviewer", "关闭并停用审查员")
                   : k?.labels?.["pair.role"] === "sub"
-                    ? tr("Close Sub-Agent", "关闭并解绑副手")
+                    ? tr("Close Pair", "关闭并解绑 Pair")
                     : tr("Delete", "移入回收站"),
                 () => {
                   run("agent.trash", { terminal });
