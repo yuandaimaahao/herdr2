@@ -38,7 +38,14 @@ pub fn target_availability(core: &Core, address: &str) -> Option<TargetAvailabil
     Some(TargetAvailability { id, live, busy })
 }
 
-pub fn delivery_text(message: &MessageEnvelope) -> String {
+/// Inline delivery threshold: larger pastes become a compact wakeup beacon so
+/// interactive CLI TUIs never fold or swallow Enter on a multi-kilobyte paste.
+const MAX_INLINE_DELIVERY_BYTES: usize = 1024;
+const MAX_INLINE_DELIVERY_LINES: usize = 12;
+const WAKEUP_PREVIEW_LINES: usize = 6;
+const WAKEUP_PREVIEW_CHARS: usize = 400;
+
+fn render_inline_delivery_text(message: &MessageEnvelope) -> String {
     if message.kind == "task.dispatch"
         && let Some(objective) = message.body.get("objective").and_then(Value::as_str)
     {
@@ -72,6 +79,56 @@ pub fn delivery_text(message: &MessageEnvelope) -> String {
         return text.to_string();
     }
     serde_json::to_string_pretty(&message.body).unwrap_or_else(|_| message.body.to_string())
+}
+
+fn bounded_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn wakeup_preview(text: &str) -> String {
+    let joined = text.lines().take(WAKEUP_PREVIEW_LINES).collect::<Vec<_>>().join("\n");
+    bounded_chars(&joined, WAKEUP_PREVIEW_CHARS)
+}
+
+fn wakeup_beacon(message: &MessageEnvelope, rendered: &str) -> String {
+    let task_id = message.task_id.as_deref().or_else(|| message.body.get("task_id").and_then(Value::as_str));
+    let mut lines = vec![format!(
+        "[herdr2 wakeup] from={} kind={} to={} id={} bytes={} lines={}",
+        message.sender,
+        message.kind,
+        message.recipient,
+        message.message_id,
+        rendered.len(),
+        rendered.lines().count()
+    )];
+    if let Some(header) = rendered.lines().next().filter(|line| !line.trim().is_empty()) {
+        lines.push(format!("header: {}", bounded_chars(header, 160)));
+    }
+    lines.push("preview:".into());
+    let preview = wakeup_preview(rendered);
+    if !preview.is_empty() {
+        lines.extend(preview.lines().map(str::to_string));
+    }
+    lines.push(format!("read: h2 message read --session {} --id {}", message.recipient, message.message_id));
+    if let Some(task_id) = task_id {
+        lines.push(format!("task: h2 task read --id {task_id}"));
+        lines.push("tasks: h2 task list".into());
+    }
+    lines.join("\n")
+}
+
+pub fn delivery_text(message: &MessageEnvelope) -> String {
+    let rendered = render_inline_delivery_text(message);
+    if rendered.len() > MAX_INLINE_DELIVERY_BYTES || rendered.lines().count() > MAX_INLINE_DELIVERY_LINES {
+        wakeup_beacon(message, &rendered)
+    } else {
+        rendered
+    }
 }
 
 fn session_unavailable(recipient: &str) -> RpcError {

@@ -32,6 +32,8 @@ before delivery. Events have a per-session increasing `seq` and can be replayed.
 
 ```sh
 h2 message send --recipient t2 --kind message.send "inspect the failing test"
+h2 message send --recipient t2 --kind message.send --body-file payload.json
+printf '{"text":"hello"}\n' | h2 message send --recipient t2 --stdin
 h2 message read --session t1 --after 12
 h2 message wait --session t1 --id msg_123 --timeout 60
 h2 message ack --session t1 --id msg_123 --status delivered
@@ -42,6 +44,11 @@ sequence gap is reported by `message read`, then replay with the last known
 `--after` value. Repeated idempotency keys return the original message and never
 execute a second write. A timeout means that the final receipt was not observed.
 It does not mean that the command failed.
+
+Pass `--body-file <PATH>` or `--stdin` to `h2 message send` and `h2 task update`
+for unescaped JSON or plain text without shell quoting; `--body`, `--body-file`
+and `--stdin` are mutually exclusive. `h2 artifact create` accepts
+`--content-file <PATH>` or `--stdin` in place of `--content`.
 
 Messages are delivered to the recipient PTY at a safe input boundary. A busy
 recipient keeps them in an ordered inbox and drains them when idle. A missing or
@@ -93,7 +100,8 @@ slice); keep coupled changes together only as needed for the current slice.
 h2 task dispatch --worker t2 --objective "fix the parser" \
   --accept "cargo test -p herdr2" --verify "cargo test -p herdr2"
 h2 task update --session t1 --id task_123 --version 0 --status progress
-h2 task update --session t1 --id task_123 --version 0 --status completed
+h2 task update --session t1 --id task_123 --version 0 --status completed --body-file update.json
+h2 artifact create --kind diff --path-or-ref patch.diff --content-file patch.diff
 ```
 
 Task versions are optimistic locks. A stale version is rejected. Use `h2 pair

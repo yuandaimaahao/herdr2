@@ -534,3 +534,233 @@ fn remote_terminal_delivery_forwards_and_offline_queue_drains_on_reconnect() {
     );
     assert_eq!(remote_id, added["id"].as_str().unwrap());
 }
+
+#[test]
+fn body_file_and_stdin_accept_unescaped_quotes_and_newlines() {
+    let s = Session::new();
+    let body_file = s.root.join("message-body.json");
+    let payload = json!({"text": "line1 \"quoted\"\nline2", "nested": {"note": "a\"b"}});
+    std::fs::write(&body_file, serde_json::to_vec(&payload).unwrap()).unwrap();
+    let sent = s.json(&[
+        "message",
+        "send",
+        "--session",
+        "t1",
+        "--sender",
+        "t1",
+        "--recipient",
+        "t2",
+        "--idempotency-key",
+        "body-file-1",
+        "--allow-queue",
+        "--body-file",
+        body_file.to_str().unwrap(),
+    ]);
+    assert_eq!(sent["message"]["body"], payload);
+    let snapshot = rpc_ok(&s, "communication.snapshot", json!({}));
+    let stored = snapshot["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["idempotency_key"] == "body-file-1")
+        .expect("body-file message");
+    assert_eq!(stored["body"], payload);
+
+    let raw_text = "hello \"world\"\nsecond line";
+    let out = s.h2_input(
+        &[
+            "--json",
+            "message",
+            "send",
+            "--session",
+            "t1",
+            "--sender",
+            "t1",
+            "--recipient",
+            "t2",
+            "--idempotency-key",
+            "stdin-1",
+            "--allow-queue",
+            "--stdin",
+        ],
+        raw_text.as_bytes(),
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let sent: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(sent["message"]["body"]["text"], raw_text);
+
+    s.json(&[
+        "task",
+        "dispatch",
+        "--session",
+        "t1",
+        "--owner",
+        "t1",
+        "--worker",
+        "t2",
+        "--objective",
+        "cli payload test",
+        "--id",
+        "task-cli",
+        "--allow-queue",
+    ]);
+    let update_file = s.root.join("task-update.json");
+    let update_payload = json!({"note": "row1\nrow2 \"quoted\"", "done": 1});
+    std::fs::write(&update_file, serde_json::to_vec(&update_payload).unwrap()).unwrap();
+    let updated = s.json(&[
+        "task",
+        "update",
+        "--session",
+        "t1",
+        "--id",
+        "task-cli",
+        "--version",
+        "0",
+        "--status",
+        "progress",
+        "--body-file",
+        update_file.to_str().unwrap(),
+    ]);
+    assert_eq!(updated["status"], "progress");
+    let stdin_payload = serde_json::to_vec(&json!({"note": "from stdin\n\"quoted\""})).unwrap();
+    let out = s.h2_input(
+        &[
+            "--json",
+            "task",
+            "update",
+            "--session",
+            "t1",
+            "--id",
+            "task-cli",
+            "--version",
+            "0",
+            "--status",
+            "acknowledged",
+            "--stdin",
+        ],
+        &stdin_payload,
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let read = s.json(&["message", "read", "--session", "t1", "--json"]);
+    let events = read["events"].as_array().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["kind"] == "task.progress" && event["payload"]["note"] == update_payload["note"]),
+        "{read}"
+    );
+    assert!(
+        events.iter().any(|event| {
+            event["kind"] == "task.acknowledged" && event["payload"]["note"] == "from stdin\n\"quoted\""
+        }),
+        "{read}"
+    );
+
+    let content_file = s.root.join("artifact-content.txt");
+    let artifact_content = "diff \"quoted\"\n+line";
+    std::fs::write(&content_file, artifact_content).unwrap();
+    let created = s.json(&[
+        "artifact",
+        "create",
+        "--owner",
+        "t1",
+        "--kind",
+        "diff",
+        "--path-or-ref",
+        "patch.diff",
+        "--content-file",
+        content_file.to_str().unwrap(),
+    ]);
+    let artifact_id = created["artifact_id"].as_str().unwrap();
+    let read_artifact = s.json(&["artifact", "read", artifact_id]);
+    assert_eq!(read_artifact["content"], artifact_content);
+    let out = s.h2_input(
+        &["--json", "artifact", "create", "--owner", "t1", "--kind", "log", "--path-or-ref", "log.txt", "--stdin"],
+        raw_text.as_bytes(),
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let created: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let read_artifact = s.json(&["artifact", "read", created["artifact_id"].as_str().unwrap()]);
+    assert_eq!(read_artifact["content"], raw_text);
+
+    let (_, err) = s.err(&[
+        "--json",
+        "message",
+        "send",
+        "--session",
+        "t1",
+        "--sender",
+        "t1",
+        "--recipient",
+        "t2",
+        "--body",
+        "{}",
+        "--body-file",
+        body_file.to_str().unwrap(),
+    ]);
+    assert_eq!(err["error"]["kind"], "invalid_params", "{err}");
+    let (_, err) = s.err(&[
+        "--json",
+        "message",
+        "send",
+        "--session",
+        "t1",
+        "--sender",
+        "t1",
+        "--recipient",
+        "t2",
+        "--body-file",
+        body_file.to_str().unwrap(),
+        "--stdin",
+    ]);
+    assert_eq!(err["error"]["kind"], "invalid_params", "{err}");
+    let (_, err) = s.err(&[
+        "--json",
+        "task",
+        "update",
+        "--session",
+        "t1",
+        "--id",
+        "task-cli",
+        "--version",
+        "0",
+        "--status",
+        "progress",
+        "--body",
+        "{}",
+        "--body-file",
+        update_file.to_str().unwrap(),
+    ]);
+    assert_eq!(err["error"]["kind"], "invalid_params", "{err}");
+    let (_, err) = s.err(&[
+        "--json",
+        "artifact",
+        "create",
+        "--owner",
+        "t1",
+        "--kind",
+        "diff",
+        "--path-or-ref",
+        "patch.diff",
+        "--content",
+        "a",
+        "--content-file",
+        content_file.to_str().unwrap(),
+    ]);
+    assert_eq!(err["error"]["kind"], "invalid_params", "{err}");
+    let (_, err) = s.err(&[
+        "--json",
+        "artifact",
+        "create",
+        "--owner",
+        "t1",
+        "--kind",
+        "diff",
+        "--path-or-ref",
+        "patch.diff",
+        "--content",
+        "a",
+        "--stdin",
+    ]);
+    assert_eq!(err["error"]["kind"], "invalid_params", "{err}");
+}

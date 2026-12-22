@@ -360,6 +360,8 @@ Options:
       --kind <KIND>                
       --path-or-ref <PATH_OR_REF>  
       --content <CONTENT>          
+      --content-file <PATH>        Read artifact content from a file instead of --content
+      --stdin                      Read artifact content from stdin instead of --content
       --sha256 <SHA256>            
       --expires-at <EXPIRES_AT>    
       --id <ID>                    
@@ -2225,6 +2227,10 @@ Options:
           
       --body <BODY>
           JSON body. Plain text is wrapped as {"text": ...}
+      --body-file <PATH>
+          Read the message body from a file instead of --body
+      --stdin
+          Read the message body from stdin instead of --body
       --allow-queue
           Keep the message queued when the recipient session is unavailable
       --compact
@@ -3900,6 +3906,8 @@ Options:
       --actor <ACTOR>      
       --status <STATUS>    
       --body <BODY>        
+      --body-file <PATH>   Read the task update JSON payload from a file instead of --body
+      --stdin              Read the task update JSON payload from stdin instead of --body
       --compact            Bounded one-line summary output
   -h, --help               Print help
 ```

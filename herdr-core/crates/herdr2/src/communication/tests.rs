@@ -543,3 +543,254 @@ fn pair_bridge_records_dispatch_and_task_lifecycle() {
     assert!(kinds.contains(&"pair.task_status"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn beacon_message(recipient: &str, kind: &str, body: Value) -> MessageEnvelope {
+    MessageEnvelope {
+        message_id: "msg_beacon".into(),
+        session_id: "t1".into(),
+        sender: "t1".into(),
+        recipient: recipient.into(),
+        kind: kind.into(),
+        task_id: None,
+        task_version: None,
+        turn_id: None,
+        reply_to: None,
+        idempotency_key: "k".into(),
+        body,
+        artifact_refs: Vec::new(),
+        created_at: 0,
+        expires_at: None,
+    }
+}
+
+#[test]
+fn delivery_text_beacons_oversized_content_and_keeps_short_verbatim() {
+    let short = "short line\nsecond line";
+    let message = beacon_message("t2", "message.send", json!({"text": short}));
+    assert_eq!(delivery::delivery_text(&message), short);
+
+    let twelve_lines = (0..12).map(|i| format!("line{i}")).collect::<Vec<_>>().join("\n");
+    assert!(twelve_lines.len() <= 1024);
+    let boundary = beacon_message("t2", "message.send", json!({"text": twelve_lines}));
+    assert_eq!(delivery::delivery_text(&boundary), twelve_lines);
+
+    let long_line = "x".repeat(1025);
+    let long = beacon_message("t2", "message.send", json!({"text": long_line}));
+    let beacon = delivery::delivery_text(&long);
+    assert_ne!(beacon, long_line);
+    assert!(beacon.contains("from=t1"), "{beacon}");
+    assert!(beacon.contains("kind=message.send"), "{beacon}");
+    assert!(beacon.contains("id=msg_beacon"), "{beacon}");
+    assert!(beacon.contains("h2 message read --session t2 --id msg_beacon"), "{beacon}");
+    assert!(beacon.contains(&"x".repeat(50)), "{beacon}");
+    assert!(beacon.lines().count() <= 12, "{beacon}");
+    assert!(beacon.len() < 1024, "{}", beacon.len());
+    assert!(!beacon.contains(&"x".repeat(900)));
+
+    let many_lines = (0..13).map(|i| format!("row-{i}")).collect::<Vec<_>>().join("\n");
+    let many = beacon_message("t2", "message.send", json!({"text": many_lines}));
+    let beacon = delivery::delivery_text(&many);
+    assert!(beacon.contains("lines=13"), "{beacon}");
+    assert!(beacon.contains("row-0") && beacon.contains("row-5"), "{beacon}");
+    assert!(!beacon.contains("row-6"), "preview must stop at 6 lines: {beacon}");
+    assert!(beacon.lines().count() <= 12, "{beacon}");
+
+    let long_objective = "objective ".repeat(200);
+    let mut dispatch = beacon_message(
+        "t2",
+        "task.dispatch",
+        json!({
+            "task_id": "task-1",
+            "task_version": 0,
+            "objective": long_objective,
+            "acceptance": [],
+        }),
+    );
+    dispatch.task_id = Some("task-1".into());
+    let beacon = delivery::delivery_text(&dispatch);
+    assert!(beacon.contains("[herdr2 task task-1 v0]"), "{beacon}");
+    assert!(beacon.contains("kind=task.dispatch"), "{beacon}");
+    assert!(beacon.contains("h2 message read --session t2 --id msg_beacon"), "{beacon}");
+    assert!(beacon.contains("h2 task read --id task-1"), "{beacon}");
+    assert!(beacon.contains("h2 task list"), "{beacon}");
+    assert!(beacon.lines().count() <= 12, "{beacon}");
+    assert!(beacon.len() < 1024, "{}", beacon.len());
+}
+
+#[test]
+fn pair_bridge_mirrors_events_mailbox_and_receipts_to_both_sessions() {
+    let (runtime, dir) = runtime();
+    runtime.bridge_pair_dispatch("t1", "t2", "dp_1", Some("task-1"), "fix bug", "dispatching", "dispatched").unwrap();
+    for session in ["t1", "t2"] {
+        let read = runtime
+            .read(MessageReadParams { session_id: session.into(), after: None, message_id: None, limit: None })
+            .unwrap();
+        let event = read
+            .events
+            .iter()
+            .find(|event| event.kind == "pair.dispatched")
+            .unwrap_or_else(|| panic!("missing pair.dispatched on {session}"));
+        assert_eq!(event.payload["dispatch_id"], json!("dp_1"));
+        assert_eq!(event.task_id.as_deref(), Some("task-1"));
+    }
+    runtime
+        .bridge_pair_event("steered", "t1", Some("t2"), Some("dp_1"), Some("task-1"), json!({"task_version": 1}))
+        .unwrap();
+    runtime.bridge_pair_task_status("t1", Some("task-1"), "merged", json!({})).unwrap();
+    for session in ["t1", "t2"] {
+        let read = runtime
+            .read(MessageReadParams { session_id: session.into(), after: None, message_id: None, limit: None })
+            .unwrap();
+        assert!(read.events.iter().any(|event| event.kind == "pair.steered"), "{session}");
+        assert!(read.events.iter().any(|event| event.kind == "pair.task_status"), "{session}");
+    }
+    let before = runtime
+        .read(MessageReadParams { session_id: "t1".into(), after: None, message_id: None, limit: None })
+        .unwrap()
+        .events
+        .len();
+    runtime.bridge_pair_event("solo", "t1", Some("t1"), Some("dp_1"), Some("task-1"), json!({})).unwrap();
+    let after = runtime
+        .read(MessageReadParams { session_id: "t1".into(), after: None, message_id: None, limit: None })
+        .unwrap()
+        .events
+        .len();
+    assert_eq!(after, before + 1, "a peer equal to main must not duplicate the event");
+
+    struct MailboxCase<'a> {
+        kind: &'a str,
+        message_id: &'a str,
+        reply_to: Option<&'a str>,
+        options: Vec<String>,
+        recommended: Option<&'a str>,
+        text: &'a str,
+        status: Option<&'a str>,
+    }
+    let cases = [
+        MailboxCase {
+            kind: "progress",
+            message_id: "p1",
+            reply_to: None,
+            options: Vec::new(),
+            recommended: None,
+            text: "working",
+            status: Some("progress"),
+        },
+        MailboxCase {
+            kind: "question",
+            message_id: "q1",
+            reply_to: None,
+            options: Vec::new(),
+            recommended: None,
+            text: "which?",
+            status: Some("waiting_reply"),
+        },
+        MailboxCase {
+            kind: "proposal",
+            message_id: "prop1",
+            reply_to: None,
+            options: vec!["a".into(), "b".into()],
+            recommended: Some("a"),
+            text: "choose",
+            status: Some("waiting_reply"),
+        },
+        MailboxCase {
+            kind: "blocked",
+            message_id: "b1",
+            reply_to: None,
+            options: Vec::new(),
+            recommended: None,
+            text: "stuck",
+            status: Some("blocked"),
+        },
+        MailboxCase {
+            kind: "ack",
+            message_id: "ack1",
+            reply_to: None,
+            options: Vec::new(),
+            recommended: None,
+            text: "understood",
+            status: None,
+        },
+        MailboxCase {
+            kind: "decision",
+            message_id: "reply:q1",
+            reply_to: Some("q1"),
+            options: Vec::new(),
+            recommended: None,
+            text: "keep",
+            status: None,
+        },
+    ];
+    for case in cases {
+        let payload = json!({
+            "task_rev": 0,
+            "message_id": case.message_id,
+            "reply_to": case.reply_to,
+            "stage": null,
+            "options": case.options,
+            "recommended": case.recommended,
+            "selected": null,
+            "text": case.text,
+        });
+        runtime.bridge_pair_mailbox(case.kind, "t1", "t2", "dp_1", "task-1", payload).unwrap();
+        for session in ["t1", "t2"] {
+            let read = runtime
+                .read(MessageReadParams { session_id: session.into(), after: None, message_id: None, limit: None })
+                .unwrap();
+            let event_kind = format!("pair.{}", case.kind);
+            let event = read
+                .events
+                .iter()
+                .rev()
+                .find(|event| event.kind == event_kind)
+                .unwrap_or_else(|| panic!("missing {event_kind} on {session}"));
+            assert_eq!(event.payload["dispatch_id"], json!("dp_1"));
+            assert_eq!(event.payload["task_id"], json!("task-1"));
+            assert_eq!(event.payload["task_rev"], json!(0));
+            assert_eq!(event.payload["message_id"], json!(case.message_id));
+            assert!(event.payload.get("reply_to").is_some());
+            assert!(event.payload.get("stage").is_some());
+            assert!(event.payload.get("options").is_some());
+            assert!(event.payload.get("recommended").is_some());
+            assert!(event.payload.get("selected").is_some());
+            assert_eq!(event.payload["text"], json!(case.text));
+        }
+        if let Some(status) = case.status {
+            let snapshot = runtime.snapshot();
+            let task = snapshot.tasks.iter().find(|task| task.task_id == "task-1").unwrap();
+            assert_eq!(task.status, status, "kind {}", case.kind);
+        }
+    }
+
+    runtime
+        .bridge_pair_receipt(
+            "t1",
+            "t2",
+            "dp_1",
+            Some("task-1"),
+            0,
+            "digest-1",
+            true,
+            json!({"status": "passed", "summary": "tests ok"}),
+        )
+        .unwrap();
+    for session in ["t1", "t2"] {
+        let read = runtime
+            .read(MessageReadParams { session_id: session.into(), after: None, message_id: None, limit: None })
+            .unwrap();
+        let receipt = read
+            .events
+            .iter()
+            .find(|event| event.kind == "pair.receipt")
+            .unwrap_or_else(|| panic!("missing pair.receipt on {session}"));
+        assert_eq!(receipt.payload["digest"], json!("digest-1"));
+        assert_eq!(receipt.payload["task_rev"], json!(0));
+        assert_eq!(receipt.payload["changed"], json!(true));
+        assert_eq!(receipt.payload["worker_check"]["status"], json!("passed"));
+        assert_eq!(receipt.payload["worker_check"]["summary"], json!("tests ok"));
+        let seqs: Vec<u64> = read.events.iter().map(|event| event.seq).collect();
+        assert!(seqs.windows(2).all(|pair| pair[0] < pair[1]), "seq must stay monotonic on {session}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

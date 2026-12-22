@@ -421,3 +421,79 @@ fn decision_pause(commits: bool) {
     let stats = s.json(&["pair", "stats", "--main", &main, "--task-id", id]);
     assert_eq!(stats["tasks"][0]["mailbox"]["decisions"], 2, "{stats}");
 }
+
+#[test]
+fn pair_mailbox_and_receipt_events_project_to_main_and_sub_symmetrically() {
+    let (s, main) = setup();
+    let d = main_call(
+        &s,
+        &main,
+        json!({"action":"dispatch","wait":false,"task":"PAIR_DIALOGUE","sync_context":false}),
+        true,
+    );
+    let id = d["dispatchId"].as_str().unwrap();
+    let sub = d["subAddr"].as_str().unwrap();
+    let task_id = d["taskId"].as_str().unwrap_or(id);
+    let read = |session: &str| s.json(&["message", "read", "--session", session, "--json"]);
+    let find = |events: &Value, kind: &str| {
+        events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["kind"] == kind)
+            .cloned()
+            .unwrap_or_else(|| panic!("missing {kind} in {events}"))
+    };
+
+    let mut page = main_call(&s, &main, json!({"action":"wait","dispatch_id":id,"timeout":10}), true);
+    if page["cursor"] == 1 {
+        page = main_call(&s, &main, json!({"action":"wait","dispatch_id":id,"after":1,"timeout":10}), true);
+    }
+    assert_eq!(page["pending"], json!(["q1"]), "{page}");
+    let main_read = read(&main);
+    let sub_read = read(sub);
+    let progress = find(&main_read, "pair.progress");
+    assert_eq!(progress["payload"]["dispatch_id"], id, "{progress}");
+    assert_eq!(progress["payload"]["task_id"], task_id, "{progress}");
+    assert_eq!(progress["payload"]["message_id"], "p1", "{progress}");
+    assert_eq!(progress["payload"]["text"], "Checked interface", "{progress}");
+    assert_eq!(find(&sub_read, "pair.progress")["payload"], progress["payload"]);
+    let question = find(&main_read, "pair.question");
+    assert_eq!(question["payload"]["message_id"], "q1", "{question}");
+    assert_eq!(question["payload"]["text"], "Keep compatibility?", "{question}");
+    assert_eq!(find(&sub_read, "pair.question")["payload"], question["payload"]);
+    let snapshot = rpc_ok(&s, "communication.snapshot", json!({}));
+    let task = snapshot["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["task_id"] == task_id)
+        .unwrap_or_else(|| panic!("task {task_id} missing from {snapshot}"));
+    assert_eq!(task["status"], "waiting_reply", "{snapshot}");
+
+    let reply = json!({"action":"reply","dispatch_id":id,"task_rev":0,"reply_to":"q1","text":"Keep v1"});
+    let decision = main_call(&s, &main, reply, true);
+    assert_eq!(decision["cursor"], 3);
+    wait_until("settled", || s.json(&["pair", "status", "--main", &main])["binding"]["activeDispatchId"].is_null());
+    let main_read = read(&main);
+    let sub_read = read(sub);
+    let decision_event = find(&main_read, "pair.decision");
+    assert_eq!(decision_event["payload"]["message_id"], "reply:q1", "{decision_event}");
+    assert_eq!(decision_event["payload"]["reply_to"], "q1", "{decision_event}");
+    assert_eq!(decision_event["payload"]["text"], "Keep v1", "{decision_event}");
+    assert_eq!(find(&sub_read, "pair.decision")["payload"], decision_event["payload"]);
+    let receipt = find(&main_read, "pair.receipt");
+    assert_eq!(receipt["payload"]["task_rev"], 0, "{receipt}");
+    assert_eq!(receipt["payload"]["changed"], false, "{receipt}");
+    assert_eq!(receipt["payload"]["worker_check"]["status"], "passed", "{receipt}");
+    assert_eq!(receipt["payload"]["worker_check"]["summary"], "dialogue verified", "{receipt}");
+    assert!(receipt["payload"]["digest"].as_str().is_some_and(|digest| digest.len() == 64), "{receipt}");
+    assert_eq!(find(&sub_read, "pair.receipt")["payload"], receipt["payload"]);
+    assert_eq!(find(&main_read, "pair.dispatched")["payload"]["dispatch_id"], id);
+    assert_eq!(find(&sub_read, "pair.dispatched")["payload"]["dispatch_id"], id);
+    for events in [&main_read, &sub_read] {
+        let seqs: Vec<u64> =
+            events["events"].as_array().unwrap().iter().map(|event| event["seq"].as_u64().unwrap()).collect();
+        assert!(seqs.windows(2).all(|pair| pair[0] < pair[1]), "seq must stay monotonic: {events}");
+    }
+}

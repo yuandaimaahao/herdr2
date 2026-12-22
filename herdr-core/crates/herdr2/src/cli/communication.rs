@@ -3,6 +3,7 @@ use crate::paths::Paths;
 use crate::rpc::RpcError;
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 const COMPACT_MAX: usize = 240;
 
@@ -35,6 +36,12 @@ pub(crate) enum CommunicationAction {
         /// JSON body. Plain text is wrapped as {"text": ...}.
         #[arg(long)]
         body: Option<String>,
+        /// Read the message body from a file instead of --body.
+        #[arg(long, value_name = "PATH")]
+        body_file: Option<PathBuf>,
+        /// Read the message body from stdin instead of --body.
+        #[arg(long)]
+        stdin: bool,
         /// Keep the message queued when the recipient session is unavailable.
         #[arg(long)]
         allow_queue: bool,
@@ -153,6 +160,12 @@ pub(crate) enum ArtifactAction {
         path_or_ref: String,
         #[arg(long)]
         content: Option<String>,
+        /// Read artifact content from a file instead of --content.
+        #[arg(long, value_name = "PATH")]
+        content_file: Option<PathBuf>,
+        /// Read artifact content from stdin instead of --content.
+        #[arg(long)]
+        stdin: bool,
         #[arg(long)]
         sha256: Option<String>,
         #[arg(long)]
@@ -217,6 +230,12 @@ pub(crate) enum TaskAction {
         status: String,
         #[arg(long)]
         body: Option<String>,
+        /// Read the task update JSON payload from a file instead of --body.
+        #[arg(long, value_name = "PATH")]
+        body_file: Option<PathBuf>,
+        /// Read the task update JSON payload from stdin instead of --body.
+        #[arg(long)]
+        stdin: bool,
         /// Bounded one-line summary output.
         #[arg(long)]
         compact: bool,
@@ -258,6 +277,53 @@ fn parse_body(body: Option<String>, text: Vec<String>) -> Value {
         serde_json::from_str(&body).unwrap_or_else(|_| json!({"text": body}))
     } else {
         json!({"text": text.join(" ")})
+    }
+}
+
+fn read_text_file(path: &PathBuf) -> Result<String, RpcError> {
+    std::fs::read_to_string(path).map_err(|e| RpcError::invalid_params(format!("cannot read {}: {e}", path.display())))
+}
+
+fn read_stdin_text() -> Result<String, RpcError> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::io::stdin()
+        .read_to_string(&mut text)
+        .map_err(|e| RpcError::invalid_params(format!("failed reading stdin: {e}")))?;
+    Ok(text)
+}
+
+fn raw_body_input(body: Option<String>, body_file: Option<PathBuf>, stdin: bool) -> Result<Option<String>, RpcError> {
+    if usize::from(body.is_some()) + usize::from(body_file.is_some()) + usize::from(stdin) > 1 {
+        return Err(RpcError::invalid_params("use only one of --body, --body-file or --stdin"));
+    }
+    if let Some(body) = body {
+        Ok(Some(body))
+    } else if let Some(path) = body_file {
+        read_text_file(&path).map(Some)
+    } else if stdin {
+        read_stdin_text().map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+fn raw_content_input(
+    content: Option<String>,
+    content_file: Option<PathBuf>,
+    stdin: bool,
+) -> Result<Option<String>, RpcError> {
+    if usize::from(content.is_some()) + usize::from(content_file.is_some()) + usize::from(stdin) > 1 {
+        return Err(RpcError::invalid_params("use only one of --content, --content-file or --stdin"));
+    }
+    if let Some(content) = content {
+        Ok(Some(content))
+    } else if let Some(path) = content_file {
+        read_text_file(&path).map(Some)
+    } else if stdin {
+        read_stdin_text().map(Some)
+    } else {
+        Ok(None)
     }
 }
 
@@ -328,15 +394,18 @@ pub(crate) fn execute(paths: &Paths, action: CommunicationAction) -> Result<Out,
             reply_to,
             idempotency_key,
             body,
+            body_file,
+            stdin,
             allow_queue,
             compact,
             text,
         } => {
             let sender = raw_sender.unwrap_or_else(super::caller);
             let session = session(raw_session, &sender);
+            let payload = parse_body(raw_body_input(body, body_file, stdin)?, text);
             let r = call(
                 "message.send",
-                json!({"session_id":session,"sender":sender,"recipient":recipient,"kind":kind,"task_id":task,"task_version":version,"reply_to":reply_to,"idempotency_key":idempotency_key,"body":parse_body(body,text),"allow_queue":allow_queue}),
+                json!({"session_id":session,"sender":sender,"recipient":recipient,"kind":kind,"task_id":task,"task_version":version,"reply_to":reply_to,"idempotency_key":idempotency_key,"body":payload,"allow_queue":allow_queue}),
             )?;
             let line = format!(
                 "{} {} ({})",
@@ -455,10 +524,10 @@ pub(crate) fn execute_task(paths: &Paths, action: TaskAction) -> Result<Out, Rpc
             );
             Ok(Out { human: summary(compact, line, short), json: r })
         }
-        TaskAction::Update { session, id, version, actor: raw_actor, status, body, compact } => {
+        TaskAction::Update { session, id, version, actor: raw_actor, status, body, body_file, stdin, compact } => {
             let actor = raw_actor.unwrap_or_else(super::caller);
-            let payload = body
-                .map(|b| serde_json::from_str(&b).unwrap_or_else(|_| json!({"text":b})))
+            let payload = raw_body_input(body, body_file, stdin)?
+                .map(|b| parse_body(Some(b), Vec::new()))
                 .unwrap_or_else(|| json!({}));
             let r = call(
                 "task.update",
@@ -503,8 +572,20 @@ pub(crate) fn execute_task(paths: &Paths, action: TaskAction) -> Result<Out, Rpc
 pub(crate) fn execute_artifact(paths: &Paths, action: ArtifactAction) -> Result<Out, RpcError> {
     let call = |method: &str, params: Value| call(paths, method, params);
     match action {
-        ArtifactAction::Create { owner, kind, path_or_ref, content, sha256, expires_at, id, compact } => {
+        ArtifactAction::Create {
+            owner,
+            kind,
+            path_or_ref,
+            content,
+            content_file,
+            stdin,
+            sha256,
+            expires_at,
+            id,
+            compact,
+        } => {
             let owner = owner.unwrap_or_else(super::caller);
+            let content = raw_content_input(content, content_file, stdin)?;
             let r = call(
                 "artifact.create",
                 json!({
