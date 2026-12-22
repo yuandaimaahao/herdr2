@@ -46,7 +46,7 @@ test("PairDialog is immediately interactive on frame 1, never blocks bind on slo
       if (args[0] === "pair" && args[1] === "worktrees") {
         return await new Promise((r) => { resolveWorktrees = r; });
       }
-      if (args[0] === "drove" && args[1] === "probe") {
+      if (args[0] === "probe") {
         return await new Promise((r) => { resolveProbe = r; });
       }
       if (args[0] === "pair" && args[1] === "bind") {

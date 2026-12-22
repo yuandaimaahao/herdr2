@@ -2,7 +2,7 @@
 //! (Claude Code, Codex, Gemini/Qwen, Pi, Antigravity, Cursor, Grok, CodeBuddy) so the
 //! desktop conversation view can display images pasted or referenced in the terminal.
 
-use crate::drove::crypto::sha256_hex;
+use crate::crypto::sha256_hex;
 use crate::transcript::Attachment;
 use base64::Engine as _;
 use serde_json::Value;
