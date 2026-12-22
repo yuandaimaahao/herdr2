@@ -493,3 +493,116 @@ fn explore_nudge_asks_for_slice_boundaries_before_bounded_dispatch() {
     assert!(msg.contains("one focused, bounded implementation slice"), "{msg}");
     assert!(msg.contains("out-of-scope boundaries") && msg.contains("unsliced plan"), "{msg}");
 }
+
+#[test]
+fn agy_mid_turn_pre_invocation_keeps_pair_activity_and_turn_bypass() {
+    // Part 1: mid-turn PreInvocation with a forced context refresh must not wipe turn activity.
+    let (root, core, id, addr, _) = setup_bound_terminal("agy", 1);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let start = rt.block_on(handle_checkpoint_hook(
+        &core,
+        id,
+        "agy",
+        None,
+        Some("PreInvocation"),
+        &json!({ "conversationId": "c1", "invocationNum": 0, "lastUserInput": "start" }),
+    ));
+    assert!(start["injectSteps"][0]["systemMessage"]["systemMessage"].as_str().is_some(), "{start}");
+    core.pair.note_turn_pair_activity(&core, &addr);
+    // A mid-turn rebind/refresh makes `needs_full` true while AGY may omit invocationNum.
+    core.pair.update_binding_state(&core, &addr, |b| b.binding_epoch = b.binding_epoch.saturating_add(1));
+    let mid = rt.block_on(handle_checkpoint_hook(
+        &core,
+        id,
+        "agy",
+        None,
+        Some("PreInvocation"),
+        &json!({ "conversationId": "c1", "lastUserInput": "start" }),
+    ));
+    assert!(mid["injectSteps"][0]["systemMessage"]["systemMessage"].as_str().is_some(), "{mid}");
+    core.pair.observe_main_turn_files(&core, &addr, 3);
+    let (drift, stats) = core.pair.guard_awareness_snapshot(&addr);
+    assert_eq!(drift, None, "mid-turn PreInvocation must preserve pair activity: {stats:?}");
+    assert!(stats.is_none_or(|s| s.local_edit_drift_turns == 0));
+    // Turn-end capture reset turns: a subsequent direct-edit turn raises drift again.
+    core.pair.observe_main_turn_files(&core, &addr, 2);
+    assert_eq!(core.pair.guard_awareness_snapshot(&addr).0, Some(2));
+    let _ = std::fs::remove_dir_all(root);
+
+    // Part 2: an explicit turn bypass also survives mid-turn PreInvocation steps.
+    let (root, core, id, addr, _) = setup_bound_terminal("agy", 1);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let _ = rt.block_on(handle_checkpoint_hook(
+        &core,
+        id,
+        "agy",
+        None,
+        Some("PreInvocation"),
+        &json!({ "conversationId": "c2", "invocationNum": 0, "lastUserInput": "edit this turn" }),
+    ));
+    let bypass = core
+        .pair
+        .bypass(
+            &core,
+            PairBypassParams {
+                main: Some(addr.clone()),
+                caller: Some(addr.clone()),
+                reason: Some("user waived delegation".into()),
+                on: None,
+            },
+        )
+        .unwrap();
+    assert!(bypass.bypassed);
+    core.pair.update_binding_state(&core, &addr, |b| b.binding_epoch = b.binding_epoch.saturating_add(1));
+    let mid = rt.block_on(handle_checkpoint_hook(
+        &core,
+        id,
+        "agy",
+        None,
+        Some("PreInvocation"),
+        &json!({ "conversationId": "c2", "lastUserInput": "edit this turn" }),
+    ));
+    assert!(mid["injectSteps"][0]["systemMessage"]["systemMessage"].as_str().is_some(), "{mid}");
+    let repo_file = root.join("bound-repo/src/lib.rs").to_string_lossy().into_owned();
+    let edit = |core: &Arc<Core>| {
+        rt.block_on(handle_checkpoint_hook(
+            core,
+            id,
+            "agy",
+            None,
+            Some("PreToolUse"),
+            &json!({ "toolCall": { "name": "edit_file", "args": { "Path": repo_file } } }),
+        ))
+    };
+    let allowed = edit(&core);
+    assert_eq!(allowed, json!({}), "turn bypass must survive mid-turn PreInvocation: {allowed}");
+    // A real new user turn expires the bypass.
+    let _ = rt.block_on(handle_checkpoint_hook(
+        &core,
+        id,
+        "agy",
+        None,
+        Some("PreInvocation"),
+        &json!({ "conversationId": "c2", "invocationNum": 0, "lastUserInput": "next user prompt" }),
+    ));
+    let denied = edit(&core);
+    assert_eq!(denied["decision"], "deny", "new user turn must reset bypass: {denied}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn pair_integration_exemption_prevents_drift_and_resets_per_checkpoint() {
+    let (root, core, _id, addr, _) = setup_bound_terminal("claude", 2);
+    // Production merge/merged/finish/rollback all mark this exemption before returning.
+    core.pair.note_pair_integration(&core, &addr);
+    core.pair.observe_main_turn_files(&core, &addr, 5);
+    let (drift, stats) = core.pair.guard_awareness_snapshot(&addr);
+    assert_eq!(drift, None, "Pair integration files must not raise a drift badge: {stats:?}");
+    assert!(stats.is_none_or(|s| s.local_edit_drift_turns == 0));
+    // The exemption is consumed by the checkpoint capture; a later direct-edit turn still warns.
+    core.pair.observe_main_turn_files(&core, &addr, 2);
+    let (drift, stats) = core.pair.guard_awareness_snapshot(&addr);
+    assert_eq!(drift, Some(2), "un-exempted direct edits must still raise drift: {stats:?}");
+    assert_eq!(stats.expect("stats").local_edit_drift_turns, 1);
+    let _ = std::fs::remove_dir_all(root);
+}

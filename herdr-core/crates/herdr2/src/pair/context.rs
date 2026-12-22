@@ -499,7 +499,28 @@ impl PairRuntime {
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
         let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
         let clean_prompt = user_prompt.map(str::trim).filter(|s| !s.is_empty());
-        let real_user_message = invocation_num.is_none_or(|n| n == 0);
+        let is_turn_start = invocation_num == Some(0);
+        let prev = self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).get(local).cloned();
+        // PreInvocation fires before every model step in one AGY user turn. Only reset per-turn
+        // guard state on an actual new user turn (explicit invocationNum == 0, an advanced
+        // session turn, a changed session, or a changed user prompt); mid-turn steps must keep
+        // `turn_had_pair_activity` / `turn_bypassed` intact.
+        let real_user_message = match invocation_num {
+            Some(0) => true,
+            Some(_) => false,
+            None => match &prev {
+                None => true,
+                Some(prev) => {
+                    let session_advanced = match (prev.session_turn, session_turn) {
+                        (Some(ps), Some(cs)) => cs > ps,
+                        _ => false,
+                    };
+                    let session_changed = prev.session_id.as_deref() != clean_sid;
+                    let prompt_changed = clean_prompt.is_some() && prev.prompt.as_deref() != clean_prompt;
+                    session_advanced || session_changed || prompt_changed
+                }
+            },
+        };
         let slash_or_unbind = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             // A delayed background invocation must not change the active session
@@ -537,8 +558,6 @@ impl PairRuntime {
                 )
             })
         };
-        let is_turn_start = invocation_num == Some(0);
-        let prev = self.pre_inv_dedup.lock().unwrap_or_else(|p| p.into_inner()).get(local).cloned();
         if let Some(ref prev) = prev
             && !needs_full
             && !is_turn_start

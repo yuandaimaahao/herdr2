@@ -150,8 +150,13 @@ impl PairRuntime {
     }
 }
 
-/// A transport acknowledgement cannot override contradictory worker evidence.
-/// Retain the union of claimed paths for review and discard the check verdict.
+/// Reconciles the extracted prose trailer with an authenticated RPC receipt.
+///
+/// The RPC receipt (`posted`) is authenticated by `H2_PAIR_RECEIPT_KEY`, `binding_epoch`
+/// and `task_rev`; when both exist, only contradictory substantive claims block settlement
+/// (dispatch id, task revision, head SHA, changed flag, or worker-check status). Prose
+/// differences such as `workerCheck.summary` wording stay non-conflicting, preserving the
+/// authenticated verdict while retaining the union of claimed paths for review.
 pub(super) fn combine(text: &mut Option<receipt::SubResultReceipt>, posted: Option<&PairSubmittedReceipt>) -> bool {
     let Some(posted) = posted else { return false };
     let incoming = posted.report.as_worker_report();
@@ -159,9 +164,18 @@ pub(super) fn combine(text: &mut Option<receipt::SubResultReceipt>, posted: Opti
         *text = Some(incoming);
         return false;
     };
+    let conflict = old.dispatch_id.as_deref().is_some_and(|id| id != posted.report.dispatch_id)
+        || old.task_rev.is_some_and(|rev| rev != posted.report.task_rev)
+        || match (old.head.as_deref(), posted.report.head.as_deref()) {
+            (Some(text_head), Some(posted_head)) => text_head != posted_head,
+            _ => false,
+        }
+        || old.changed != posted.report.changed
+        || old.worker_check.as_ref().is_some_and(|check| check.status != posted.report.worker_check.status);
     old.dispatch_id.get_or_insert_with(|| posted.report.dispatch_id.clone());
-    old.task_rev.get_or_insert(posted.report.task_rev);
-    let conflict = old != incoming;
-    *text = Some(receipt::merge_sub_receipts(Some(old), incoming));
+    let mut merged = receipt::merge_sub_receipts(Some(old), incoming);
+    // Keep the authenticated check verdict (status and summary), not the prose wording.
+    merged.worker_check = Some(posted.report.worker_check.clone());
+    *text = Some(merged);
     conflict
 }

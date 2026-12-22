@@ -362,6 +362,9 @@ impl PairRuntime {
                 current.total_dispatches = current.total_dispatches.saturating_add(1);
             })?;
         }
+        if result.merged || result.partial {
+            self.note_pair_integration(core, &b.main_addr);
+        }
         Ok(result)
     }
 }

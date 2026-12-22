@@ -346,3 +346,26 @@ fn dispatch_prompt_renders_slice_context_and_out_of_scope() {
     assert!(prompt.contains("…(truncated)"), "{prompt}");
     assert!(prompt.len() < MAX_SPEC_FIELD_BYTES + 4096, "{}", prompt.len());
 }
+
+#[test]
+fn rpc_receipt_dispatch_prompt_forbids_prose_trailer_and_uses_pair_receipt_only() {
+    let params = PairDispatchParams { task: "fix drift".into(), ..Default::default() };
+    let prompt = build_dispatch_prompt_rpc_receipt(
+        "dp_1",
+        "",
+        &params,
+        None,
+        InferredHints::default(),
+        WorkspaceMode::Git,
+        Some("herdr2/task/dp_1"),
+    );
+    assert!(!prompt.contains("<pair-result>"), "RPC receipt prompt must not embed a prose trailer: {prompt}");
+    assert!(prompt.contains("ONLY") && prompt.contains("`\"$H2_BIN\" --json pair receipt`"), "{prompt}");
+    assert!(prompt.contains("Never print a standalone tagged or JSON receipt trailer"), "{prompt}");
+    let identity =
+        json!({"version":1,"dispatchId":"dp_1","taskId":"task-1","bindingEpoch":1,"taskRev":0,"complete":true});
+    let protocol = cli_worker_protocol_section(&identity, true, false);
+    assert!(protocol.contains("Use identity {"), "{protocol}");
+    assert!(protocol.contains("ONLY") && protocol.contains("--json pair receipt"), "{protocol}");
+    assert!(protocol.contains("Never print a standalone tagged or JSON receipt trailer"), "{protocol}");
+}

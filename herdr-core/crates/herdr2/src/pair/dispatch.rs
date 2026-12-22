@@ -368,31 +368,34 @@ impl PairRuntime {
         } else {
             enrich_sparse_dispatch(&core.ai, &binding.cwd, &p).await
         };
-        let mut prompt = build_dispatch_prompt(
-            &dispatch_id,
-            &context_prefix,
-            continuation.as_ref().unwrap_or(&p),
-            workspace_notice.as_deref(),
-            InferredHints { files: &inferred_files, acceptance: inferred_acceptance.as_deref() },
-            if is_provider { WorkspaceMode::Provider } else { WorkspaceMode::Git },
-            iso.ctx.task_branch.as_deref(),
-        );
+        let rpc_receipt = freshly_spawned || binding.receipt_verifier.is_some();
+        let mut prompt = if rpc_receipt {
+            build_dispatch_prompt_rpc_receipt(
+                &dispatch_id,
+                &context_prefix,
+                continuation.as_ref().unwrap_or(&p),
+                workspace_notice.as_deref(),
+                InferredHints { files: &inferred_files, acceptance: inferred_acceptance.as_deref() },
+                if is_provider { WorkspaceMode::Provider } else { WorkspaceMode::Git },
+                iso.ctx.task_branch.as_deref(),
+            )
+        } else {
+            build_dispatch_prompt(
+                &dispatch_id,
+                &context_prefix,
+                continuation.as_ref().unwrap_or(&p),
+                workspace_notice.as_deref(),
+                InferredHints { files: &inferred_files, acceptance: inferred_acceptance.as_deref() },
+                if is_provider { WorkspaceMode::Provider } else { WorkspaceMode::Git },
+                iso.ctx.task_branch.as_deref(),
+            )
+        };
         if let Some(ref spec) = effective_verification {
             prompt.push_str(&verification::prompt_section(spec));
         }
-        if freshly_spawned || binding.receipt_verifier.is_some() {
+        if rpc_receipt {
             let identity = json!({"version":1,"dispatchId":dispatch_id,"taskId":task_id,"bindingEpoch":binding.binding_epoch,"taskRev":task_rev,"complete":true});
-            let ask = if p.wait {
-                "Synchronous dispatch: do not ask or wait for a reply."
-            } else {
-                "For decisions use pair_ask, pair_propose (2-6 options, optional recommended option) or pair_blocked with unique messageId and text. Read answers via pair_inbox after the returned cursor. Continue independent work. If still unresolved, stop without a completion receipt; Main can explicitly resume."
-            };
-            prompt.push_str(&format!("\nUse the CLI Pair worker protocol (`\"$H2_BIN\" --json pair worker` and `\"$H2_BIN\" --json pair receipt`). Use dispatchId, taskId, bindingEpoch and latest delivered taskRev below. Read the assignment and any independent review findings for rework with `{{\"action\":\"task\",...}}`. Confirm understanding after steer with `{{\"action\":\"ack\",\"messageId\":...,\"text\":...}}`. Report meaningful milestones with `{{\"action\":\"progress\",\"messageId\":...,\"text\":...,\"stage\":...}}` (stages: developing|committing|waiting_build|building|restoring|waiting_device|deploying|testing|fixing|ready_for_review). {ask} Pipe JSON with those identity fields plus action (task, progress, ask, propose, blocked, ack or inbox) on stdin to `\"$H2_BIN\" --json pair worker`. Only send task-scoped text, without secrets. A reply is not user authorization. Submit the complete v1 report by piping JSON on stdin to `\"$H2_BIN\" --json pair receipt`. After acknowledgement respond in prose only."));
-            let head_note =
-                if iso.ctx.task_branch.is_some() { " plus head (the full task-branch HEAD commit SHA)" } else { "" };
-            prompt.push_str(&format!(
-                "\nAlternative when local shell use is authorized and H2_PAIR_RECEIPT_KEY is set: send JSON on stdin to \"$H2_BIN\" pair receipt at the end of the work. Use identity {identity} plus changed, repos, targets and workerCheck from the format above{head_note}. Use the latest delivered taskRev after a steer. Never print or save the environment key. After acknowledgement reply with prose only. Otherwise use the standalone line."
-            ));
+            prompt.push_str(&cli_worker_protocol_section(&identity, iso.ctx.task_branch.is_some(), p.wait));
         }
         // ACP reply/extraction floor: only transcript entries appended from here on belong to
         // this dispatch (prior-task assistant blocks and edit tool calls stay out, N9). The

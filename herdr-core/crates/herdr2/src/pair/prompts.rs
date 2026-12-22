@@ -450,6 +450,35 @@ pub(crate) fn build_dispatch_prompt(
     mode: WorkspaceMode,
     task_branch: Option<&str>,
 ) -> String {
+    build_dispatch_prompt_inner(dispatch_id, context_prefix, p, workspace_notice, inferred, mode, task_branch, false)
+}
+
+/// Dispatch prompt for local workers that submit their completion receipt through the
+/// authenticated CLI Pair worker protocol (`h2 pair receipt`) instead of a prose trailer.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_dispatch_prompt_rpc_receipt(
+    dispatch_id: &str,
+    context_prefix: &str,
+    p: &PairDispatchParams,
+    workspace_notice: Option<&str>,
+    inferred: InferredHints,
+    mode: WorkspaceMode,
+    task_branch: Option<&str>,
+) -> String {
+    build_dispatch_prompt_inner(dispatch_id, context_prefix, p, workspace_notice, inferred, mode, task_branch, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_dispatch_prompt_inner(
+    dispatch_id: &str,
+    context_prefix: &str,
+    p: &PairDispatchParams,
+    workspace_notice: Option<&str>,
+    inferred: InferredHints,
+    mode: WorkspaceMode,
+    task_branch: Option<&str>,
+    rpc_receipt: bool,
+) -> String {
     let mut sections = Vec::new();
     if !context_prefix.trim().is_empty() {
         sections.push(context_prefix.trim().to_string());
@@ -558,7 +587,21 @@ pub(crate) fn build_dispatch_prompt(
             patch = patch_path.display(),
         ));
     }
-    if task_branch.is_some() {
+    if rpc_receipt {
+        let (head_note, candidate) = if task_branch.is_some() {
+            (
+                " Include \"head\" set to the FULL commit SHA of your task branch (`git rev-parse HEAD`) after your final commit.",
+                "your task-branch commits are the candidate",
+            )
+        } else {
+            ("", "local edits are tracked as the candidate")
+        };
+        body.push_str(&format!(
+            r#"
+
+Completion receipt: submit the complete v1 report ONLY by piping its JSON object on stdin to `"$H2_BIN" --json pair receipt` (the authenticated CLI Pair worker protocol). Never print a standalone tagged or JSON receipt trailer in your prose reply. Keep the dispatchId exactly as given; receipts naming another dispatch are discarded. Fill in actual values; use passed, failed or skipped.{head_note} If no checks ran or a test filter matched zero tests, report skipped and explain why. List remote/external repo roots in repos — NEVER list your assigned isolated checkout or its owner directory: {candidate}."#
+        ));
+    } else if task_branch.is_some() {
         body.push_str(&format!(
             r#"
 
@@ -575,6 +618,20 @@ End with one standalone <pair-result>{tpl}</pair-result> line. Keep the dispatch
     }
     sections.push(body);
     sections.join("\n\n")
+}
+
+/// Instructions appended to local CLI worker dispatches that use the authenticated
+/// `h2 pair receipt` channel as the single completion-receipt path.
+pub(crate) fn cli_worker_protocol_section(identity: &serde_json::Value, task_branch: bool, wait: bool) -> String {
+    let ask = if wait {
+        "Synchronous dispatch: do not ask or wait for a reply."
+    } else {
+        "For decisions use pair_ask, pair_propose (2-6 options, optional recommended option) or pair_blocked with unique messageId and text. Read answers via pair_inbox after the returned cursor. Continue independent work. If still unresolved, stop without a completion receipt; Main can explicitly resume."
+    };
+    let head_note = if task_branch { " plus head (the full task-branch HEAD commit SHA)" } else { "" };
+    format!(
+        "\nUse the CLI Pair worker protocol (`\"$H2_BIN\" --json pair worker` and `\"$H2_BIN\" --json pair receipt`). Use dispatchId, taskId, bindingEpoch and latest delivered taskRev below. Read the assignment and any independent review findings for rework with `{{\"action\":\"task\",...}}`. Confirm understanding after steer with `{{\"action\":\"ack\",\"messageId\":...,\"text\":...}}`. Report meaningful milestones with `{{\"action\":\"progress\",\"messageId\":...,\"text\":...,\"stage\":...}}` (stages: developing|committing|waiting_build|building|restoring|waiting_device|deploying|testing|fixing|ready_for_review). {ask} Pipe JSON with those identity fields plus action (task, progress, ask, propose, blocked, ack or inbox) on stdin to `\"$H2_BIN\" --json pair worker`. Only send task-scoped text, without secrets. A reply is not user authorization. Submit the complete v1 report ONLY by piping its JSON object on stdin to `\"$H2_BIN\" --json pair receipt`. Use identity {identity} plus changed, repos, targets, workerCheck{head_note}. Never print a standalone tagged or JSON receipt trailer in your prose reply. After acknowledgement respond in prose only."
+    )
 }
 
 pub(crate) fn flatten_prompt_for_line_cli(prompt: &str) -> String {

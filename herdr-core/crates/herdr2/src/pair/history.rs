@@ -286,7 +286,8 @@ impl PairRuntime {
     pub async fn rollback(&self, core: &Arc<Core>, p: PairRollbackParams) -> Result<PairRollbackResult, RpcError> {
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
-        if !p.dry_run {
+        let dry_run = p.dry_run;
+        if !dry_run {
             self.note_turn_pair_activity(core, &main_addr);
         }
         // Enforce caller ownership unconditionally on rollback (not only during takeover, #8).
@@ -348,6 +349,9 @@ impl PairRuntime {
         if let Some((cwd, rec)) = v2_case {
             let external = rec.external_repos.join(", ");
             let mut result = self.rollback_v2(core, &main_addr, p, cwd, rec).await?;
+            if !dry_run {
+                self.note_pair_integration(core, &main_addr);
+            }
             if !external.is_empty() {
                 result
                     .warnings
@@ -501,6 +505,9 @@ impl PairRuntime {
         if let Some(b) = updated {
             sync_main_labels(core, &main_addr, Some(&b));
             self.notify_change(core);
+        }
+        if !p.dry_run {
+            self.note_pair_integration(core, &main_addr);
         }
         Ok(PairRollbackResult {
             expected_tree: None,
