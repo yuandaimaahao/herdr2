@@ -206,7 +206,7 @@ pub(super) async fn cron_runs(core: Ctx<'_>, mut p: CronRunsParams) -> Result<Cr
                 .then_with(|| b.started_at_ms.cmp(&a.started_at_ms))
         });
     } else {
-        local.runs.sort_by(|a, b| b.started_at_ms.cmp(&a.started_at_ms));
+        local.runs.sort_by_key(|r| std::cmp::Reverse(r.started_at_ms));
     }
     local.runs.truncate(limit);
     Ok(local)

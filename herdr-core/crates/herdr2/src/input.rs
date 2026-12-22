@@ -476,7 +476,7 @@ impl Core {
                 .get_mut(&id)
                 .ok_or_else(|| RpcError::new("not_found", format!("no agent {}", address(id)), ""))?;
             // Parked or kept agents must stay wakeable below; only a truly lost program blocks here.
-            if !(a.reason.as_deref() == Some("parked") || a.keep) && !has_session {
+            if !(a.reason.as_deref() == Some("parked") || a.keep || has_session) {
                 a.check_program()?;
             }
             if !a.is_live() {

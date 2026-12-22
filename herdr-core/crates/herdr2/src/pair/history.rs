@@ -39,7 +39,7 @@ impl PairRuntime {
                 .then(|| {
                     let idx = b.history.iter().position(|r| r.id == rec.id)?;
                     let current = &b.history[idx];
-                    if !current.candidate.as_ref().is_some_and(|candidate| candidate.multi_repo.is_some()) {
+                    if current.candidate.as_ref().is_none_or(|candidate| candidate.multi_repo.is_none()) {
                         return None;
                     }
                     let task_id = current.task_id.clone().unwrap_or_else(|| current.id.clone());

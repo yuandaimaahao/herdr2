@@ -325,7 +325,7 @@ fn verify_policy_auto_complete_runs_deferred_full_verify_once() {
     });
     let run = plan_submit(&s, &repo, "policy-autocomplete-plan.json", plan);
     let merged = delivery::approve_and_wait(&s, &["drove", "wait", "--run", &run, "--timeout", "25"]);
-    assert_eq!(merged["settled"] == true || merged["run"]["status"] == "done", true, "{merged}");
+    assert!(merged["settled"] == true || merged["run"]["status"] == "done", "{merged}");
     wait_until_for("automatic final verification completes", Duration::from_secs(15), || {
         let snap = s.json(&["drove", "show", &run]);
         snap["run"]["status"] == "done" && snap["run"]["verifiedAt"].is_string()

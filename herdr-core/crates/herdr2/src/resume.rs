@@ -462,7 +462,7 @@ fn decode_strict_base64_utf8(elem: &str) -> Option<String> {
         return Some(String::new());
     }
     let bytes = if elem.contains('=') {
-        if elem.len() % 4 != 0 {
+        if !elem.len().is_multiple_of(4) {
             return None;
         }
         base64::engine::general_purpose::STANDARD.decode(elem).ok()?

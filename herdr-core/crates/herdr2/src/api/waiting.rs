@@ -132,8 +132,8 @@ pub(super) fn has_seen(core: &Core, caller: Option<&str>, target: TargetKey) {
 
 #[derive(Clone)]
 enum Child {
-    Agent(Agent),
-    Terminal(Terminal),
+    Agent(Box<Agent>),
+    Terminal(Box<Terminal>),
 }
 
 impl Child {
@@ -356,7 +356,7 @@ pub(super) async fn wait_children(
             .values()
             .filter(|a| a.parent.as_deref() == Some(address.as_str()))
             .cloned()
-            .map(Child::Agent)
+            .map(|a| Child::Agent(Box::new(a)))
             .collect();
         kids.extend(
             st.pty_reg
@@ -364,7 +364,7 @@ pub(super) async fn wait_children(
                 .values()
                 .filter(|t| t.parent.as_deref() == Some(address.as_str()))
                 .cloned()
-                .map(Child::Terminal),
+                .map(|t| Child::Terminal(Box::new(t))),
         );
         kids
     };

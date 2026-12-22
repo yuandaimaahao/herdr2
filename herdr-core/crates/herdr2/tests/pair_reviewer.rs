@@ -707,7 +707,7 @@ fn review_mode_force_audits_zero_file_change_dispatch() {
         r#"SH:echo '<pair-result>{"changed":false,"workerCheck":{"status":"passed","summary":"check-ok"}}</pair-result>'"#,
     ]);
     assert_eq!(d["status"], "done", "{d}");
-    assert!(d["files"].as_array().map_or(true, Vec::is_empty), "no local file changes expected: {d}");
+    assert!(d["files"].as_array().is_none_or(Vec::is_empty), "no local file changes expected: {d}");
     assert_eq!(d["review"]["verdict"], "approved", "{d}");
     assert_eq!(d["review"]["round"], 1, "{d}");
     assert!(d["reviewSkippedReason"].is_null(), "force must not report a skip reason: {d}");
@@ -816,7 +816,7 @@ fn multi_repo_remote_patch_ledger_triggers_auto_review_and_pair_diff_fallback() 
         &format!("SH:{}", helper.display()),
     ]);
     assert_eq!(d["status"], "done", "{d}");
-    assert!(d["files"].as_array().map_or(true, Vec::is_empty), "local cwd remained clean: {d}");
+    assert!(d["files"].as_array().is_none_or(Vec::is_empty), "local cwd remained clean: {d}");
     assert_eq!(d["review"]["verdict"], "approved", "default auto mode must review multi-repo patch: {d}");
     assert!(
         !d["subReply"].as_str().unwrap_or("").contains("\"remote/frameworks_base\""),

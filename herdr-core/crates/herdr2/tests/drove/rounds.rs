@@ -150,7 +150,7 @@ fn round_diff_and_revert_use_attempt_start_and_invalidate_old_candidate() {
     wait_until_for("round2 awaiting", Duration::from_secs(20), || {
         let t = show_task(&s, &run, &tid);
         if t["status"] == "awaiting_approval" && delivery::candidate(&t) != c1 {
-            task2 = t.clone();
+            task2 = t;
             return true;
         }
         false
@@ -1043,7 +1043,7 @@ if r2.returncode != 0:
     wait_until_for("rework attempt awaiting approval", Duration::from_secs(25), || {
         let t = show_task(&s, &run, &tid);
         if t["status"] == "awaiting_approval" && delivery::candidate(&t) != c1 {
-            second = t.clone();
+            second = t;
             return true;
         }
         false

@@ -11,8 +11,8 @@
 //!   does NOT touch (e.g. concurrent human edits made during the dispatch) are ignored,
 //!   left alone, and never block the rollback,
 //! - a clean `git apply --reverse --check` against the current working tree.
-//! Ambiguous changes to a touched file (post disagrees with pre+patch there) refuse the
-//! rollback outright; there is no silent fallback to a full snapshot restore.
+//!   Ambiguous changes to a touched file (post disagrees with pre+patch there) refuse the
+//!   rollback outright; there is no silent fallback to a full snapshot restore.
 //!
 //! The mutation itself is `git apply --reverse` on the working tree ONLY (never `--index`,
 //! never `--3way`), so unrelated concurrent files, pre-existing dirt, and the user's staged
@@ -537,7 +537,7 @@ mod tests {
 
     #[test]
     fn ls_tree_entries_parse_mode_and_sha_per_path() {
-        let raw = "100644 blob aa11bb22\tsrc/a.rs\0100755 blob cc33dd44\tsrc/b.rs\0garbage-without-tab\0";
+        let raw = "100644 blob aa11bb22\tsrc/a.rs\x00100755 blob cc33dd44\tsrc/b.rs\0garbage-without-tab\0";
         let map = parse_ls_tree_entries(raw);
         assert_eq!(map.get("src/a.rs").map(String::as_str), Some("100644 aa11bb22"));
         assert_eq!(map.get("src/b.rs").map(String::as_str), Some("100755 cc33dd44"));

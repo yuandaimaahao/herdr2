@@ -262,8 +262,8 @@ async fn capture_multi_repo_target_checkpoint(
                         id,
                         crate::transcript::Entry::Checkpoint {
                             turn: ckpt_turn,
-                            ref_name: ref_name.clone(),
-                            commit_oid: commit_oid.clone(),
+                            ref_name,
+                            commit_oid,
                             head_oid: None,
                             files: files.clone(),
                             ts_ms: multi.ts_ms,
@@ -291,6 +291,7 @@ fn turn_is_new(turn: u64, current: &Option<u64>) -> bool {
     current.is_none_or(|value| turn > value)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn multi_repo_checkpoint_envelope(
     ref_owner: &str,
     turn: u64,
@@ -641,7 +642,7 @@ mod tests {
             let tc = core.target_checkpoints(&mut st, &addr);
             assert_eq!(tc.checkpoints.iter().find(|c| c.turn == 1), Some(&noop));
             assert_eq!(tc.repo_root.as_deref(), Some(workspace.to_string_lossy().as_ref()));
-            assert!(tc.pre_turn_refs.get(&1).is_none());
+            assert!(!tc.pre_turn_refs.contains_key(&1));
         }
         drop(core);
         let _ = std::fs::remove_dir_all(&root);
