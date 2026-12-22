@@ -13,34 +13,56 @@ core_capabilities: ["message", "task", "artifact", "pair", "communication", "con
 
 Pair has one Main CLI session and one Worker CLI session. Both use `h2 pair` and
 `h2 task`. Binding only connects sessions. Dispatch creates a task and a durable
-message. A worker never writes into another session's stdin or PTY.
+message. A worker never writes into another session's stdin or PTY. Every
+`h2 pair` subcommand takes `--id <dispatch-id>` as the primary flag; the older
+`--dispatch-id` spelling remains a visible alias.
 
 ## Main workflow
 
 ```sh
 h2 pair status --compact
-h2 pair bind --kind cli --agent <worker>
+h2 pair bind --cli <worker>          # only when unbound
+h2 pair explore "<question>"         # read-only seam discovery before multi-slice plans
 h2 pair dispatch --no-wait --stdin --compact \
-  --acceptance '...' --verify '...' <<'EOF'
-<task specification>
+  --title "..." --slice 1/N --out-of-scope "..." --acceptance "..." \
+  [--verify "<verification expectations>"] <<'EOF'
+<task spec>
 EOF
-h2 pair wait --id <dispatch-id> --after 0
-h2 pair diff --id <dispatch-id>
-h2 pair result --id <dispatch-id>
-h2 pair merge --id <dispatch-id> --candidate <digest>
+h2 pair wait --id <dispatch-id> --until-settled
+h2 pair result --id <dispatch-id> --section summary
+h2 pair diff --id <dispatch-id> --stat
+h2 pair diff --id <dispatch-id> [--path "<glob>"] [--exclude "<glob>"] \
+  [--offset <bytes> --max-bytes <bytes>]
+h2 pair merge --id <dispatch-id> --candidate <commit-sha>
 ```
 
 For WorkspaceProvider v1 projects (such as AOSP Harness), pass
 `--verify provider:check` for manifest checks, and optionally enforce provider
 evidence gates with `--verify-target <target> --verify-required build[,deploy,device-check,feature-check]`.
 
-Write the objective, acceptance criteria, file scope, constraints and checks
-before dispatch. Binding and dispatch are separate. Inspect the cumulative Diff,
-latest-round Diff, worker receipt, verification output, branch and worktree
-before merge. A merge is allowed only after the current task version passes
-acceptance.
+If `h2 pair status --compact` reports `manualCliMain: true`, this shell-launched
+main cannot bind or start a worker. Tell the user to open `+` (New agent or
+terminal) in the Herdr2 tab bar, choose an agent, and add the worker in that new
+session. Otherwise `h2 pair bind --cli <worker>` connects an unbound worker;
+binding does not dispatch work.
 
-### Slice-first delegation
+Write the objective, acceptance criteria, file scope, constraints and out-of-scope
+boundaries before dispatch. Use `h2 pair explore "<question>"` for read-only seam
+discovery before multi-slice plans. Inspect `workerCheck`, the cumulative diff,
+latest-round diff, review findings, evidence and candidate before merge. A merge
+is allowed only after the current task version passes acceptance.
+
+### Verification model
+
+`--verify` is optional **prompt-level verification guidance**: natural-language
+verification expectations or suggested checks passed to the worker prompt. It is
+not a mandatory single shell command and Core never executes it. The worker
+dynamically selects verification methods tailored to its actual changes and
+reports honestly in `workerCheck` what it ran, its results, or why checks were
+skipped. Main acts as the final verification backstop before and after
+integration; missing or skipped checks are not passes.
+
+### Slices, waiting, decisions and steering
 
 Do not dump an entire multi-module plan into one dispatch. For multi-step or
 multi-module work, dispatch the first small, independently verifiable slice
@@ -53,20 +75,63 @@ explicit out-of-scope boundaries (what NOT to touch in this slice) so the worker
 stays focused. Keep coupled changes together only as needed for the current
 slice to compile and pass tests.
 
-## Worker workflow
-
-A worker acknowledges a task, reports progress, asks questions by question ID,
-reports blocking reasons, runs the requested checks and sends a structured
-completion receipt.
+`h2 pair wait --id <dispatch-id> --until-settled` waits up to 600 seconds and
+wakes on settlement or an open worker `question`, `proposal` or `blocked`
+message; pass `--wake-on-progress` to also wake on routine progress. Answer a
+worker question or proposal and explicitly resume the paused task:
 
 ```sh
-h2 task update --session "$H2_TERMINAL_ID" --id "$TASK_ID" \
-  --version "$TASK_VERSION" --status acknowledged
-h2 task update --session "$H2_TERMINAL_ID" --id "$TASK_ID" \
-  --version "$TASK_VERSION" --status progress --body '{"summary":"..."}'
-h2 task update --session "$H2_TERMINAL_ID" --id "$TASK_ID" \
-  --version "$TASK_VERSION" --status completed --body '{"checks":["..."]}'
+h2 pair reply --id <dispatch-id> --task-rev <rev> --reply-to <msg-id> \
+  [--selected "<opt>"] -- "<answer>"
+h2 pair resume --id <dispatch-id> --task-rev <rev>
+h2 pair steer --id <dispatch-id> "<guidance>"
 ```
+
+### Review, integration and context
+
+```sh
+h2 pair result --id <dispatch-id> --section summary|verify|review|files|evidence
+h2 pair diff --id <dispatch-id> --stat
+h2 pair diff --id <dispatch-id> [--path "<glob>"] [--exclude "<glob>"] \
+  [--offset <bytes> --max-bytes <bytes>]
+h2 pair merge --id <dispatch-id> --candidate <commit-sha>
+h2 pair reject --id <dispatch-id>
+h2 pair rollback --id <dispatch-id> --dry-run
+h2 pair compact --focus "..."
+h2 pair clear
+```
+
+`h2 pair reject` returns the candidate to the worker for edits without discarding
+it. `h2 pair rollback --dry-run` previews impact before any confirmed rollback.
+Use `h2 pair compact --focus "..."` or `h2 pair clear` when the worker context is
+too large or belongs to an unrelated task.
+
+## Worker workflow
+
+The worker uses the authenticated CLI Pair worker protocol on stdin for
+assignment, progress and questions:
+
+```sh
+"$H2_BIN" --json pair worker <<'EOF'
+{"dispatchId":"...","taskId":"...","taskRev":0,"bindingEpoch":1,"action":"task"}
+EOF
+```
+
+Worker actions are `task`, `ack`, `progress` (optional `stage`), `ask`,
+`propose`, `blocked` and `inbox`. Final completion is a single-channel report
+submitted only via `h2 pair receipt` on stdin; never print a duplicate
+`<pair-result>` trailer in prose:
+
+```sh
+"$H2_BIN" --json pair receipt <<'EOF'
+{"dispatchId":"...","taskId":"...","taskRev":0,"bindingEpoch":1,"version":1,"complete":true,"changed":true,"repos":[],"targets":[],"head":"<full task-branch HEAD sha>","workerCheck":{"status":"passed","summary":"..."}}
+EOF
+```
+
+`h2 task update --session "$H2_TERMINAL_ID" --id "$TASK_ID" --version "$TASK_VERSION" --status acknowledged|progress|blocked`
+also bridges live acknowledgements, progress and blockers into the active Pair
+dispatch mailbox so Main can observe them through `h2 pair inbox` or
+`h2 pair wait`. Completion candidates always require `h2 pair receipt`.
 
 Never claim a check that was not run. Use `blocked` when the task cannot
 continue. Use a question message with `reply_to` when a decision is needed.
@@ -85,7 +150,7 @@ its evidence and mark recovery required before repeating destructive work.
 
 ## Review and recovery
 
-Use `pair diff`, `pair result`, and the listed verification commands as evidence.
+Use `pair result`, `pair diff` and the worker's reported checks as evidence.
 Reject or request rework when acceptance is incomplete. Use takeover only when
 Main is explicitly taking ownership of the retained worktree. Keep unrelated
 local changes intact. After a Core or CLI restart, read the task and event

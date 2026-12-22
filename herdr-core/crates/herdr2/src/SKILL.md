@@ -87,31 +87,67 @@ an upgrade hint while base commands remain usable.
 
 ## Pair tasks
 
-Pair workers are CLI workers. Dispatch includes an objective, acceptance
-criteria, constraints, file scope and verification commands. For multi-step or
-multi-module work, dispatch the first small, independently verifiable slice
-(~1-6 files or one cohesive concern that compiles and passes targeted checks),
-not the entire plan at once. Use `h2 pair explore` to map seams and slice
-boundaries, split sequentially, and merge each verified slice before dispatching
-the next. State explicit out-of-scope boundaries (what NOT to touch in this
-slice); keep coupled changes together only as needed for the current slice.
+Pair workers are CLI workers. Binding only connects sessions; use `h2 pair` for
+dispatch, waiting, review and integration (every subcommand uses `--id`; the
+older `--dispatch-id` remains a visible alias). Dispatch includes an objective,
+acceptance criteria, constraints, file scope and optional `--verify` prompt
+guidance. `--verify` is prompt-level verification guidance, not a mandatory
+single shell command: Core never executes it, the worker dynamically chooses
+verification methods and reports honestly in `workerCheck`, and Main is the
+final verification backstop before and after integration.
+
+For multi-step or multi-module work, dispatch the first small, independently
+verifiable slice (~1-6 files or one cohesive concern that compiles and passes
+targeted checks), not the entire plan at once. Use `h2 pair explore` to map seams
+and slice boundaries, split sequentially, and merge each verified slice before
+dispatching the next. State explicit out-of-scope boundaries (what NOT to touch
+in this slice); keep coupled changes together only as needed for the current
+slice.
 
 ```sh
-h2 task dispatch --worker t2 --objective "fix the parser" \
-  --accept "cargo test -p herdr2" --verify "cargo test -p herdr2"
-h2 task update --session t1 --id task_123 --version 0 --status progress
-h2 task update --session t1 --id task_123 --version 0 --status completed --body-file update.json
-h2 artifact create --kind diff --path-or-ref patch.diff --content-file patch.diff
+h2 pair status --compact
+h2 pair bind --cli <worker>            # only when unbound
+h2 pair explore "<question>"
+h2 pair dispatch --no-wait --stdin --compact --title "..." \
+  --slice 1/N --out-of-scope "..." --acceptance "..." \
+  [--verify "<verification expectations>"] <<'EOF'
+<task spec>
+EOF
+h2 pair wait --id <dispatch-id> --until-settled
+h2 pair reply --id <dispatch-id> --task-rev <rev> --reply-to <msg-id> -- "<answer>"
+h2 pair resume --id <dispatch-id> --task-rev <rev>
+h2 pair steer --id <dispatch-id> "<guidance>"
+h2 pair result --id <dispatch-id> --section summary|verify|review|files|evidence
+h2 pair diff --id <dispatch-id> --stat
+h2 pair merge --id <dispatch-id> --candidate <commit-sha>
+h2 pair reject --id <dispatch-id>
+h2 pair rollback --id <dispatch-id> --dry-run
+h2 pair compact --focus "..."
+h2 pair clear
 ```
 
-Task versions are optimistic locks. A stale version is rejected. Use `h2 pair
-status`, `h2 pair diff`, `h2 pair result` and `h2 pair merge` to inspect and
-accept work. Binding and dispatch are separate operations. An idle worker can
-still have a task waiting for review.
+If status shows `manualCliMain: true`, tell the user to open `+` in the Herdr2
+tab bar and add the worker in a new session. `h2 pair wait --id <dispatch-id>
+--until-settled` waits up to 600 seconds and wakes on settlement or an open
+worker `question`/`proposal`/`blocked` (`--wake-on-progress` also wakes on
+routine progress). `h2 pair diff` supports `--stat`, `--path`/`--exclude` and
+`--offset`/`--max-bytes` pagination. Use `h2 artifact create` for large diffs,
+logs and reports.
 
-Questions use a message with `kind=question` and a `reply_to` question ID. A
-reply answers that question only. Changing the objective creates a new task
-version with `task.steer`.
+The worker receives its dispatch identity and uses the authenticated protocol
+on stdin: `"$H2_BIN" --json pair worker` for `task`, `ack`, `progress`, `ask`,
+`propose`, `blocked` and `inbox`, and `"$H2_BIN" --json pair receipt` as the
+single channel for final completion (never print a duplicate `<pair-result>`
+tag in prose). `h2 task update --session "$H2_TERMINAL_ID" --id "$TASK_ID"
+--version "$TASK_VERSION" --status acknowledged|progress|blocked` also bridges
+live progress and blockers into the active Pair mailbox, while completion
+candidates always require `h2 pair receipt`.
+
+Task versions are optimistic locks. A stale version is rejected. Binding and
+dispatch are separate operations. An idle worker can still have a task waiting
+for review. Questions use mailbox messages with a question ID; a reply answers
+that question only. Changing the objective creates a new task version via
+`pair steer` (or `h2 task steer` for standalone `h2 task` workflows).
 
 ## Recovery and cancellation
 

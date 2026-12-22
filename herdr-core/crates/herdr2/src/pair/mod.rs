@@ -30,6 +30,7 @@ mod retention;
 mod sessions;
 
 pub(crate) mod diff_parse;
+pub(crate) mod diff_view;
 mod dispatch;
 mod eligibility;
 pub(crate) use eligibility::MANUAL_CLI_MESSAGE;
@@ -60,6 +61,7 @@ mod stage;
 mod steer;
 pub mod store;
 mod takeover;
+mod task_bridge;
 pub(crate) mod task_record;
 pub(crate) mod telemetry;
 pub mod types;

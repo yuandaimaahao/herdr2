@@ -132,7 +132,11 @@ impl PairRuntime {
 
         let (cwd, record) = resolve_v2_record(self, &main_addr, p.dispatch_id.as_deref(), true)?;
         self.note_turn_pair_activity(core, &main_addr);
-        self.integrate_locked(core, main_addr, cwd, record, p.candidate).await
+        let result = self.integrate_locked(core, main_addr, cwd, record, p.candidate).await?;
+        if result.merged || result.partial {
+            self.note_pair_integration(core, &result.main_addr);
+        }
+        Ok(result)
     }
 
     /// The caller holds the per-Main lock from candidate selection through landing.
@@ -575,6 +579,7 @@ impl PairRuntime {
             manual,
         };
         self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), &candidate).await?;
+        self.note_pair_integration(core, &main_addr);
         Ok(result)
     }
 

@@ -1129,6 +1129,69 @@ fn pair_async_dispatch_timeout_interrupt_verify_failed_breaker_and_scope_audit()
     assert!(!repo_dir.join("late.txt").exists(), "interrupted sub-agent must not execute post-sleep write");
 }
 
+#[test]
+fn verify_guidance_is_prompt_only_and_never_executed_by_core() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo = s.root.join("repo-verify-guidance");
+    init_git_repo(&repo);
+    // Commit-mode (task-branch) delivery so the worker commits and reports a matching HEAD.
+    for (key, value) in [("user.name", "Herdr2 Worker"), ("user.email", "worker@herdr2.local")] {
+        let out = Command::new("git").args(["config", key, value]).current_dir(&repo).output().unwrap();
+        assert!(out.status.success(), "git config {key} failed: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let out =
+        Command::new("git").args(["config", "--unset", "herdr2.pairDelivery"]).current_dir(&repo).output().unwrap();
+    assert!(out.status.success(), "unsetting pairDelivery failed: {}", String::from_utf8_lossy(&out.stderr));
+    let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+
+    let guidance = "动态检查受影响模块的边界条件并运行必要单测";
+    let captured_prompt = s.root.join("captured-verify-guidance-prompt.txt");
+    let script = s.root.join("verify-guidance-worker.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             set -eu\n\
+             DID=$(printf '%s\\n' \"$H2_TEST_PROMPT\" | sed -n 's/.*\\[Pair Dispatch \\(dp_[^]]*\\)\\].*/\\1/p' | head -n1)\n\
+             printf '%s' \"$H2_TEST_PROMPT\" > {captured}\n\
+             printf 'verify-guidance-work\\n' > work.txt\n\
+             git add -A\n\
+             git commit -qm 'verify guidance work'\n\
+             HEAD=$(git rev-parse HEAD)\n\
+             printf '<pair-result>{{\"dispatchId\":\"%s\",\"head\":\"%s\",\"changed\":true,\"repos\":[],\"targets\":[\"work.txt\"],\"workerCheck\":{{\"status\":\"passed\",\"summary\":\"ran targeted tests\"}}}}</pair-result>\\n' \"$DID\" \"$HEAD\"\n",
+            captured = shell_quote(captured_prompt.to_str().unwrap()),
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main,
+        "--sync-context",
+        "false",
+        "--verify",
+        guidance,
+        &format!("SH:{}", script.display()),
+    ]);
+    assert_eq!(d["status"], "pending", "{d}");
+    assert!(d["verify"].is_null(), "{d}");
+    assert!(d.get("verifyMode").is_none(), "{d}");
+    assert_eq!(d["workerCheck"]["status"], "passed", "{d}");
+    let captured = std::fs::read_to_string(&captured_prompt).unwrap();
+    assert!(captured.contains("Verification guidance (prompt expectation"), "{captured}");
+    assert!(captured.contains(guidance), "{captured}");
+    assert!(captured.contains("Core never executes this as a fixed command"), "{captured}");
+}
+
 #[path = "pair/attempts.rs"]
 mod attempts;
 #[path = "pair/branch_delivery.rs"]
@@ -1159,3 +1222,6 @@ mod receipt_channel;
 
 #[path = "pair/mailbox.rs"]
 mod mailbox;
+
+#[path = "pair/diff_view.rs"]
+mod diff_view;

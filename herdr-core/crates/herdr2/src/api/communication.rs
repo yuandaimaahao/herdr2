@@ -88,7 +88,20 @@ pub(super) async fn task_dispatch(core: Ctx<'_>, p: TaskDispatchParams) -> Resul
 }
 
 pub(super) async fn task_update(core: Ctx<'_>, p: TaskUpdateParams) -> Result<TaskRecord, RpcError> {
-    core.communication.update_task(p)
+    let session_id = p.session_id.clone();
+    let actor = p.actor.clone();
+    let payload = p.payload.clone();
+    let idempotency_key = p.idempotency_key.clone();
+    let record = core.communication.update_task(p)?;
+    let _ = core.core.pair.bridge_worker_task_update(
+        core.core,
+        &record,
+        &session_id,
+        &actor,
+        &payload,
+        idempotency_key.as_deref(),
+    );
+    Ok(record)
 }
 
 pub(super) async fn task_steer(core: Ctx<'_>, p: TaskSteerParams) -> Result<TaskRecord, RpcError> {
@@ -97,12 +110,12 @@ pub(super) async fn task_steer(core: Ctx<'_>, p: TaskSteerParams) -> Result<Task
 
 pub(super) async fn task_ack(core: Ctx<'_>, mut p: TaskUpdateParams) -> Result<TaskRecord, RpcError> {
     p.status = "acknowledged".into();
-    core.communication.update_task(p)
+    task_update(core, p).await
 }
 
 pub(super) async fn task_progress(core: Ctx<'_>, mut p: TaskUpdateParams) -> Result<TaskRecord, RpcError> {
     p.status = "progress".into();
-    core.communication.update_task(p)
+    task_update(core, p).await
 }
 
 pub(super) async fn task_finish(core: Ctx<'_>, mut p: TaskUpdateParams) -> Result<TaskRecord, RpcError> {

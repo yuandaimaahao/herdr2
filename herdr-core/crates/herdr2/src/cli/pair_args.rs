@@ -178,7 +178,7 @@ pub enum PairSub {
     Worker,
     /// Read dispatch messages for this main after a sequence number.
     Inbox(PairInboxArgs),
-    /// Wait for messages or settlement for up to 30 seconds.
+    /// Wait for messages or settlement for up to 600 seconds.
     Wait(PairWaitArgs),
     /// Answer an open question for this main without modifying requirements.
     Reply(PairReplyArgs),
@@ -189,7 +189,7 @@ pub enum PairSub {
     /// Send mid-turn steering guidance to the paired sub-agent.
     Steer {
         /// Only act on this dispatch ID.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// Steering guidance text.
         text: String,
@@ -239,7 +239,7 @@ pub enum PairSub {
         #[arg(long)]
         main: Option<String>,
         /// Specific dispatch ID (`dp_...`). Defaults to the latest dispatch.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// Read staged, unstaged and untracked edits in the active isolated worktree.
         #[arg(long)]
@@ -247,9 +247,21 @@ pub enum PairSub {
         /// Read only the named external repository's saved review patches.
         #[arg(long, conflicts_with = "live")]
         external_repo: Option<String>,
-        /// Filter unified diff to a specific relative file path.
-        #[arg(long)]
-        path: Option<String>,
+        /// Filter unified diff to matching relative file path(s), directory prefixes, or globs (repeatable).
+        #[arg(long = "path")]
+        path: Vec<String>,
+        /// Exclude files matching path, directory prefix, or glob (repeatable).
+        #[arg(long = "exclude", value_name = "GLOB")]
+        exclude: Vec<String>,
+        /// Show per-file +added/-deleted summary without unified diff hunks.
+        #[arg(long, conflicts_with_all = ["offset", "max_bytes"])]
+        stat: bool,
+        /// Start reading the unified diff at this byte offset.
+        #[arg(long, value_name = "BYTES")]
+        offset: Option<usize>,
+        /// Maximum unified diff bytes to return in one page.
+        #[arg(long, value_name = "BYTES")]
+        max_bytes: Option<usize>,
         /// Target remote machine (`h2 machine ls`).
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
@@ -260,7 +272,7 @@ pub enum PairSub {
         #[arg(long)]
         main: Option<String>,
         /// Require this specific latest worker dispatch.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// Target remote machine.
         #[arg(long, value_name = "MACHINE")]
@@ -269,7 +281,7 @@ pub enum PairSub {
     /// Finish the active Main takeover and integrate the checkout directly.
     Finish {
         /// Require this specific latest dispatch.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// Bound main agent or terminal.
         #[arg(long)]
@@ -287,7 +299,7 @@ pub enum PairSub {
         #[arg(long)]
         main: Option<String>,
         /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// Explicit candidate commit SHA; must match the dispatch's pinned candidate.
         #[arg(long)]
@@ -302,7 +314,7 @@ pub enum PairSub {
         #[arg(long)]
         main: Option<String>,
         /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// Real commit now on the target branch representing the integrated work.
         #[arg(long)]
@@ -317,7 +329,7 @@ pub enum PairSub {
         #[arg(long)]
         main: Option<String>,
         /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// Target remote machine (`h2 machine ls`).
         #[arg(long, value_name = "MACHINE")]
@@ -330,7 +342,7 @@ pub enum PairSub {
         #[arg(long)]
         main: Option<String>,
         /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// On conflicts, keep the rebase paused and let the bound worker resolve it in the isolated worktree.
         #[arg(long)]
@@ -348,7 +360,7 @@ pub enum PairSub {
         #[arg(long)]
         main: Option<String>,
         /// Specific dispatch ID (`dp_...`). Defaults to latest dispatch.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// Legacy only. Overwrite post-dispatch workspace changes with the full pre-dispatch snapshot.
         #[arg(long)]
@@ -533,9 +545,15 @@ pub struct PairWaitArgs {
     /// Last read sequence number.
     #[arg(long, default_value_t = 0)]
     pub after: u64,
-    /// Seconds to wait (0-30).
-    #[arg(long, default_value_t = 15)]
-    pub timeout: u64,
+    /// Seconds to wait (0-600; defaults to 600 with --until-settled, else 15).
+    #[arg(long)]
+    pub timeout: Option<u64>,
+    /// Wait until the dispatch settles or an open decision needs Main attention.
+    #[arg(long)]
+    pub until_settled: bool,
+    /// With --until-settled, also wake on routine progress/ack messages.
+    #[arg(long)]
+    pub wake_on_progress: bool,
 }
 
 #[derive(Args)]
@@ -794,7 +812,7 @@ pub struct PairDispatchArgs {
     /// Optional lightweight syntax/type-check command the sub-agent may run before final `--verify`.
     #[arg(long)]
     pub check: Option<String>,
-    /// Optional check for the worker to run and report. Core never runs it.
+    /// Optional verification expectations or check hints passed to the worker prompt (never executed by Core; worker chooses verification dynamically, Main acts as final backstop).
     #[arg(long)]
     pub verify: Option<String>,
     /// Workspace provider verification target (`op=verification`, requires `--verify-required`).

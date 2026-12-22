@@ -339,3 +339,32 @@ fn remote_handoff_localizes_from_address_and_routes_into() {
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn deadline_for_covers_pair_mailbox_wait_timeouts() {
+    let root =
+        crate::test_tmp().join(format!("h2-wait-deadline-{}-{}", std::process::id(), crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let base = crate::config::load(&core.paths.config).unwrap_or_default().machine_timeout();
+
+    let legacy = deadline_for(&core, "pair.mailbox", &json!({"action": "wait", "dispatchId": "dp_1", "after": 0}));
+    assert_eq!(legacy, base + Duration::from_secs(30));
+    let explicit = deadline_for(&core, "pair.mailbox", &json!({"action": "wait", "timeout": 600}));
+    assert_eq!(explicit, base + Duration::from_secs(615));
+    let settled = deadline_for(&core, "pair.mailbox", &json!({"action": "wait", "untilSettled": true}));
+    assert_eq!(settled, base + Duration::from_secs(615));
+    let clamped = deadline_for(&core, "pair.mailbox", &json!({"action": "wait", "timeout": 9999}));
+    assert_eq!(clamped, base + Duration::from_secs(615));
+    let inbox = deadline_for(&core, "pair.mailbox", &json!({"action": "inbox"}));
+    assert_eq!(inbox, base);
+
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}

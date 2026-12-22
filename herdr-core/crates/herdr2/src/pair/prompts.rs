@@ -116,7 +116,7 @@ fn full_pair_body(b: &PairBinding, _is_acp: bool, workspace_notice: Option<&str>
          1. {first}Include the relevant decisions from earlier turns, expected behavior, constraints and acceptance criteria in the task. Let the worker locate the implementation, callers and tests.\n\
          2. DELEGATION GATE (TRUST BY DEFAULT): Trust the user-configured worker — quality is enforced by its isolated worktree, workerCheck, cumulative diff review, rework and rollback, not by preemptively bypassing it. If the user explicitly requests this worker, check the current binding, workspace and active task. Use the worker for authorized work or report the specific blocker and recovery steps before implementation. Never silently substitute another agent or yourself. Trust does NOT mean dumping an entire multi-module feature into one dispatch: size each dispatch to one focused, bounded slice (~1-6 files or one cohesive concern that compiles and passes targeted checks). For multi-layer or large tasks, use {explore_cmd} to explore seams first, then split sequentially (e.g., types/schema -> core logic -> CLI/API/UI wiring -> integration tests/docs) and merge each verified slice before dispatching the next. Specify interface contracts/invariants and explicit out-of-scope boundaries (what NOT to touch in this slice) so the worker stays focused. Reuse an active dispatch, check status after a timeout, and tell the user its ID and phase. Use compact status for blockers, activeTask.nextActions and reviewerEnabled. Handle planning and Q&A locally. {delegation_gate} Use {explore_cmd} for read-only investigation of this bound repo (default reuses the bound worker's process, context and isolated checkout; --mode restricted uses a fresh sandboxed ACP + bwrap) instead of chaining many local file reads. For cross-repo tasks, split and dispatch this bound repo's slice to the worker early while you own cross-repo design, external-repo edits, and diff review. Right after issuing a dispatch, briefly tell the user the dispatch ID and division of work before running more local tools. Consider independent review for changes to permissions, concurrency or data integrity. Check that a reviewer is configured before relying on review. Delegate one focused, bounded, independently verifiable slice and let the worker choose, run and report relevant checks. Keep coupled changes together only as needed for the current slice to compile and pass tests. Give file hints only when useful and never paste full implementation code for the worker to transcribe.\n\
          3. HOW TO DISPATCH: {how_to_call} For ordinary Git tasks, check the target branch, git status and .gitignore before dispatch. Inform the user before committing identifiable local work and adding confirmed build outputs to .gitignore. Stage only reviewed paths. Stop for secrets, unknown ownership, concurrent edits or split staging. Never push. Dispatch requires a clean branch. When the main worktree has uncommitted edits you do not want to commit yet, pass `--from-dirty` to dispatch from a temporary working-tree snapshot without touching `HEAD` (merging applies the worker delta back to your working tree and stays reversible via `pair rollback`). The worker commits on its task branch and reports HEAD. Check the cumulative diff and exact SHA before merge (clean fast-forward only). Reject to append fixes on the same branch. Record manual integration with merged --commit. New tasks align to your HEAD without git clean. Existing snapshot tasks and repositories using herdr2.pairDelivery=snapshots keep workspaceBase semantics. Providers keep their own workflow. For unrelated work use --new-task. Changing files or starting a new turn alone continues the prior repair. You own dirty workspace decisions and conflicts.\n\
-         4. REVIEW & REWORK: Check workerCheck and review. Missing or skipped checks are not passes. Fetch result sections verify/review/files/evidence for failures, findings, scope or external changes. Pair inspect tracks changes since the last explicit read. Neither a read nor a summary approves code. Inspect cumulative diff by dispatch ID before merge (large changes by path). After two failures reassess whether to retry or take over. Respect reviewer handoff limits. For takeover use pair takeover with the latest dispatch ID, edit in its worktree, commit in Git commit mode and run pair finish.{reviewer_attr}{last_note}{notice_line}\n\
+         4. REVIEW & REWORK: You are the final verification backstop: check workerCheck and review, and rerun or add checks yourself when evidence is missing, skipped or inconclusive. Missing or skipped checks are not passes. Fetch result sections verify/review/files/evidence for failures, findings, scope or external changes. Pair inspect tracks changes since the last explicit read. Neither a read nor a summary approves code. Inspect cumulative diff by dispatch ID before merge (large changes by path). After two failures reassess whether to retry or take over. Respect reviewer handoff limits. For takeover use pair takeover with the latest dispatch ID, edit in its worktree, commit in Git commit mode and run pair finish.{reviewer_attr}{last_note}{notice_line}\n\
          {worker_n}. WORKER CONTEXT: On the same task after several rounds, or when compact status shows binding.subContext at or above 65%, run `h2 pair compact [--focus 'what to keep']`. For an unrelated task or a polluted worker context, run `h2 pair clear`. Clear sends the CLI slash command when that preset has `/clear` or `/new`, and otherwise restarts only the worker. The reviewer, checkout, task records and dispatch history stay. `h2 pair reset` also stops the reviewer. Clear and compact refuse while a dispatch is active.",
         first = first_dispatch_hint(b),
     )
@@ -450,6 +450,35 @@ pub(crate) fn build_dispatch_prompt(
     mode: WorkspaceMode,
     task_branch: Option<&str>,
 ) -> String {
+    build_dispatch_prompt_inner(dispatch_id, context_prefix, p, workspace_notice, inferred, mode, task_branch, false)
+}
+
+/// Dispatch prompt for local workers that submit their completion receipt through the
+/// authenticated CLI Pair worker protocol (`h2 pair receipt`) instead of a prose trailer.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_dispatch_prompt_rpc_receipt(
+    dispatch_id: &str,
+    context_prefix: &str,
+    p: &PairDispatchParams,
+    workspace_notice: Option<&str>,
+    inferred: InferredHints,
+    mode: WorkspaceMode,
+    task_branch: Option<&str>,
+) -> String {
+    build_dispatch_prompt_inner(dispatch_id, context_prefix, p, workspace_notice, inferred, mode, task_branch, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_dispatch_prompt_inner(
+    dispatch_id: &str,
+    context_prefix: &str,
+    p: &PairDispatchParams,
+    workspace_notice: Option<&str>,
+    inferred: InferredHints,
+    mode: WorkspaceMode,
+    task_branch: Option<&str>,
+    rpc_receipt: bool,
+) -> String {
     let mut sections = Vec::new();
     if !context_prefix.trim().is_empty() {
         sections.push(context_prefix.trim().to_string());
@@ -514,11 +543,13 @@ pub(crate) fn build_dispatch_prompt(
     if !matches!(mode, WorkspaceMode::Provider)
         && let Some(vcmd) = p.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty())
     {
-        body.push_str(&format!("\n\nRequested worker check: `{vcmd}`"));
+        body.push_str(&format!(
+            "\n\nVerification guidance (prompt expectation — adapt verification dynamically to your changes; Core never executes this as a fixed command):\n{vcmd}"
+        ));
     }
     body.push_str("\n\nLocate the relevant implementation, callers and tests. Keep related changes together.");
     body.push_str(
-        "\n\nScope guardrail: stay strictly on this task. Choose and run relevant checks yourself, fix actionable failures and report commands, results or reasons for skipping. Core will not rerun checks — avoid repo-wide formatters, linters, or full test suites unless the task explicitly requests them — and ignore unrelated pre-existing failures in files you did not touch. Keep the final reply concise (changes, files touched, caveats — no step-by-step narration).",
+        "\n\nScope guardrail: stay strictly on this task. Choose verification methods dynamically for the changes. Choose and run relevant checks yourself, fix actionable failures and report commands, results or reasons for skipping. Core will not rerun checks — avoid repo-wide formatters, linters, or full test suites unless the task explicitly requests them — and ignore unrelated pre-existing failures in files you did not touch. Report honestly in workerCheck what you ran, its result, or why you skipped checks. Keep the final reply concise (changes, files touched, caveats — no step-by-step narration).",
     );
     let patch_path = super::patch_file::dispatch_patch_path(dispatch_id);
     if matches!(mode, WorkspaceMode::Provider) {
@@ -558,7 +589,21 @@ pub(crate) fn build_dispatch_prompt(
             patch = patch_path.display(),
         ));
     }
-    if task_branch.is_some() {
+    if rpc_receipt {
+        let (head_note, candidate) = if task_branch.is_some() {
+            (
+                " Include \"head\" set to the FULL commit SHA of your task branch (`git rev-parse HEAD`) after your final commit.",
+                "your task-branch commits are the candidate",
+            )
+        } else {
+            ("", "local edits are tracked as the candidate")
+        };
+        body.push_str(&format!(
+            r#"
+
+Completion receipt: submit the complete v1 report ONLY by piping its JSON object on stdin to `"$H2_BIN" --json pair receipt` (the authenticated CLI Pair worker protocol). Never print a standalone tagged or JSON receipt trailer in your prose reply. Keep the dispatchId exactly as given; receipts naming another dispatch are discarded. Fill in actual values; use passed, failed or skipped.{head_note} If no checks ran or a test filter matched zero tests, report skipped and explain why. List remote/external repo roots in repos — NEVER list your assigned isolated checkout or its owner directory: {candidate}."#
+        ));
+    } else if task_branch.is_some() {
         body.push_str(&format!(
             r#"
 
@@ -575,6 +620,20 @@ End with one standalone <pair-result>{tpl}</pair-result> line. Keep the dispatch
     }
     sections.push(body);
     sections.join("\n\n")
+}
+
+/// Instructions appended to local CLI worker dispatches that use the authenticated
+/// `h2 pair receipt` channel as the single completion-receipt path.
+pub(crate) fn cli_worker_protocol_section(identity: &serde_json::Value, task_branch: bool, wait: bool) -> String {
+    let ask = if wait {
+        "Synchronous dispatch: do not ask or wait for a reply."
+    } else {
+        "For decisions use pair_ask, pair_propose (2-6 options, optional recommended option) or pair_blocked with unique messageId and text. Read answers via pair_inbox after the returned cursor. Continue independent work. If still unresolved, stop without a completion receipt; Main can explicitly resume."
+    };
+    let head_note = if task_branch { " plus head (the full task-branch HEAD commit SHA)" } else { "" };
+    format!(
+        "\nUse the CLI Pair worker protocol (`\"$H2_BIN\" --json pair worker` and `\"$H2_BIN\" --json pair receipt`). Use dispatchId, taskId, bindingEpoch and latest delivered taskRev below. Read the assignment and any independent review findings for rework with `{{\"action\":\"task\",...}}`. Confirm understanding after steer with `{{\"action\":\"ack\",\"messageId\":...,\"text\":...}}`. Report meaningful milestones with `{{\"action\":\"progress\",\"messageId\":...,\"text\":...,\"stage\":...}}` (stages: developing|committing|waiting_build|building|restoring|waiting_device|deploying|testing|fixing|ready_for_review). {ask} Pipe JSON with those identity fields plus action (task, progress, ask, propose, blocked, ack or inbox) on stdin to `\"$H2_BIN\" --json pair worker`. Only send task-scoped text, without secrets. A reply is not user authorization. Submit the complete v1 report ONLY by piping its JSON object on stdin to `\"$H2_BIN\" --json pair receipt`. Use identity {identity} plus changed, repos, targets, workerCheck{head_note}. Never print a standalone tagged or JSON receipt trailer in your prose reply. After acknowledgement respond in prose only."
+    )
 }
 
 pub(crate) fn flatten_prompt_for_line_cli(prompt: &str) -> String {

@@ -133,6 +133,28 @@ pub(crate) fn decide_compact(running: bool, command: Option<&str>) -> CompactCho
     }
 }
 
+pub(crate) fn compact_unsupported_diagnostics(spec: &PairSubSpec) -> (String, String) {
+    let reason = if !spec.argv.is_empty() {
+        "custom_command_has_no_compact".to_string()
+    } else if !spec.agent.trim().is_empty() {
+        format!("unsupported_preset:{}", spec.agent.trim())
+    } else {
+        "unsupported_worker".to_string()
+    };
+    let kind = spec.kind.as_str();
+    let agent = spec.agent.trim();
+    let label = if agent.is_empty() { kind.to_string() } else { format!("{agent} ({kind})") };
+    let hint = format!("{label} has no compact command; use `h2 pair clear` to drop its context");
+    (reason, hint)
+}
+
+pub(crate) fn context_not_reduced(before: Option<&PairContextTokens>, after: Option<&PairContextTokens>) -> bool {
+    match (before, after) {
+        (Some(before), Some(after)) => before.used > 0 && after.used > 0 && after.used >= before.used,
+        _ => false,
+    }
+}
+
 pub(crate) fn context_command(catalog: &[AcpAvailableCommand], names: &[&str], focus: Option<&str>) -> Option<String> {
     let hit = names
         .iter()
@@ -373,22 +395,27 @@ impl PairRuntime {
                 compacted: false,
                 supported: false,
                 mode: "not_running".into(),
+                reason: Some("worker_not_running".into()),
                 hint: Some("the worker is not running; dispatch once or use `h2 pair clear` after it is up".into()),
                 context_before: before,
                 status,
                 ..PairCompactResult::default()
             }),
-            CompactChoice::Unsupported => Ok(PairCompactResult {
-                main_addr,
-                sub_addr,
-                compacted: false,
-                supported: false,
-                mode: "unsupported".into(),
-                hint: Some("this worker has no compact command; use `h2 pair clear` to drop its context".into()),
-                context_before: before,
-                status,
-                ..PairCompactResult::default()
-            }),
+            CompactChoice::Unsupported => {
+                let (reason, hint) = compact_unsupported_diagnostics(&snap.spec);
+                Ok(PairCompactResult {
+                    main_addr,
+                    sub_addr,
+                    compacted: false,
+                    supported: false,
+                    mode: "unsupported".into(),
+                    reason: Some(reason),
+                    hint: Some(hint),
+                    context_before: before,
+                    status,
+                    ..PairCompactResult::default()
+                })
+            }
             CompactChoice::InPlace => {
                 let cmd = command.clone().unwrap_or_default();
                 let turn = match live.expect("compact in place needs a live worker") {
@@ -438,9 +465,21 @@ impl PairRuntime {
                 if let Some(after) = &after {
                     self.remember_context(core, &main_addr, after);
                 }
-                let (compacted, summary, reason) = match turn {
-                    Ok(summary) => (true, summary, None),
-                    Err(reason) => (false, None, Some(reason)),
+                let reduced = context_not_reduced(before.as_ref(), after.as_ref());
+                let (compacted, summary, reason, hint) = match turn {
+                    Ok(summary) if reduced => (
+                        true,
+                        summary,
+                        Some("no_context_reduction_observed".into()),
+                        Some("worker ran /compact without reducing reported token usage; run `h2 pair clear` after merging if context stays high".into()),
+                    ),
+                    Ok(summary) => (true, summary, None, None),
+                    Err(reason) => (
+                        false,
+                        None,
+                        Some(reason),
+                        Some("use `h2 pair clear` to reset worker context, or retry with a larger `--timeout`".into()),
+                    ),
                 };
                 Ok(PairCompactResult {
                     main_addr,
@@ -451,10 +490,10 @@ impl PairRuntime {
                     command: Some(cmd),
                     summary,
                     reason,
+                    hint,
                     context_before: before,
                     context_after: after,
                     status,
-                    ..PairCompactResult::default()
                 })
             }
         }
@@ -526,6 +565,33 @@ mod tests {
         assert!(context_is_high(65, 100));
         assert!(!context_is_high(64, 100));
         assert!(!context_is_high(10, 0));
+    }
+
+    #[test]
+    fn unsupported_compact_reports_specific_reason_and_hint() {
+        let base: PairSubSpec = serde_json::from_value(serde_json::json!({"agent": ""})).unwrap();
+        let (reason, hint) = compact_unsupported_diagnostics(&base);
+        assert_eq!(reason, "unsupported_worker");
+        assert!(hint.contains("cli") && hint.contains("h2 pair clear"), "{hint}");
+        let preset = PairSubSpec { agent: "grok".into(), ..base.clone() };
+        let (reason, hint) = compact_unsupported_diagnostics(&preset);
+        assert_eq!(reason, "unsupported_preset:grok");
+        assert!(hint.contains("grok") && hint.contains("h2 pair clear"), "{hint}");
+        let custom = PairSubSpec { agent: "grok".into(), argv: vec!["custom".into()], ..base };
+        let (reason, hint) = compact_unsupported_diagnostics(&custom);
+        assert_eq!(reason, "custom_command_has_no_compact");
+        assert!(hint.contains("cli") && hint.contains("h2 pair clear"), "{hint}");
+    }
+
+    #[test]
+    fn context_reduction_requires_both_reported_usage_and_actual_drop() {
+        let t = |used| PairContextTokens { used, size: 100 };
+        assert!(!context_not_reduced(None, Some(&t(10))));
+        assert!(!context_not_reduced(Some(&t(0)), Some(&t(10))));
+        assert!(!context_not_reduced(Some(&t(10)), Some(&t(0))));
+        assert!(context_not_reduced(Some(&t(10)), Some(&t(10))));
+        assert!(context_not_reduced(Some(&t(10)), Some(&t(20))));
+        assert!(!context_not_reduced(Some(&t(20)), Some(&t(10))));
     }
 
     #[test]

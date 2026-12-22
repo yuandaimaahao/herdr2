@@ -48,9 +48,24 @@ pub(crate) struct PairGuardState {
     pub turn_edit_strikes: u32,
     pub turn_bypassed: bool,
     pub turn_had_pair_activity: bool,
+    /// Pair itself integrated/rolled back the bound repository since the last main checkpoint.
+    pub pair_integration_since_checkpoint: bool,
     pub pending_drift_files: Option<u32>,
     pub active_drift_files: Option<u32>,
     pub stats: PairGuardStats,
+}
+
+impl PairGuardState {
+    /// Resets state scoped to one main user turn. Called on a real new user prompt and after a
+    /// completed main-turn capture (not on mid-turn `PreInvocation` steps).
+    pub(crate) fn reset_turn_guard(&mut self) {
+        self.turn_repo_reads = 0;
+        self.turn_explore_nudged = false;
+        self.pending_intra_turn_reminder = None;
+        self.turn_edit_strikes = 0;
+        self.turn_bypassed = false;
+        self.turn_had_pair_activity = false;
+    }
 }
 
 pub(crate) fn classify_tool(tool_name: &str) -> ToolClass {
@@ -311,6 +326,16 @@ impl PairRuntime {
         }
     }
 
+    /// Records that Pair itself mutated the bound repository (`merge`, `merged`, `finish` or
+    /// `rollback`), exempting those files from direct-edit drift detection until the next
+    /// main-turn checkpoint capture consumes it.
+    pub(crate) fn note_pair_integration(&self, core: &Core, main_addr: &str) {
+        self.note_turn_pair_activity(core, main_addr);
+        let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
+        let mut map = self.guard.lock().unwrap_or_else(|p| p.into_inner());
+        map.entry(local.to_string()).or_default().pair_integration_since_checkpoint = true;
+    }
+
     /// Records that a full Pair protocol block was just injected into `main_addr`.
     pub(crate) fn note_full_spec_injected(&self, main_addr: &str) {
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
@@ -336,12 +361,7 @@ impl PairRuntime {
         let s = map.entry(local.to_string()).or_default();
 
         // Reset per-turn guardrail state on each new real user turn.
-        s.turn_repo_reads = 0;
-        s.turn_explore_nudged = false;
-        s.pending_intra_turn_reminder = None;
-        s.turn_edit_strikes = 0;
-        s.turn_bypassed = false;
-        s.turn_had_pair_activity = false;
+        s.reset_turn_guard();
 
         let mut implicit_compact = false;
         if let Some(steps) = agy_steps {
@@ -549,17 +569,21 @@ impl PairRuntime {
         let changed_ui = {
             let mut map = self.guard.lock().unwrap_or_else(|p| p.into_inner());
             let s = map.entry(local.to_string()).or_default();
-            if changed_files == 0 {
+            let pair_integration = std::mem::take(&mut s.pair_integration_since_checkpoint);
+            let changed_ui = if changed_files == 0 {
                 // A clean turn with no local repo edits clears any stale UI drift badge.
                 s.active_drift_files.take().is_some()
-            } else if !s.turn_had_pair_activity && !s.turn_bypassed {
+            } else if !pair_integration && !s.turn_had_pair_activity && !s.turn_bypassed {
                 s.pending_drift_files = Some(changed_files);
                 s.active_drift_files = Some(changed_files);
                 s.stats.local_edit_drift_turns = s.stats.local_edit_drift_turns.saturating_add(1);
                 true
             } else {
                 false
-            }
+            };
+            // The main turn has ended: reset per-turn guard flags now instead of on mid-turn hooks.
+            s.reset_turn_guard();
+            changed_ui
         };
         if changed_ui {
             self.notify_change(core);

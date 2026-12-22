@@ -229,7 +229,7 @@ pub(super) fn diff(
     main_addr: String,
     rec: PairDispatchRecord,
     repo: Option<&str>,
-    path: Option<&str>,
+    view: &super::diff_view::DiffView,
 ) -> Result<PairDiffResult, RpcError> {
     let mut patch = String::new();
     let mut files = Vec::new();
@@ -238,13 +238,20 @@ pub(super) fn diff(
     for p in rec.external_patches.iter().filter(|p| repo.is_none_or(|r| p.repo == r)) {
         found = true;
         let raw = read(p).map_err(RpcError::invalid_params)?;
-        let part = if let Some(filter) = path { verify::filter_patch_for_path(&raw, filter) } else { raw };
+        let part = view.filter_patch(&raw);
         files.extend(parse_unified_diff_stats(&part));
         if patch.len() < MAX_SAVED_PATCH_BYTES {
             if !patch.is_empty() && !patch.ends_with('\n') {
                 patch.push('\n');
             }
-            patch.push_str(&part);
+            let remaining = MAX_SAVED_PATCH_BYTES - patch.len();
+            if part.len() > remaining {
+                let (cut, _) = truncate_patch_bytes_safely(part.as_bytes(), remaining);
+                patch.push_str(&cut);
+                truncated = true;
+            } else {
+                patch.push_str(&part);
+            }
         } else {
             truncated = true;
         }
@@ -254,7 +261,7 @@ pub(super) fn diff(
         return Err(RpcError::invalid_params("no such external repository on this dispatch"));
     }
     let (patch, capped) = truncate_patch_bytes_safely(patch.as_bytes(), MAX_SAVED_PATCH_BYTES);
-    Ok(PairDiffResult {
+    Ok(view.apply(PairDiffResult {
         attempt: false,
         dispatch_id: rec.id,
         main_addr,
@@ -263,7 +270,10 @@ pub(super) fn diff(
         files,
         patch,
         truncated: truncated || capped,
+        stat: false,
+        total_bytes: 0,
+        next_offset: None,
         live: false,
         worktree: None,
-    })
+    }))
 }

@@ -260,7 +260,7 @@ pub(crate) fn pair_tool_definition() -> Value {
         "acceptance": { "type": "string" },
         "constraints": { "type": "string" },
         "check_cmd": { "type": "string", "description": "Optional fast syntax/type check command" },
-        "verify_cmd": { "type": "string", "description": "Optional command for the worker to run and report. Core never executes it." },
+        "verify_cmd": { "type": "string", "description": "Optional verification expectations or suggested checks injected into the worker prompt. Core never executes it; the worker adapts verification dynamically and reports workerCheck, with Main as the final backstop." },
         "sync_context": { "type": "boolean" },
         "wait": { "type": "boolean" },
         "timeout": { "type": "number" },

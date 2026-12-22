@@ -61,7 +61,7 @@ pub(crate) fn build_review_diff_excerpt(raw_patch: &str, max_bytes: usize) -> (S
     (out, truncated)
 }
 
-fn split_diff_sections(patch: &str) -> Vec<&str> {
+pub(super) fn split_diff_sections(patch: &str) -> Vec<&str> {
     let mut starts = Vec::new();
     let mut offset = 0usize;
     for line in patch.split_inclusive('\n') {
@@ -81,7 +81,7 @@ fn split_diff_sections(patch: &str) -> Vec<&str> {
     sections
 }
 
-fn diff_section_path(section: &str) -> Option<String> {
+pub(super) fn diff_section_path(section: &str) -> Option<String> {
     if let Some(stat) = super::diff_parse::parse_unified_diff_stats(section).into_iter().next() {
         return Some(stat.path);
     }
@@ -100,6 +100,7 @@ pub(crate) fn path_matches_filter(path: &str, filter: &str) -> bool {
     p == norm || p.strip_prefix(norm).is_some_and(|rest| rest.starts_with('/'))
 }
 
+#[cfg(test)]
 pub(crate) fn filter_patch_for_path(patch: &str, target: &str) -> String {
     let mut out = String::new();
     for section in split_diff_sections(patch) {

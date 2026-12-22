@@ -1199,6 +1199,16 @@ fn deadline_for(core: &Core, method: &str, params: &Value) -> Duration {
     if method == "pair.bind" {
         return config.machine_timeout() + Duration::from_secs(60);
     }
+    if method == "pair.mailbox" && params["action"] == "wait" {
+        // Long reactive waits (up to 600s) need a deadline that covers the wait itself.
+        let until_settled = params["untilSettled"].as_bool() == Some(true);
+        let wait_secs = params["timeout"].as_f64().map(|secs| secs.clamp(0.0, 600.0)).unwrap_or(if until_settled {
+            600.0
+        } else {
+            15.0
+        });
+        return config.machine_timeout() + Duration::from_secs_f64(wait_secs + 15.0);
+    }
     let waits = matches!(method, "agent.wait" | "terminal.wait")
         || (params["wait"] == true && matches!(method, "agent.run" | "agent.send" | "terminal.run" | "terminal.send"));
     let wait = match params["timeout"].as_f64() {
