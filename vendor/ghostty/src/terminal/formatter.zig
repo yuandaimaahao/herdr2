@@ -410,17 +410,54 @@ pub const TerminalFormatter = struct {
         // simplicity we just emit them all before. If we make this more complex
         // later we should add test cases for it.
         if (self.opts.emit == .vt and self.extra.modes) {
+            // HERDR: the DEC mouse-event modes (9/1000/1002/1003) and mouse-format
+            // modes (1005/1006/1015/1016) are mutually exclusive; `terminal.flags`
+            // holds the effective one while `terminal.modes` keeps every raw bit
+            // ever set. Re-emitting the raw bits replays stale modes (e.g. a
+            // `?1002h` whose `?1003h` later superseded it or whose `?1000l` turned
+            // tracking off), corrupting a fresh viewer's mouse state. Skip them
+            // here and emit exactly one sequence from each flag below instead.
             inline for (@typeInfo(modespkg.Mode).@"enum".fields) |field| {
                 const mode: modespkg.Mode = @enumFromInt(field.value);
+                const tag: modespkg.ModeTag = @bitCast(@intFromEnum(mode));
+                if (!tag.ansi and switch (tag.value) {
+                    9, 1000, 1002, 1003, 1005, 1006, 1015, 1016 => true,
+                    else => false,
+                }) {
+                    // Mouse event/format modes are emitted from the flags below.
+                    continue;
+                }
                 const current = self.terminal.modes.get(mode);
                 const default_val = @field(self.terminal.modes.default, field.name);
 
                 if (current != default_val) {
-                    const tag: modespkg.ModeTag = @bitCast(@intFromEnum(mode));
                     const prefix = if (tag.ansi) "" else "?";
                     const suffix = if (current) "h" else "l";
                     try writer.print("\x1b[{s}{d}{s}", .{ prefix, tag.value, suffix });
                 }
+            }
+
+            // HERDR: emit the single effective mouse-event mode from the flags,
+            // not the stale raw mode bits skipped above.
+            if (self.terminal.flags.mouse_event != .none) {
+                const value: u16 = switch (self.terminal.flags.mouse_event) {
+                    .x10 => 9,
+                    .normal => 1000,
+                    .button => 1002,
+                    .any => 1003,
+                    else => unreachable,
+                };
+                try writer.print("\x1b[?{d}h", .{value});
+            }
+            if (self.terminal.flags.mouse_format != .x10) {
+                const value: u16 = switch (self.terminal.flags.mouse_format) {
+                    .utf8 => 1005,
+                    .sgr => 1006,
+                    .urxvt => 1015,
+                    .sgr_pixels => 1016,
+                    else => unreachable,
+                };
+                try writer.print("\x1b[?{d}h", .{value});
             }
 
             // If we have a pin_map, add the bytes we wrote to map.

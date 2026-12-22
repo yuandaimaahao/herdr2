@@ -1670,7 +1670,24 @@ fn setTyped(
             const config = (value orelse return .invalid_value).*;
             const mode = config.toMode() orelse return .invalid_value;
             switch (option) {
-                .mode => wrapper.terminal.modes.set(mode, config.value),
+                .mode => {
+                    wrapper.terminal.modes.set(mode, config.value);
+                    // HERDR: mouse event/format modes are mutually exclusive and
+                    // their effective state lives in `terminal.flags` (matching
+                    // the stream handler); keep the flags in sync so the
+                    // `mouse_tracking` getter and formatter replay stay correct.
+                    switch (mode) {
+                        .mouse_event_x10 => wrapper.terminal.flags.mouse_event = if (config.value) .x10 else .none,
+                        .mouse_event_normal => wrapper.terminal.flags.mouse_event = if (config.value) .normal else .none,
+                        .mouse_event_button => wrapper.terminal.flags.mouse_event = if (config.value) .button else .none,
+                        .mouse_event_any => wrapper.terminal.flags.mouse_event = if (config.value) .any else .none,
+                        .mouse_format_utf8 => wrapper.terminal.flags.mouse_format = if (config.value) .utf8 else .x10,
+                        .mouse_format_sgr => wrapper.terminal.flags.mouse_format = if (config.value) .sgr else .x10,
+                        .mouse_format_urxvt => wrapper.terminal.flags.mouse_format = if (config.value) .urxvt else .x10,
+                        .mouse_format_sgr_pixels => wrapper.terminal.flags.mouse_format = if (config.value) .sgr_pixels else .x10,
+                        else => {},
+                    }
+                },
                 .mode_default => {
                     if (!modes.defaultConfigurable(mode)) return .invalid_value;
                     wrapper.terminal.modes.setDefault(mode, config.value);
@@ -1976,10 +1993,10 @@ fn getTyped(
         .kitty_keyboard_flags => out.* = @as(u8, t.screens.active.kitty_keyboard.current().int()),
         .scrollbar => out.* = t.screens.active.pages.scrollbar().cval(),
         .cursor_style => out.* = .fromStyle(t.screens.active.cursor.style),
-        .mouse_tracking => out.* = t.modes.get(.mouse_event_x10) or
-            t.modes.get(.mouse_event_normal) or
-            t.modes.get(.mouse_event_button) or
-            t.modes.get(.mouse_event_any),
+        // HERDR: the raw mouse-event mode bits in `t.modes` go stale once a
+        // later mode supersedes or disables tracking (flags.mouse_event is the
+        // only authoritative state); report tracking from the flag, not the bits.
+        .mouse_tracking => out.* = t.flags.mouse_event != .none,
         .mouse_shape => out.* = t.mouse_shape,
         .title => {
             const title = t.getTitle() orelse "";
