@@ -121,13 +121,33 @@ fn release_archive_binaries_verify_independently() {
     }
 }
 
+fn release_workflow() -> String {
+    [format!("{ROOT}/../.github/workflows/release.yml"), format!("{ROOT}/.github/workflows/release.yml")]
+        .into_iter()
+        .find_map(|path| std::fs::read_to_string(path).ok())
+        .expect("release workflow not found at repo root or herdr-core")
+}
+
 #[test]
 fn production_signing_covers_both_release_targets() {
-    let workflow = std::fs::read_to_string(format!("{ROOT}/.github/workflows/release.yml")).unwrap();
-    for target in ["Herdr2.app", "herdr2"] {
-        for script in ["mac-sign", "mac-notarize"] {
-            assert!(workflow.contains(&format!("scripts/{script} 'target/${{{{ matrix.target }}}}/release/{target}'")));
-        }
+    let workflow = release_workflow();
+    for needle in [
+        "APPLE_CERTIFICATE_P12",
+        "APPLE_CERTIFICATE_PASSWORD",
+        "bash scripts/package-macos-dmg.sh",
+        "dist/unpack/Herdr2.app",
+        "dist/unpack/h2-core-bin",
+        "HERDR2_CORE_BIN=",
+    ] {
+        assert!(workflow.contains(needle), "release workflow must cover signing with {needle}: {workflow}");
+    }
+    let dmg = std::fs::read_to_string(format!("{ROOT}/../scripts/package-macos-dmg.sh")).unwrap();
+    for target in ["$STAGE/Herdr2.app/Contents/Helpers/h2", "$STAGE/Herdr2.app"] {
+        assert!(dmg.contains(&format!("herdr-app/scripts/mac-sign\" \"{target}\"")), "{dmg}");
+    }
+    let package = std::fs::read_to_string(format!("{ROOT}/../herdr-app/scripts/package")).unwrap();
+    for target in ["$app/Contents/Helpers/h2", "$app"] {
+        assert!(package.contains(&format!("scripts/mac-sign \"{target}\"")), "{package}");
     }
     for bundle in [false, true] {
         let s = Scratch::new();

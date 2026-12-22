@@ -3,7 +3,11 @@
 mod common;
 
 use common::*;
-use serde_json::{Value, json};
+use serde_json::Value;
+
+fn sh_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
 
 #[test]
 fn cron_executes_acp_agent_ephemeral_and_archives_output() {
@@ -303,41 +307,36 @@ fn cron_cancel_stops_inflight_run_without_changing_schedule() {
 }
 
 #[test]
-fn cron_mcp_tool_works_and_blocks_recursion_inside_cron_run() {
+fn cron_cli_tool_works_and_blocks_recursion_inside_cron_run() {
     let s = Session::new();
     let parent = run_fake(&s, &[]);
     let spec = fake_acp_spec();
 
-    // 1) Normal agent can create and list scheduled jobs via `h2_cron`.
+    // 1) A normal agent can create scheduled jobs via the `h2 cron` CLI.
+    let nested_prompt = format!(
+        "SH:$H2_BIN --json cron create {} {} --name nested-cli --kind acp --agent {}",
+        sh_quote("every 5m"),
+        sh_quote("nested"),
+        sh_quote(&spec),
+    );
     let create_prompt = format!(
-        "MCP_CALL:h2_cron:{}",
-        json!({
-            "action": "create",
-            "schedule": "every 1h",
-            "name": "mcp-created",
-            "kind": "acp",
-            "agent": spec,
-            "prompt": format!(
-                "MCP_CALL:h2_cron:{}",
-                json!({
-                    "action": "create",
-                    "schedule": "every 5m",
-                    "kind": "acp",
-                    "agent": spec,
-                    "prompt": "nested"
-                })
-            )
-        })
+        "SH:$H2_BIN --json cron create {} {} --name cli-created --kind acp --agent {}",
+        sh_quote("every 1h"),
+        sh_quote(&nested_prompt),
+        sh_quote(&spec),
     );
     s.json(&["send", "--wait", &parent, &create_prompt]);
     let hist = s.json(&["read", "--lines", "100", &parent])["text"].as_str().unwrap().to_string();
-    assert!(hist.contains("MCP_RESULT:") && hist.contains("mcp-created"), "{hist}");
+    assert!(hist.contains("cli-created"), "{hist}");
 
-    // 2) Running that scheduled job must REFUSE nested `h2_cron(action="create")`!
-    let nested_run = s.json(&["cron", "run", "mcp-created", "--wait"]);
+    // 2) Running that scheduled job must REFUSE nested `h2 cron create`!
+    let nested_run = s.json(&["cron", "run", "cli-created", "--wait"]);
     assert_eq!(nested_run["run"]["status"], "completed", "{nested_run}");
     let out = nested_run["output"].as_str().unwrap();
-    assert!(out.contains("MCP_ERROR:") || out.contains("recursion"), "expected anti-recursion block: {out}");
+    assert!(
+        out.contains("recursion") || out.contains("disabled inside scheduled cron runs"),
+        "expected anti-recursion block: {out}"
+    );
 
     // Ensure no nested job was created.
     let all = s.json(&["cron", "ls", "--all"]);
@@ -614,36 +613,21 @@ fn cron_supports_manual_schedule_unique_numbers_and_agent_orchestration_modes() 
     assert!(cur_run["output"].as_str().unwrap().contains("collect repo metrics"), "{cur_run}");
     assert!(cur_run["output"].as_str().unwrap().contains("[Task #1: manual-metrics"), "{cur_run}");
 
-    // 3) Agent-side multi-task orchestration via MCP `h2_cron`:
+    // 3) Agent-side multi-task orchestration via the `h2 cron` CLI:
     //    - Default (omitting `mode`) runs inline in current Agent (`execution_mode: "current"`, `inline: true`) and returns prompt.
-    let inline_prompt = format!(
-        "MCP_CALL:h2_cron:{}",
-        json!({
-            "action": "run",
-            "job": "#1",
-            "prompt": "focus on perf"
-        })
-    );
+    let inline_prompt = format!("SH:$H2_BIN --json cron run {} --prompt {}", sh_quote("#1"), sh_quote("focus on perf"));
     s.json(&["send", "--wait", &live_agent, &inline_prompt]);
     let inline_hist = s.json(&["read", "--lines", "120", &live_agent])["text"].as_str().unwrap().to_string();
-    assert!(inline_hist.contains("\"execution_mode\": \"current\""), "{inline_hist}");
-    assert!(inline_hist.contains("\"inline\": true"), "{inline_hist}");
+    assert!(inline_hist.contains("\"execution_mode\":\"current\""), "{inline_hist}");
+    assert!(inline_hist.contains("\"inline\":true"), "{inline_hist}");
     assert!(inline_hist.contains("collect repo metrics"), "{inline_hist}");
     assert!(inline_hist.contains("focus on perf"), "{inline_hist}");
 
     //    - Explicit `mode: "new"` spawns a brand-new Agent (`target != live_agent`) and runs `#2` in isolation.
-    let new_agent_prompt = format!(
-        "MCP_CALL:h2_cron:{}",
-        json!({
-            "action": "run",
-            "job": "#2",
-            "mode": "new",
-            "wait": true
-        })
-    );
+    let new_agent_prompt = format!("SH:$H2_BIN --json cron run {} --mode new --wait", sh_quote("#2"));
     s.json(&["send", "--wait", &live_agent, &new_agent_prompt]);
     let new_hist = s.json(&["read", "--lines", "120", &live_agent])["text"].as_str().unwrap().to_string();
-    assert!(new_hist.contains("\"execution_mode\": \"new\""), "{new_hist}");
+    assert!(new_hist.contains("\"execution_mode\":\"new\""), "{new_hist}");
     assert!(new_hist.contains("deep security audit"), "{new_hist}");
     let t2_runs = s.json(&["cron", "runs", "#2"]);
     let spawned_target = t2_runs["runs"][0]["target"].as_str().unwrap();
