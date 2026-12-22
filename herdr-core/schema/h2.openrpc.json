@@ -13923,6 +13923,18 @@
         ],
         "type": "object"
       },
+      "TerminalResetMouseResult": {
+        "properties": {
+          "was_tracking": {
+            "description": "Whether any mouse tracking mode was active before the reset.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "was_tracking"
+        ],
+        "type": "object"
+      },
       "TerminalRunResult": {
         "properties": {
           "address": {
@@ -20371,6 +20383,62 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PutResult"
+        }
+      }
+    },
+    {
+      "description": "Turn off every mouse tracking and mouse format mode on a terminal's screen and attached viewers (stuck TUI mouse capture), without touching the program.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "finished"
+          },
+          "message": "finished"
+        }
+      ],
+      "name": "terminal.reset_mouse",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TerminalResetMouseResult"
         }
       }
     },

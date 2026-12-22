@@ -243,3 +243,28 @@ cases:
       - "`pty_transcript.rs` extracts user/assistant turns cleanly for downstream `handoff` or `peek` consumption."
     ai_probe_hints:
       - "Check fallback when PTY CLI has no structured session file on disk."
+
+  - id: TC-CORE-034
+    feature: F06
+    title: 卡死鼠标模式清理 terminal.reset_mouse (stuck TUI mouse tracking reset)
+    tier: L1-core-isolated
+    mode: scripted
+    priority: P1
+    platforms: [linux, macos, windows]
+    covers:
+      rpc: [terminal.run, terminal.reset_mouse, terminal.attach]
+      cli: []
+      app_commands: []
+      mods: []
+      frames: []
+    preconditions:
+      - "Isolated `herdr2` daemon with a live PTY terminal whose program enabled DEC mouse tracking (?1002h/?1003h/?1006h) and bracketed paste (?2004h)."
+    steps:
+      - "Call `terminal.reset_mouse` on the terminal -> expect `was_tracking: true`; call again -> expect `was_tracking: false`."
+      - "Verify the core screen's next paint emits no ?9/?1000/?1001/?1002/?1003/?1005/?1006/?1015/?1016 tracking or format mode while ?2004h survives."
+      - "Attach an observing viewer via `terminal.attach` before the reset and verify the viewer channel receives the reset bytes; verify reset on a missing or finished terminal returns `not_found`."
+    oracles:
+      - "`terminal.reset_mouse` clears only mouse tracking/format modes on the authoritative screen and broadcasts the reset to attached viewers."
+      - "The bytes never reach the child PTY stdin and non-mouse modes (bracketed paste, focus, alt-screen, keyboard) are untouched."
+    ai_probe_hints:
+      - "Verify a TUI that left mouse capture on no longer locks scroll/selection after reattach without restarting the session."

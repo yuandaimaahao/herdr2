@@ -188,6 +188,7 @@ features:
         - terminal.keys
         - terminal.interrupt
         - terminal.put
+        - terminal.reset_mouse
       app_commands: []
       mods: []
       frames: []

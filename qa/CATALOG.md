@@ -5,10 +5,10 @@
 ## Summary
 
 - **Features**: 26
-- **Test Cases**: 132
-- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 93, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
-- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 105
-- **By Priority**: `P0`: 74, `P1`: 50, `P2`: 8
+- **Test Cases**: 133
+- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 94, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
+- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 106
+- **By Priority**: `P0`: 74, `P1`: 51, `P2`: 8
 
 ## Feature Coverage
 
@@ -19,7 +19,7 @@
 | `F03` | `herdr-core` | ACP 串行收件箱、抢占与等待机制 | L1-core-isolated, L4-live-llm | 3 | 12 / 0 / 0 / 0 |
 | `F04` | `herdr-core` | ACP 权限仲裁、交互提问应答与结构化 Transcript | L1-core-isolated | 4 | 7 / 0 / 0 / 0 |
 | `F05` | `herdr-core` | 内置 stdio MCP 与混合父子编排 | L1-core-isolated | 2 | 5 / 0 / 0 / 0 |
-| `F06` | `herdr-core` | 交互式 PTY 终端、Holder 与 Ghostty VT 镜像 | L1-core-isolated | 8 | 16 / 0 / 0 / 0 |
+| `F06` | `herdr-core` | 交互式 PTY 终端、Holder 与 Ghostty VT 镜像 | L1-core-isolated | 9 | 17 / 0 / 0 / 0 |
 | `F07` | `herdr-core` | 上下文 Handoff、Fork、侧聊与代码评审交付 | L1-core-isolated | 4 | 8 / 0 / 0 / 0 |
 | `F08` | `herdr-core` | 隐藏 Git Ref 检查点、纯增量 Diff 与回滚二分 | L1-core-isolated | 3 | 6 / 0 / 0 / 0 |
 | `F09` | `herdr-core` | 文件、文档、命令执行与跨机 SSH 联邦 | L1-core-isolated | 8 | 21 / 0 / 0 / 0 |
@@ -130,6 +130,7 @@ Interactive workspace PTYs via persistent `holder` process (Unix PTY / Windows C
 | `TC-CORE-031` | 全屏程序 Alt-Screen 历史拼接与滚动读取 (Full-screen alt-screen scrollback stitching) | `L1-core-isolated` | `scripted` | `P2` | linux, macos | rpc:3 |
 | `TC-CORE-032` | Kitty 图形协议应答关联与多客户端透传 (Kitty graphics reply correlation across viewers) | `L1-core-isolated` | `hybrid` | `P2` | linux, macos | rpc:2 |
 | `TC-CORE-033` | PTY 托管编码 Agent 结构化 Transcript 提取 (pty_transcript.rs & pty_adapters.rs extraction) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:2 |
+| `TC-CORE-034` | 卡死鼠标模式清理 terminal.reset_mouse (stuck TUI mouse tracking reset) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:3 |
 
 ### F07: 上下文 Handoff、Fork、侧聊与代码评审交付
 
