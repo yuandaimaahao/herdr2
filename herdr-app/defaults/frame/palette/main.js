@@ -127,6 +127,7 @@ const NAMED = [
   ["terminal.view", { view: "split" }, "Terminal", "Show terminal and chat side by side", "split peek chat terminal 并排 分屏 对话 终端"],
   ["terminal.copy", {}, "Terminal", "Copy", "clipboard"],
   ["terminal.paste", {}, "Terminal", "Paste", "clipboard"],
+  ["terminal.release_mouse", {}, "Terminal", "Release mouse tracking", "mouse capture stuck scroll select 释放 鼠标 捕获"],
   ["prompt.predict", {}, "Agent", "AI Predict prompt", "predict suggest complete prompt ai 预测 补全 提示词"],
   ["prompt.polish", {}, "Agent", "AI Polish prompt", "polish refine prompt ai 润色 提示词"],
   ["prompt.polish_undo", {}, "Agent", "Undo AI Polish", "polish undo revert restore 反悔 恢复 还原 撤销 润色"],

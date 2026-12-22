@@ -224,6 +224,75 @@ fn program_status_reports_and_title_changes_reach_us() {
 }
 
 #[test]
+fn a_superseded_mouse_mode_does_not_replay_and_tracking_follows_the_flags() {
+    // 1002h + 1003h + 1003l: any-event tracking was turned off; no stale
+    // button-mode bit may resurrect it on reattach.
+    let mut t = Terminal::new(20, 4, 1 << 20);
+    t.write(b"\x1b[?1002h\x1b[?1003h\x1b[?1003l");
+    assert!(!t.mouse_tracking(), "1003l cleared tracking");
+    let paint = t.paint(0);
+    assert!(
+        !contains_mode_on(&paint, 1000, b'h')
+            && !contains_mode_on(&paint, 1002, b'h')
+            && !contains_mode_on(&paint, 1003, b'h'),
+        "{}",
+        String::from_utf8_lossy(&paint)
+    );
+    let mut viewer = Terminal::new(20, 4, 1 << 20);
+    viewer.write(&paint);
+    assert!(!viewer.mouse_tracking(), "repainted viewer keeps tracking off");
+
+    // 1002h + 1003h + 1000l: disabling a *different* mouse mode must not
+    // resurrect the stale 1002h bit either.
+    let mut t = Terminal::new(20, 4, 1 << 20);
+    t.write(b"\x1b[?1002h\x1b[?1003h\x1b[?1000l");
+    assert!(!t.mouse_tracking());
+    let paint = t.paint(0);
+    assert!(!contains_mode_on(&paint, 1002, b'h'), "{}", String::from_utf8_lossy(&paint));
+    assert!(!contains_mode_on(&paint, 1003, b'h'), "{}", String::from_utf8_lossy(&paint));
+
+    // 1003h then 1002h: button mode supersedes any-event; the paint must emit
+    // exactly one event mode, the effective one.
+    let mut t = Terminal::new(20, 4, 1 << 20);
+    t.write(b"\x1b[?1003h\x1b[?1002h");
+    let paint = t.paint(0);
+    assert!(contains_mode_on(&paint, 1002, b'h'), "{}", String::from_utf8_lossy(&paint));
+    assert!(!contains_mode_on(&paint, 1003, b'h'), "{}", String::from_utf8_lossy(&paint));
+
+    // 1006h + 1016h + 1016l: a disabled format must not re-emit either format.
+    let mut t = Terminal::new(20, 4, 1 << 20);
+    t.write(b"\x1b[?1006h\x1b[?1016h\x1b[?1016l");
+    let paint = t.paint(0);
+    assert!(!contains_mode_on(&paint, 1006, b'h'), "{}", String::from_utf8_lossy(&paint));
+    assert!(!contains_mode_on(&paint, 1016, b'h'), "{}", String::from_utf8_lossy(&paint));
+
+    // Active modes still round-trip: tracking and format come back exactly once.
+    for (event, format) in [(1000u16, 1006u16), (1003u16, 1006u16)] {
+        let mut t = Terminal::new(20, 4, 1 << 20);
+        t.write(format!("\x1b[?{event}h\x1b[?{format}h").as_bytes());
+        assert!(t.mouse_tracking(), "{event}h tracks");
+        let paint = t.paint(0);
+        assert!(contains_mode_on(&paint, event, b'h'), "{}", String::from_utf8_lossy(&paint));
+        assert!(contains_mode_on(&paint, format, b'h'), "{}", String::from_utf8_lossy(&paint));
+        assert_eq!(count_mode_on(&paint, format), 1, "{}", String::from_utf8_lossy(&paint));
+        let mut viewer = Terminal::new(20, 4, 1 << 20);
+        viewer.write(&paint);
+        assert!(viewer.mouse_tracking(), "round-trip {event}h keeps tracking on");
+    }
+}
+
+/// Whether `paint` bytes contain a DEC mode sequence `\x1b[?<mode><suffix>`.
+fn contains_mode_on(paint: &[u8], mode: u16, suffix: u8) -> bool {
+    let needle = format!("\x1b[?{mode}{0}", suffix as char);
+    paint.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+fn count_mode_on(paint: &[u8], mode: u16) -> usize {
+    let needle = format!("\x1b[?{mode}h");
+    paint.windows(needle.len()).filter(|w| *w == needle.as_bytes()).count()
+}
+
+#[test]
 fn wheel_notches_follow_the_programs_mouse_mode_and_rows_keep_their_width() {
     let mut t = Terminal::new(20, 4, 1 << 20);
     assert!(t.wheel(true).is_empty(), "no mouse reports asked for");

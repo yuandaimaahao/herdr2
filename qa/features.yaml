@@ -188,6 +188,7 @@ features:
         - terminal.keys
         - terminal.interrupt
         - terminal.put
+        - terminal.reset_mouse
       app_commands: []
       mods: []
       frames: []
@@ -426,6 +427,7 @@ features:
         - terminal.keep
         - terminal.park
         - terminal.right_click
+        - terminal.release_mouse
         - terminal.view
         - terminal.pin
         - terminal.kill

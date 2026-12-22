@@ -5,10 +5,10 @@
 ## Summary
 
 - **Features**: 23
-- **Test Cases**: 105
-- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 70, `L2-app-sandbox`: 29, `L4-live-llm`: 2
-- **By Mode**: `ai-exploratory`: 2, `hybrid`: 23, `scripted`: 80
-- **By Priority**: `P0`: 57, `P1`: 40, `P2`: 8
+- **Test Cases**: 106
+- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 71, `L2-app-sandbox`: 29, `L4-live-llm`: 2
+- **By Mode**: `ai-exploratory`: 2, `hybrid`: 23, `scripted`: 81
+- **By Priority**: `P0`: 57, `P1`: 41, `P2`: 8
 
 ## Feature Coverage
 
@@ -19,13 +19,13 @@
 | `F03` | `herdr-core` | ACP 串行收件箱、抢占与等待机制 | L1-core-isolated, L4-live-llm | 3 | 12 / 0 / 0 / 0 |
 | `F04` | `herdr-core` | ACP 权限仲裁、交互提问应答与结构化 Transcript | L1-core-isolated | 4 | 7 / 0 / 0 / 0 |
 | `F05` | `herdr-core` | 内置 stdio MCP 与混合父子编排 | L1-core-isolated | 2 | 5 / 0 / 0 / 0 |
-| `F06` | `herdr-core` | 交互式 PTY 终端、Holder 与 Ghostty VT 镜像 | L1-core-isolated | 8 | 16 / 0 / 0 / 0 |
+| `F06` | `herdr-core` | 交互式 PTY 终端、Holder 与 Ghostty VT 镜像 | L1-core-isolated | 9 | 17 / 0 / 0 / 0 |
 | `F07` | `herdr-core` | 上下文 Handoff、Fork、侧聊与代码评审交付 | L1-core-isolated | 4 | 8 / 0 / 0 / 0 |
 | `F08` | `herdr-core` | 隐藏 Git Ref 检查点、纯增量 Diff 与回滚二分 | L1-core-isolated | 3 | 6 / 0 / 0 / 0 |
 | `F09` | `herdr-core` | 文件、文档、命令执行与跨机 SSH 联邦 | L1-core-isolated | 8 | 21 / 0 / 0 / 0 |
 | `F12` | `herdr-core` | 共享 Core AI 运行时、KV-Cache 复用与提示词预测 | L1-core-isolated, L4-live-llm | 5 | 14 / 0 / 0 / 0 |
 | `F13` | `herdr-app` | 桌面工作区模型、布局引擎与 Core 文档同步 | L2-app-sandbox | 5 | 2 / 37 / 10 / 0 |
-| `F14` | `herdr-app` | Ghostty-sys GPU 终端渲染、输入选择与程序探测 | L2-app-sandbox | 4 | 4 / 20 / 3 / 0 |
+| `F14` | `herdr-app` | Ghostty-sys GPU 终端渲染、输入选择与程序探测 | L2-app-sandbox | 4 | 4 / 21 / 3 / 0 |
 | `F15` | `herdr-app` | 双通道 Agents 侧栏、权限与中断直达、润色及上下文预测 | L2-app-sandbox, L4-live-llm | 6 | 11 / 23 / 7 / 0 |
 | `F16` | `herdr-app` | 29 个内置 JS Mods、3 个 Frame 屏幕、文件树管理与热重载沙盒 | L0-static, L2-app-sandbox | 8 | 4 / 16 / 29 / 3 |
 | `F17` | `herdr-app` | 桌面控制套接字、自检截图、设置与热更新链路 | L2-app-sandbox | 5 | 1 / 22 / 0 / 3 |
@@ -127,6 +127,7 @@ Interactive workspace PTYs via persistent `holder` process (Unix PTY / Windows C
 | `TC-CORE-031` | 全屏程序 Alt-Screen 历史拼接与滚动读取 (Full-screen alt-screen scrollback stitching) | `L1-core-isolated` | `scripted` | `P2` | linux, macos | rpc:3 |
 | `TC-CORE-032` | Kitty 图形协议应答关联与多客户端透传 (Kitty graphics reply correlation across viewers) | `L1-core-isolated` | `hybrid` | `P2` | linux, macos | rpc:2 |
 | `TC-CORE-033` | PTY 托管编码 Agent 结构化 Transcript 提取 (pty_transcript.rs & pty_adapters.rs extraction) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:2 |
+| `TC-CORE-034` | 卡死鼠标模式清理 terminal.reset_mouse (stuck TUI mouse tracking reset) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:3 |
 
 ### F07: 上下文 Handoff、Fork、侧聊与代码评审交付
 
@@ -206,7 +207,7 @@ GPU-accelerated terminal panes via `ghostty-sys` + GPUI (`vt.rs`, `terminal.rs`)
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
-| `TC-APP-006` | Ghostty-sys 终端打开、滚动、粘贴与搜索 (terminal.open/scroll/paste/paste_image/search/right_click) | `L2-app-sandbox` | `hybrid` | `P0` | linux, macos, windows | rpc:2, app:6 |
+| `TC-APP-006` | Ghostty-sys 终端打开、滚动、粘贴与搜索 (terminal.open/scroll/paste/paste_image/search/right_click) | `L2-app-sandbox` | `hybrid` | `P0` | linux, macos, windows | rpc:2, app:7 |
 | `TC-APP-007` | Ghostty-sys 终端选区创建、端点扩展、全选、清除与复制 (terminal.select/select_all/adjust_selection/clear_selection/copy) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | rpc:1, app:5 |
 | `TC-APP-008` | 后台终端 Peek/Keep/Park/Show、Peek 视图切换与置顶 (terminal.peek/keep/park/show/view/pin/kill) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | rpc:3, app:7, mods:1 |
 | `TC-APP-009` | New 菜单、右键菜单与 programs.json 程序探测启动 (new-menu & menu mods, programs.json) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | rpc:1, app:2, mods:2 |

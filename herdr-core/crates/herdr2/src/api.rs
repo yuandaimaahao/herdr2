@@ -284,6 +284,9 @@ methods! { 'a => Ctx<'a>;
     "terminal.put" => terminal_put, TerminalPutParams => PutResult,
         "Write bytes to a file beside a live terminal for its program to read.",
         errors ["not_found", "machine_unknown", "finished", "invalid_params"];
+    "terminal.reset_mouse" => terminal_reset_mouse, TerminalResetMouseParams => TerminalResetMouseResult,
+        "Turn off every mouse tracking and mouse format mode on a terminal's screen and attached viewers (stuck TUI mouse capture), without touching the program.",
+        errors ["not_found", "machine_unknown", "finished"];
     "machine.exec" => machine_exec, ExecParams => ExecResult,
         "Run one non-agent command here or on a machine (`on`); returns exit code and stdout/stderr (base64). `argv` runs directly, `line` in that machine's shell.",
         errors ["invalid_params", "spawn_failed", "machine_unknown", "unavailable", "needs_update"];

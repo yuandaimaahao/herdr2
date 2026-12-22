@@ -2495,6 +2495,9 @@ impl AppWindow {
                     this.refresh_snapshot_mods(cx);
                 }
                 TerminalEvent::SelectionChanged => this.publish_selection(&addr, window, cx),
+                TerminalEvent::MouseTrackingChanged => {
+                    if mods::publish_terminals(this.ordered_live_values()) { this.refresh_snapshot_mods(cx); }
+                }
                 TerminalEvent::Ended => this.terminal_ended(&block, window, cx),
                 TerminalEvent::ContextMenu(at) => {
                     this.open_menu("pane", json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr }), Some(*at), window, cx)
@@ -2505,6 +2508,7 @@ impl AppWindow {
                 }
             });
             let focus = view.read(cx).focus_handle().clone();
+            mods::track_terminal_view(&address, &view);
             if let Some(previous) = self.terms.insert(id, Term { view, address, focus, _sub: sub }) {
                 self.publish_selection(&previous.address, window, cx);
             }
@@ -6349,6 +6353,16 @@ impl AppWindow {
             "terminal.scroll" => {
                 if let Err(error) = self.scroll_terminal(a, window, cx) {
                     self.fail(error);
+                }
+            }
+            "terminal.release_mouse" => {
+                let view = Self::owned(a, "terminal").map_or_else(
+                    || self.focused_terminal(window, cx).map(|t| t.view.clone()).ok_or_else(|| "no focused terminal".into()),
+                    |a2| self.shown_terminal_view(&a2, window, cx),
+                );
+                if let Ok(view) = view {
+                    view.update(cx, TerminalView::release_mouse);
+                    if mods::publish_terminals(self.ordered_live_values()) { self.refresh_snapshot_mods(cx); }
                 }
             }
             // ---- agents

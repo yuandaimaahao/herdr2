@@ -55,6 +55,7 @@ mod ffi {
     pub const DATA_SCROLLBAR: i32 = 9;
     pub const DATA_TITLE: i32 = 12;
     pub const DATA_PWD: i32 = 13;
+    pub const DATA_MOUSE_TRACKING: i32 = 11;
     pub const DATA_COLOR_FOREGROUND_DEFAULT: i32 = 22;
     pub const DATA_COLOR_BACKGROUND_DEFAULT: i32 = 23;
     pub const DATA_COLOR_CURSOR_DEFAULT: i32 = 24;
@@ -633,6 +634,14 @@ impl Terminal {
         let mut cfg = ffi::ModeConfig { mode: mode & 0x7FFF, value: false };
         unsafe { ffi::ghostty_terminal_get(self.raw, ffi::DATA_MODE, (&raw mut cfg).cast()) };
         cfg.value
+    }
+
+    /// Whether any mouse tracking mode (9/1000/1002/1003) is active, so wheel
+    /// and clicks belong to the program.
+    pub fn mouse_tracking(&self) -> bool {
+        let mut tracking = false;
+        unsafe { ffi::ghostty_terminal_get(self.raw, ffi::DATA_MOUSE_TRACKING, (&raw mut tracking).cast()) };
+        tracking
     }
 
     pub fn title(&self) -> String {

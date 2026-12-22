@@ -533,6 +533,64 @@ pub(super) async fn terminal_interrupt(
     Ok(TerminalInterruptResult { outcome: outcome.into(), key })
 }
 
+/// Only the DEC mouse tracking (9/1000/1001/1002/1003) and mouse format
+/// (1005/1006/1015/1016) modes. Nothing else: bracketed paste, focus reports,
+/// the alternate screen and keyboard modes belong to the program, and the
+/// bytes never reach the child PTY (no stdin).
+pub(crate) const RESET_MOUSE: &[u8] =
+    b"\x1b[?9l\x1b[?1000l\x1b[?1001l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l";
+
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct TerminalResetMouseParams {
+    /// The terminal: `t7`, a name, or `machine/t7`.
+    pub terminal: String,
+    #[serde(default)]
+    pub caller: Option<String>,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct TerminalResetMouseResult {
+    /// Whether any mouse tracking mode was active before the reset.
+    pub was_tracking: bool,
+}
+
+pub(super) async fn terminal_reset_mouse(
+    core: Ctx<'_>,
+    p: TerminalResetMouseParams,
+) -> Result<TerminalResetMouseResult, RpcError> {
+    let id = resolve_pty(core, &p.terminal)?;
+    if !record_pty(core, id)?.is_live() {
+        return Err(RpcError::new(
+            "not_found",
+            format!("{} is not live", crate::terminals::address(id)),
+            "reset_mouse clears mouse modes on a live terminal only",
+        ));
+    }
+    core.pty_saw(p.caller.as_deref(), id);
+    let was_tracking = {
+        let mut st = core.lock();
+        let screen = st.screens.get_mut(&id).ok_or_else(|| {
+            RpcError::new(
+                "not_found",
+                format!("{} has no screen", crate::terminals::address(id)),
+                "reset_mouse needs a live terminal",
+            )
+        })?;
+        let was_tracking = screen.mouse_tracking();
+        screen.write(RESET_MOUSE);
+        // Every attached viewer sees the reset bytes so its own VT releases
+        // mouse capture at once, without waiting for the next paint.
+        for v in st.viewers.get_mut(&id).into_iter().flatten() {
+            v.conn.with(|out| {
+                out.data(v.channel, RESET_MOUSE);
+            });
+        }
+        was_tracking
+    };
+    core.flush_saved().await?;
+    Ok(TerminalResetMouseResult { was_tracking })
+}
+
 async fn start_pty(
     core: &Arc<Core>,
     p: TerminalRunParams,

@@ -210,6 +210,14 @@ Where right-clicks in a terminal (default: the focused one) go when its program 
 | `to` | yes |
 | `terminal` | no |
 
+## `terminal.release_mouse`
+
+Turn off every mouse tracking and mouse format mode on a terminal (default: the focused one) and tell the core to do the same on its screen and viewers, when a TUI left mouse capture stuck.
+
+| Argument | Required |
+|---|---|
+| `terminal` | no |
+
 ## `terminal.view`
 
 Switch how a terminal displays in its tab pane: "peek" (structured conversation view), "terminal" (terminal grid), "split" (terminal left, chat right), or "toggle" (chat to terminal, terminal to chat). Targets terminal, all CLI terminals in tab, or the focused terminal.

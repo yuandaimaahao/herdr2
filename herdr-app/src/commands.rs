@@ -172,6 +172,11 @@ pub const COMMANDS: &[Command] = &[
         "Where right-clicks in a terminal (default: the focused one) go when its program takes the mouse: \"program\" or \"menu\" (Herdr2's, the default). Shift+right-click is always the menu.",
     ),
     cmd(
+        "terminal.release_mouse",
+        &[opt("terminal")],
+        "Turn off every mouse tracking and mouse format mode on a terminal (default: the focused one) and tell the core to do the same on its screen and viewers, when a TUI left mouse capture stuck.",
+    ),
+    cmd(
         "terminal.view",
         &[req("view"), opt("terminal"), opt("tab")],
         "Switch how a terminal displays in its tab pane: \"peek\" (structured conversation view), \"terminal\" (terminal grid), \"split\" (terminal left, chat right), or \"toggle\" (chat to terminal, terminal to chat). Targets terminal, all CLI terminals in tab, or the focused terminal.",

@@ -952,6 +952,7 @@ const ON_A_TERMINAL: &[&str] = &[
     "terminal.interrupt",
     "terminal.wait",
     "terminal.put",
+    "terminal.reset_mouse",
 ];
 
 /// Methods whose `target` names the agent or terminal they act on.

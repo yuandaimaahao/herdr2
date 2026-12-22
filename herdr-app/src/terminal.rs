@@ -3,6 +3,7 @@
 
 mod clipboard;
 mod drag_paths;
+mod mouse;
 mod scroll;
 mod status_infer;
 
@@ -92,6 +93,9 @@ pub enum TerminalEvent {
     },
     TitleChanged,
     SelectionChanged,
+    /// The program turned mouse tracking on or off (`?1000/?1002/?1003`);
+    /// mods read the new state from the view via `terminals().mouseTracking`.
+    MouseTrackingChanged,
     /// History scroll position changed enough for mods that watch `panes().scroll`.
     ScrollChanged,
     /// The program ended.
@@ -189,6 +193,8 @@ pub struct TerminalView {
     /// A left-button selection drag is in progress.
     selecting: bool,
     published_selection: Option<vt::SelectionPositions>,
+    /// The mouse tracking state last published (`MouseTrackingChanged`).
+    published_mouse_tracking: bool,
     /// A scroll thumb drag is: the px into the thumb it was grabbed at.
     scrollbar_grab: Option<f32>,
     selection_pointer: Point<Pixels>,
@@ -1229,6 +1235,7 @@ impl TerminalView {
             lost: false,
             selecting: false,
             published_selection: None,
+            published_mouse_tracking: false,
             scrollbar_grab: None,
             selection_pointer: Point::default(),
             selection_scroll: None,
@@ -1724,6 +1731,7 @@ impl TerminalView {
             self.set_title(&title, cx);
         }
         self.selection_changed(cx);
+        self.mouse_tracking_changed(cx);
         if !open {
             cx.emit(TerminalEvent::Ended);
         }
@@ -2148,6 +2156,10 @@ impl TerminalView {
         }
     }
 
+    fn mouse_tracking_changed(&mut self, cx: &mut Context<Self>) {
+        mouse::mouse_tracking_changed(self, cx);
+    }
+
     pub fn selection_command(&mut self, name: &str, args: &serde_json::Value, cx: &mut Context<Self>) -> Result<(), String> {
         let mut grid = self.grid.borrow_mut();
         match name {
@@ -2335,7 +2347,12 @@ impl TerminalView {
         let up = steps.y > 0;
         let mut forwarded = 0usize;
         let mut local = false;
-        if g.vt.mouse_tracking() {
+        // Shift keeps the wheel Herdr's on the main screen, matching
+        // `takes_mouse`'s Shift bypass for selection: a stuck TUI's mouse
+        // capture must not take scrollback away entirely. The alternate
+        // screen has no scrollback, so its wheel stays forwarded.
+        let shift_local = ev.modifiers.shift && !g.vt.alt_screen();
+        if g.vt.mouse_tracking() && !shift_local {
             let ((x, y), size) = mouse_at_clamped(&g, ev.position);
             let out = scroll_mouse_bytes(&mut g.vt, steps, ev.modifiers, x, y, size);
             forwarded = out.len();
@@ -2418,6 +2435,19 @@ impl TerminalView {
         let sb = g.vt.scrollbar();
         let from_bottom = sb.total.saturating_sub(sb.offset.saturating_add(sb.len));
         Some(ScrollMetrics { total: sb.total, offset: sb.offset, len: sb.len, from_bottom })
+    }
+
+    /// Whether the program currently tracks the mouse (wheel and clicks go to it).
+    pub fn mouse_tracking(&self) -> bool {
+        mouse::mouse_tracking(self)
+    }
+
+    /// Turns off every DEC mouse tracking and mouse format mode on this view's
+    /// VT and fires a best-effort Core `terminal.reset_mouse` so the core's
+    /// screen and other viewers release capture too. Never touches the
+    /// program itself. Returns whether tracking was on.
+    pub fn release_mouse(&mut self, cx: &mut Context<Self>) -> bool {
+        mouse::release_mouse(self, cx)
     }
 
     fn publish_scroll_if_changed(&mut self, cx: &mut Context<Self>) {
