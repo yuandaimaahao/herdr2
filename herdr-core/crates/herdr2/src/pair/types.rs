@@ -613,9 +613,12 @@ pub struct PairDispatchRecord {
     /// Main verified this round directly after taking ownership.
     #[serde(default, skip_serializing_if = "is_false")]
     pub by_main: bool,
-    /// Optional command hint sent to the worker.
+    /// Optional command hint sent to the worker (and executed by Core in independent/both modes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_cmd: Option<String>,
+    /// Core verification policy persisted across rework, resume, rebase and takeover/finish.
+    #[serde(default)]
+    pub verify_mode: PairVerifyMode,
     /// Optional provider verification requirement persisted across rework, rebase, resume and merge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<super::verification::PairVerificationSpec>,

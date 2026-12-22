@@ -540,10 +540,18 @@ fn build_dispatch_prompt_inner(
     if let Some(ccmd) = p.check_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         body.push_str(&format!("\n\nReference check: `{ccmd}`"));
     }
-    if !matches!(mode, WorkspaceMode::Provider)
-        && let Some(vcmd) = p.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty())
-    {
-        body.push_str(&format!("\n\nRequested worker check: `{vcmd}`"));
+    if let Some(vcmd) = p.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        match p.verify_mode {
+            PairVerifyMode::Worker => body.push_str(&format!(
+                "\n\nRequested worker check: `{vcmd}` (verify mode: worker — Core does not execute it)"
+            )),
+            PairVerifyMode::Independent => body.push_str(&format!(
+                "\n\nRequested worker check: `{vcmd}`\n\nIndependent verification (verify mode: independent): Core executes this command in the isolated checkout after your turn and before review. Leave the worktree clean; a failing command settles the dispatch as verify_failed without review."
+            )),
+            PairVerifyMode::Both => body.push_str(&format!(
+                "\n\nRequested worker check: `{vcmd}`\n\nIndependent verification (verify mode: both): your workerCheck must be passed and Core also executes this command in the isolated checkout after your turn and before review. Leave the worktree clean; a failed check settles as verify_failed without review."
+            )),
+        }
     }
     body.push_str("\n\nLocate the relevant implementation, callers and tests. Keep related changes together.");
     body.push_str(

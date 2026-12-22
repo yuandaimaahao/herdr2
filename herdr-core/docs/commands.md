@@ -2821,7 +2821,15 @@ Options:
           Optional lightweight syntax/type-check command the sub-agent may run before final `--verify`
 
       --verify <VERIFY>
-          Optional check for the worker to run and report. Core never runs it
+          Check command: worker runs and reports it by default; Core executes it in `independent`/`both` mode
+
+      --verify-mode <worker|independent|both>
+          Verification policy: `worker` (default), `independent` (Core executes --verify) or `both`
+
+          Possible values:
+          - worker:      Worker runs the command and reports `workerCheck`; Core never executes it (default)
+          - independent: Core executes `verify_cmd` in the isolated checkout before review
+          - both:        Worker must report `workerCheck: passed`, then Core also executes `verify_cmd`
 
       --sync-context <SYNC_CONTEXT>
           Force or skip first-turn main->sub context sync

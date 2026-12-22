@@ -1129,6 +1129,307 @@ fn pair_async_dispatch_timeout_interrupt_verify_failed_breaker_and_scope_audit()
     assert!(!repo_dir.join("late.txt").exists(), "interrupted sub-agent must not execute post-sleep write");
 }
 
+fn configure_fake_presets_with_reviewer(s: &Session, plan: &std::path::Path) {
+    let parts: Vec<String> = fake_acp_spec().split_whitespace().map(|p| format!("{p:?}")).collect();
+    let rev_spec = format!("python3 {} --review-plan {}", fake_acp_path(), plan.display());
+    let rev_parts: Vec<String> = rev_spec.split_whitespace().map(|p| format!("{p:?}")).collect();
+    let conf_dir = s.root.join("config/herdr2");
+    std::fs::create_dir_all(&conf_dir).unwrap();
+    std::fs::write(
+        conf_dir.join("config.toml"),
+        format!("[agents]\nfake = [{}]\nfakerev = [{}]\n", parts.join(", "), rev_parts.join(", ")),
+    )
+    .unwrap();
+}
+
+#[test]
+fn independent_verify_mode_pass_env_sections_and_rework_persistence() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo = s.root.join("repo-iv-pass");
+    init_git_repo(&repo);
+    let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+
+    let verify = "if env | grep -Eq '^(H2_PAIR_|H2_TERMINAL_|H2_AGENT_ID=|H2_SESSION=|H2_SCOPE=|H2_BIN=)'; then echo LEAKED_ENV; exit 41; else echo verify-clean; fi";
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main,
+        "--sync-context",
+        "false",
+        "--verify",
+        verify,
+        "--verify-mode",
+        "independent",
+        "SH:echo independent-ok >> hello.txt",
+    ]);
+    assert_eq!(d["status"], "pending", "{d}");
+    let v = &d["verify"];
+    assert_eq!(v["ok"], true, "{d}");
+    assert_eq!(v["reason"], "passed", "{d}");
+    assert_eq!(v["exitCode"], 0, "{d}");
+    assert_eq!(v["verifiedCommit"], d["candidate"]["commit"], "{d}");
+    assert_eq!(v["cmd"], verify, "{d}");
+    let output = v["output"].as_str().unwrap_or("");
+    assert!(output.contains("verify-clean") && !output.contains("LEAKED_ENV"), "{d}");
+    assert!(v["durationMs"].is_u64(), "{d}");
+    let id = d["dispatchId"].as_str().unwrap();
+
+    let verify_view = s.json(&["pair", "result", "--main", &main, "--id", id, "--section", "verify"]);
+    assert_eq!(verify_view["verify"], *v, "{verify_view}");
+    assert_eq!(verify_view["verifyMode"], "independent", "{verify_view}");
+    let summary_view = s.json(&["pair", "result", "--main", &main, "--id", id, "--section", "summary"]);
+    assert_eq!(summary_view["verifyMode"], "independent", "{summary_view}");
+    let indep = &summary_view["acceptance"]["checks"]["independentVerify"];
+    assert_eq!(indep["kind"], "core_executed", "{summary_view}");
+    assert_eq!(indep["ok"], true, "{summary_view}");
+    assert_eq!(indep["exitCode"], 0, "{summary_view}");
+    assert!(indep["durationMs"].is_u64(), "{summary_view}");
+    // Default worker mode still does not execute the command.
+    assert_eq!(
+        s.json(&["pair", "status", "--compact", "--main", &main])["binding"]["latest"]["verifyMode"],
+        "independent"
+    );
+
+    // Rework round without --verify-mode inherits the task's independent policy.
+    s.json(&["pair", "reject", "--main", &main, "--id", id]);
+    let rework = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main,
+        "--sync-context",
+        "false",
+        "--verify",
+        "echo rework-verify",
+        "SH:echo independent-rework >> hello.txt",
+    ]);
+    assert_eq!(rework["status"], "pending", "{rework}");
+    assert_eq!(rework["verify"]["ok"], true, "{rework}");
+    assert_eq!(rework["verify"]["reason"], "passed", "{rework}");
+    assert!(rework["verify"]["output"].as_str().unwrap_or("").contains("rework-verify"), "{rework}");
+}
+
+#[test]
+fn independent_verify_failure_settles_verify_failed_and_skips_reviewer() {
+    let s = Session::new();
+    let plan = s.root.join("iv-plan.json");
+    std::fs::write(&plan, r#"[{"verdict":"approved","summary":"must not run"}]"#).unwrap();
+    configure_fake_presets_with_reviewer(&s, &plan);
+    let repo = s.root.join("repo-iv-fail");
+    init_git_repo(&repo);
+    let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
+    let bound = s.json(&[
+        "pair",
+        "bind",
+        "--kind",
+        "acp",
+        "--reviewer-kind",
+        "acp",
+        "--main",
+        &main,
+        "--agent",
+        "fake",
+        "--reviewer",
+        "fakerev",
+        "--sandbox",
+        "false",
+    ]);
+    assert_eq!(bound["spec"]["reviewer"]["agent"], "fakerev", "{bound}");
+
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main,
+        "--sync-context",
+        "false",
+        "--verify",
+        "echo verify-broke >&2; exit 7",
+        "--verify-mode",
+        "independent",
+        "SH:echo failed-work >> hello.txt",
+    ]);
+    assert_eq!(d["status"], "verify_failed", "{d}");
+    let v = &d["verify"];
+    assert_eq!(v["ok"], false, "{d}");
+    assert_eq!(v["reason"], "failed", "{d}");
+    assert_eq!(v["exitCode"], 7, "{d}");
+    assert!(v["output"].as_str().unwrap_or("").contains("verify-broke"), "{d}");
+    assert!(d["review"].is_null(), "{d}");
+    assert!(d["reviewSkippedReason"].is_null(), "{d}");
+    assert!(d["summary"].as_str().unwrap_or("").contains("verify_failed (independent verify: failed, exit 7)"), "{d}");
+    let log = std::path::PathBuf::from(format!("{}.log", plan.display()));
+    assert!(!std::fs::read_to_string(&log).is_ok_and(|t| !t.trim().is_empty()), "reviewer must not run");
+    let id = d["dispatchId"].as_str().unwrap();
+    let verify_view = s.json(&["pair", "result", "--main", &main, "--id", id, "--section", "verify"]);
+    assert_eq!(verify_view["verify"]["exitCode"], 7, "{verify_view}");
+    assert_eq!(verify_view["verify"]["ok"], false, "{verify_view}");
+    let summary_view = s.json(&["pair", "result", "--main", &main, "--id", id, "--section", "summary"]);
+    assert_eq!(summary_view["acceptance"]["checks"]["independentVerify"]["ok"], false, "{summary_view}");
+    assert_eq!(summary_view["acceptance"]["checks"]["independentVerify"]["reason"], "failed", "{summary_view}");
+}
+
+#[test]
+fn independent_verify_detects_post_verify_workspace_drift() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo = s.root.join("repo-iv-drift");
+    init_git_repo(&repo);
+    let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main,
+        "--sync-context",
+        "false",
+        "--verify",
+        "printf 'dirty\\n' >> hello.txt && touch verify-dirty.txt",
+        "--verify-mode",
+        "independent",
+        "SH:echo clean >> hello.txt",
+    ]);
+    assert_eq!(d["status"], "workspace_changed", "{d}");
+    let v = &d["verify"];
+    assert_eq!(v["ok"], false, "{d}");
+    assert_eq!(v["reason"], "workspace_changed", "{d}");
+    let changed = v["changedFiles"].as_array().cloned().unwrap_or_default();
+    assert!(changed.contains(&Value::from("hello.txt")), "{d}");
+    assert!(changed.contains(&Value::from("verify-dirty.txt")), "{d}");
+    assert_eq!(std::fs::read_to_string(repo.join("hello.txt")).unwrap(), "initial\n");
+}
+
+#[test]
+fn independent_verify_timeout_and_both_mode_gate() {
+    let mut s = Session::new();
+    s.env.push(("H2_PAIR_VERIFY_TIMEOUT_SECS".into(), "1".into()));
+    configure_fake_preset(&s);
+    let repo = s.root.join("repo-iv-timeout");
+    init_git_repo(&repo);
+    let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    let started = std::time::Instant::now();
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main,
+        "--sync-context",
+        "false",
+        "--verify",
+        "echo before-timeout; sleep 30; echo after-timeout",
+        "--verify-mode",
+        "independent",
+        "SH:echo timeout-work >> hello.txt",
+    ]);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "timeout was not enforced");
+    assert_eq!(d["status"], "verify_failed", "{d}");
+    let v = &d["verify"];
+    assert_eq!(v["reason"], "timeout", "{d}");
+    assert_eq!(v["ok"], false, "{d}");
+    assert!(v["exitCode"].is_null(), "{d}");
+    let output = v["output"].as_str().unwrap_or("");
+    assert!(output.contains("before-timeout") && output.contains("timed out"), "{d}");
+
+    // Both mode requires a passed workerCheck before running the independent command.
+    let missing = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main,
+        "--sync-context",
+        "false",
+        "--verify",
+        "touch verify-ran",
+        "--verify-mode",
+        "both",
+        "SH:echo both-missing >> hello.txt",
+    ]);
+    assert_eq!(missing["status"], "verify_failed", "{missing}");
+    assert!(missing["verify"].is_null(), "{missing}");
+    let dir = std::path::Path::new(missing["worktree"].as_str().unwrap());
+    assert!(!dir.join("verify-ran").exists(), "independent verify must not run without workerCheck passed");
+
+    let failed = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main,
+        "--sync-context",
+        "false",
+        "--verify",
+        "touch verify-ran",
+        "--verify-mode",
+        "both",
+        &reported("SH:echo both-failed >> hello.txt", "failed"),
+    ]);
+    assert_eq!(failed["status"], "verify_failed", "{failed}");
+    assert!(failed["verify"].is_null(), "{failed}");
+    assert!(!dir.join("verify-ran").exists());
+
+    let passed = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main,
+        "--sync-context",
+        "false",
+        "--verify",
+        "echo both-independent-ok",
+        "--verify-mode",
+        "both",
+        &reported("SH:echo both-pass >> hello.txt", "passed"),
+    ]);
+    assert_eq!(passed["status"], "pending", "{passed}");
+    assert_eq!(passed["workerCheck"]["status"], "passed", "{passed}");
+    assert_eq!(passed["verify"]["ok"], true, "{passed}");
+    assert!(passed["verify"]["output"].as_str().unwrap_or("").contains("both-independent-ok"), "{passed}");
+}
+
+#[test]
+fn verify_mode_cli_validation_rejects_missing_command() {
+    let s = Session::new();
+    configure_fake_preset(&s);
+    let repo = s.root.join("repo-iv-validate");
+    init_git_repo(&repo);
+    let main = spawn_mock_claude_terminal(&s, repo.to_str().unwrap());
+    s.json(&["pair", "bind", "--kind", "acp", "--main", &main, "--agent", "fake", "--sandbox", "false"]);
+    for mode in ["independent", "both"] {
+        let (_, err) = s.err(&["--json", "pair", "dispatch", "--main", &main, "--verify-mode", mode, "SH:true"]);
+        assert_eq!(err["error"]["kind"], "invalid_params", "{err}");
+        let (_, err) = s.err(&[
+            "--json",
+            "pair",
+            "dispatch",
+            "--main",
+            &main,
+            "--verify-mode",
+            mode,
+            "--verify",
+            "   ",
+            "SH:true",
+        ]);
+        assert_eq!(err["error"]["kind"], "invalid_params", "{err}");
+    }
+    let d = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main,
+        "--sync-context",
+        "false",
+        "--verify-mode",
+        "worker",
+        "SH:echo ok > worker-mode.txt",
+    ]);
+    assert_eq!(d["status"], "pending", "{d}");
+    assert!(d["verify"].is_null(), "{d}");
+}
+
 #[path = "pair/attempts.rs"]
 mod attempts;
 #[path = "pair/branch_delivery.rs"]

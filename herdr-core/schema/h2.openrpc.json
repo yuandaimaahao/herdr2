@@ -8144,11 +8144,16 @@
             ]
           },
           "verifyCmd": {
-            "description": "Optional command hint sent to the worker.",
+            "description": "Optional command hint sent to the worker (and executed by Core in independent/both modes).",
             "type": [
               "string",
               "null"
             ]
+          },
+          "verifyMode": {
+            "$ref": "#/components/schemas/PairVerifyMode",
+            "default": "worker",
+            "description": "Core verification policy persisted across rework, resume, rebase and takeover/finish."
           },
           "workerCheck": {
             "anyOf": [
@@ -10983,6 +10988,26 @@
         ],
         "type": "object"
       },
+      "PairVerifyMode": {
+        "description": "How a dispatch's `verify_cmd` is checked.",
+        "oneOf": [
+          {
+            "const": "worker",
+            "description": "Worker runs the command and reports `workerCheck`; Core never executes it (default).",
+            "type": "string"
+          },
+          {
+            "const": "independent",
+            "description": "Core executes `verify_cmd` in the isolated checkout before review.",
+            "type": "string"
+          },
+          {
+            "const": "both",
+            "description": "Worker must report `workerCheck: passed`, then Core also executes `verify_cmd`.",
+            "type": "string"
+          }
+        ]
+      },
       "PairVerifyResult": {
         "description": "Read-only compatibility with historical Core verification results.",
         "properties": {
@@ -11236,6 +11261,10 @@
                 "type": "null"
               }
             ]
+          },
+          "verifyMode": {
+            "$ref": "#/components/schemas/PairVerifyMode",
+            "default": "worker"
           }
         },
         "required": [
@@ -29018,15 +29047,25 @@
           }
         },
         {
-          "description": "Optional check requested of the worker. Pair never executes this command.",
+          "description": "Optional check command. Worker runs and reports it by default; Core executes it in `independent`/`both` mode.",
           "name": "verifyCmd",
           "required": false,
           "schema": {
-            "description": "Optional check requested of the worker. Pair never executes this command.",
+            "description": "Optional check command. Worker runs and reports it by default; Core executes it in `independent`/`both` mode.",
             "type": [
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Verification policy: `worker` (default), `independent` (Core-executed) or `both` (worker passed + Core-executed).",
+          "name": "verifyMode",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/PairVerifyMode",
+            "default": "worker",
+            "description": "Verification policy: `worker` (default), `independent` (Core-executed) or `both` (worker passed + Core-executed)."
           }
         },
         {

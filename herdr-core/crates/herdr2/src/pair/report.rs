@@ -91,6 +91,7 @@ pub(crate) fn summary(r: &Value) -> Value {
             "circuitBreakerTripped",
             "reviewSkippedReason",
             "workerCheck",
+            "verifyMode",
             "patchTruncated",
         ],
     );
@@ -151,7 +152,8 @@ pub(crate) fn summary(r: &Value) -> Value {
     // Explicit null distinguishes missing checks from successful checks.
     let v = if verification_mismatch(r) { &Value::Null } else { &r["verify"] };
     out["verify"] = if v.is_object() {
-        let mut check = select(v, &["ok", "reason", "verifiedCommit", "exitCode", "autoRetried", "truncated"]);
+        let mut check =
+            select(v, &["ok", "reason", "verifiedCommit", "exitCode", "durationMs", "autoRetried", "truncated"]);
         if v["cmd"].is_string() {
             check["cmd"] = short(&v["cmd"]);
         }
@@ -252,6 +254,8 @@ pub(crate) fn acceptance(r: &Value) -> Value {
             "reason": v.get("reason").cloned().unwrap_or(Value::Null),
             "cmd": v.get("cmd").cloned().unwrap_or(Value::Null),
             "exitCode": v.get("exitCode").cloned().unwrap_or(Value::Null),
+            "durationMs": v.get("durationMs").cloned().unwrap_or(Value::Null),
+            "truncated": v.get("truncated").cloned().unwrap_or(json!(false)),
             "autoRetried": v.get("autoRetried").cloned().unwrap_or(json!(false)),
             "kind": "core_executed",
         })).unwrap_or(Value::Null),
@@ -465,7 +469,7 @@ pub(crate) fn result(r: &Value, id: &str, section: Section) -> Result<Value, Str
         .as_array()
         .and_then(|h| h.iter().find(|item| item["id"] == id && !id.trim().is_empty()))
         .ok_or_else(|| format!("dispatch {id:?} not found in this binding's retained history"))?;
-    let mut out = select(record, &["taskId", "status"]);
+    let mut out = select(record, &["taskId", "status", "verifyMode"]);
     out["dispatchId"] = json!(id);
     match section {
         Section::Summary => return Ok(summary(record)),

@@ -481,6 +481,7 @@ impl PairRuntime {
             task: record.task.clone(),
             files_hint: conflict_files.clone(),
             verify_cmd: record.verify_cmd.clone(),
+            verify_mode: record.verify_mode,
             verification: record.verification.clone(),
             strict_files: false,
             acceptance: None,

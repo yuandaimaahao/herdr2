@@ -1,5 +1,28 @@
 use super::*;
 
+/// How a dispatch's `verify_cmd` is checked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum PairVerifyMode {
+    /// Worker runs the command and reports `workerCheck`; Core never executes it (default).
+    #[default]
+    Worker,
+    /// Core executes `verify_cmd` in the isolated checkout before review.
+    Independent,
+    /// Worker must report `workerCheck: passed`, then Core also executes `verify_cmd`.
+    Both,
+}
+
+impl PairVerifyMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Worker => "worker",
+            Self::Independent => "independent",
+            Self::Both => "both",
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // RPC Params & Results
 // ---------------------------------------------------------------------------
@@ -216,9 +239,12 @@ pub struct PairDispatchParams {
     /// Optional lightweight syntax/type-check command the sub-agent may run before final `verify_cmd`.
     #[serde(default, alias = "check_cmd", skip_serializing_if = "Option::is_none")]
     pub check_cmd: Option<String>,
-    /// Optional check requested of the worker. Pair never executes this command.
+    /// Optional check command. Worker runs and reports it by default; Core executes it in `independent`/`both` mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_cmd: Option<String>,
+    /// Verification policy: `worker` (default), `independent` (Core-executed) or `both` (worker passed + Core-executed).
+    #[serde(default)]
+    pub verify_mode: PairVerifyMode,
     /// Optional provider verification requirement (`{target, required}`). Does not grant device permissions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<crate::pair::verification::PairVerificationSpec>,
