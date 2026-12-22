@@ -7,7 +7,7 @@ multi-agent orchestration runtime built around **native CLI agents**:
 - **CLI + Skill plane**: native CLI agents run inside persistent `holder`/`pty_reg`
   terminals (`t*`). Core keeps the durable communication protocol (`h2 message`,
   `h2 task`, `h2 artifact`), Pair CLI workers, checkpoints, handoff, cron, IM,
-  Core AI and Drove; Agents learn the workflow from the bundled Skills and call
+  and Core AI; Agents learn the workflow from the bundled Skills and call
   `h2` CLI commands.
 - **Two views, one session**: every CLI session has a native **terminal view**
   (full TUI, keyboard, slash commands, copy/paste) and a structured
@@ -92,6 +92,6 @@ lowercase conventional commit messages (`feat:`, `fix:`, `docs:`, `chore:`).
 
 Release notes live in the repository root `../CHANGELOG.md` using bilingual
 `## vX.Y.Z (YYYY-MM-DD)` sections covering user-facing changes across Core,
-Desktop App, Drove, and Skills. Follow the end-to-end release checklist in
+Desktop App, and Skills. Follow the end-to-end release checklist in
 `../skills/herdr2-release/SKILL.md` when cutting a `vX.Y.Z` tag and publishing
 GitHub Releases + `ota-latest` manifests.

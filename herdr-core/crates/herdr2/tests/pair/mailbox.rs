@@ -326,7 +326,7 @@ time.sleep(60)
     assert_eq!(sub_launch["has_h2_bin"], true, "{sub_launch}");
     assert_eq!(sub_launch["has_pair_main"], true, "{sub_launch}");
     // 2.1.0 removed `h2 mcp` from the runtime: every profile fails with the stable `removed` error.
-    for profile in ["default", "drove-worker", "pair-main", "pair-worker"] {
+    for profile in ["default", "pair-main", "pair-worker"] {
         let out = s.h2(&["--json", "mcp", "--profile", profile]);
         assert!(!out.status.success(), "h2 mcp --profile {profile} must be removed");
         let err: Value = serde_json::from_slice(&out.stderr).unwrap();

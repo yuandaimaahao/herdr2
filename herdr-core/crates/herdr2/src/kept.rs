@@ -63,18 +63,10 @@ impl Terminal {
 /// Under what a lost PTY program left on screen, so it isn't taken for something still running.
 const RESTORED: &[u8] = b"\x1b[0m\r\n\x1b[2m-- the program above ended; this is a new shell --\x1b[0m\r\n";
 
-fn is_drove_worktree_path(path: &str) -> bool {
-    let norm = path.replace('\\', "/");
-    norm.contains("/drove/worktrees/")
-}
-
-/// Detects when a kept agent cannot be restarted because its deleted Drove worktree or a
+/// Detects when a kept agent cannot be restarted because its deleted worktree or a
 /// `bwrap` bind source path no longer exists on disk.
 fn missing_unrecoverable_workspace_path(a: &Agent) -> Option<String> {
-    if !a.cwd.is_empty()
-        && !std::path::Path::new(&a.cwd).is_dir()
-        && (a.labels.contains_key("drove.worker") || is_drove_worktree_path(&a.cwd))
-    {
+    if !a.cwd.is_empty() && !std::path::Path::new(&a.cwd).is_dir() {
         return Some(a.cwd.clone());
     }
     let uses_bwrap =
@@ -95,7 +87,6 @@ fn missing_unrecoverable_workspace_path(a: &Agent) -> Option<String> {
                 "--chdir" => {
                     if let Some(dir) = a.argv.get(i + 1)
                         && !dir.is_empty()
-                        && is_drove_worktree_path(dir)
                         && !std::path::Path::new(dir).is_dir()
                     {
                         return Some(dir.clone());
@@ -840,7 +831,7 @@ impl Core {
             };
             match outcome {
                 Ok((started, claimed_scope)) => {
-                    let cleared_preset = {
+                    {
                         let mut st = self.lock();
                         st.clear_startup_cancel(id, startup_token);
                         st.recovering.remove(&id);
@@ -883,7 +874,6 @@ impl Core {
                         let pid = handle.transport.pid();
                         st.sessions.insert(id, handle);
                         self.sync_inbox(&mut st, id, false);
-                        let preset = st.reg.agents.get(&id).and_then(|a| a.agent.clone());
                         if let Some(a) = st.reg.agents.get_mut(&id) {
                             if let Some(scope) = claimed_scope {
                                 a.scope = Some(scope);
@@ -918,11 +908,7 @@ impl Core {
                         self.emit(&mut st, "restarted", id, public);
                         self.save(&st);
                         self.changed.notify_waiters();
-                        preset
                     };
-                    if let Some(ref preset) = cleared_preset {
-                        self.drove.clear_probe_error_for_agent(preset);
-                    }
                 }
                 Err((Some(_), _)) => {
                     let scope = {
@@ -1208,64 +1194,57 @@ impl Core {
 
                     match acp::spawn_session(spec).await {
                         Ok(started) => {
-                            let cleared_preset = {
-                                let mut st = core.lock();
-                                st.recovering.remove(&id);
-                                if !st.reg.agents.get(&id).is_some_and(Agent::is_live)
-                                    || st.stopping
-                                    || st.killing.contains(&id)
-                                {
-                                    started.transport.kill();
-                                    return;
-                                }
-                                let agent_info = started.agent_info.clone();
-                                let acp_sid = started.session_id.clone();
-                                let can_load = started.can_load_session;
-                                let resumed_session = started.resumed_session;
-                                let prompt_caps = started.prompt_capabilities;
-                                let config_options = started.config_options.clone();
-                                let available_commands = started.available_commands.clone();
-                                let context_usage = started.context_usage;
-                                let handle = acp::spawn_actor(core.clone(), id, started);
-                                let pid = handle.transport.pid();
-                                st.sessions.insert(id, handle);
-                                let preset = st.reg.agents.get(&id).and_then(|a| a.agent.clone());
-                                if let Some(a) = st.reg.agents.get_mut(&id) {
-                                    a.pid = pid;
-                                    a.acp_session_id = Some(acp_sid);
-                                    a.can_load_session = can_load;
-                                    a.prompt_capabilities = Some(prompt_caps);
-                                    a.config_options = config_options;
-                                    if !available_commands.is_empty() {
-                                        a.available_commands = available_commands;
-                                    }
-                                    if let Some(usage) = context_usage {
-                                        a.context_usage = Some(if resumed_session {
-                                            crate::acp::proto::AcpContextUsage::merge(a.context_usage, usage)
-                                        } else {
-                                            usage
-                                        });
-                                    }
-                                    acp::sync_config_to_agent(a);
-                                    if agent_info.is_some() {
-                                        a.agent_info = agent_info;
-                                    }
-                                    a.reason = None;
-                                    a.pending_permission = None;
-                                    a.program_started_ms = Some(now_ms());
-                                    a.reported = true;
-                                }
-                                core.apply_status(&mut st, id, &StatusReport::root("idle"));
-                                let public = serde_json::to_value(crate::agents::Public(st.reg.agents[&id].clone()))
-                                    .unwrap_or_default();
-                                core.emit(&mut st, "restarted", id, public);
-                                core.save(&st);
-                                core.changed.notify_waiters();
-                                preset
-                            };
-                            if let Some(ref preset) = cleared_preset {
-                                core.drove.clear_probe_error_for_agent(preset);
+                            let mut st = core.lock();
+                            st.recovering.remove(&id);
+                            if !st.reg.agents.get(&id).is_some_and(Agent::is_live)
+                                || st.stopping
+                                || st.killing.contains(&id)
+                            {
+                                started.transport.kill();
+                                return;
                             }
+                            let agent_info = started.agent_info.clone();
+                            let acp_sid = started.session_id.clone();
+                            let can_load = started.can_load_session;
+                            let resumed_session = started.resumed_session;
+                            let prompt_caps = started.prompt_capabilities;
+                            let config_options = started.config_options.clone();
+                            let available_commands = started.available_commands.clone();
+                            let context_usage = started.context_usage;
+                            let handle = acp::spawn_actor(core.clone(), id, started);
+                            let pid = handle.transport.pid();
+                            st.sessions.insert(id, handle);
+                            if let Some(a) = st.reg.agents.get_mut(&id) {
+                                a.pid = pid;
+                                a.acp_session_id = Some(acp_sid);
+                                a.can_load_session = can_load;
+                                a.prompt_capabilities = Some(prompt_caps);
+                                a.config_options = config_options;
+                                if !available_commands.is_empty() {
+                                    a.available_commands = available_commands;
+                                }
+                                if let Some(usage) = context_usage {
+                                    a.context_usage = Some(if resumed_session {
+                                        crate::acp::proto::AcpContextUsage::merge(a.context_usage, usage)
+                                    } else {
+                                        usage
+                                    });
+                                }
+                                acp::sync_config_to_agent(a);
+                                if agent_info.is_some() {
+                                    a.agent_info = agent_info;
+                                }
+                                a.reason = None;
+                                a.pending_permission = None;
+                                a.program_started_ms = Some(now_ms());
+                                a.reported = true;
+                            }
+                            core.apply_status(&mut st, id, &StatusReport::root("idle"));
+                            let public = serde_json::to_value(crate::agents::Public(st.reg.agents[&id].clone()))
+                                .unwrap_or_default();
+                            core.emit(&mut st, "restarted", id, public);
+                            core.save(&st);
+                            core.changed.notify_waiters();
                         }
                         Err(err) => {
                             let _ =

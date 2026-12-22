@@ -1564,7 +1564,7 @@ mod tests {
     fn sh_quote_escapes_unsafe_arguments_and_keeps_safe_tokens_plain() {
         assert_eq!(sh_quote("--detected-only"), "--detected-only");
         assert_eq!(sh_quote("/home/dev/.claude/skills"), "/home/dev/.claude/skills");
-        assert_eq!(sh_quote("herdr2,drove"), "herdr2,drove");
+        assert_eq!(sh_quote("herdr2,pair"), "herdr2,pair");
         assert_eq!(sh_quote(""), "''");
         assert_eq!(sh_quote("/home/my user/skills"), "'/home/my user/skills'");
         assert_eq!(sh_quote("a'b;rm -rf /"), "'a'\\''b;rm -rf /'");

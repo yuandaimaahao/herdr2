@@ -143,7 +143,7 @@ def request_permission(tool_id: str, title: str, kind: str) -> dict:
 
 
 def call_mcp(tool_name: str, args: dict) -> str:
-    want = "drove" if tool_name.startswith("drove_") else "herdr2"
+    want = "herdr2"
     srv = next((s for s in mcp_servers if s.get("name") == want), None) or (mcp_servers[0] if mcp_servers else None)
     if not srv:
         raise RuntimeError(f"{want} MCP server not injected")
@@ -821,7 +821,7 @@ def worker() -> None:
                                 "availableCommands": [
                                     {"name": "plan", "description": "Turn plan mode on.", "input": None},
                                     {"name": "compact", "description": "Compact context.", "input": {"hint": "[focus]"}},
-                                    {"name": "$drove", "description": "Run drove DAG.", "input": None},
+                                    {"name": "$custom-skill", "description": "Custom skill.", "input": None},
                                 ],
                             },
                         },

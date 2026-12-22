@@ -620,7 +620,6 @@ impl Core {
             let target = TargetKey::Terminal(id);
             let _ = self.jobs.send(crate::notes::Job::Orphaned(target));
             crate::remote::orphaned_afar(self, st, target);
-            let _ = self.drove.pool_tx.send(crate::drove::pool::PoolSignal::SessionClosed { address: addr });
         }
         if let (Some(relay), Some(screen)) = (st.relays.get_mut(&id), st.screens.get_mut(&id)) {
             relay.flush(screen);

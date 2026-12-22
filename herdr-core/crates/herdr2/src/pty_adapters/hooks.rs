@@ -129,15 +129,9 @@ async fn capture_turn_and_observe_drift(
     }
 }
 
-/// Pair's mid-turn bind notice and Drove's attention notice, joined when both exist.
+/// Pair's mid-turn bind notice, when any.
 async fn mid_turn_context(core: &Core, addr: &str, sid: Option<&str>) -> Option<String> {
-    let pair = core.pair.take_mid_turn_bind_context(core, addr, sid).await;
-    let drove = core.drove.take_mid_turn_notice(addr, sid);
-    match (pair, drove) {
-        (Some(pair), Some(drove)) => Some(format!("{pair}\n\n{drove}")),
-        (Some(text), None) | (None, Some(text)) => Some(text),
-        (None, None) => None,
-    }
+    core.pair.take_mid_turn_bind_context(core, addr, sid).await
 }
 
 /// Processes a synchronous CLI hook invocation (`claude`, `codex-notify`, `agy`, `zcode`) and returns JSON output for stdout.
@@ -531,7 +525,6 @@ pub async fn handle_checkpoint_hook(
                     .and_then(Value::as_str);
                 record("PostCompact");
                 core.pair.note_cli_compact(&addr, sid);
-                core.drove.note_coordinator_post_compact(&addr, sid);
                 return json!({});
             }
             if phase == Some("guard") {

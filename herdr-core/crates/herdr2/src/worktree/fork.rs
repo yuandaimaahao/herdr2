@@ -1,5 +1,5 @@
 //! Forked-session worktree preflight, creation, inspection, and safe cleanup.
-//! Shared by Handoff sessions and other callers outside Drove.
+//! Shared by Handoff sessions and other callers.
 
 use super::provider;
 use std::path::Path;

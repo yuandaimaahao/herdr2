@@ -126,7 +126,7 @@ mod win_sandbox {
     }
 
     /// Creates a restricted primary token derived from the current process token (opt-in via
-    /// `H2_DROVE_SANDBOX=restricted-token`):
+    /// `H2_SANDBOX=restricted-token`):
     /// - Strips privileges via `DISABLE_MAX_PRIVILEGE` (keeps `SeChangeNotifyPrivilege`).
     /// - Sets `SidsToRestrict` to `[TokenUser, ...enabled non-deny/non-integrity groups..., S-1-5-12]`.
     ///   Note: Win32 Schannel `AcquireCredentialsHandle` fails with `SEC_E_NO_CREDENTIALS`
@@ -249,8 +249,8 @@ mod win_sandbox {
         }
     }
 
-    /// Marks `<state>/drove/worktrees` with a protected DACL copying all non-`S-1-5-12`-deny ACEs
-    /// as explicit entries so worktrees stay writable and never inherit the parent `<state>/drove`
+    /// Marks `<state>/worktrees` with a protected DACL copying all non-`S-1-5-12`-deny ACEs
+    /// as explicit entries so worktrees stay writable and never inherit the parent `<state>`
     /// write-deny ACE.
     fn protect_worktrees_dacl(path: &Path, restricted_sid: PSID) -> io::Result<()> {
         let wide = crate::platform::wide(path.as_os_str());
@@ -435,21 +435,9 @@ mod win_sandbox {
         // Secrets dir: all read/write access denied.
         ensure_deny_ace(&paths.secrets_dir, restricted_sid, SECRET_DENY_MASK, inherit_all)?;
 
-        // Core AI secrets dir (<state>/secrets): all read/write access denied if present.
-        if let Some(core_secrets) = paths.state_dir.parent().map(|p| p.join("secrets"))
-            && core_secrets.is_dir()
-        {
-            let _ = ensure_deny_ace(&core_secrets, restricted_sid, SECRET_DENY_MASK, inherit_all);
-        }
-
-        // Config files (drove.json, ai.json): read ok, writes denied if present.
+        // Config file (ai.json): read ok, writes denied if present.
         if paths.config_file.is_file() {
             let _ = ensure_deny_ace(&paths.config_file, restricted_sid, WRITE_DENY_MASK, NO_INHERITANCE);
-        }
-        if let Some(ai_cfg) = paths.config_file.parent().map(|p| p.join("ai.json"))
-            && ai_cfg.is_file()
-        {
-            let _ = ensure_deny_ace(&ai_cfg, restricted_sid, WRITE_DENY_MASK, NO_INHERITANCE);
         }
 
         Ok(())
@@ -531,7 +519,7 @@ mod win_sandbox {
         match spawn_sandboxed_and_wait(&inner_argv, use_restricted_token) {
             Ok(code) => code,
             Err(err) => {
-                eprintln!("error: windows drove sandbox launch failed: {err}");
+                eprintln!("error: windows sandbox launch failed: {err}");
                 1
             }
         }

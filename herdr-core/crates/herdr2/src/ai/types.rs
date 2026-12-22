@@ -26,7 +26,7 @@ pub enum AiConversationMode {
     StatelessSharedPrefix,
     /// Shares static system prompt + read-only pinned seed context with zero lock contention across concurrent calls.
     SeededStateless { seed_context: String },
-    /// Appends onto an existing per-scope KV-cached conversation (`drove:loop:<attempt_id>`).
+    /// Appends onto an existing per-scope KV-cached conversation (`loop:<attempt_id>`).
     Session { key: String, seed_context: Option<String> },
     /// Custom standalone system prompt (e.g. role architect or generic `ai.complete` RPC caller).
     CustomSystem(String),

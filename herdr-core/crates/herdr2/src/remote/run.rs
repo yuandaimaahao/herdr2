@@ -123,7 +123,7 @@ pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut par
         ),
         _ => e,
     })?;
-    // Document, Drove, AI, and Cron payloads are opaque: address-shaped keys (e.g. `CronJob.agent`
+    // Document, AI, and Cron payloads are opaque: address-shaped keys (e.g. `CronJob.agent`
     // preset names or `CronRemoveResult.removed` job IDs) belong to the client/subsystem.
     Ok(if is_opaque_remote_reply(method) {
         super::cron::annotate_cron_reply(method, &m.name, &mut reply);

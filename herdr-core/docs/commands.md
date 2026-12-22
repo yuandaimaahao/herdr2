@@ -102,7 +102,7 @@ Commands:
   test               Test the shared Core AI assistant URL and API key
   probe-prompt-mode  Clear prior prompt-cache detection records, set prompt mode to auto, and re-detect shared-prefix vs compact mode
   handoff-recommend  Recommend a complementary target provider, handoff mode, and note for an upstream session
-  briefing           Aggregate local & remote agents and Drove runs into a priority catch-up briefing
+  briefing           Aggregate local & remote agents into a priority catch-up briefing
   summarize-agent    Generate or refresh a concise semantic title and progress micro-summary for an agent or terminal
   commit-message     Generate a concise Git commit message for uncommitted changes using Core AI
   polish-prompt      Polish a rough user prompt into a clearer, more structured prompt for an ACP or CLI agent
@@ -117,7 +117,7 @@ Options:
 ## h2 ai briefing
 
 ```text
-Aggregate local & remote agents and Drove runs into a priority catch-up briefing
+Aggregate local & remote agents into a priority catch-up briefing
 
 Usage: h2 ai briefing [OPTIONS]
 

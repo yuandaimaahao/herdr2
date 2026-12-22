@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Read-only merge preflight diagnostics and the isolated task-branch rebase engine.
 //!
 //! [`preflight_merge`] answers "what happens if this candidate met today's target branch?"
@@ -251,7 +252,7 @@ pub fn rebase_branch_in_worktree(
     })
 }
 
-/// Rebases a detached Drove checkout whose pinned candidate may still be a
+/// Rebases a detached checkout whose pinned candidate may still be a
 /// synthetic commit while `HEAD` sits on `old_base` with a matching worktree.
 /// Writes `refs/herdr2/recovery/<tag>` at `candidate_commit` before any mutation.
 pub fn rebase_detached_in_worktree(

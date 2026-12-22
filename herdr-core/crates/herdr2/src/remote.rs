@@ -20,8 +20,8 @@ use tokio::sync::{mpsc, oneshot};
 
 /// A viewer here that a stream there goes to: its connection and channel.
 type Sink = (Arc<Conn>, u32);
-/// A pending reply, its stream sink and whether resize support is required, or Drove SSE channel sender.
-type Waiting = (oneshot::Sender<Value>, Option<(Sink, bool)>, Option<mpsc::UnboundedSender<Vec<u8>>>);
+/// A pending reply, its stream sink and whether resize support is required.
+type Waiting = (oneshot::Sender<Value>, Option<(Sink, bool)>);
 
 pub(crate) mod cron;
 mod run;
@@ -47,8 +47,6 @@ pub struct Line {
     pending: Mutex<HashMap<u64, Waiting>>,
     /// Stream channel there -> the viewer here.
     streams: Mutex<HashMap<u32, Sink>>,
-    /// Framed Drove SSE relay channels opened on this line.
-    drove_streams: Mutex<HashMap<u32, mpsc::UnboundedSender<Vec<u8>>>>,
     next: AtomicU64,
     /// The events subscription that keeps this machine's mirror: its call id,
     /// then its channel, and a line of events not yet whole.
@@ -67,7 +65,6 @@ impl Line {
             closed: AtomicBool::new(false),
             pending: Mutex::default(),
             streams: Mutex::default(),
-            drove_streams: Mutex::default(),
             next: AtomicU64::new(2),
             mirror: Mutex::default(),
         })
@@ -77,31 +74,11 @@ impl Line {
         let mut pending = lock(&self.pending);
         self.closed.store(true, Ordering::Relaxed);
         pending.clear();
-        lock(&self.drove_streams).clear();
-    }
-
-    /// Opens a framed Drove SSE relay channel on the remote machine without losing initial frames.
-    pub async fn subscribe_drove(&self, machine: &str) -> Result<(u32, mpsc::UnboundedReceiver<Vec<u8>>), RpcError> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let res =
-            self.call_into_raw(machine, "drove.subscribe", json!({}), None, Some(tx), Duration::from_secs(10)).await?;
-        let ch = res["channel"]
-            .as_u64()
-            .and_then(|c| u32::try_from(c).ok())
-            .ok_or_else(|| RpcError::internal("drove.subscribe did not return channel"))?;
-        Ok((ch, rx))
-    }
-
-    /// Closes a previously opened framed Drove SSE relay channel.
-    pub fn close_drove_stream(&self, ch: u32) {
-        if lock(&self.drove_streams).remove(&ch).is_some() {
-            let _ = self.frames.send(wire::encode(ch, wire::CLOSE, b""));
-        }
     }
 
     /// A reply to one of our calls: to whoever waits for it.
     fn take_reply(&self, mut reply: Value) {
-        let Some((waiter, sink, drove_tx)) = reply["id"].as_u64().and_then(|id| lock(&self.pending).remove(&id)) else {
+        let Some((waiter, sink)) = reply["id"].as_u64().and_then(|id| lock(&self.pending).remove(&id)) else {
             return;
         };
         if let (Some((sink, require_resize)), Some(there)) = (sink, reply["result"]["channel"].as_u64()) {
@@ -114,8 +91,6 @@ impl Line {
             } else {
                 lock(&self.streams).insert(there as u32, sink);
             }
-        } else if let (Some(tx), Some(there)) = (drove_tx, reply["result"]["channel"].as_u64()) {
-            lock(&self.drove_streams).insert(there as u32, tx);
         }
         let _ = waiter.send(reply);
     }
@@ -145,7 +120,7 @@ impl Line {
         sink: Option<(Sink, bool)>,
         deadline: Duration,
     ) -> Result<Value, RpcError> {
-        self.call_into_raw(machine, method, params, sink, None, deadline).await
+        self.call_into_raw(machine, method, params, sink, deadline).await
     }
 
     async fn call_into_raw(
@@ -154,7 +129,6 @@ impl Line {
         method: &str,
         params: Value,
         sink: Option<(Sink, bool)>,
-        drove_tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
         deadline: Duration,
     ) -> Result<Value, RpcError> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
@@ -178,7 +152,7 @@ impl Line {
             if self.closed.load(Ordering::Relaxed) {
                 return Err(lost());
             }
-            pending.insert(id, (tx, sink, drove_tx));
+            pending.insert(id, (tx, sink));
         }
         let _asked = Asked { line: self, id };
         self.frames.send(wire::encode(0, wire::DATA, req.as_bytes())).map_err(|_| lost())?;
@@ -460,10 +434,7 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                 let _ = line.frames.send(wire::encode(there, wire::CREDIT, &(payload.len() as u32).to_le_bytes()));
             }
             (there, wire::DATA) => {
-                if let Some(tx) = lock(&line.drove_streams).get(&there).cloned() {
-                    let _ = tx.send(payload.clone());
-                    let _ = line.frames.send(wire::encode(there, wire::CREDIT, &(payload.len() as u32).to_le_bytes()));
-                } else if let Some((conn, here)) = lock(&line.streams).get(&there) {
+                if let Some((conn, here)) = lock(&line.streams).get(&there) {
                     conn.with(|out| {
                         out.data(*here, &payload);
                     });
@@ -475,7 +446,6 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                 }
             }
             (there, wire::CLOSE) => {
-                lock(&line.drove_streams).remove(&there);
                 if let Some((conn, here)) = lock(&line.streams).remove(&there) {
                     core.lock().relayed.remove(&(conn_key(&conn), here));
                     conn.with(|out| out.finish(here, &payload));
@@ -722,11 +692,6 @@ const CALLS_BACK: &[&str] = &[
 
 async fn from_machine(core: Arc<Core>, m: Machine, line: Arc<Line>, message: Value) {
     let method = message["method"].as_str().unwrap_or_default();
-    if method == "$/drove_open_web" {
-        let run_id = message["params"]["run_id"].as_str();
-        core.drove.record_peer_open_url(&m.name, run_id);
-        return;
-    }
     let mut params = message["params"].clone();
     let key = if method == "notes" {
         "parent"
@@ -873,23 +838,6 @@ pub fn tell_peer(core: &Core, st: &mut State, parent: &str, notes: &[String]) {
     }
 }
 
-/// Asks connected local peers (desktop UI over SSH) to open Drove Web locally for `run_id`.
-pub fn notify_peers_drove_open(core: &Core, run_id: Option<&str>) -> bool {
-    let st = core.lock();
-    if st.peer_lines.is_empty() {
-        return false;
-    }
-    let msg = json!({
-        "jsonrpc": "2.0",
-        "method": "$/drove_open_web",
-        "params": { "run_id": run_id.unwrap_or("") }
-    });
-    for (_, line) in st.peer_lines.values() {
-        line.message(&msg);
-    }
-    true
-}
-
 /// A parent here finished: machines it started work on end its children that
 /// asked to die with it (once the line is back, if it is down).
 pub fn orphaned_afar(core: &Core, st: &mut State, parent: TargetKey) {
@@ -914,7 +862,6 @@ pub async fn orphaned(core: &Arc<Core>, conn: Option<&Arc<Conn>>, params: &Value
     let Some(address) = params["parent"].as_str().filter(|_| from_peer).and_then(|p| peer_address(core, p)) else {
         return Err(RpcError::new("denied", "only a core that dialed in says its parents finished", ""));
     };
-    let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::SessionClosed { address: address.clone() });
     let (acp_kids, pty_kids): (Vec<u32>, Vec<u32>) = {
         let mut st = core.lock();
         let acp_kids: Vec<u32> = st
@@ -1060,15 +1007,7 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
             | "file.edit"
             | "doc.get"
             | "doc.set"
-            | "drove.settings.get"
-            | "drove.settings.set"
-            | "drove.probe"
             | "agents.probe"
-            | "drove.ai.test"
-            | "drove.roles.ai_configure"
-            | "drove.magpie.test"
-            | "drove.http_proxy"
-            | "drove.web.open"
             | "adapter.status"
             | "adapter.install"
             | "adapter.update"
@@ -1248,13 +1187,9 @@ fn deadline_for(core: &Core, method: &str, params: &Value) -> Duration {
         // Refreshing the official ACP Registry index over curl allows up to 20s.
         return config.machine_timeout() + Duration::from_secs(30);
     }
-    if matches!(method, "agents.probe" | "drove.probe" | "drove.roles.ai_configure") {
-        // Probing installed ACP agents spawns multiple cold-start handshakes (up to 60s each),
-        // and AI role configuration may probe + run a reasoning completion.
+    if method == "agents.probe" {
+        // Probing installed ACP agents spawns multiple cold-start handshakes (up to 60s each).
         return config.machine_timeout() + Duration::from_secs(180);
-    }
-    if method == "drove.settings.get" {
-        return config.machine_timeout() + Duration::from_secs(30);
     }
     if method == "pair.dispatch" && params["wait"].as_bool() != Some(false) {
         // Sync pair dispatches monitor active liveness on the remote daemon without a 30s RPC cap (N8).
@@ -1358,7 +1293,6 @@ pub async fn forward(core: &Core, m: &Machine, method: &str, params: Value) -> R
 /// (preset names like `"claude"`) or `CronRemoveResult.removed` (cron job IDs).
 pub(crate) fn is_opaque_remote_reply(method: &str) -> bool {
     method.starts_with("doc.")
-        || method.starts_with("drove.")
         || method.starts_with("ai.")
         || method.starts_with("cron.")
         || method.starts_with("pair.")

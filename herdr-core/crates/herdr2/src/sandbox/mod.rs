@@ -8,14 +8,14 @@
 //!   the state dir), denies writes to `<cwd>` for `RoleAccessMode::Readonly`, and denies all
 //!   reads and writes to secrets directories.
 //! - **Windows (`job-object`, optional `restricted-token`)**: wraps execution through
-//!   `herdr2 __drove-sandbox -- <argv>`, spawning the child with a privilege-stripped token
+//!   `herdr2 __sandbox -- <argv>`, spawning the child with a privilege-stripped token
 //!   (`CreateRestrictedToken` with `DISABLE_MAX_PRIVILEGE` and **no** `SidsToRestrict`) via
 //!   `CreateProcessAsUserW` and a `KILL_ON_JOB_CLOSE` Job Object. Omitting `SidsToRestrict` is
 //!   essential on Windows because any restricting SID breaks Win32 Schannel
 //!   `AcquireCredentialsHandle` (`SEC_E_NO_CREDENTIALS` / `0x8009030E`), which prevents cloud ACP
 //!   agents, `curl.exe`, `.NET`, and `git` from establishing outbound HTTPS/TLS connections.
 //!   Workspace `Readonly`/`ScopedWrite` isolation on Windows is enforced by path guard checks.
-//!   Callers can override sandboxing via `H2_DROVE_SANDBOX=off|auto|job-object|restricted-token`
+//!   Callers can override sandboxing via `H2_SANDBOX=off|auto|job-object|restricted-token`
 //!   (where `restricted-token` opts into `S-1-5-12` restricting SIDs + NTFS deny ACEs for offline
 //!   or OpenSSL-only workers).
 
@@ -34,7 +34,7 @@ mod windows;
 mod tests;
 
 /// Internal hidden subcommand used on Windows to launch a process inside the sandbox wrapper.
-pub const WINDOWS_SANDBOX_SUBCOMMAND: &str = "__drove-sandbox";
+pub const WINDOWS_SANDBOX_SUBCOMMAND: &str = "__sandbox";
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub(crate) const WINDOWS_RESTRICTED_TOKEN_FLAG: &str = "--restricted-token";
 
@@ -48,8 +48,7 @@ pub enum RoleAccessMode {
     Writable,
 }
 
-/// Filesystem roots protected by the OS sandbox. `from_paths` mirrors the legacy Drove layout
-/// so existing Pair/Drove sandbox boundaries remain identical after extraction.
+/// Filesystem roots protected by the OS sandbox.
 #[derive(Clone, Debug)]
 pub struct SandboxPaths {
     pub state_dir: PathBuf,
@@ -60,11 +59,11 @@ pub struct SandboxPaths {
 impl SandboxPaths {
     pub fn from_paths(paths: &crate::paths::Paths) -> Self {
         let config_dir = paths.config.parent().unwrap_or_else(|| Path::new("."));
-        let config_file = std::env::var_os("H2_DROVE_CONFIG")
+        let config_file = std::env::var_os("H2_SANDBOX_CONFIG")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| config_dir.join("drove.json"));
-        let state_dir = paths.state.join("drove");
+            .unwrap_or_else(|| config_dir.join("ai.json"));
+        let state_dir = paths.state.clone();
         let secrets_dir = state_dir.join("secrets");
         Self { state_dir, secrets_dir, config_file }
     }
@@ -77,7 +76,7 @@ impl SandboxPaths {
     pub fn from_state_dir(state_dir: &Path) -> Self {
         let state_dir = state_dir.to_path_buf();
         let secrets_dir = state_dir.join("secrets");
-        let config_file = state_dir.join("drove.json");
+        let config_file = state_dir.join("ai.json");
         Self { state_dir, secrets_dir, config_file }
     }
 
@@ -109,7 +108,7 @@ fn parse_sandbox_preference(raw: Option<&str>) -> SandboxPreference {
 }
 
 fn sandbox_preference() -> SandboxPreference {
-    let raw = std::env::var("H2_DROVE_SANDBOX").ok();
+    let raw = std::env::var("H2_SANDBOX").ok();
     parse_sandbox_preference(raw.as_deref())
 }
 
@@ -257,7 +256,7 @@ pub(crate) fn wrap_worker_argv_with_roots(
     }
 }
 
-/// Entrypoint for the internal `herdr2 __drove-sandbox` helper subcommand (Windows only).
+/// Entrypoint for the internal `herdr2 __sandbox` helper subcommand (Windows only).
 pub fn run_windows_sandbox_entry(args: &[OsString]) -> i32 {
     windows::run_entry(args)
 }

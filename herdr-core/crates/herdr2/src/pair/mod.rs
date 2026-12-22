@@ -66,7 +66,6 @@ pub mod types;
 pub mod verification;
 pub(crate) mod verify;
 
-pub(crate) use acknowledge::{custom_hook_settings, hook_failure_newer};
 pub use types::{is_pair_child_label, is_pair_child_role};
 
 use crate::api::run::{PairCliSpawnSpec, PairSpawnSpec, spawn_pair_agent, spawn_pair_cli_terminal};
@@ -732,19 +731,11 @@ fn resolve_main_target_checked(
                 a.address
             )));
         }
-        if require_pair_capable {
-            if a.labels.contains_key("drove.worker") {
-                return Err(RpcError::invalid_params(format!(
-                    "{} is a Drove worker and cannot bind a paired sub-agent",
-                    a.address
-                )));
-            }
-            if a.lineage.as_ref().is_some_and(|l| l.kind == crate::handoff::LineageKind::SideChat) {
-                return Err(RpcError::invalid_params(format!(
-                    "{} is a read-only Side Chat session and cannot bind a paired sub-agent",
-                    a.address
-                )));
-            }
+        if require_pair_capable && a.lineage.as_ref().is_some_and(|l| l.kind == crate::handoff::LineageKind::SideChat) {
+            return Err(RpcError::invalid_params(format!(
+                "{} is a read-only Side Chat session and cannot bind a paired sub-agent",
+                a.address
+            )));
         }
         if require_live && !a.is_live() {
             return Err(RpcError::new(

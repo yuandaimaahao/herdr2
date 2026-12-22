@@ -1,8 +1,8 @@
 //! Catch-up Briefing / Attention Inbox aggregator (`ai.briefing`).
 //!
-//! Aggregates local & remote ACP agents, PTY terminal agents, and Drove DAG runs into
+//! Aggregates local & remote ACP agents and PTY terminal agents into
 //! four actionable priority buckets:
-//! 1. Critical blockers (sorted by transitive downstream tasks blocked)
+//! 1. Critical blockers (sorted by severity and recency)
 //! 2. Permission clusters (batch-approvable `>= 2` identical/similar requests) & single decisions
 //! 3. Ready to review (completed / verified items with diff hints)
 //! 4. Working (compact background progress)
@@ -15,12 +15,11 @@ use super::compact::fingerprint_hex;
 use super::digest::clean_bounded;
 use super::prompts::format_op_user_message;
 use super::{AiCompleteRequest, AiConversationMode, AiRuntime, AiTaskTier};
-use crate::drove::types::{Message, Run, Task, TaskStatus};
 use crate::permissions::PublicPermission;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 const BRIEFING_CACHE_TTL: Duration = Duration::from_secs(60);
@@ -90,10 +89,10 @@ pub struct BriefingCounts {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BriefingItem {
-    /// Stable identifier (`agent:<addr>`, `terminal:<addr>`, `drove_task:<id>`, `drove_msg:<id>`).
+    /// Stable identifier (`agent:<addr>`, `terminal:<addr>`).
     pub id: String,
     /// Kind: `"acp_permission"`, `"acp_error"`, `"acp_done"`, `"acp_working"`,
-    /// `"pty_blocked"`, `"pty_done"`, `"pty_working"`, `"drove_blocker"`, `"drove_question"`, `"drove_verified"`.
+    /// `"pty_blocked"`, `"pty_done"`, `"pty_working"`.
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
@@ -169,52 +168,6 @@ pub struct BriefingAgentInput {
     pub has_diff: bool,
 }
 
-#[derive(Clone, Debug)]
-pub struct BriefingDroveInput {
-    pub run: Run,
-    pub tasks: Vec<Task>,
-    pub unread_messages: Vec<Message>,
-}
-
-/// Computes transitive downstream task keys blocked by each task key in a Drove Run DAG.
-pub fn compute_downstream_impact(tasks: &[Task]) -> HashMap<String, Vec<String>> {
-    let mut rev: HashMap<&str, Vec<&str>> = HashMap::new();
-    let mut active_keys: HashSet<&str> = HashSet::new();
-    for t in tasks {
-        active_keys.insert(t.key.as_str());
-        for dep in &t.deps {
-            rev.entry(dep.as_str()).or_default().push(t.key.as_str());
-        }
-    }
-    let mut out = HashMap::new();
-    for t in tasks {
-        let mut visited: HashSet<&str> = HashSet::new();
-        let mut queue: VecDeque<&str> = VecDeque::new();
-        if let Some(children) = rev.get(t.key.as_str()) {
-            for &child in children {
-                if visited.insert(child) {
-                    queue.push_back(child);
-                }
-            }
-        }
-        while let Some(cur) = queue.pop_front() {
-            if let Some(children) = rev.get(cur) {
-                for &child in children {
-                    if visited.insert(child) {
-                        queue.push_back(child);
-                    }
-                }
-            }
-        }
-        let mut list: Vec<String> = visited.into_iter().filter(|k| active_keys.contains(k)).map(String::from).collect();
-        list.sort();
-        if !list.is_empty() {
-            out.insert(t.key.clone(), list);
-        }
-    }
-    out
-}
-
 /// Normalizes a permission request into a stable clustering key `(kind, action_stem)`.
 pub fn permission_cluster_key(perm: &PublicPermission) -> (String, String) {
     let kind = perm.kind.as_deref().unwrap_or("").trim().to_ascii_lowercase();
@@ -239,7 +192,6 @@ pub fn permission_cluster_key(perm: &PublicPermission) -> (String, String) {
 pub fn build_deterministic_briefing(
     agents: &[BriefingAgentInput],
     terminals: &[BriefingTerminalInput],
-    drove_runs: &[BriefingDroveInput],
     away_minutes: Option<u32>,
     is_zh: bool,
     now_ms: u64,
@@ -458,121 +410,6 @@ pub fn build_deterministic_briefing(
                 });
             }
             _ => {}
-        }
-    }
-
-    // 3. Merge Drove DAG runs: downstream impact blockers, unread questions, and verified tasks.
-    for dr in drove_runs {
-        if dr.run.trashed_at.is_some() {
-            continue;
-        }
-        let impact = compute_downstream_impact(&dr.tasks);
-        let run_label = dr.run.name.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&dr.run.objective);
-
-        for task in &dr.tasks {
-            let blocked_keys = impact.get(&task.key).cloned().unwrap_or_default();
-            let downstream = blocked_keys.len();
-            match task.status {
-                TaskStatus::Failed | TaskStatus::Blocked => {
-                    let reason = task
-                        .result
-                        .as_ref()
-                        .and_then(|r| {
-                            r.blockers.as_ref().and_then(|b| b.first()).cloned().or_else(|| Some(r.summary.clone()))
-                        })
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| {
-                            if is_zh { "任务失败或阻塞".into() } else { "Task failed or blocked".into() }
-                        });
-                    let summary = if downstream > 0 {
-                        if is_zh {
-                            format!("正阻塞 {downstream} 个下游任务 · {reason}")
-                        } else {
-                            format!("Blocking {downstream} downstream tasks · {reason}")
-                        }
-                    } else {
-                        reason
-                    };
-                    critical_blockers.push(BriefingItem {
-                        id: format!("drove_task:{}", task.id),
-                        kind: "drove_blocker".into(),
-                        machine: dr.run.machine.clone(),
-                        space_name: clean_bounded(Some(run_label), 28),
-                        title: format!("{}: {}", task.key, task.title),
-                        summary: clean_bounded(Some(&summary), 100).unwrap_or(summary),
-                        status: "error".into(),
-                        blocked_downstream_count: downstream,
-                        blocked_downstream_keys: blocked_keys,
-                        run_id: Some(dr.run.id.clone()),
-                        task_key: Some(task.key.clone()),
-                        ..Default::default()
-                    });
-                }
-                TaskStatus::Succeeded => {
-                    let verified = task.spec.verify.is_some() || dr.run.verified_at.is_some();
-                    let summary = task
-                        .result
-                        .as_ref()
-                        .and_then(|r| {
-                            r.compact_summary.clone().or_else(|| (!r.summary.is_empty()).then(|| r.summary.clone()))
-                        })
-                        .unwrap_or_else(|| {
-                            if is_zh {
-                                "任务已完成并通过校验".into()
-                            } else {
-                                "Task completed and verified".into()
-                            }
-                        });
-                    ready_to_review.push(BriefingItem {
-                        id: format!("drove_task:{}", task.id),
-                        kind: "drove_verified".into(),
-                        machine: dr.run.machine.clone(),
-                        space_name: clean_bounded(Some(run_label), 28),
-                        title: format!("{}: {}", task.key, task.title),
-                        summary: clean_bounded(Some(&summary), 100).unwrap_or(summary),
-                        status: "done".into(),
-                        run_id: Some(dr.run.id.clone()),
-                        task_key: Some(task.key.clone()),
-                        has_diff: verified
-                            || task
-                                .result
-                                .as_ref()
-                                .and_then(|r| r.files_modified.as_ref())
-                                .is_some_and(|f| !f.is_empty()),
-                        ..Default::default()
-                    });
-                }
-                _ => {}
-            }
-        }
-
-        for msg in &dr.unread_messages {
-            if !msg.needs_action || msg.handled_at.is_some() {
-                continue;
-            }
-            let task_key =
-                msg.task_id.as_deref().and_then(|tid| dr.tasks.iter().find(|t| t.id == tid).map(|t| t.key.clone()));
-            let blocked_keys = task_key.as_deref().and_then(|k| impact.get(k).cloned()).unwrap_or_default();
-            let title = (!msg.subject.trim().is_empty())
-                .then(|| msg.subject.clone())
-                .or_else(|| task_key.as_ref().map(|k| format!("Drove · {k}")))
-                .unwrap_or_else(|| if is_zh { "Worker 提问".into() } else { "Worker question".into() });
-            let body_text = msg.body.as_deref().unwrap_or(&msg.subject);
-            single_decisions.push(BriefingItem {
-                id: format!("drove_msg:{}", msg.id),
-                kind: "drove_question".into(),
-                machine: dr.run.machine.clone(),
-                space_name: clean_bounded(Some(run_label), 28),
-                title,
-                summary: clean_bounded(Some(body_text), 100).unwrap_or_else(|| body_text.to_string()),
-                status: "blocked".into(),
-                blocked_downstream_count: blocked_keys.len(),
-                blocked_downstream_keys: blocked_keys,
-                run_id: Some(dr.run.id.clone()),
-                task_key,
-                message_id: Some(msg.id.clone()),
-                ..Default::default()
-            });
         }
     }
 
@@ -808,20 +645,16 @@ pub(crate) fn collect_briefing_inputs(
         if is_pair_child {
             status = normalize_pair_child_briefing_status(status, a.turn);
         }
-        let display_name = a
-            .labels
-            .get("herdr.name")
-            .or_else(|| a.labels.get("drove.display"))
-            .or(a.name.as_ref())
-            .cloned()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| {
-                if !a.title.trim().is_empty() {
-                    a.title.clone()
-                } else {
-                    a.agent.clone().unwrap_or_else(|| a.address.clone())
-                }
-            });
+        let display_name =
+            a.labels.get("herdr.name").or(a.name.as_ref()).cloned().filter(|s| !s.trim().is_empty()).unwrap_or_else(
+                || {
+                    if !a.title.trim().is_empty() {
+                        a.title.clone()
+                    } else {
+                        a.agent.clone().unwrap_or_else(|| a.address.clone())
+                    }
+                },
+            );
         let has_diff =
             st.checkpoints.get(&a.address).is_some_and(|tc| tc.checkpoints.iter().any(|c| !c.files.is_empty()));
         agents_out.push(BriefingAgentInput {
@@ -864,7 +697,6 @@ pub(crate) fn collect_briefing_inputs(
             }
             let display_name = rec
                 .pointer("/labels/herdr.name")
-                .or_else(|| rec.pointer("/labels/drove.display"))
                 .or_else(|| rec.get("name"))
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
@@ -924,90 +756,9 @@ pub(crate) fn collect_briefing_inputs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drove::types::{CoordinatorInfo, Isolation, RunStatus, Spec};
-
-    fn make_task(key: &str, deps: &[&str], status: TaskStatus) -> Task {
-        Task {
-            id: format!("task_{key}"),
-            run_id: "run_1".into(),
-            key: key.into(),
-            title: format!("Task {key}"),
-            phase: None,
-            spec: Spec {
-                target: String::new(),
-                change: String::new(),
-                constraints: None,
-                ownership: None,
-                acceptance: String::new(),
-                verify: None,
-                verify_mode: None,
-            },
-            tags: vec![],
-            files: vec![],
-            strict_files: None,
-            deps: deps.iter().map(|s| s.to_string()).collect(),
-            output_schema: None,
-            isolation: Isolation::None,
-            effective_isolation: None,
-            isolation_reason: None,
-            timeout_sec: None,
-            stall_warn_sec: None,
-            stall_kill_sec: None,
-            when: None,
-            assign: None,
-            status,
-            result: None,
-            failures: 0,
-            created_at: String::new(),
-            updated_at: String::new(),
-            kind: None,
-            exec_phase: None,
-            delivery: None,
-            execution_version: None,
-            trigger_rule: None,
-            context: None,
-            exec: None,
-            foreach_from: None,
-            template: None,
-            implicit_deps: vec![],
-            plan_order: None,
-            expansion_state: None,
-            expanded_from: None,
-            review: None,
-            review_state: None,
-            review_circuit: None,
-            candidate_result: None,
-            cache: None,
-            cached_from: None,
-            retry_on_worker_reported: None,
-            fork_from: None,
-            fork_mode: None,
-            channels: Vec::new(),
-            research_refs: Vec::new(),
-            takeover: None,
-            spec_version: 0,
-            effective_change: None,
-            spec_revisions: Vec::new(),
-        }
-    }
 
     #[test]
-    fn computes_transitive_downstream_impact() {
-        let tasks = vec![
-            make_task("schema", &[], TaskStatus::Failed),
-            make_task("api", &["schema"], TaskStatus::Pending),
-            make_task("ui", &["schema"], TaskStatus::Pending),
-            make_task("e2e", &["api", "ui"], TaskStatus::Pending),
-            make_task("docs", &[], TaskStatus::Failed),
-        ];
-        let impact = compute_downstream_impact(&tasks);
-        assert_eq!(impact.get("schema").map(Vec::len), Some(3));
-        assert_eq!(impact.get("api").map(Vec::len), Some(1));
-        assert_eq!(impact.get("docs"), None);
-    }
-
-    #[test]
-    fn clusters_similar_permissions_and_sorts_blockers_by_impact() {
+    fn clusters_similar_permissions_and_orders_review_items() {
         let agents = vec![
             BriefingAgentInput {
                 address: "a1".into(),
@@ -1059,58 +810,10 @@ mod tests {
             },
         ];
 
-        let run = Run {
-            exploration: None,
-            reuse_researcher: None,
-            id: "run_1".into(),
-            objective: "Refactor API".into(),
-            cwd: "/repo".into(),
-            coordinator: CoordinatorInfo {
-                host: "local".into(),
-                host_session: "t1".into(),
-                generation: 1,
-                agent: None,
-                model: None,
-                host_pid: None,
-                session_bound: None,
-                notification: None,
-            },
-            max_concurrency: 4,
-            budget: None,
-            status: RunStatus::Active,
-            pause_reason: None,
-            verify: None,
-            verify_policy: None,
-            goal: None,
-            finalization: None,
-            verified_at: None,
-            name: Some("API Refactor".into()),
-            order: None,
-            trashed_at: None,
-            status_before_trash: None,
-            ai_usage: None,
-            briefing: None,
-            machine: None,
-            created_at: String::new(),
-            updated_at: String::new(),
-        };
-        let drove = vec![BriefingDroveInput {
-            run,
-            tasks: vec![
-                make_task("docs", &[], TaskStatus::Failed),
-                make_task("schema", &[], TaskStatus::Failed),
-                make_task("api", &["schema"], TaskStatus::Pending),
-                make_task("e2e", &["api"], TaskStatus::Pending),
-            ],
-            unread_messages: vec![],
-        }];
-
-        let snap = build_deterministic_briefing(&agents, &[], &drove, Some(15), true, 1000);
+        let snap = build_deterministic_briefing(&agents, &[], Some(15), true, 1000);
         assert_eq!(snap.permission_clusters.len(), 1);
         assert_eq!(snap.permission_clusters[0].addresses, vec!["a1", "wsl/a2"]);
-        assert_eq!(snap.critical_blockers.len(), 2);
-        assert_eq!(snap.critical_blockers[0].task_key.as_deref(), Some("schema"));
-        assert_eq!(snap.critical_blockers[0].blocked_downstream_count, 2);
+        assert_eq!(snap.critical_blockers.len(), 0);
         assert_eq!(snap.ready_to_review.len(), 1);
         assert!(snap.headline.as_deref().unwrap().contains("离开约 15 分钟"));
     }

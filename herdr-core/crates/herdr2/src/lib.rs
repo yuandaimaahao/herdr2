@@ -14,7 +14,6 @@ pub mod communication;
 pub mod config;
 pub mod cron;
 pub mod crypto;
-pub mod drove;
 pub mod events;
 pub mod exec;
 pub mod files;

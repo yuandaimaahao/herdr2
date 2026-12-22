@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use super::*;
 use std::collections::BTreeMap;
 
@@ -336,7 +337,7 @@ fn scan_worktree(
 }
 
 // ---------------------------------------------------------------------------
-// Per-round baseline snapshots (Drove incremental rework review/revert)
+// Per-round baseline snapshots (incremental rework review/revert)
 // ---------------------------------------------------------------------------
 
 pub const ROUND_REF_PREFIX: &str = "refs/herdr2/rounds/";

@@ -293,7 +293,6 @@ fn remote_handoff_localizes_from_address_and_routes_into() {
         "cron.rm",
         "cron.tick",
         "doc.get",
-        "drove.settings.get",
         "ai.status",
     ] {
         assert!(is_opaque_remote_reply(m), "{m} must skip address localization");

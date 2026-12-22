@@ -16,7 +16,7 @@ fn test_paths(base: &Path) -> SandboxPaths {
 
 #[test]
 fn wrap_falls_back_cleanly_when_isolation_disabled() {
-    let base = std::env::temp_dir().join("drove-test-sb-disabled");
+    let base = std::env::temp_dir().join("herdr2-test-sb-disabled");
     let paths = test_paths(&base);
     let argv = vec!["python3".into(), "agent.py".into()];
     let (out, mode) = wrap_worker_argv_with_roots(&argv, &paths, "/tmp", RoleAccessMode::Writable, false);
@@ -36,14 +36,12 @@ fn sbpl_escape_handles_spaces_quotes_backslashes_and_trailing_slashes() {
 #[test]
 fn macos_sbpl_profile_isolates_secrets_state_readonly_cwd_and_allows_worktree() {
     let root = std::env::temp_dir().join(format!(
-        "drove-test-sb-mac-{}-{}",
+        "herdr2-test-sb-mac-{}-{}",
         std::process::id(),
         crate::platform::random_hex()
     ));
     let paths = test_paths(&root);
     paths.ensure_dirs().unwrap();
-    let core_secrets = root.join("state/secrets");
-    std::fs::create_dir_all(&core_secrets).unwrap();
     let project_dir = root.join("project");
     std::fs::create_dir_all(&project_dir).unwrap();
     let worktree_dir = paths.state_dir.join("worktrees/run-1/wt-1");
@@ -51,7 +49,6 @@ fn macos_sbpl_profile_isolates_secrets_state_readonly_cwd_and_allows_worktree() 
 
     let state_canon = canonicalize_best_effort(&paths.state_dir);
     let secrets_canon = canonicalize_best_effort(&paths.secrets_dir);
-    let core_secrets_canon = canonicalize_best_effort(&core_secrets);
     let project_canon = canonicalize_best_effort(&project_dir);
     let worktree_canon = canonicalize_best_effort(&worktree_dir);
 
@@ -61,8 +58,6 @@ fn macos_sbpl_profile_isolates_secrets_state_readonly_cwd_and_allows_worktree() 
     assert!(ro.contains(&format!("(deny file-write* (subpath \"{}\"))", state_canon.display())));
     assert!(ro.contains(&format!("(deny file-write* (subpath \"{}\"))", project_canon.display())));
     let sec_rule = format!("(deny file-read* file-write* (subpath \"{}\"))", secrets_canon.display());
-    let core_sec_rule = format!("(deny file-read* file-write* (subpath \"{}\"))", core_secrets_canon.display());
-    assert!(ro.contains(&core_sec_rule));
     assert!(ro.ends_with(&sec_rule));
 
     // 2. Writable role inside state_dir/worktrees re-allows worktree writes AFTER denying state_dir,
@@ -129,14 +124,14 @@ fn sandbox_preference_parses_off_job_object_and_restricted_token() {
 #[test]
 fn bwrap_argv_does_not_false_match_sibling_dir_prefix() {
     let root = std::env::temp_dir().join(format!(
-        "drove-test-sb-bwrap-{}-{}",
+        "herdr2-test-sb-bwrap-{}-{}",
         std::process::id(),
         crate::platform::random_hex()
     ));
     let paths = test_paths(&root);
     paths.ensure_dirs().unwrap();
-    // Sibling directory whose string prefix matches `<state>/drove` (".../drove2")
-    let sibling = root.join("state/drove2");
+    // Sibling directory whose string prefix matches the state dir (".../state2")
+    let sibling = root.join("state2");
     std::fs::create_dir_all(&sibling).unwrap();
 
     let argv = vec!["claude-agent-acp".into()];
@@ -151,7 +146,7 @@ fn bwrap_argv_does_not_false_match_sibling_dir_prefix() {
 #[test]
 fn readonly_sandbox_locks_external_aosp_symlink_target() {
     let root = std::env::temp_dir().join(format!(
-        "drove-test-sb-aosp-{}-{}",
+        "herdr2-test-sb-aosp-{}-{}",
         std::process::id(),
         crate::platform::random_hex()
     ));

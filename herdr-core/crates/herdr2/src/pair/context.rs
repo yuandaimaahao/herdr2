@@ -55,7 +55,6 @@ impl PairRuntime {
                     if !a.is_live()
                         || a.parent.is_some()
                         || is_pair_child_label(&a.labels)
-                        || a.labels.contains_key("drove.worker")
                         || a.lineage.as_ref().is_some_and(|l| l.kind == crate::handoff::LineageKind::SideChat)
                     {
                         return;
@@ -185,8 +184,8 @@ impl PairRuntime {
         core.pair.clone()
     }
 
-    /// Compose the Pair protocol and the per-owner worktree view independently. A Drove
-    /// coordinator need not have a Pair binding. Never hold runtime locks across Git I/O.
+    /// Compose the Pair protocol and the per-owner worktree view independently.
+    /// Never hold runtime locks across Git I/O.
     pub async fn take_turn_context(
         &self,
         core: &Arc<Core>,
@@ -238,22 +237,14 @@ impl PairRuntime {
             real_user_message,
             agy_steps,
         );
-        let drove = if real_user_message {
-            core.drove.take_coordinator_context(local, session_id, raw_user_prompt)
-        } else {
-            None
-        };
         if raw_user_prompt.and_then(classify_session_slash_cmd).is_some() {
             return protocol;
         }
         let views = || {
-            let mut rows = core.drove.store.coordinator_views(local);
-            if let Some(row) = self.live_view(local)
-                && eligibility::check_worker_access(core, local).is_ok()
-            {
-                rows.insert(0, row);
-            }
-            rows
+            self.live_view(local)
+                .filter(|_| eligibility::check_worker_access(core, local).is_ok())
+                .into_iter()
+                .collect::<Vec<_>>()
         };
         let rows = views();
         let worktrees = if rows.is_empty() {
@@ -268,9 +259,6 @@ impl PairRuntime {
         };
         let mut parts = Vec::new();
         if let Some(text) = protocol {
-            parts.push(text);
-        }
-        if let Some(text) = drove {
             parts.push(text);
         }
         if let Some(text) = worktrees {

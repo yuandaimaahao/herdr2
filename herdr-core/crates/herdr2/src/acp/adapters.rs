@@ -501,7 +501,6 @@ impl AdapterManager {
         };
 
         let mut results = Vec::with_capacity(selected.len());
-        let mut any_changed = false;
         for spec in selected {
             let lock = self.lock_for(spec.preset_id);
             let _guard = lock.lock().await;
@@ -597,8 +596,6 @@ impl AdapterManager {
                 .await
             {
                 Ok((bin_path, meta)) => {
-                    any_changed = true;
-                    core.drove.clear_probe_error_for_agent(spec.preset_id);
                     results.push(AdapterInstallItemResult {
                         preset_id: spec.preset_id.into(),
                         action: if had_managed { "updated" } else { "installed" }.into(),
@@ -619,10 +616,6 @@ impl AdapterManager {
                     });
                 }
             }
-        }
-
-        if any_changed {
-            let _ = core.drove.rpc_probe(true).await;
         }
 
         Ok(AdapterInstallResult { adapters_dir: adapters_dir.display().to_string(), results })
@@ -688,7 +681,6 @@ pub fn start_background(core: &Arc<Core>) {
         let path_override = env_ignore_case(&env, "PATH");
         let pathext_override = env_ignore_case(&env, "PATHEXT");
 
-        let mut any_installed = false;
         for spec in MANAGED_ADAPTERS {
             if core.lock().stopping {
                 break;
@@ -722,8 +714,6 @@ pub fn start_background(core: &Arc<Core>) {
             );
             match core.adapters.install_locked(spec, &adapters_dir, &registry_url, &env, false, None).await {
                 Ok((bin, meta)) => {
-                    any_installed = true;
-                    core.drove.clear_probe_error_for_agent(spec.preset_id);
                     eprintln!(
                         "core: installed managed ACP adapter `{}` ({}, {}) at {}",
                         spec.preset_id,
@@ -736,10 +726,6 @@ pub fn start_background(core: &Arc<Core>) {
                     eprintln!("core: auto-install for `{}` adapter did not complete: {err}", spec.preset_id);
                 }
             }
-        }
-
-        if any_installed && !core.lock().stopping {
-            let _ = core.drove.rpc_probe(true).await;
         }
     });
 }

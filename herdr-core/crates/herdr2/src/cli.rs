@@ -119,7 +119,7 @@ enum AiCmd {
         #[arg(long)]
         lang: Option<String>,
     },
-    /// Aggregate local & remote agents and Drove runs into a priority catch-up briefing.
+    /// Aggregate local & remote agents into a priority catch-up briefing.
     Briefing {
         /// Target remote machine (`h2 machine ls`).
         #[arg(long)]
@@ -295,13 +295,10 @@ enum Cmd {
     /// Removed in 2.1.0. Herdr2 capabilities are provided by CLI + Skill.
     #[command(hide = true)]
     Mcp {
-        /// Tool surface profile (`default`, `drove-worker`, `pair-main` or `pair-worker`).
+        /// Tool surface profile (`default`, `pair-main` or `pair-worker`).
         #[arg(long, value_name = "PROFILE")]
         profile: Option<String>,
     },
-    /// Manage multi-agent Drove orchestration (`drove status`, `drove web`, `drove settings`, ...).
-    #[command(hide = true)]
-    Drove(crate::drove::cli::DroveCli),
     /// Probe installed ACP agents and discover their available models and efforts.
     Probe {
         /// Force a full ACP handshake probe instead of using the cached snapshot.
@@ -400,13 +397,6 @@ pub fn main() -> i32 {
             return crate::sandbox::run_windows_sandbox_entry(&raw_args[1..]);
         }
     }
-    if !daemon
-        && let Some(arg0) = std::env::args_os().next()
-        && let Some(stem) = std::path::Path::new(&arg0).file_stem().and_then(|s| s.to_str())
-        && stem.eq_ignore_ascii_case("drove")
-    {
-        return crate::drove::cli::main_standalone();
-    }
     let args: Vec<_> = if daemon { vec!["serve".into()] } else { std::env::args_os().skip(1).collect() };
     match args.iter().map(|a| a.to_str()).collect::<Vec<_>>().as_slice() {
         [Some("--help" | "-h" | "help")] => {
@@ -477,14 +467,10 @@ pub fn main() -> i32 {
         cmd => (cmd, cli.json),
     };
     let json = asked || piped;
-    let approving = matches!(
-        &cmd,
-        Some(Cmd::Drove(crate::drove::cli::DroveCli { action: Some(crate::drove::cli::DroveAction::Approve { .. }) }))
-    );
     match run(cmd, json, asked) {
         Ok(Some(out)) => {
             print(&out, json);
-            i32::from(approving && out.json["ok"] != true)
+            0
         }
         Ok(None) => 0,
         Err(err) => fail(&err, json),
@@ -673,10 +659,6 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 "MCP support was removed in 2.1.0; use the h2 CLI with the herdr2 Skill",
                 "run `h2 --skill` and use `h2 message` or `h2 task`",
             ));
-        }
-        Cmd::Drove(p) => {
-            let (json, human) = crate::drove::cli::execute(&paths, p)?;
-            Out { json, human }
         }
         Cmd::Probe { refresh, on } => {
             let mut params = json!({ "refresh": refresh });

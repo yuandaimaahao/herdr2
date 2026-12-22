@@ -1,6 +1,5 @@
 //! Shared Core AI runtime (`Core.ai`):
 //! - Unified configuration (`~/.config/herdr2/ai.json`) & 0600 secret (`<state>/secrets/ai.key`)
-//!   with seamless fallback to legacy Drove config/secrets.
 //! - High KV-cache hit rate via byte-immutable `HERDR2_CONTROL_PLANE_SYSTEM` prefix (>1024 tokens)
 //!   and append-only multi-turn `AiSessionPool`.
 //! - Local zero-token LRU deduplication, endpoint capability memory, reasoning-token tiering,
@@ -25,8 +24,8 @@ pub mod terminal_state;
 pub use bisect::{BisectAlternative, CheckpointBisectParams, CheckpointBisectResult, generate_checkpoint_label};
 pub(crate) use briefing::collect_briefing_inputs;
 pub use briefing::{
-    BatchPermissionGroup, BriefingAgentInput, BriefingCounts, BriefingDroveInput, BriefingItem, BriefingParams,
-    BriefingSnapshot, BriefingTerminalInput, build_deterministic_briefing, enhance_briefing_headline,
+    BatchPermissionGroup, BriefingAgentInput, BriefingCounts, BriefingItem, BriefingParams, BriefingSnapshot,
+    BriefingTerminalInput, build_deterministic_briefing, enhance_briefing_headline,
 };
 pub use client::{AiModelsResult, AiProtocol, AiTestResult, allows_keyless_url};
 pub use config::{
@@ -1817,7 +1816,7 @@ mod tests {
                 op: "loop_detect".into(),
                 tier: AiTaskTier::Standard,
                 mode: AiConversationMode::Session {
-                    key: "drove:loop:att_1".into(),
+                    key: "loop:att_1".into(),
                     seed_context: Some("Task: fix auth".into()),
                 },
                 user_prompt: "delta 1..8".into(),
@@ -1833,7 +1832,7 @@ mod tests {
                 op: "loop_detect".into(),
                 tier: AiTaskTier::Standard,
                 mode: AiConversationMode::Session {
-                    key: "drove:loop:att_1".into(),
+                    key: "loop:att_1".into(),
                     seed_context: Some("Task: fix auth".into()),
                 },
                 user_prompt: "delta 9..12".into(),

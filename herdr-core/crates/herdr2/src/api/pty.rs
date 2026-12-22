@@ -270,7 +270,6 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: TerminalKeepParams) -> Resul
             let mut st = core.lock();
             crate::remote::orphaned_afar(core, &mut st, target);
         }
-        let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::SessionClosed { address: addr });
     }
     if wake_parked {
         core.core.clone().spawn_parked_pty(id);
@@ -311,7 +310,6 @@ pub(super) async fn terminal_label(core: Ctx<'_>, p: TerminalLabelParams) -> Res
             let mut st = core.lock();
             crate::remote::orphaned_afar(core, &mut st, target);
         }
-        let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::SessionClosed { address: addr });
     } else if wake_restored {
         core.core.clone().spawn_parked_pty(id);
     }

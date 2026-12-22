@@ -16,7 +16,6 @@ pub(super) fn build_bwrap_argv(
 
     let state_dir = canonicalize_best_effort(&paths.state_dir);
     let secrets_dir = canonicalize_best_effort(&paths.secrets_dir);
-    let core_secrets_dir = paths.state_dir.parent().map(|p| canonicalize_best_effort(&p.join("secrets")));
     let cfg_file = canonicalize_best_effort(&paths.config_file);
     let ai_cfg_file = paths.config_file.parent().map(|p| canonicalize_best_effort(&p.join("ai.json")));
     let cwd_path = canonicalize_best_effort(Path::new(cwd));
@@ -64,13 +63,6 @@ pub(super) fn build_bwrap_argv(
         }
     }
 
-    // Mask secrets last so neither --dev-bind / nor writable cwd can reveal coordinator/AI secrets.
-    if let Some(core_sec) = core_secrets_dir
-        && !is_root_path(&core_sec)
-        && core_sec.is_dir()
-    {
-        out.extend(["--tmpfs".into(), core_sec.display().to_string()]);
-    }
     out.extend([
         "--tmpfs".into(),
         secrets_str,

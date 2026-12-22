@@ -588,9 +588,7 @@ fn machine_add_install_auto_installs_skills_only_for_detected_remote_agents() {
     with_claude.bin = with_claude.root.join(".local/bin/herdr2");
     assert!(with_claude.bin.exists());
     assert!(with_claude.root.join(".claude/skills/herdr2/SKILL.md").exists());
-    assert!(with_claude.root.join(".claude/skills/drove/SKILL.md").exists());
-    assert!(with_claude.root.join(".claude/skills/drove-add/SKILL.md").exists());
-    assert!(with_claude.root.join(".claude/skills/drove-setup/SKILL.md").exists());
+    assert!(with_claude.root.join(".claude/skills/pair/SKILL.md").exists());
     assert!(!with_claude.root.join(".gemini/skills").exists());
 
     s.json(&["machine", "add", "cleanbox", "--install"]);
@@ -692,7 +690,7 @@ fn ai_config_stays_independent_across_connected_machines() {
     assert_eq!(gondor_after_connect["switches"]["ptyStatusArbitration"], true);
     assert_eq!(gondor_after_connect["switches"]["promptMode"], "shared_prefix");
 
-    // 3. Clearing API key, probing prompt mode, and calling drove.settings.set touching AI on hub
+    // 3. Clearing API key, probing prompt mode, and updating AI settings on hub
     //    do NOT affect connected remotes.
     let clear_file = write_patch(&hub, "ai-clear.json", json!({ "clearKey": true }));
     hub.json(&["ai", "settings-set", "--file", clear_file.to_str().unwrap(), "--consume"]);
@@ -707,19 +705,17 @@ fn ai_config_stays_independent_across_connected_machines() {
     assert_eq!(gondor.json(&["ai", "status"])["enabled"], true);
     assert_eq!(gondor.json(&["ai", "status"])["switches"]["promptMode"], "shared_prefix");
 
-    let drove_patch = write_patch(
+    let hub_ai_patch = write_patch(
         &hub,
-        "drove-ai.json",
+        "ai-hub-model.json",
         json!({
-            "ai": {
-                "model": "hub-drove-model",
-                "effort": "low",
-                "language": "zh-CN"
-            }
+            "model": "hub-ai-model",
+            "effort": "low",
+            "language": "zh-CN"
         }),
     );
-    hub.json(&["drove", "settings-set", "--file", drove_patch.to_str().unwrap(), "--consume"]);
-    assert_eq!(hub.json(&["ai", "status"])["model"], "hub-drove-model");
+    hub.json(&["ai", "settings-set", "--file", hub_ai_patch.to_str().unwrap(), "--consume"]);
+    assert_eq!(hub.json(&["ai", "status"])["model"], "hub-ai-model");
     assert_eq!(gondor.json(&["ai", "status"])["model"], "gondor-model");
     assert_eq!(gondor.json(&["ai", "status"])["language"], "en");
     assert_eq!(rohan.json(&["ai", "status"])["model"], "");
@@ -742,7 +738,7 @@ fn ai_config_stays_independent_across_connected_machines() {
         hub.json(&["ai", "settings-set", "--on", "gondor", "--file", explicit_patch.to_str().unwrap(), "--consume"]);
     assert_eq!(explicit_res["model"], "gondor-explicit-model");
     assert_eq!(gondor.json(&["ai", "status"])["model"], "gondor-explicit-model");
-    assert_eq!(hub.json(&["ai", "status"])["model"], "hub-drove-model");
+    assert_eq!(hub.json(&["ai", "status"])["model"], "hub-ai-model");
     assert_eq!(rohan.json(&["ai", "status"])["model"], "");
 }
 

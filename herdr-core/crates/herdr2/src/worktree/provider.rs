@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Workspace provider v1. Only the owner can select an executable. Worker directories
 //! have an adjacent routing record, never an executable discovered by walking up.
 use super::{ChangedFile, visibility::LiveDiff};

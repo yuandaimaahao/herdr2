@@ -395,13 +395,13 @@ pub fn make_executable(_: &Path) -> io::Result<()> {
 /// Sidecar ConPTY files of a Windows release, as they sit beside the core exe.
 const RELEASE_CONPTY: [&str; 2] = [r"conpty\conpty.dll", r"conpty\x64\OpenConsole.exe"];
 /// Core binary aliases that may live side-by-side in the same Windows install folder.
-const CORE_ALIASES: [&str; 4] = ["herdr2.exe", "herdr2-core.exe", "h2.exe", "drove.exe"];
+const CORE_ALIASES: [&str; 3] = ["herdr2.exe", "herdr2-core.exe", "h2.exe"];
 
 /// Puts the core binary `from` (and any sidecar ConPTY files beside it) into `dest`'s folder.
 /// Windows won't overwrite a running file but will rename one: every file is staged and checked
 /// first (preserving `.exe` on staged executables so `CreateProcess` can run them), then each old
 /// file is moved aside and the new one moved in; any failure moves everything back. Any sibling
-/// core aliases (`herdr2.exe`, `herdr2-core.exe`, `h2.exe`, `drove.exe`) present in `dest`'s
+/// core aliases (`herdr2.exe`, `herdr2-core.exe`, `h2.exe`) present in `dest`'s
 /// folder are updated together via hard link (or copy fallback) so they never drift out of sync.
 pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::Result<()> {
     let dir = dest.parent().ok_or_else(|| io::Error::other("no folder"))?;
@@ -437,11 +437,9 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
         let ours = [
             "herdr2.exe",
             "herdr2-core.exe",
-            "drove.exe",
             "h2.exe",
             "herdr2",
             "herdr2-core",
-            "drove",
             "h2",
             "conpty.dll",
             "conpty",

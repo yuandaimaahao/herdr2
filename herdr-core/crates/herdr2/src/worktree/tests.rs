@@ -515,7 +515,7 @@ fn guarded_merge_variant_uses_the_callers_held_lock() {
     let (owner, base, wt) = fixture("guarded");
     write(&wt.dir.join("a.txt"), b"candidate a\n");
     let cand = pin_candidate(&wt.dir, &base, "main").unwrap().unwrap();
-    // Hold the repository lock up front (as Drove does across cancellation waits) and run the
+    // Hold the repository lock up front (across cancellation waits) and run the
     // guarded variant: it must proceed without reacquiring (a reacquire would self-deadlock).
     let guard = RepoMergeGuard::acquire(&owner).unwrap();
     assert!(RepoMergeGuard::try_acquire(&owner).is_err());

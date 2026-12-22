@@ -37,18 +37,13 @@ fn restore_cli_sessions_config_defaults_on_and_can_be_disabled() {
 }
 
 #[test]
-fn detects_missing_drove_worktree_and_bwrap_bind_paths() {
+fn detects_missing_worktree_and_bwrap_bind_paths() {
     let mut reg = Registry::default();
     let id = reg
         .create(
             NewAgent {
-                argv: vec![
-                    "bwrap".into(),
-                    "--bind".into(),
-                    "/nonexistent/drove/worktrees/run_x/w1".into(),
-                    "/work".into(),
-                ],
-                cwd: "/nonexistent/drove/worktrees/run_x/w1".into(),
+                argv: vec!["bwrap".into(), "--bind".into(), "/nonexistent/worktrees/run_x/w1".into(), "/work".into()],
+                cwd: "/nonexistent/worktrees/run_x/w1".into(),
                 keep: true,
                 ..Default::default()
             },
@@ -60,7 +55,7 @@ fn detects_missing_drove_worktree_and_bwrap_bind_paths() {
 
     a.cwd = "/tmp".into();
     // Still catches missing --bind source path in bwrap argv!
-    assert_eq!(missing_unrecoverable_workspace_path(a).as_deref(), Some("/nonexistent/drove/worktrees/run_x/w1"));
+    assert_eq!(missing_unrecoverable_workspace_path(a).as_deref(), Some("/nonexistent/worktrees/run_x/w1"));
 
     let id2 = reg
         .create(NewAgent { argv: vec!["codex".into()], cwd: "/tmp".into(), keep: true, ..Default::default() }, 0)
@@ -69,7 +64,7 @@ fn detects_missing_drove_worktree_and_bwrap_bind_paths() {
     assert!(missing_unrecoverable_workspace_path(normal).is_none());
 
     assert!(is_permanent_missing_path_error(
-        "bwrap: Can't find source path /home/u/.local/state/herdr2/default/drove/worktrees/run_1/w: No such file or directory"
+        "bwrap: Can't find source path /home/u/.local/state/herdr2/default/worktrees/run_1/w: No such file or directory"
     ));
 }
 

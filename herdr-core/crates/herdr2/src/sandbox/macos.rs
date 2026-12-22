@@ -36,7 +36,6 @@ pub(super) fn sbpl_escape(path: &Path) -> Option<String> {
 pub(super) fn build_macos_sbpl_profile(paths: &SandboxPaths, cwd: &str, access: RoleAccessMode) -> Option<String> {
     let state_dir = canonicalize_best_effort(&paths.state_dir);
     let secrets_dir = canonicalize_best_effort(&paths.secrets_dir);
-    let core_secrets_dir = paths.state_dir.parent().map(|p| canonicalize_best_effort(&p.join("secrets")));
     let cfg_file = canonicalize_best_effort(&paths.config_file);
     let ai_cfg_file = paths.config_file.parent().map(|p| canonicalize_best_effort(&p.join("ai.json")));
     let cwd_path = canonicalize_best_effort(Path::new(cwd));
@@ -76,13 +75,6 @@ pub(super) fn build_macos_sbpl_profile(paths: &SandboxPaths, cwd: &str, access: 
         }
     }
 
-    // Secrets are denied last so neither `(allow default)` nor a writable worktree can reveal them.
-    if let Some(core_sec) = core_secrets_dir
-        && !is_root_path(&core_sec)
-        && let Some(core_q) = sbpl_escape(&core_sec)
-    {
-        rules.push(format!("(deny file-read* file-write* (subpath {core_q}))"));
-    }
     rules.push(format!("(deny file-read* file-write* (subpath {secrets_q}))"));
 
     Some(rules.join("\n"))

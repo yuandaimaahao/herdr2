@@ -1177,57 +1177,6 @@ pub struct TerminalPutParams {
     pub data: String,
 }
 
-#[derive(Deserialize, JsonSchema)]
-pub struct DroveOnParams {
-    /// Another machine; omitted for this core.
-    pub on: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub struct DroveProbeParams {
-    /// Another machine; omitted for this core.
-    pub on: Option<String>,
-    #[serde(default)]
-    pub refresh: bool,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct DroveAiTestParams {
-    #[serde(default)]
-    pub on: Option<String>,
-    #[serde(default)]
-    pub base_url: Option<String>,
-    #[serde(default)]
-    pub api_key: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct DroveMagpieTestParams {
-    #[serde(default)]
-    pub on: Option<String>,
-    #[serde(default)]
-    pub gateway_url: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub struct DroveWebOpenParams {
-    #[serde(default)]
-    pub on: Option<String>,
-    #[serde(default)]
-    pub run_id: Option<String>,
-    #[serde(default)]
-    pub no_open: bool,
-}
-
-#[derive(Serialize, JsonSchema)]
-pub struct DroveSubscribeResult {
-    pub channel: u32,
-}
-
 fn default_true() -> bool {
     true
 }
