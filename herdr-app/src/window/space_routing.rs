@@ -598,7 +598,7 @@ impl AppWindow {
         for (addr, rec) in &self.live {
             if !self.is_live_active_agent(addr, rec)
                 || is_pair_child_record(rec)
-                    || self.model.any_pane_of(addr).is_some()
+                || self.model.any_pane_of(addr).is_some()
             {
                 continue;
             }
@@ -806,7 +806,7 @@ impl AppWindow {
                 if !self.is_live_active_agent(&addr, rec)
                     || is_side_chat_record(rec)
                     || is_pair_child_record(rec)
-                        {
+                {
                     return None;
                 }
                 if !self.documents.get(machine.as_deref().unwrap_or("")).is_some_and(|s| s.available) {
