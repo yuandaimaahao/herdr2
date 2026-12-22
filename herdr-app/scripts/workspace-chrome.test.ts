@@ -31,16 +31,24 @@ function findById(node: any, id: string): any {
   return null;
 }
 
+function textOf(node: any): string {
+  if (typeof node === "string") return node;
+  if (!node || typeof node !== "object") return "";
+  return (node.nodes ?? []).map(textOf).join(" ");
+}
+
 function makeChrome(opts: {
   width?: number;
   hidden?: boolean;
   platform?: string;
   language?: string;
   savedWidth?: number;
+  creating?: unknown;
 } = {}) {
   const runCalls: unknown[][] = [];
   const sharedStore: Record<string, unknown> = {};
   if (opts.savedWidth !== undefined) sharedStore["sidebar.width"] = opts.savedWidth;
+  if (opts.creating !== undefined) sharedStore["worktree.creating"] = opts.creating;
   const currentLayout = {
     id: "root",
     children: [{ id: "sidebar", hidden: opts.hidden ?? false, size: { px: opts.width ?? 268 } }],
@@ -94,4 +102,52 @@ test("legacy narrow sidebar button expands back to full width instead of shrinki
   btn.calls.on_click[0]({}, { stop_propagation() {} });
   expect(sharedStore["sidebar.collapsed"]).toBe(false);
   expect(runCalls).toEqual([["layout.resize", { id: "sidebar", px: 310 }]]);
+});
+
+test("active worktree.creating shows a compact progress indicator with branch label", () => {
+  const zh = makeChrome({
+    width: 280,
+    platform: "linux",
+    language: "zh-CN",
+    creating: {
+      active: true,
+      label: "Claude",
+      folder: "/repo/app",
+      worktree_name: "feat/long-checkout",
+      machine: "wsl",
+      started_ms: 1234,
+    },
+  });
+  const tree = zh.view.render();
+  const chip = findById(tree, "worktree-creating");
+  expect(chip).not.toBeNull();
+  expect(textOf(chip)).toContain("正在创建 Worktree…");
+  expect(textOf(chip)).toContain("feat/long-checkout");
+  expect(chip.calls.tooltip?.[0]).toBe("feat/long-checkout · Claude · /repo/app · wsl");
+
+  const en = makeChrome({
+    width: 280,
+    platform: "linux",
+    language: "en",
+    creating: { active: true, label: "Codex", folder: "/repo/app", worktree_name: null, machine: null, started_ms: 1234 },
+  });
+  const enChip = findById(en.view.render(), "worktree-creating");
+  expect(enChip).not.toBeNull();
+  expect(textOf(enChip)).toContain("Creating worktree…");
+  expect(textOf(enChip)).toContain("Codex");
+});
+
+test("inactive or completed worktree.creating hides the indicator", () => {
+  for (const creating of [null, { active: false, label: "Claude" }]) {
+    const { view } = makeChrome({ width: 280, platform: "linux", language: "en", creating });
+    expect(findById(view.render(), "worktree-creating")).toBeNull();
+  }
+  // Collapsed rail hides the text chip instead of overflowing the narrow bar.
+  const narrow = makeChrome({
+    width: 44,
+    platform: "linux",
+    language: "en",
+    creating: { active: true, label: "Claude", worktree_name: "feat/x" },
+  });
+  expect(findById(narrow.view.render(), "worktree-creating")).toBeNull();
 });

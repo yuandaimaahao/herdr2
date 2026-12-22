@@ -18,6 +18,7 @@ import { aiViewMethods } from "./sections/ai_view.js";
 import { agentsCardsMethods } from "./sections/agents_cards.js";
 import { agentsViewMethods } from "./sections/agents_view.js";
 import { skillsAlertsMethods } from "./sections/skills_alerts.js";
+import { worktreeProvidersMethods } from "./sections/worktree_providers.js";
 import { updatesActionsMethods } from "./sections/updates_actions.js";
 import { updatesViewMethods } from "./sections/updates_view.js";
 import { migrationCardMethods } from "./sections/migration_card.js";
@@ -166,6 +167,15 @@ export default class Settings extends View {
     this.skillAgentFilter = "detected"; // "detected" only: uninstalled agents are never listed
     this.skillCustomDirInput = InputState.new({ placeholder: this.tr("~/.claude/skills or /custom/skills/dir", "~/.claude/skills 或自定义技能目录") });
     this.skillAiHintInput = InputState.new({ placeholder: this.tr("Optional: specify an agent or custom directory (leave blank to auto-detect all)…", "可选：输入想适配的 Agent 名称或特殊路径（留空则自动全面识别）…") });
+    this.providerMachine = null; // null = local, else remote machine name
+    this.providerData = null;
+    this.providerLoading = false;
+    this.providerBusy = null; // null | "add" | "remove:<path>"
+    this.providerBrowsing = false;
+    this.providerError = null;
+    this.providerNotice = null;
+    this.providerPathInput = InputState.new({ placeholder: this.tr("Workspace provider owner directory path", "Workspace Provider Owner 目录路径") });
+    this.providerPathInput.on("submit", (_e, cx) => { this.addWorktreeProvider(cx); });
     this.imStatus = null;
     this.imLoading = false;
     this.imSaving = false;
@@ -214,6 +224,9 @@ export default class Settings extends View {
         }
         if (this.section === "skills") {
           await Promise.all([this.loadMachines(), this.loadSkills(), this.loadAi()]);
+        }
+        if (this.section === "worktrees") {
+          await Promise.all([this.loadMachines(), this.loadWorktreeProviders()]);
         }
       }
       cx.notify();
@@ -425,6 +438,11 @@ export default class Settings extends View {
                 await Promise.all([this.loadSkills(), this.loadAi()]);
                 cx.notify();
               });
+              if (s.id === "worktrees") cx.spawn(async (cx) => {
+                if (this.machineList === null) await this.loadMachines();
+                await this.loadWorktreeProviders();
+                cx.notify();
+              });
               cx.notify();
             })
             .child(svg(I(s.icon)).size(15).text_color(on ? t.accent : t.dim))
@@ -510,6 +528,8 @@ export default class Settings extends View {
                         ? this.im(t, cx)
                       : activeSection === "skills"
                         ? this.skills(t, cx)
+                      : activeSection === "worktrees"
+                        ? this.worktreeProviders(t, cx)
                       : activeSection === "alerts"
                         ? this.alerts(t)
                       : activeSection === "updates"
@@ -539,6 +559,7 @@ Object.assign(
   agentsCardsMethods,
   agentsViewMethods,
   skillsAlertsMethods,
+  worktreeProvidersMethods,
   updatesActionsMethods,
   updatesViewMethods,
   migrationCardMethods,

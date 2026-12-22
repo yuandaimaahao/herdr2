@@ -172,6 +172,74 @@ fn settings_renders_cli_agents_migration_card_and_ai_controls(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn settings_worktrees_section_renders_provider_allowlist_management(cx: &mut TestAppContext) {
+    cx.update(gpui_shell::init);
+    let staged = Staged::new();
+
+    let tree = describe(
+        cx,
+        &staged,
+        "frame/settings",
+        true,
+        json!({ "section": "worktrees" }),
+        updates("current", "current"),
+        Some("this.machineList = [{ name: 'devbox', temporary: false }, { name: 'temp-box', temporary: true }]; this.providerData = { configPath: '/fixture/workspace-providers.json', providers: ['/repo', '/broken'], entries: [{ path: '/repo', exists: true, hasHook: true, canonicalPath: '/repo', isCanonical: true }, { path: '/broken', exists: false, hasHook: false, canonicalPath: '/real/broken', isCanonical: false }] };"),
+    )
+    .unwrap();
+    for expected in [
+        "st-body-worktrees",
+        "st-wp-config-path",
+        "/fixture/workspace-providers.json",
+        "st-wp-m-local",
+        "st-wp-m-devbox",
+        "st-wp-add",
+        "st-wp-browse",
+        "st-wp-row-0",
+        "st-wp-row-1",
+        "/repo",
+        "/broken",
+        "/real/broken",
+        "Exists",
+        "Hook found",
+        "Missing",
+        "No hook",
+        "Non-canonical",
+        "st-wp-remove-0",
+        "st-wp-remove-1",
+    ] {
+        assert!(
+            tree.contains(expected),
+            "Worktrees settings missing {expected}: {tree}"
+        );
+    }
+    assert!(
+        !tree.contains("st-wp-m-temp-box"),
+        "temporary machines must stay hidden: {tree}"
+    );
+
+    let mut zh_values = fixture(
+        true,
+        json!({ "section": "worktrees" }),
+        updates("current", "current"),
+    );
+    zh_values.get_mut("settings").unwrap()["language"] = json!("zh-CN");
+    let zh_tree = describe_with_values(
+        cx,
+        &staged,
+        "frame/settings",
+        zh_values,
+        Some("this.providerData = { configPath: '/fixture/workspace-providers.json', providers: ['/repo'], entries: [{ path: '/repo', exists: true, hasHook: true, canonicalPath: '/repo', isCanonical: true }] };"),
+    )
+    .unwrap();
+    for expected in ["st-body-worktrees", "工作树", "Workspace Provider 白名单", "添加 WORKSPACE PROVIDER"] {
+        assert!(
+            zh_tree.contains(expected),
+            "zh-CN worktrees settings missing {expected}: {zh_tree}"
+        );
+    }
+}
+
+#[gpui::test]
 fn text_view_markdown_renders_local_data_and_http_images(cx: &mut TestAppContext) {
     use base64::Engine as _;
     use gpui::{

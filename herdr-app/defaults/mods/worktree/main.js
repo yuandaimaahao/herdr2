@@ -26,6 +26,82 @@ function sanitizeBranchCandidate(raw) {
   return line.slice(0, 48);
 }
 
+const UNTRUSTED_PROVIDER_PHRASES = [
+  "untrusted session workspace provider owner",
+  "untrusted workspace provider",
+];
+
+function extractBalancedJson(text, start) {
+  if (text[start] !== "{") return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+
+// Mirrors Core's WORKTREE_BLOCKED diagnostics: structured JSON first, then
+// the plain "untrusted workspace provider ... add <owner> to the JSON array in <config>" text.
+function parseUntrustedProviderError(message) {
+  const text = String(message ?? "");
+  if (!text) return null;
+  const marker = "WORKTREE_BLOCKED:";
+  const markerAt = text.indexOf(marker);
+  if (markerAt >= 0) {
+    const rest = text.slice(markerAt + marker.length).trimStart();
+    const jsonText = extractBalancedJson(rest, 0);
+    if (jsonText) {
+      try {
+        const info = JSON.parse(jsonText);
+        if (info && typeof info === "object") {
+          if (info.code === "untrusted_workspace_provider") {
+            return {
+              owner: String(info.owner ?? "").trim(),
+              configPath: String(info.config_path ?? info.configPath ?? "").trim(),
+              sessionOwner: Boolean(info.session_owner ?? info.sessionOwner),
+            };
+          }
+          if (typeof info.code === "string") return null;
+        }
+      } catch {}
+    }
+  }
+  const lower = text.toLowerCase();
+  const phrase = UNTRUSTED_PROVIDER_PHRASES.find((p) => lower.includes(p));
+  if (!phrase) return null;
+  const sessionOwner = phrase === UNTRUSTED_PROVIDER_PHRASES[0];
+  const tail = text.slice(lower.indexOf(phrase));
+  let owner = "";
+  let configPath = "";
+  const addAt = tail.toLowerCase().indexOf("add ");
+  if (addAt >= 0) {
+    const afterAdd = tail.slice(addAt + 4);
+    const sep = " to the json array in ";
+    const sepAt = afterAdd.toLowerCase().indexOf(sep);
+    if (sepAt >= 0) {
+      owner = afterAdd.slice(0, sepAt).trim();
+      const rest = afterAdd.slice(sepAt + sep.length).split(/\r?\n/)[0].trim();
+      const reviewAt = rest.toLowerCase().indexOf(" (review ");
+      configPath = (reviewAt >= 0 ? rest.slice(0, reviewAt) : rest).trim().replace(/\)+$/, "").trim();
+    }
+  }
+  return { owner, configPath, sessionOwner };
+}
+
 function localSemanticBranch(input) {
   const raw = String(input ?? "").trim();
   if (!raw) return "";
@@ -151,7 +227,7 @@ export default class Worktree extends View {
     this.list = undefined; // open: the checkouts, once read
     this.at = 0;
     this.input = InputState.new({ value: this.text, placeholder: this.opening ? "filter worktrees" : "branch name" });
-    this.input.on("change", (_e, cx) => { this.text = this.input.value(); this.error = ""; this.at = 0; cx.notify(); });
+    this.input.on("change", (_e, cx) => { this.text = this.input.value(); this.error = ""; this.trustBlocked = null; this.at = 0; cx.notify(); });
     this.input.on("submit", (_e, cx) => this.go(cx));
     this.inputFocused = true;
     this.input.on("focus", (_e, cx) => { this.inputFocused = true; cx.notify(); });
@@ -162,6 +238,8 @@ export default class Worktree extends View {
     this.busy = false;
     this.suggesting = false;
     this.error = "";
+    this.trustBlocked = null;
+    this.trusting = false;
     this.repo = undefined; // undefined: looking, null: not in git
     this.dirty = false;
     this.unpushed = [];
@@ -262,12 +340,48 @@ export default class Worktree extends View {
     if (props()?.action === "remove" && (!this.repo.linked || isManagedWorkerWorktreePath(this.repo.top))) return;
     this.busy = true;
     this.error = "";
+    this.trustBlocked = null;
     cx.notify();
     try { this.error = props().action === "remove" ? await this.remove() : await this.create(); }
     catch (error) { this.error = String(error); }
     this.busy = false;
+    if (this.error) {
+      this.trustBlocked = props().action === "remove" ? null : parseUntrustedProviderError(this.error);
+    }
     if (!this.error) this.close();
     cx.notify();
+  }
+
+  trustAndRetry(cx) {
+    if (this.busy || this.trusting) return;
+    const owner = String(this.trustBlocked?.owner ?? "").trim();
+    if (!owner) return;
+    this.trusting = true;
+    this.error = "";
+    cx?.notify?.();
+    cx.spawn(async (cx) => {
+      let added = false;
+      try {
+        const args = ["worktree", "providers", "add", owner, ...(this.on ? ["--on", this.on] : []), "--json"];
+        const r = await h2(args, { timeout: 30000 });
+        let parsed = null;
+        try { parsed = JSON.parse(r?.stdout || r?.stderr); } catch {}
+        if (r?.code !== 0) {
+          throw new Error(parsed?.error?.message || (r?.stderr || r?.stdout || "Failed to add workspace provider.").trim());
+        }
+        if (parsed?.error?.message) throw new Error(String(parsed.error.message));
+        added = true;
+      } catch (error) {
+        this.error = String(error?.message ?? error);
+        this.trusting = false;
+        cx.notify();
+        return;
+      }
+      this.trusting = false;
+      this.trustBlocked = null;
+      cx.notify();
+      if (added) await this.work(cx);
+    });
   }
 
   async create() {
@@ -836,6 +950,95 @@ export default class Worktree extends View {
       );
   }
 
+  renderError(t, cx) {
+    const info = this.trustBlocked;
+    if (!info) return div().w_full().min_w(0).whitespace_normal().line_height("18px").text_color(t.blocked).child(this.error);
+    const owner = String(info.owner ?? "").trim();
+    const configPath = String(info.configPath ?? "").trim() || "workspace-providers.json";
+    const accentBg = t.accent ?? t.solid ?? "#2563eb";
+    const accentFg = t.accent_foreground ?? t.solid_foreground ?? "#ffffff";
+    const busy = this.busy || this.trusting;
+    return v_flex()
+      .id("wt-trust-card")
+      .w_full()
+      .min_w(0)
+      .gap(8)
+      .p(10)
+      .rounded(8)
+      .border_1()
+      .border_color(t.blocked)
+      .bg(t.raised)
+      .child(div().w_full().min_w(0).whitespace_normal().line_height("18px").text_size(12.2).text_color(t.blocked).child(this.error))
+      .child(
+        v_flex()
+          .w_full()
+          .min_w(0)
+          .gap(2)
+          .child(
+            div()
+              .w_full()
+              .min_w(0)
+              .whitespace_normal()
+              .text_size(11.5)
+              .text_color(t.muted)
+              .child(tr(`Allowlist file: ${configPath}`, `白名单文件：${configPath}`)),
+          )
+          .when(Boolean(owner), (el) =>
+            el.child(
+              div()
+                .w_full()
+                .min_w(0)
+                .whitespace_normal()
+                .text_size(11.5)
+                .text_color(t.foreground)
+                .child(tr(`Canonical owner: ${owner}`, `规范 Owner 路径：${owner}`)),
+            ),
+          )
+          .when(Boolean(info.sessionOwner), (el) =>
+            el.child(
+              div()
+                .text_size(11.2)
+                .text_color(t.dim)
+                .child(tr("Blocked by the session workspace provider owner.", "被会话工作区的 Workspace Provider Owner 拦截。")),
+            ),
+          ),
+      )
+      .when(Boolean(owner), (el) =>
+        el.child(
+          h_flex()
+            .w_full()
+            .justify_end()
+            .child(
+              div()
+                .id("wt-trust-provider")
+                .px(12)
+                .py(6)
+                .rounded(7)
+                .text_size(12)
+                .font_semibold()
+                .bg(accentBg)
+                .text_color(accentFg)
+                .when(busy, (b) => b.opacity(0.55))
+                .when(!busy, (b) =>
+                  b
+                    .cursor_pointer()
+                    .hover((s) => s.opacity(0.9))
+                    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                    .on_click((_e, cx) => {
+                      cx.stop_propagation();
+                      this.trustAndRetry(cx);
+                    }),
+                )
+                .child(
+                  this.trusting
+                    ? tr("Adding to allowlist…", "正在添加配置…")
+                    : tr("Add to Allowlist & Retry", "一键添加配置并重试"),
+                ),
+            ),
+        ),
+      );
+  }
+
   render(cx) {
     if (props()?.action === "merge") return this.mergeCtrl?.render(cx) ?? div();
     if (props()?.action === "close") return this.closeCtrl?.render(cx) ?? div();
@@ -905,7 +1108,7 @@ export default class Worktree extends View {
             ),
         ),
       )
-      .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
+      .when(Boolean(this.error), (el) => el.child(this.renderError(t, cx)))
       .child(div().flex_1())
       .child(
         h_flex()
