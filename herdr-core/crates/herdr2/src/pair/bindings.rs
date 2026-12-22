@@ -1,6 +1,13 @@
 //! Binding, unbinding and resetting paired workers.
 use super::*;
 
+pub(super) struct ActivePairOp {
+    pub(super) op: String,
+    pub(super) phase: String,
+    pub(super) started_ms: u64,
+    pub(super) cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
 pub(super) struct OpCancelGuard {
     runtime: Arc<PairRuntime>,
     main_addr: String,
@@ -15,12 +22,21 @@ impl OpCancelGuard {
     pub(super) fn is_cancelled(&self) -> bool {
         self.flag.load(std::sync::atomic::Ordering::Acquire)
     }
+
+    pub(super) fn set_phase(&self, phase: &str) {
+        let mut map = self.runtime.active_ops.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = map.get_mut(&self.main_addr)
+            && Arc::ptr_eq(&entry.cancel, &self.flag)
+        {
+            entry.phase = phase.to_string();
+        }
+    }
 }
 
 impl Drop for OpCancelGuard {
     fn drop(&mut self) {
-        let mut map = self.runtime.op_cancels.lock().unwrap_or_else(|p| p.into_inner());
-        if map.get(&self.main_addr).is_some_and(|cur| Arc::ptr_eq(cur, &self.flag)) {
+        let mut map = self.runtime.active_ops.lock().unwrap_or_else(|p| p.into_inner());
+        if map.get(&self.main_addr).is_some_and(|cur| Arc::ptr_eq(&cur.cancel, &self.flag)) {
             map.remove(&self.main_addr);
         }
     }
@@ -93,25 +109,34 @@ impl PairRuntime {
         self.notify_change(core);
     }
 
-    pub(super) fn begin_cancellable_op(self: &Arc<Self>, main_addr: &str) -> OpCancelGuard {
+    pub(super) fn begin_cancellable_op(self: &Arc<Self>, main_addr: &str, op: &str, phase: &str) -> OpCancelGuard {
         let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut map = self.op_cancels.lock().unwrap_or_else(|p| p.into_inner());
-        map.insert(main_addr.to_string(), flag.clone());
+        let mut map = self.active_ops.lock().unwrap_or_else(|p| p.into_inner());
+        map.insert(
+            main_addr.to_string(),
+            ActivePairOp { op: op.to_string(), phase: phase.to_string(), started_ms: now_ms(), cancel: flag.clone() },
+        );
         OpCancelGuard { runtime: self.clone(), main_addr: main_addr.to_string(), flag }
     }
 
     pub(super) fn cancel_active_op(&self, main_addr: &str) {
-        if let Some(flag) = self.op_cancels.lock().unwrap_or_else(|p| p.into_inner()).get(main_addr).cloned() {
-            flag.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(entry) = self.active_ops.lock().unwrap_or_else(|p| p.into_inner()).get(main_addr) {
+            entry.cancel.store(true, std::sync::atomic::Ordering::Release);
         }
     }
 
     pub(crate) fn is_op_cancelled(&self, main_addr: &str) -> bool {
-        self.op_cancels
+        self.active_ops
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .get(main_addr)
-            .is_some_and(|f| f.load(std::sync::atomic::Ordering::Acquire))
+            .is_some_and(|e| e.cancel.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    pub(crate) fn active_op_snapshot(&self, main_addr: &str) -> Option<(String, String, u64)> {
+        let map = self.active_ops.lock().unwrap_or_else(|p| p.into_inner());
+        let e = map.get(main_addr)?;
+        Some((e.op.clone(), e.phase.clone(), now_ms().saturating_sub(e.started_ms)))
     }
 
     /// Interrupts any active in-flight dispatch or exploration (worker AND reviewer) on `main_addr`
@@ -884,8 +909,18 @@ mod lock_cancel_tests {
         let main_addr = "t99";
         let lock = core.pair.dispatch_lock_for(main_addr);
         let guard = lock.lock_owned().await;
-        let cancel = core.pair.begin_cancellable_op(main_addr);
+        let cancel = core.pair.begin_cancellable_op(main_addr, "explore", "snapshot_before");
         let flag = cancel.flag();
+
+        assert_eq!(
+            core.pair.active_op_snapshot(main_addr).map(|(op, phase, _)| (op, phase)),
+            Some(("explore".to_string(), "snapshot_before".to_string()))
+        );
+        cancel.set_phase("running_worker");
+        assert_eq!(
+            core.pair.active_op_snapshot(main_addr).map(|(op, phase, _)| (op, phase)),
+            Some(("explore".to_string(), "running_worker".to_string()))
+        );
 
         // Simulate a background `explore` holding the per-main lock with `active_dispatch_id = None`.
         let holder = tokio::spawn(async move {
@@ -896,15 +931,13 @@ mod lock_cancel_tests {
             }
         });
 
-        let acquired = tokio::time::timeout(
-            Duration::from_secs(2),
-            core.pair.interrupt_and_lock_main(&core, main_addr),
-        )
-        .await;
+        let acquired =
+            tokio::time::timeout(Duration::from_secs(2), core.pair.interrupt_and_lock_main(&core, main_addr)).await;
         assert!(acquired.is_ok(), "interrupt_and_lock_main must preempt cancellable lock holder");
         drop(acquired);
         holder.await.unwrap();
         assert!(!core.pair.is_op_cancelled(main_addr));
+        assert!(core.pair.active_op_snapshot(main_addr).is_none());
         drop(core);
         let _ = std::fs::remove_dir_all(root);
     }

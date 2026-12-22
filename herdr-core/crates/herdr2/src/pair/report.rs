@@ -416,6 +416,15 @@ pub(crate) fn status(r: &Value) -> Value {
         if !b["lastError"].is_null() {
             binding["lastError"] = short(&b["lastError"]);
         }
+        if let Some(op) = b["busyOp"].as_str().filter(|s| !s.is_empty()) {
+            binding["busyOp"] = json!(op);
+            if let Some(phase) = b["busyPhase"].as_str().filter(|s| !s.is_empty()) {
+                binding["busyPhase"] = json!(phase);
+            }
+            if let Some(ms) = b["busyElapsedMs"].as_u64() {
+                binding["busyElapsedMs"] = json!(ms);
+            }
+        }
         if let Some(ctx) =
             sub_context(b["subContextUsed"].as_u64().unwrap_or(0), b["subContextSize"].as_u64().unwrap_or(0))
         {

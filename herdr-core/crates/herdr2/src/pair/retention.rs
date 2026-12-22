@@ -534,11 +534,16 @@ impl PairRuntime {
         let dir = PathBuf::from(&path);
         let state = self.state_dir();
         let entry_clone = entry.clone();
-        let task = tokio::task::spawn_blocking(move || entry_clone.release(&state, &dir));
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_bg = cancel.clone();
+        let task = tokio::task::spawn_blocking(move || entry_clone.release_with_cancel(&state, &dir, Some(&cancel_bg)));
         let outcome = match tokio::time::timeout(Duration::from_secs(RELEASE_TIMEOUT_SECS), task).await {
             Ok(Ok(o)) => o,
             Ok(Err(e)) => ReleaseOutcome::Retryable { reason: format!("cleanup task failed: {e}") },
-            Err(_) => ReleaseOutcome::Retryable { reason: format!("release timed out after {RELEASE_TIMEOUT_SECS}s") },
+            Err(_) => {
+                cancel.store(true, std::sync::atomic::Ordering::Release);
+                ReleaseOutcome::Retryable { reason: format!("release timed out after {RELEASE_TIMEOUT_SECS}s") }
+            }
         };
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         match outcome {
@@ -671,7 +676,17 @@ impl RetiredCheckout {
         }
     }
 
+    #[cfg(test)]
     fn release(&self, state: &Path, dir: &Path) -> ReleaseOutcome {
+        self.release_with_cancel(state, dir, None)
+    }
+
+    fn release_with_cancel(
+        &self,
+        state: &Path,
+        dir: &Path,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> ReleaseOutcome {
         if let Some(manifest) = &self.multi_repo_manifest {
             return self.release_multi_repo(state, dir, manifest);
         }
@@ -717,7 +732,7 @@ impl RetiredCheckout {
                 format!("retired_{}", self.checkout_id)
             },
         }
-        .run(dir)
+        .run_cancellable(dir, cancel)
     }
 }
 

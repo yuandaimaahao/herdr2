@@ -889,6 +889,15 @@ pub struct PairBindingView {
     pub pending_permission: Option<PublicPermission>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_question: Option<PublicQuestion>,
+    /// Currently active per-main lock holder (e.g. `"explore"`, `"dispatch"`), when busy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy_op: Option<String>,
+    /// Current phase of `busy_op` (e.g. `"prepare_checkout"`, `"snapshot_before"`, `"running_worker"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy_phase: Option<String>,
+    /// Elapsed milliseconds since `busy_op` started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy_elapsed_ms: Option<u64>,
 }
 
 #[path = "rpc_types.rs"]

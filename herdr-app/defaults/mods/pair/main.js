@@ -229,6 +229,7 @@ export default class PairDialog extends View {
       const bindStatus = String(this.binding.status || "").toLowerCase();
       const hasLiveWork = Boolean(
         this.binding.activeDispatchId
+        || this.binding.busyOp
         || bindStatus === "starting"
         || bindStatus === "awaiting_user"
         || (!this.manualCliMain && taskUi.awaitingFirstDispatch(this.mainLocal, this.binding))

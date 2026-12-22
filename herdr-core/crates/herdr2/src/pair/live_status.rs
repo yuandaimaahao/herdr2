@@ -242,6 +242,10 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
         })
         .flatten();
 
+    let (busy_op, busy_phase, busy_elapsed_ms) = match core.pair.active_op_snapshot(&binding.main_addr) {
+        Some((op, phase, elapsed)) => (Some(op), Some(phase), Some(elapsed)),
+        None => (None, None, None),
+    };
     let mut view = PairBindingView {
         mailbox,
         awareness_samples,
@@ -263,6 +267,9 @@ pub(crate) fn enrich_binding(core: &Core, binding: PairBinding) -> PairBindingVi
         reviewer_context_size,
         pending_permission,
         pending_question,
+        busy_op,
+        busy_phase,
+        busy_elapsed_ms,
     };
     view.active_task = task_view(core, &view);
     view

@@ -572,3 +572,55 @@ test("mixed provider shows repository locations and bases without delegating pro
   expect(body).toContain("/parent ← /work");
   expect(findById(tree(), "pair-rebase-delegate")).toBeNull();
 });
+
+for (const lang of ["en", "zh-CN"]) {
+  const zh = lang === "zh-CN";
+  test(lang + " surfaces busyOp phase, elapsed time and cancel-reset action", async () => {
+    const { d, binding, tree, ui } = await fixture(lang);
+    const simpleCalls: any[] = [];
+    d.doSimpleAction = (_cx: any, name: string, args: string[], notice: string) => {
+      simpleCalls.push({ name, args, notice });
+    };
+
+    // 1. Empty history with explore busyOp
+    d.binding = {
+      status: "ready",
+      subLive: true,
+      subState: "idle",
+      history: [],
+      busyOp: "explore",
+      busyPhase: "snapshot_before",
+      busyElapsedMs: 5200,
+    };
+    expect(ui.worker(d.binding).label).toBe(zh ? "Pair 探查中" : "Pair exploring");
+    let root = tree();
+    let card = findById(root, "pair-busy-op");
+    expect(card).toBeTruthy();
+    expect(textOf(card)).toContain(zh ? "探查中 · 采集工作区快照 · 5s" : "Exploring · snapshotting worktree · 5s");
+    const resetBtn = findById(root, "pair-busy-reset");
+    expect(resetBtn).toBeTruthy();
+    resetBtn.click({}, cx);
+    expect(simpleCalls).toHaveLength(1);
+    expect(simpleCalls[0].name).toBe("reset");
+    expect(simpleCalls[0].args).toEqual(["reset", "--main", "a1"]);
+
+    // 2. Active task view also renders busyOp banner
+    d.binding = {
+      ...binding,
+      busyOp: "dispatch",
+      busyPhase: "running_worker",
+      busyElapsedMs: 12400,
+    };
+    root = tree();
+    card = findById(root, "pair-busy-op");
+    expect(card).toBeTruthy();
+    expect(textOf(card)).toContain(zh ? "派发中 · Pair 执行中 · 12s" : "Dispatching · Pair running · 12s");
+    expect(findById(root, "pair-busy-reset")).toBeTruthy();
+
+    // 3. Clearing busyOp removes the banner
+    delete d.binding.busyOp;
+    delete d.binding.busyPhase;
+    delete d.binding.busyElapsedMs;
+    expect(findById(tree(), "pair-busy-op")).toBeNull();
+  });
+}

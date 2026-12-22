@@ -67,6 +67,7 @@ impl PairRuntime {
                 "use `h2 pair steer` to guide it or wait for the current dispatch to finish",
             )
         })?;
+        let active_op = core.pair.begin_cancellable_op(&main_addr, "dispatch", "preparing");
 
         let binding = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -634,7 +635,11 @@ impl PairRuntime {
         };
 
         // Core owns completion even when the waiting client disconnects.
-        let completion = tokio::spawn(meter::inherit(attempt.run(fin_ctx, start, p.wake_main)));
+        active_op.set_phase("running_worker");
+        let completion = tokio::spawn(meter::inherit(async move {
+            let _op = active_op;
+            attempt.run(fin_ctx, start, p.wake_main).await
+        }));
         if !p.wait {
             let async_elapsed_ms = dispatch_elapsed_ms(created_ms, started_at, now_ms());
             return Ok(PairDispatchResult {
