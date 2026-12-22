@@ -3397,7 +3397,9 @@ Options:
       --id <ID>            Dispatch ID from this main
       --json               JSON output even in a terminal
       --after <AFTER>      Last read sequence number [default: 0]
-      --timeout <TIMEOUT>  Seconds to wait (0-30) [default: 15]
+      --timeout <TIMEOUT>  Seconds to wait (0-600; defaults to 600 with --until-settled, else 15)
+      --until-settled      Wait until the dispatch settles or an open decision needs Main attention
+      --wake-on-progress   With --until-settled, also wake on routine progress/ack messages
   -h, --help               Print help
 ```
 

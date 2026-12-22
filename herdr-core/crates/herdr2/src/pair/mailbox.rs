@@ -97,7 +97,14 @@ pub struct PairMailboxParams {
     pub action: MainAction,
     pub dispatch_id: String,
     pub after: Option<u64>,
+    /// Wait timeout in seconds (0-600; default 15, or 600 with `until_settled`).
     pub timeout: Option<u64>,
+    /// Wait until the dispatch settles or an open decision needs attention (default timeout 600s).
+    #[serde(default)]
+    pub until_settled: bool,
+    /// With `until_settled`, also wake on routine progress/ack messages.
+    #[serde(default)]
+    pub wake_on_progress: bool,
     pub task_rev: Option<u64>,
     pub reply_to: Option<String>,
     pub selected: Option<String>,
@@ -203,6 +210,8 @@ fn append(messages: &mut Vec<PairMessage>, mut entry: PairMessage) -> Result<Pai
 
 impl PairRuntime {
     pub(crate) async fn mailbox(&self, core: &Core, p: PairMailboxParams) -> Result<PairMailboxResult, RpcError> {
+        const MAX_WAIT_SECS: u64 = 600;
+        const DEFAULT_WAIT_SECS: u64 = 15;
         self.assert_not_sub_caller(core, Some(&p.caller))?;
         let (mut write, timeout) = match p.action {
             MainAction::Reply => (
@@ -215,29 +224,37 @@ impl PairRuntime {
                 0,
             ),
             MainAction::Inbox => (None, 0),
-            MainAction::Wait => (None, p.timeout.unwrap_or(15)),
+            MainAction::Wait => {
+                (None, p.timeout.unwrap_or(if p.until_settled { MAX_WAIT_SECS } else { DEFAULT_WAIT_SECS }))
+            }
         };
         if let Some(entry) = &mut write {
             entry.selected = p.selected;
         } else if p.selected.is_some() {
             return Err(RpcError::invalid_params("selected requires reply"));
         }
-        if timeout > 30
+        if !matches!(p.action, MainAction::Wait) && (p.until_settled || p.wake_on_progress) {
+            return Err(RpcError::invalid_params("untilSettled and wakeOnProgress require wait"));
+        }
+        if timeout > MAX_WAIT_SECS
             || (!matches!(p.action, MainAction::Wait) && p.timeout.is_some())
             || (write.is_none() && (p.reply_to.is_some() || p.text.is_some() || p.task_rev.is_some()))
             || (write.is_some() && p.after.is_some())
         {
-            return Err(RpcError::invalid_params("invalid mailbox options (wait timeout is 0-30 seconds)"));
+            return Err(RpcError::invalid_params("invalid mailbox options (wait timeout is 0-600 seconds)"));
         }
+        let wake_on_messages = !p.until_settled || p.wake_on_progress;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
         loop {
             // Register before observing state so a commit between the read and await is visible.
             let notified = self.mail_changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             let mut result = self.exchange(core, &p.caller, &p.dispatch_id, None, p.after, write.clone())?;
             if !matches!(p.action, MainAction::Wait)
                 || result.status != "dispatching"
-                || !result.messages.is_empty()
                 || !result.pending.is_empty()
+                || (wake_on_messages && !result.messages.is_empty())
             {
                 return Ok(result);
             }
@@ -301,6 +318,8 @@ impl PairRuntime {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         loop {
             let notified = self.mail_changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             let mut result = self.exchange(core, &p.main, &p.dispatch_id, Some(&p), p.after, write.clone())?;
             if p.after.is_none() || result.pending.is_empty() || !result.messages.is_empty() {
                 return Ok(result);

@@ -49,8 +49,15 @@ pub(super) fn execute_mail(paths: &Paths, caller: Option<String>, sub: PairSub) 
         }
 
         PairSub::Inbox(PairInboxArgs { id, after }) => json!({"action":"inbox","dispatchId":id,"after":after}),
-        PairSub::Wait(PairWaitArgs { id, after, timeout }) => {
-            json!({"action":"wait","dispatchId":id,"after":after,"timeout":timeout})
+        PairSub::Wait(PairWaitArgs { id, after, timeout, until_settled, wake_on_progress }) => {
+            let mut params = json!({
+                "action":"wait","dispatchId":id,"after":after,
+                "untilSettled":until_settled,"wakeOnProgress":wake_on_progress
+            });
+            if let Some(timeout) = timeout {
+                params["timeout"] = json!(timeout);
+            }
+            params
         }
         PairSub::Resume(PairResumeArgs { id, task_rev }) => {
             method = "pair.resume";

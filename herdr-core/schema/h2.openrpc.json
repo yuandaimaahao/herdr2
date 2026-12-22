@@ -29452,15 +29452,37 @@
           }
         },
         {
+          "description": "Wait timeout in seconds (0-600; default 15, or 600 with `until_settled`).",
           "name": "timeout",
           "required": false,
           "schema": {
+            "description": "Wait timeout in seconds (0-600; default 15, or 600 with `until_settled`).",
             "format": "uint64",
             "minimum": 0,
             "type": [
               "integer",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Wait until the dispatch settles or an open decision needs attention (default timeout 600s).",
+          "name": "untilSettled",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Wait until the dispatch settles or an open decision needs attention (default timeout 600s).",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "With `until_settled`, also wake on routine progress/ack messages.",
+          "name": "wakeOnProgress",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "With `until_settled`, also wake on routine progress/ack messages.",
+            "type": "boolean"
           }
         }
       ],

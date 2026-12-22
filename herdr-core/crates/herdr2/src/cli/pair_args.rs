@@ -533,9 +533,15 @@ pub struct PairWaitArgs {
     /// Last read sequence number.
     #[arg(long, default_value_t = 0)]
     pub after: u64,
-    /// Seconds to wait (0-30).
-    #[arg(long, default_value_t = 15)]
-    pub timeout: u64,
+    /// Seconds to wait (0-600; defaults to 600 with --until-settled, else 15).
+    #[arg(long)]
+    pub timeout: Option<u64>,
+    /// Wait until the dispatch settles or an open decision needs Main attention.
+    #[arg(long)]
+    pub until_settled: bool,
+    /// With --until-settled, also wake on routine progress/ack messages.
+    #[arg(long)]
+    pub wake_on_progress: bool,
 }
 
 #[derive(Args)]

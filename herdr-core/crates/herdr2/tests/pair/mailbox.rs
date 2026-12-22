@@ -45,6 +45,12 @@ fn main_call(s: &Session, caller: &str, args: Value, success: bool) -> Value {
             if let Some(timeout) = args.get("timeout").and_then(Value::as_u64) {
                 push!("--timeout", &timeout.to_string());
             }
+            if args.get("until_settled") == Some(&Value::Bool(true)) {
+                cli.push("--until-settled".into());
+            }
+            if args.get("wake_on_progress") == Some(&Value::Bool(true)) {
+                cli.push("--wake-on-progress".into());
+            }
         }
         "inbox" => {
             push!("--id", args["dispatch_id"].as_str().unwrap());
@@ -496,4 +502,160 @@ fn pair_mailbox_and_receipt_events_project_to_main_and_sub_symmetrically() {
             events["events"].as_array().unwrap().iter().map(|event| event["seq"].as_u64().unwrap()).collect();
         assert!(seqs.windows(2).all(|pair| pair[0] < pair[1]), "seq must stay monotonic: {events}");
     }
+}
+
+fn write_wait_worker(s: &Session, name: &str) -> std::path::PathBuf {
+    let path = s.root.join(name);
+    std::fs::write(
+        &path,
+        r#"import json, os, subprocess, sys, time
+raw = os.environ["H2_TEST_PROMPT"]
+ident = json.JSONDecoder().raw_decode(raw.rsplit("Use identity ", 1)[1])[0]
+def worker(action, **extra):
+    body = {k: ident[k] for k in ("taskId", "dispatchId", "taskRev", "bindingEpoch")}
+    body.update(action=action, **extra)
+    r = subprocess.run([os.environ["H2_BIN"], "--json", "pair", "worker"], input=json.dumps(body), text=True, capture_output=True)
+    assert r.returncode == 0, (action, r.stderr)
+    return json.loads(r.stdout)
+def receipt():
+    rep = dict(ident, changed=False, workerCheck={"status": "passed", "summary": "wait verified"})
+    r = subprocess.run([os.environ["H2_BIN"], "--json", "pair", "receipt"], input=json.dumps(rep), text=True, capture_output=True)
+    assert r.returncode == 0, r.stderr
+mode = sys.argv[1]
+if mode == "settle":
+    worker("progress", messageId="p1", text="step1")
+    time.sleep(0.4)
+    worker("progress", messageId="p2", text="step2")
+    time.sleep(0.4)
+    receipt()
+elif mode == "progress_long":
+    worker("progress", messageId="p1", text="step1")
+    time.sleep(1.5)
+    receipt()
+elif mode in ("ask", "propose", "blocked"):
+    worker("progress", messageId="p1", text="step1")
+    time.sleep(0.2)
+    if mode == "ask":
+        worker("ask", messageId="q1", text="Need input")
+    elif mode == "propose":
+        worker("propose", messageId="pr1", text="Pick?", options=["a", "b"], recommended="a")
+    else:
+        worker("blocked", messageId="b1", text="Need fixture")
+    time.sleep(1.0)
+"#,
+    )
+    .unwrap();
+    path
+}
+
+fn dispatch_worker_script(s: &Session, main: &str, script: &std::path::Path, mode: &str) -> String {
+    let task = format!("SH:python3 {} {mode}", script.display());
+    let d = main_call(s, main, json!({"action":"dispatch","wait":false,"task":task,"sync_context":false}), true);
+    assert_eq!(d["status"], "dispatching", "{d}");
+    d["dispatchId"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn cli_wait_accepts_timeout_up_to_600_and_rejects_over_limit() {
+    let (s, main) = setup();
+    let d = s.json(&["pair", "dispatch", "--main", &main, "--sync-context", "false", "SH:true"]);
+    assert_ne!(d["status"], "dispatching", "{d}");
+    let id = d["dispatchId"].as_str().unwrap();
+    let out = s
+        .cmd()
+        .env("H2_AGENT_ID", &main)
+        .args(["--json", "pair", "wait", "--id", id, "--timeout", "600"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let page: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(page["timedOut"], false, "{page}");
+    assert_eq!(page["status"], d["status"], "{page}");
+
+    let bad = s
+        .cmd()
+        .env("H2_AGENT_ID", &main)
+        .args(["--json", "pair", "wait", "--id", id, "--timeout", "601"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    let err: Value = serde_json::from_slice(&bad.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], "invalid_params", "{err}");
+
+    for (action, extra) in [("inbox", json!({"untilSettled": true})), ("inbox", json!({"wakeOnProgress": true}))] {
+        let mut params = json!({"caller": main, "action": action, "dispatchId": id});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let resp = rpc_raw(&s, "pair.mailbox", params);
+        assert_eq!(resp["error"]["data"]["kind"], "invalid_params", "{resp}");
+    }
+}
+
+#[test]
+fn until_settled_ignores_progress_until_dispatch_settles() {
+    let (s, main) = setup();
+    let script = write_wait_worker(&s, "wait_settle.py");
+    let id = dispatch_worker_script(&s, &main, &script, "settle");
+    let started = std::time::Instant::now();
+    let page = main_call(&s, &main, json!({"action":"wait","dispatch_id":id,"timeout":10,"until_settled":true}), true);
+    assert!(!page["timedOut"].as_bool().unwrap(), "{page}");
+    assert_ne!(page["status"], "dispatching", "{page}");
+    assert!(started.elapsed() >= std::time::Duration::from_millis(600), "woke early on progress: {page}");
+    let messages = page["messages"].as_array().unwrap();
+    assert!(messages.iter().any(|m| m["messageId"] == "p1"), "{page}");
+    assert!(messages.iter().any(|m| m["messageId"] == "p2"), "{page}");
+}
+
+#[test]
+fn until_settled_wakes_on_worker_ask_propose_or_blocked() {
+    for (mode, id, kind) in [("ask", "q1", "question"), ("propose", "pr1", "proposal"), ("blocked", "b1", "blocked")] {
+        let (s, main) = setup();
+        let script = write_wait_worker(&s, "wait_events.py");
+        let dispatch_id = dispatch_worker_script(&s, &main, &script, mode);
+        let page = main_call(
+            &s,
+            &main,
+            json!({"action":"wait","dispatch_id":dispatch_id,"timeout":5,"until_settled":true}),
+            true,
+        );
+        assert_eq!(page["status"], "dispatching", "{mode}: {page}");
+        assert_eq!(page["pending"], json!([id]), "{mode}: {page}");
+        assert!(!page["timedOut"].as_bool().unwrap(), "{mode}: {page}");
+        assert!(
+            page["messages"].as_array().unwrap().iter().any(|m| m["messageId"] == id && m["kind"] == kind),
+            "{mode}: {page}"
+        );
+    }
+}
+
+#[test]
+fn until_settled_with_wake_on_progress_wakes_on_progress() {
+    let (s, main) = setup();
+    let script = write_wait_worker(&s, "wait_progress.py");
+    let id = dispatch_worker_script(&s, &main, &script, "progress_long");
+    let page = main_call(
+        &s,
+        &main,
+        json!({"action":"wait","dispatch_id":id,"timeout":5,"until_settled":true,"wake_on_progress":true}),
+        true,
+    );
+    assert_eq!(page["status"], "dispatching", "{page}");
+    assert!(!page["timedOut"].as_bool().unwrap(), "{page}");
+    assert!(
+        page["messages"].as_array().unwrap().iter().any(|m| m["messageId"] == "p1" && m["kind"] == "progress"),
+        "{page}"
+    );
+}
+
+#[test]
+fn until_settled_deadline_returns_accumulated_messages() {
+    let (s, main) = setup();
+    let script = write_wait_worker(&s, "wait_deadline.py");
+    let id = dispatch_worker_script(&s, &main, &script, "progress_long");
+    let page = main_call(&s, &main, json!({"action":"wait","dispatch_id":id,"timeout":1,"until_settled":true}), true);
+    assert_eq!(page["timedOut"], true, "{page}");
+    assert_eq!(page["status"], "dispatching", "{page}");
+    assert!(
+        page["messages"].as_array().unwrap().iter().any(|m| m["messageId"] == "p1" && m["kind"] == "progress"),
+        "{page}"
+    );
 }
