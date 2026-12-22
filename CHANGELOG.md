@@ -7,6 +7,7 @@
 #### 新增功能
 
 - **Pair 体验与可观测性增强**：支持 `--id` 统一参数、`pair wait --until-settled` 长等待、`pair diff` 过滤/统计/分页、任务更新桥接到邮箱与事件投影；Pair 弹窗支持首帧秒开缓存，并展示当前 `busyOp` / `busyPhase` / 耗时；`h2 pair dispatch` 暴露 WorkspaceProvider `verification` 校验参数；支持取消阻塞中的 `worktree revert` 与受保护忽略文件扫描。
+- **外部 Workspace Provider 白名单管理与异步 Worktree 启动信任体验**：新增 `workspace-providers.json` 原子 0600 读写与 `worktree.providers.{list,add,remove}` RPC/CLI（支持本地与 `--on` 远端转发），为 session/fork worktree 返回结构化未信任阻断信息并将远端 worktree 创建超时放宽至 300s；桌面端隔离 worktree 标签页改为后台异步创建并在顶部栏展示 `worktree.creating` 进度，未信任弹窗支持 `worktree.trust_provider` 一键加白并重试，设置页新增 Worktrees 板块支持本地/远端 provider 白名单 CRUD 与本地目录选择。
 - **Core 持久通信与性能提升**：通信投递改为响应式且感知远端状态，支持大 Artifact / 事件外置存储与索引查询。
 - **终端鼠标捕获卡死恢复**：新增 `terminal.reset_mouse` RPC 与桌面端 `terminal.release_mouse` 命令，Shift+滚轮在异常鼠标追踪下仍可本地滚动。
 - **更新产物就绪探测与 PTY 转录媒体解析**：在提示 App / Core 更新前先探测目标平台产物是否已上传就绪，并完善 PTY 转录中的图片/媒体提取。
@@ -23,6 +24,7 @@
 #### New Features
 
 - **Pair Workflow & Observability Enhancements**: Unify `--id` flags, add `pair wait --until-settled`, `pair diff` filtering/sizing/pagination, mailbox event projection, and task update bridging. Cache the Pair dialog for instant frame-1 interaction and display active `busyOp` / `busyPhase` / elapsed time. Expose WorkspaceProvider `verification` flags on `h2 pair dispatch`, and make `worktree revert` and protected ignored-path scans cancellable.
+- **Workspace Provider Allowlist, Async Worktree Launch & Trust UX**: Add atomic 0600 `workspace-providers.json` management with `worktree.providers.{list,add,remove}` RPC/CLI (local and `--on` remote forwarding), structured untrusted-provider blockers for session/fork worktrees, and a 300s remote forwarding grace for worktree launches. Launch isolated worktree tabs asynchronously off the UI thread with `worktree.creating` progress in workspace chrome, add inline untrusted-provider detection with one-click `worktree.trust_provider` add-and-retry, and add a Worktrees settings section for local/remote allowlist CRUD with local folder browsing.
 - **Reactive, Offloaded Core Communication**: Make communication delivery reactive and remote-aware, offload large artifacts/events, and index lookups.
 - **Terminal Mouse Capture Recovery**: Add `terminal.reset_mouse` RPC and desktop `terminal.release_mouse` command so stuck TUI mouse tracking can be cleared safely; Shift+wheel scrolls local history while tracking is stuck.
 - **Update Artifact Readiness Probe & Transcript Media Parsing**: Probe target artifact availability before advertising app/core updates, and extract inline/block images in PTY transcripts.
