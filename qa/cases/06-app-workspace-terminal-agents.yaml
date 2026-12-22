@@ -133,7 +133,7 @@ cases:
     covers:
       rpc: [terminal.run, terminal.read]
       cli: ["herdr2 do", "herdr2 shot"]
-      app_commands: [terminal.open, terminal.scroll, terminal.paste, terminal.paste_image, terminal.search, terminal.right_click]
+      app_commands: [terminal.open, terminal.scroll, terminal.paste, terminal.paste_image, terminal.search, terminal.right_click, terminal.release_mouse]
       mods: []
       frames: []
     preconditions:
@@ -141,9 +141,11 @@ cases:
     steps:
       - "Open terminal via `terminal.open`, scroll via `terminal.scroll` (`lines: -20`, `pages: -1`, `to: 'top'`, `to: 'bottom'`)."
       - "Test `terminal.paste`, `terminal.paste_image`, `terminal.search`, and `terminal.right_click` (`to: 'program'` and `'menu'`)."
+      - "With a program holding the mouse (`?1002h`), verify Shift+wheel still scrolls Herdr2 history, then run `terminal.release_mouse` and verify the menu's Release mouse tracking item disappears (`terminals().mouseTracking` false)."
     oracles:
       - "`terminal.scroll` scrolls Herdr2 viewport without sending wheel noise unless app requested mouse."
       - "`terminal.search` persists query per terminal."
+      - "`terminal.release_mouse` clears mouse tracking/format modes on the view and asks the core to clear its screen; bracketed paste survives."
     ai_probe_hints:
       - "Capture PNG screenshots via `herdr2 shot` before and after `terminal.scroll` and `terminal.search`."
 

@@ -298,7 +298,9 @@ export function setAgentOrder(addresses: string[]): null;
  *  parents on this computer use bare terminal IDs. Parents that cannot be mapped
  *  stay as the core reported them. View-local selection uses TerminalCell positions;
  *  selection is null when absent or without an attached view. Updates when selection changes,
- *  not on cursor motion or output. Start at the cursor with terminal.select and read selection.end. Live. */
+ *  not on cursor motion or output. Start at the cursor with terminal.select and read selection.end.
+ *  `mouseTracking` is true while the program takes the mouse (`?1000/?1002/?1003`);
+ *  `terminal.release_mouse` clears it. Live. */
 export function terminals(): (Record<string, any> & TerminalSelectionState)[];
 
 /** Zero-based cells. Rows count from the oldest retained history through the active screen.

@@ -586,6 +586,7 @@ features:
         - terminal.keep
         - terminal.park
         - terminal.right_click
+        - terminal.release_mouse
         - terminal.view
         - terminal.pin
         - terminal.kill

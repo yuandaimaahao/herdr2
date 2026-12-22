@@ -146,6 +146,9 @@ function items(p, git) {
               toProgram
                 ? [tr("Use Herdr right-click menu", "使用 Herdr2 右键菜单"), "terminal.right_click", { terminal: term.address, to: "menu" }]
                 : [tr("Send right-clicks to pane", "右键直接传给终端程序"), "terminal.right_click", { terminal: term.address, to: "program" }],
+              ...(term.mouseTracking
+                ? [[tr("Release mouse tracking", "释放鼠标捕获"), "terminal.release_mouse", { terminal: term.address }]]
+                : []),
             ]
           : []),
         ...(parent && !isAcp ? [[tr(`Send back to ${parent.name || parent.address}`, `放回 ${parent.name || parent.address} 下`), "terminal.park", { terminal: term.address }]] : []),

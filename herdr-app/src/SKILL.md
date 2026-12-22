@@ -121,6 +121,14 @@ ready for `terminal.copy`. Without a target it follows keyboard focus. In vim an
 other alternate-screen apps, it selects only that screen. Cmd+A runs it on macOS;
 Linux and Windows have no default, so Ctrl+A stays with the shell.
 
+`terminal.release_mouse {terminal?}` clears a TUI's stuck mouse tracking: when a
+program left `?1000/?1002/?1003` on (wheel and clicks go to it, scroll and
+selection seem dead), it turns every mouse tracking and mouse format mode off on
+the view and tells the core to clear its screen and viewers too. It never touches
+the program. Shift+wheel on the main screen always scrolls Herdr's history and
+Shift+drag always selects, even while tracking is on; `terminals().mouseTracking`
+says whether the program currently takes the mouse.
+
 `terminal.select {terminal?, at?: {row, col} | "cursor", mode?: "cell" | "word" | "line"}`
 replaces the selection, at the program cursor by default. Cells are zero-based; rows
 count from the oldest retained history through the active screen. Word and line

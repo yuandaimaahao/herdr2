@@ -735,6 +735,8 @@ thread_local! {
     /// re-render when they change.
     static SNAPSHOT: RefCell<Snapshot> = RefCell::new(Snapshot::default());
     static PANE_VIEWS: RefCell<HashMap<String, gpui::WeakEntity<crate::terminal::TerminalView>>> = RefCell::new(HashMap::new());
+    /// One view per terminal address: where `terminals().mouseTracking` is read from.
+    static TERMINAL_VIEWS: RefCell<HashMap<String, gpui::WeakEntity<crate::terminal::TerminalView>>> = RefCell::new(HashMap::new());
     static AGENT_ORDER: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static SHARED: RefCell<Option<SharedStore>> = const { RefCell::new(None) };
     /// Where key commands for each loaded copy go: (copy, mod, sender).
@@ -811,6 +813,24 @@ pub fn track_pane_view(pane: String, view: &gpui::Entity<crate::terminal::Termin
     PANE_VIEWS.with_borrow_mut(|views| { views.insert(pane, view.downgrade()); });
 }
 
+/// Registers the view a terminal address shows in, so `terminals()` can carry
+/// the view-local `mouseTracking` fact.
+pub fn track_terminal_view(address: &str, view: &gpui::Entity<crate::terminal::TerminalView>) {
+    TERMINAL_VIEWS.with_borrow_mut(|views| { views.insert(address.to_owned(), view.downgrade()); });
+}
+
+/// Whether a terminal's attached view has the program taking the mouse;
+/// without a view (or outside the app loop), tracking is simply not reported.
+fn terminal_mouse_tracking(address: &str) -> Option<bool> {
+    gpui_shell::with_current_app(|cx| {
+        TERMINAL_VIEWS.with_borrow(|views| {
+            let view = views.get(address)?.upgrade()?;
+            Some(view.read(cx).mouse_tracking())
+        })
+    })
+    .flatten()
+}
+
 pub fn publish_panes(v: Value) -> bool {
     PANE_VIEWS.with_borrow_mut(|views| views.retain(|pane, _| {
         v.as_array().into_iter().flatten().any(|p| p["pane"].as_str() == Some(pane.strip_suffix("#swap").unwrap_or(pane)))
@@ -818,11 +838,17 @@ pub fn publish_panes(v: Value) -> bool {
     publish("panes", |s| (std::mem::replace(&mut s.panes, v.clone()), v))
 }
 pub fn publish_terminals(mut v: Value) -> bool {
+    TERMINAL_VIEWS.with_borrow_mut(|views| views.retain(|addr, _| {
+        v.as_array().into_iter().flatten().any(|t| t["address"].as_str() == Some(addr))
+    }));
     publish("terminals", |s| {
         let selections: HashMap<_, _> = s.terminals.as_array().into_iter().flatten()
             .filter_map(|t| Some((t["address"].as_str()?, t["selection"].clone()))).collect();
         for terminal in v.as_array_mut().into_iter().flatten() {
             terminal["selection"] = terminal["address"].as_str().and_then(|address| selections.get(address)).cloned().unwrap_or(Value::Null);
+            if let Some(tracking) = terminal["address"].as_str().and_then(terminal_mouse_tracking) {
+                terminal["mouseTracking"] = serde_json::Value::Bool(tracking);
+            }
         }
         (std::mem::replace(&mut s.terminals, v.clone()), v)
     })

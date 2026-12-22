@@ -689,6 +689,11 @@ The main ones:
   `terminal.right_click {to: "program" | "menu", terminal?}` (where right-clicks go
   when the program takes the mouse; kept as its label `herdr.right-click=program`;
   Shift+right-click is always Herdr's menu),
+  `terminal.release_mouse {terminal?}` (a TUI left mouse tracking
+  `?1000/?1002/?1003` on and exited or stopped using it: turns every mouse
+  tracking and mouse format mode off on this terminal's view and tells the core
+  to clear its screen and viewers too, without touching the program. Shift+wheel
+  on the main screen always scrolls Herdr's history, Shift+drag always selects),
   `terminal.scroll {lines | pages | to: "top" | "bottom", terminal?}` (moves Herdr's view of the
   history, not the program: negative lines or pages go up, toward history; pages may be
   fractional, one page is the terminal's rows; on the alternate screen, such as vim or less,
@@ -713,7 +718,9 @@ The main ones:
   with no terminal holding keyboard focus, they use the focused pane or block.
   Dragging a text selection past the terminal's top or bottom scrolls while held;
   releasing stops it. Programs that track the mouse still get their mouse events
-  (hold Shift to select text instead). A drag stays with the terminal where it
+  (hold Shift to select text or scroll Herdr's history instead). `terminals()`
+  carries `mouseTracking` (true while the program takes the mouse), and
+  `terminal.release_mouse` clears it for a TUI that left it stuck. A drag stays with the terminal where it
   started, including its release outside the pane; other panes don't receive it.
   Terminals display Kitty graphics, including Unicode placeholder images used by
   programs such as yazi; partial images and scrolling follow the placeholder cells.

@@ -27,7 +27,7 @@
 | `F11` | `herdr-core` | Drove 隔离沙盒、角色权限围栏、Worktree 合并与对抗评审 | L1-core-isolated | 13 | 0 / 0 / 0 / 0 |
 | `F12` | `herdr-core` | 共享 Core AI 运行时、KV-Cache 复用、提示词预测与 Drove 智能配置 | L1-core-isolated, L4-live-llm | 5 | 19 / 0 / 0 / 0 |
 | `F13` | `herdr-app` | 桌面工作区模型、布局引擎与 Core 文档同步 | L2-app-sandbox | 5 | 2 / 37 / 10 / 0 |
-| `F14` | `herdr-app` | Ghostty-sys GPU 终端渲染、输入选择与程序探测 | L2-app-sandbox | 4 | 4 / 20 / 3 / 0 |
+| `F14` | `herdr-app` | Ghostty-sys GPU 终端渲染、输入选择与程序探测 | L2-app-sandbox | 4 | 4 / 21 / 3 / 0 |
 | `F15` | `herdr-app` | 双通道 Agents 侧栏、权限与中断直达、润色及上下文预测 | L2-app-sandbox, L4-live-llm | 6 | 11 / 23 / 7 / 0 |
 | `F16` | `herdr-app` | 29 个内置 JS Mods、3 个 Frame 屏幕、文件树管理与热重载沙盒 | L0-static, L2-app-sandbox | 8 | 4 / 16 / 29 / 3 |
 | `F17` | `herdr-app` | 桌面控制套接字、自检截图、设置与热更新链路 | L2-app-sandbox | 5 | 3 / 22 / 0 / 3 |
@@ -249,7 +249,7 @@ GPU-accelerated terminal panes via `ghostty-sys` + GPUI (`vt.rs`, `terminal.rs`)
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
-| `TC-APP-006` | Ghostty-sys 终端打开、滚动、粘贴与搜索 (terminal.open/scroll/paste/paste_image/search/right_click) | `L2-app-sandbox` | `hybrid` | `P0` | linux, macos, windows | rpc:2, app:6 |
+| `TC-APP-006` | Ghostty-sys 终端打开、滚动、粘贴与搜索 (terminal.open/scroll/paste/paste_image/search/right_click) | `L2-app-sandbox` | `hybrid` | `P0` | linux, macos, windows | rpc:2, app:7 |
 | `TC-APP-007` | Ghostty-sys 终端选区创建、端点扩展、全选、清除与复制 (terminal.select/select_all/adjust_selection/clear_selection/copy) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | rpc:1, app:5 |
 | `TC-APP-008` | 后台终端 Peek/Keep/Park/Show、Peek 视图切换与置顶 (terminal.peek/keep/park/show/view/pin/kill) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | rpc:3, app:7, mods:1 |
 | `TC-APP-009` | New 菜单、右键菜单与 programs.json 程序探测启动 (new-menu & menu mods, programs.json) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | rpc:1, app:2, mods:2 |

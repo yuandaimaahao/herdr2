@@ -1644,6 +1644,11 @@ impl Vt {
         self.get_bool(GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING)
     }
 
+    /// A DEC private mode (e.g. 2004 bracketed paste), by number.
+    pub fn dec_mode(&self, mode: GhosttyMode) -> bool {
+        self.mode(mode)
+    }
+
     pub fn alt_screen(&self) -> bool {
         let mut screen: GhosttyTerminalScreen = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
         unsafe { ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &mut screen as *mut _ as *mut c_void) };
