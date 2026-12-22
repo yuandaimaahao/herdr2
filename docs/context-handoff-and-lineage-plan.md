@@ -7,8 +7,7 @@
 
 在 `herdr2`（`herdr-core` + `herdr-app`）中落地 T3 Code Orchestration V2 最具实用价值的 20% 能力：
 - **跨 Provider 上下文接力（Handoff / Fork / Side Chat / Merge Back）**：支持无头 ACP Agent（`a*`）与交互式 PTY 终端 Agent（`t*`）之间任意组合交接上下文（`a* / t* -> 新 a* / 新 t* / --into 已有 a*|t*`）。
-- **轻量级统一会话血统（Lineage）**：在 `Agent`、`Terminal`、Drove `Worker`/`Assign` 及转录条目（`Entry::Handoff`）中记录父子/分支/合入来源，不引入重型事件溯源数据库，直接复用现有文件状态与工作树模型。
-- **Drove 自动失败兜底交接（Fallback Retry Handover）**：当 Drove DAG 任务重试（`retry_of`）或切换 Provider 兜底执行时，自动提取上一轮尝试的工作轨迹、失败原因与变更摘要注入新 Worker，同时保留手动触发与 UI 交接入口。
+- **轻量级统一会话血统（Lineage）**：在 `Agent`、`Terminal` 及转录条目（`Entry::Handoff`）中记录父子/分支/合入来源，不引入重型事件溯源数据库，直接复用现有文件状态与工作树模型。
 
 ---
 
@@ -52,14 +51,6 @@
 
 ---
 
-### Step 3：Drove DAG 自动失败兜底交接（Fallback Retry Handover）
-
-- **`drove/protocol.rs` 与 `drove/pool.rs`**
-  - 新增 `PriorAttemptHandover` 与 `build_task_prompt_with_handover`。
-  - 当 DAG 任务发生重试（`retry_of`）并调度至新 Worker（或降级到备用 Provider）时，`build_attempt_handover` 从前一次尝试的 `WorkerItem` 日志提取失败原因、已执行轨迹与输出尾部摘要注入 Prompt，同时在 `Worker.forked_from` 与 `Assign.fork` 记录血统关系。
-
----
-
 ### Step 4：桌面端 UI 集成（`herdr-app`）
 
 - **`src/commands.rs`、`src/hc.rs`、`src/window.rs`、`defaults/AGENTS.md`**
@@ -80,7 +71,7 @@
   - `sh scripts/docs.sh --write`
   - `cargo clippy --locked --all-targets -- -D warnings`
   - `cargo test --locked -p herdr2 --lib`
-  - `cargo test --locked -p herdr2 --test m0 --test cli_docs --test skill --test handoff --test checkpoints --test acp_mcp --test drove`
+  - `cargo test --locked -p herdr2 --test m0 --test cli_docs --test skill --test handoff --test checkpoints --test acp_mcp`
 - **`herdr-app` 验证**：
   - `cargo build --locked`
   - `bun scripts/docs.ts generate`

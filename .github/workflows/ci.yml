@@ -15,7 +15,7 @@ env:
 
 jobs:
   guardrails-and-web:
-    name: Architecture Guard, QA Contracts & Drove Web
+    name: Architecture Guard & QA Contracts
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -39,13 +39,6 @@ jobs:
         working-directory: herdr-app
         run: bun scripts/run-mod-tests.ts
 
-      - name: Build & Test Drove Web (TypeScript + Contract Parity)
-        working-directory: drove-web
-        run: |
-          npm ci
-          npm run build
-          bun test
-
   core:
     name: herdr-core (fmt, deny, clippy, tests)
     runs-on: ubuntu-24.04
@@ -67,12 +60,6 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: herdr-core/Cargo.toml
-
-      - name: Build drove-web bundle
-        working-directory: drove-web
-        run: |
-          npm ci
-          npm run build
 
       - name: Format, Clippy & Test herdr-core
         working-directory: herdr-core

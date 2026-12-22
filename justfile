@@ -12,15 +12,6 @@ dev-ui:
 dev-ui:
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dev.ps1 ui
 
-# Live watch build for drove-web (served directly from disk by herdr-core).
-[unix]
-dev-web:
-    bash scripts/dev.sh web
-
-[windows]
-dev-web:
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/dev.ps1 web
-
 # Fast incremental debug build of herdr-core + zero-downtime h2 server restart.
 [unix]
 dev-core:
@@ -73,7 +64,7 @@ release-local-build:
 release-local-publish:
     bash scripts/release-local.sh publish
 
-# Run architectural guardrails, QA contract checks, and fast script/mod/web tests.
+# Run architectural guardrails, QA contract checks, and fast script/mod tests.
 arch-guard *args:
     python3 scripts/arch_guard.py {{args}}
 
@@ -81,11 +72,10 @@ arch-guard *args:
 arch-baseline:
     python3 scripts/arch_guard.py --update-baseline
 
-# Run tests across guardrails, release scripts, drove-web, herdr-vscode, herdr-core, and herdr-app.
+# Run tests across guardrails, release scripts, herdr-vscode, herdr-core, and herdr-app.
 test:
     python3 scripts/arch_guard.py
     python3 -m unittest discover -s scripts -p "test_*.py"
-    cd drove-web && npm run build && bun test
     cd herdr-vscode && npm run compile && bun test ./test
     cd herdr-core && cargo test --locked
     cd herdr-app && bun scripts/run-mod-tests.ts && cargo test --locked

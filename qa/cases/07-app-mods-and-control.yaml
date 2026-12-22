@@ -174,7 +174,7 @@ cases:
     priority: P0
     platforms: [linux, macos, windows]
     covers:
-      rpc: [drove.settings.get]
+      rpc: []
       cli: ["herdr2 do", "herdr2 shot"]
       app_commands: [app.palette, app.welcome, app.settings]
       mods: []
@@ -182,11 +182,11 @@ cases:
     preconditions:
       - "Running isolated Herdr2 window."
     steps:
-      - "Toggle `app.palette`, `app.welcome`, and `app.settings` across `look`, `keyboard`, `machines`, `ai`, `agents`, `im`, `skills`, `alerts`, `updates`, and verify `--section drove` falls back to `look` when `UI_FEATURES.drove` is false."
+      - "Toggle `app.palette`, `app.welcome`, and `app.settings` across `look`, `keyboard`, `machines`, `ai`, `agents`, `im`, `skills`, `alerts`, `updates`, and verify an unknown `--section` falls back to `look`."
       - "Capture `herdr2 shot` on each frame screen."
     oracles:
       - "`palette` lists every command with its keybind and supports fuzzy filtering."
-      - "`welcome` renders 5-page onboarding cleanly with `herdr2` + `pair` skills; default `settings` hides the `st-s-drove` nav item, filters `drove`/`drove-add`/`drove-setup` from Skills (via `UI_FEATURES.drove = false`), keeps Drove RPCs/tests functional when enabled, and switches SSH machines (`--on <machine>`) cleanly."
+      - "`welcome` renders 5-page onboarding cleanly with `herdr2` + `pair` skills; default `settings` shows the available sections and falls back to `look` for unknown sections, and switches SSH machines (`--on <machine>`) cleanly."
     ai_probe_hints:
       - "Verify `settings` writes temp secret JSON with `--consume` rather than passing API keys on CLI argv."
 
@@ -198,7 +198,7 @@ cases:
     priority: P1
     platforms: [linux, macos, windows]
     covers:
-      rpc: [drove.settings.set]
+      rpc: []
       cli: ["herdr2 do", "herdr2 shot"]
       app_commands: [app.theme, app.language, app.shell, app.editor, app.zoom_in, app.zoom_out, app.zoom_reset]
       mods: []

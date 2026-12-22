@@ -314,7 +314,7 @@ cases:
       - "Isolated local daemon connected to mocked SSH remote daemon `rohan`, plus local mock OpenAI HTTP server configured on local Core AI only."
     steps:
       - "Run `h2 skill status --json` and `h2 skill install --all --detected-only` on clean HOME and on HOME containing `.claude`."
-      - "Run `h2 skill status --on rohan` and `h2 skill install --on rohan --all --detected-only` and `--target <dir with spaces> --skills herdr2,drove-setup`."
+      - "Run `h2 skill status --on rohan` and `h2 skill install --on rohan --all --detected-only` and `--target <dir with spaces> --skills herdr2,pair`."
       - "Run `h2 skill ai-install --on rohan --dry-run` with mock AI returning both `~/.claude/skills` and traversal/outside-home paths (`~/../etc/skills`, `/etc/herdr2-skills`), then apply and also test unstructured AI output fallback."
     oracles:
       - "`--detected-only` never creates fallback `.gemini`/`.claude` directories when no agent is detected."

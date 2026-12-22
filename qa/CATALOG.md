@@ -4,11 +4,11 @@
 
 ## Summary
 
-- **Features**: 26
-- **Test Cases**: 132
-- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 93, `L2-app-sandbox`: 29, `L3-web-e2e`: 4, `L4-live-llm`: 2
-- **By Mode**: `ai-exploratory`: 2, `hybrid`: 25, `scripted`: 105
-- **By Priority**: `P0`: 74, `P1`: 50, `P2`: 8
+- **Features**: 23
+- **Test Cases**: 105
+- **By Tier**: `L0-static`: 4, `L1-core-isolated`: 70, `L2-app-sandbox`: 29, `L4-live-llm`: 2
+- **By Mode**: `ai-exploratory`: 2, `hybrid`: 23, `scripted`: 80
+- **By Priority**: `P0`: 57, `P1`: 40, `P2`: 8
 
 ## Feature Coverage
 
@@ -23,15 +23,12 @@
 | `F07` | `herdr-core` | 上下文 Handoff、Fork、侧聊与代码评审交付 | L1-core-isolated | 4 | 8 / 0 / 0 / 0 |
 | `F08` | `herdr-core` | 隐藏 Git Ref 检查点、纯增量 Diff 与回滚二分 | L1-core-isolated | 3 | 6 / 0 / 0 / 0 |
 | `F09` | `herdr-core` | 文件、文档、命令执行与跨机 SSH 联邦 | L1-core-isolated | 8 | 21 / 0 / 0 / 0 |
-| `F10` | `herdr-core` | Drove 单守护进程多智能体 DAG 编排与 Worker 协议 | L1-core-isolated, L4-live-llm | 8 | 1 / 0 / 0 / 0 |
-| `F11` | `herdr-core` | Drove 隔离沙盒、角色权限围栏、Worktree 合并与对抗评审 | L1-core-isolated | 13 | 0 / 0 / 0 / 0 |
-| `F12` | `herdr-core` | 共享 Core AI 运行时、KV-Cache 复用、提示词预测与 Drove 智能配置 | L1-core-isolated, L4-live-llm | 5 | 20 / 0 / 0 / 0 |
+| `F12` | `herdr-core` | 共享 Core AI 运行时、KV-Cache 复用与提示词预测 | L1-core-isolated, L4-live-llm | 5 | 14 / 0 / 0 / 0 |
 | `F13` | `herdr-app` | 桌面工作区模型、布局引擎与 Core 文档同步 | L2-app-sandbox | 5 | 2 / 37 / 10 / 0 |
 | `F14` | `herdr-app` | Ghostty-sys GPU 终端渲染、输入选择与程序探测 | L2-app-sandbox | 4 | 4 / 20 / 3 / 0 |
 | `F15` | `herdr-app` | 双通道 Agents 侧栏、权限与中断直达、润色及上下文预测 | L2-app-sandbox, L4-live-llm | 6 | 11 / 23 / 7 / 0 |
 | `F16` | `herdr-app` | 29 个内置 JS Mods、3 个 Frame 屏幕、文件树管理与热重载沙盒 | L0-static, L2-app-sandbox | 8 | 4 / 16 / 29 / 3 |
-| `F17` | `herdr-app` | 桌面控制套接字、自检截图、设置与热更新链路 | L2-app-sandbox | 5 | 3 / 22 / 0 / 3 |
-| `F18` | `drove-web` | Drove Web 只读可观测工作台与 HTTP/SSE 联邦 | L1-core-isolated, L3-web-e2e | 6 | 3 / 0 / 0 / 0 |
+| `F17` | `herdr-app` | 桌面控制套接字、自检截图、设置与热更新链路 | L2-app-sandbox | 5 | 1 / 22 / 0 / 3 |
 | `F19` | `cross-cutting` | 跨仓协议契约、OpenRPC/App Commands/Defaults 一致性与双版本隔离 | L0-static | 3 | 3 / 0 / 0 / 0 |
 | `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode，CLI/ACP 主副会话） | L0-static, L1-core-isolated, L2-app-sandbox | 8 | 43 / 1 / 5 / 0 |
 | `F21` | `cross-cutting` | 原生 Cron 定时调度器、回收站生命周期与桌面 Cron 面板 | L0-static, L1-core-isolated, L2-app-sandbox | 4 | 18 / 3 / 1 / 0 |
@@ -173,57 +170,18 @@ Non-agent command execution (`machine.exec`), atomic file operations (`file.read
 | `TC-CORE-058` | 本地与跨机 Companion Skill 管理与 AI 智能安装 (h2 skill status/install/ai-install --detected-only --on) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:2 |
 | `TC-CORE-062` | 通道文件系统查询、二进制读写与递归变更监听 (fs.stat, fs.list, fs.read_bytes, fs.write_bytes, fs.watch_next) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:5 |
 
-### F10: Drove 单守护进程多智能体 DAG 编排与 Worker 协议
+### F12: 共享 Core AI 运行时、KV-Cache 复用与提示词预测
 
-Native Rust `DroveRuntime` orchestrator: atomic plan submission and additions, dry-run graph validation with bounded read-only actionable diagnostics (parallel overlap queue/split, serial same-file merge/split, sensitive paths without review, duplicate verify/exec convergence, shared investigations, single low-risk task Pair/direct, runtime repeated-failure replan/takeover advisories), opt-in new-plan `verifyPolicy` convergence of selected identical full task verify commands into one final isolated Run verify with required localVerify or passed workerCheck fallback (exec requires local distinct check), preserved Run verify/maxRejections/replay/takeover/autoComplete/failure/reverify invalidation gates and no result caching, legacy no-policy batch fingerprint/reviewId compatibility for interrupted batches, implicit condition dependencies, exec output checks and inline review, DAG scheduling (`foreach`, `foreachFrom`, `when`, `triggerRule`, `kind: exec`), warm worker pool reuse (`PoolSignal` lock-free sync), silence recovery snapshots for interrupted Git attempts, stall watchdogs, durable coordinator reminders and takeover, authorized recovery, incremental recaps, read-only parallel research via `drove explore` (default fresh restricted readonly ACP + bwrap, explicit opt-in same-Run idle/healthy matching readonly researcher reuse with fresh-sandbox fallback, bounded validated evidence with path/line/symlink/traversal checks and external/unverifiable marking, explicit pinned `researchRefs` structured untrusted handoff to same-project implementation tasks), task timing and usage coverage in `drove stats`, attempt-specific retries, risk-based batch approvals, immediate decision snapshots, opt-in verified completion, `drove.subscribe` framed event stream, automatic bounded coordinator context recovery (one-shot recap on first turn/takeover/clear/compact/PostCompact plus change hints with session/generation isolation and no state mutation), and worker protocol (`context`, `inbox`, `ask`, `note`, `read`, `done`) with token/attempt auth; expanded `drove stats` separating real-worker warm/cold reuse from unknown non-worker samples, retry usage, measured verification, coverage-aware acceptance averages and per-role token gaps, attributable control AI, estimated approval exposure (per-task sum plus union, non-causal), and explicitly plan-based duplicate verify/build/investigation estimates; versioned mid-flight steering (`specRevisions`, `effectiveChange`, `specReceipt`, `unconfirmedRevisions`) with `drove_finish`/`worker done --spec-revision` receipt alignment; read-only `coordinatorAwareness` diagnostics (`launchSource`, `hookStatus`) and non-intrusive CLI tool-boundary `<h2-drove event="changed">` mid-turn notices with `pty_send` dedup; and offline multi-task DAG evaluation harness (`scripts/qa/drove_eval.py`).
+Shared `Core.ai` runtime with immutable >1024-token prefix, `AiSessionPool`, TTL cache, input compaction, circuit breaker, all 13 `ai.*` RPCs (`ai.status`, `ai.settings.set`, `ai.models`, `ai.test`, `ai.probe_prompt_mode`, `ai.complete`, `ai.classify_terminal_state`, `ai.handoff_recommend`, `ai.briefing`, `ai.summarize_agent`, `ai.commit_message`, `ai.polish_prompt`, `ai.predict_prompt`), and `agents.probe` agent/model discovery with `0600` secret storage.
 
-**Source globs**: `herdr-core/crates/herdr2/src/drove/mod.rs`, `herdr-core/crates/herdr2/src/drove/plan.rs`, `herdr-core/crates/herdr2/src/drove/plan_diag.rs`, `herdr-core/crates/herdr2/src/drove/verify_policy.rs`, `herdr-core/crates/herdr2/src/drove/store/plan.rs`, `herdr-core/crates/herdr2/src/drove/store/transitions.rs`, `herdr-core/crates/herdr2/src/drove/exec.rs`, `herdr-core/crates/herdr2/src/drove/scheduler.rs`, `herdr-core/crates/herdr2/src/drove/router.rs`, `herdr-core/crates/herdr2/src/drove/pool.rs`, `herdr-core/crates/herdr2/src/drove/routes.rs`, `herdr-core/crates/herdr2/src/drove/notify.rs`, `herdr-core/crates/herdr2/src/drove/coordinator.rs`, `herdr-core/crates/herdr2/src/drove/context.rs`, `herdr-core/crates/herdr2/src/drove/awareness.rs`, `herdr-core/crates/herdr2/src/drove/spec_steer.rs`, `herdr-core/crates/herdr2/src/drove/types/revisions.rs`, `scripts/qa/drove_eval.py`, `herdr-core/crates/herdr2/src/drove/approval.rs`, `herdr-core/crates/herdr2/src/drove/explore.rs`, `herdr-core/crates/herdr2/src/drove/types/explore.rs`, `herdr-core/crates/herdr2/src/drove/cli/launch.rs`, `herdr-core/crates/herdr2/src/drove/cli/stats.rs`, `herdr-core/crates/herdr2/src/drove/cli/coord.rs`, `herdr-core/crates/herdr2/src/drove/http/run.rs`, `herdr-core/crates/herdr2/src/drove/wait/recap.rs`, `herdr-core/crates/herdr2/src/drove/wait.rs`, `herdr-core/crates/herdr2/src/drove/store/drive.rs`, `herdr-core/crates/herdr2/src/drove/store/journal.rs`, `herdr-core/crates/herdr2/src/drove/approval/semantic.rs`, `herdr-core/crates/herdr2/src/drove/store/wait.rs`, `herdr-core/crates/herdr2/src/drove/store.rs`, `herdr-core/crates/herdr2/src/drove/cli.rs`, `herdr-core/crates/herdr2/src/drove/protocol.rs`, `herdr-core/crates/herdr2/src/drove/diagnose.rs`
-
-| ID | Title | Tier | Mode | Priority | Platforms | Covers |
-| --- | --- | --- | --- | --- | --- | --- |
-| `TC-CORE-046` | Drove DAG Plan 创建、订阅推送与 Complete 终态验证 (drove plan, drove.subscribe & complete) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:1 |
-| `TC-CORE-047` | Drove DAG 动态扩展 foreach / foreachFrom / when 条件与 kind exec (DAG branching & native exec steps) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:1 |
-| `TC-CORE-048` | Worker 协议全套动作与 Token/Attempt 安全边界 (Worker context, inbox, ask/reply, note, read, done) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:1 |
-| `TC-CORE-049` | Warm Worker 复用、动态 Add/Route/Retry、暂停恢复与静默看门狗 (Warm reuse, add, route, retry, pause/resume & watchdog) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | rpc:1 |
-| `TC-CORE-067` | 计划预览 advisory 诊断 (plan --dry-run bounded warnings) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | - |
-| `TC-CORE-070` | Drove 运行统计的重试、并发、验证和费用覆盖率 | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | - |
-| `TC-CORE-071` | Drove 多主题只读调研、安全复用、证据校验与结构化成果交接 | `L1-core-isolated` | `scripted` | `P1` | linux | - |
-| `TC-CORE-073` | Drove 验证收敛策略 verifyPolicy (local self-check + single final Run verify) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
-
-### F11: Drove 隔离沙盒、角色权限围栏、Worktree 合并与对抗评审
-
-Drove worker OS process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS, `restricted-token` on Windows) protecting `secrets/` and `drove.json`, `roles.rs` `readonly`/`scoped_write` diff violation (`422 role_scope_violation`), opt-in task-level `strictFiles: true` hard delivery scope (repository-relative path/glob validation at plan/edit with component-wise `**`, cumulative pinned-diff enforcement for agent, exec, coordinator takeover and foreachFrom expansion — out-of-scope edits preserved, templates fail wholesale on unsafe interpolation), `verify.rs` gate & stagnant output hash tracking, task `spec.verifyMode` worker self-check reports (default `independent` keeps the Core command gate; opt-in `worker` trusts only an explicit passed `worker_check` report bound to the attempt with fail-closed admission and completion gating, `both` requires report and command; explicit failed reports never pass and stick to their attempt across omitted resubmissions), shared libtest zero-tests rejection (`[zero-tests]`, no auto-repair, Breaker ignores invalid verification), disposable Git verification checkouts, batch-scoped Git snapshots, candidate-bound Git and authorized workspace provider v1 integration, downstream rollback invalidation, multi-round workspace provider v1 with per-repository reverts and evidence-bound incremental reads, opt-in restricted reviewer access for inline and standalone reviews, adversarial `review.rs` (R1 full diff, R2+ delta diff), and three-stage Review Circuit Breaker (`handoff_to_coordinator` -> single `post_handoff_review` 1/1 -> `awaiting_user_decision` hard stop with `--user-override` & `complete --force`), plus explicit per-task coordinator takeover (`h2 drove takeover/verify TASK`) holding a retained Git delivery behind a fencing token with attributable no-worker verification, held-state fencing of scheduler/retry/edit/cancel/approval/recovery, and restart-safe hold recovery, plus non-mutating rollback preview (`h2 drove rollback --dry-run`) with an expectedTree fingerprint (checkout, task, run, downstream graph) re-verified under the graph claim and guarded pending cancel, plus coordinator-only incremental candidate inspection (`h2 drove inspect TASK --since-read/--record-read`) with per-task read receipts persisted outside tasks (never invalidating batch approvals or execution versions), previous-tree→current-tree deltas with reversions, and full fallback on base change, coordinator transfer/generation change, missing tree or unsupported delta, plus per-attempt actual round-start snapshots (initial baseline / each round start / final candidate distinct), explicit `h2 drove diff TASK --attempt` round deltas with cumulative fallback for legacy/provider truncation while default diff/strictFiles/approval/merge stay cumulative, reviewer rework round-diff priority with cumulative context, safe coordinator-takeover Git exact-file `h2 drove revert-round` (attempt-local round start, read-only preview + expectedTree, end/takeover/current content/missing/executable-bit/fingerprint guards, permission preservation, immutable recovery snapshot, lock-held pre-write candidate/evidence invalidation for mid-write failures, rejection of staged/untracked/ignored/ symlink/hardlink/attribute-conversion/sensitive/escaping/old data), and run-lifecycle CAS cleanup of round refs, plus Drove checkout retention governance: durable retirement ledger and startup read-only orphan inventory, ownership/path/occupancy validation (workers, reviewers, reserved tasks, live agents and terminals), real immutable recovery refs and exact checkpoint mapping, uncovered-data quarantine with persisted reason/fingerprint/backoff, Provider v2 safe release and missing-directory owner-checked release, internal-admin-only `h2 drove worktrees/gc/recovery` CLI/HTTP with worker fencing, and safe cancel/trash/delete cleanup, plus non-destructive warm worktree reuse (`warm_reuse.rs`, zero `git clean`, preserving ignored build caches and failing closed to a fresh checkout on ignore-rule relaxation or collision), reviewer infrastructure failure budget isolation (`reviewer_outage.rs`, `FailureKind::ReviewerUnavailable` parking tasks in `Blocked`/`Review` with pinned candidate intact without charging `task.failures` or burning `post_handoff_review_used`), stale-base `MergePreflight` diagnostics and isolated worktree rebase (`h2 drove rebase [--delegate]`, `drove_rebase_*` recovery ref, superseded `priorEvidence`), and bounded review navigation (`inspect_nav.rs`) plus literal `--path` filtering for Git candidates in `h2 drove inspect --since-read`.
-
-**Source globs**: `herdr-core/crates/herdr2/src/drove/sandbox.rs`, `herdr-core/crates/herdr2/src/drove/roles.rs`, `herdr-core/crates/herdr2/src/drove/verify.rs`, `herdr-core/crates/herdr2/src/drove/verify/checkout.rs`, `herdr-core/crates/herdr2/src/verify_quality.rs`, `herdr-core/crates/herdr2/src/drove/delivery.rs`, `herdr-core/crates/herdr2/src/drove/takeover.rs`, `herdr-core/crates/herdr2/src/worktree/provider.rs`, `herdr-core/crates/herdr2/src/drove/store/rollback.rs`, `herdr-core/crates/herdr2/src/drove/integrate.rs`, `herdr-core/crates/herdr2/src/drove/review.rs`, `herdr-core/crates/herdr2/src/drove/inspect_read.rs`, `herdr-core/crates/herdr2/src/drove/inspect_nav.rs`, `herdr-core/crates/herdr2/src/drove/warm_reuse.rs`, `herdr-core/crates/herdr2/src/drove/reviewer_outage.rs`, `herdr-core/crates/herdr2/src/drove/rebase.rs`, `herdr-core/crates/herdr2/src/drove/cli/rebase.rs`, `herdr-core/crates/herdr2/src/drove/rounds.rs`, `herdr-core/crates/herdr2/src/drove/round_revert.rs`, `herdr-core/crates/herdr2/src/drove/cli/revert_round.rs`, `herdr-core/crates/herdr2/src/worktree/revert.rs`, `herdr-core/crates/herdr2/src/drove/store/read_receipt.rs`, `herdr-core/crates/herdr2/src/drove/retention.rs`, `herdr-core/crates/herdr2/src/drove/recovery.rs`, `herdr-core/crates/herdr2/src/drove/store/checkouts.rs`, `herdr-core/crates/herdr2/src/drove/cli/worktrees.rs`, `herdr-core/crates/herdr2/src/worktree/retention.rs`
+**Source globs**: `herdr-core/crates/herdr2/src/ai/**`, `herdr-core/crates/herdr2/src/probe/**`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
-| `TC-CORE-050` | Drove OS 进程沙盒隔离：secrets 遮蔽与 readonly 挂载保护 (Sandbox isolation for secrets/, drove.json & readonly) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
-| `TC-CORE-051` | 角色权限围栏：readonly 与 scoped_write 越界拦截 (Role scope diff guard 422 role_scope_violation) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
-| `TC-CORE-052` | Verify Gate 门禁、Stagnant 输出哈希与并行 Worktree 合并互斥锁 (Verify gate, stagnant hash & worktree merge mutex) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
-| `TC-CORE-053` | 对抗式多轮 Review 与三段式熔断接管协议 (Adversarial review R1/R2+, circuit breaker & --user-override) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
-| `TC-CORE-062` | 协调者任务接管与可归属验证 (drove takeover/verify TASK with fencing and held-state guards) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
-| `TC-CORE-063` | Drove 回滚预览与指纹确认 (rollback --dry-run expectedTree stale guard) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
-| `TC-CORE-064` | 协调者增量阅读待审候选 (drove inspect --since-read/--record-read) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | - |
-| `TC-CORE-065` | Drove 任务 workerCheck 自报与 spec.verifyMode 门禁 (verifyMode worker/both completion gating) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
-| `TC-CORE-066` | 任务级 strictFiles 硬交付范围 (strictFiles admission, delivery gating and foreach expansion) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
-| `TC-CORE-068` | Provider 清单候选的增量阅读与证据绑定 (provider since-read deltas, evidence-bound receipts) | `L1-core-isolated` | `scripted` | `P1` | linux, macos, windows | - |
-| `TC-CORE-069` | Drove 受限审阅的本地写入隔离和会话权限 | `L1-core-isolated` | `scripted` | `P1` | linux | - |
-| `TC-CORE-072` | Drove 检出保留、安全回收、恢复点与占用治理 (drove worktrees/gc/recovery retention governance) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
-| `TC-CORE-074` | Drove 增量返工轮次、安全精确文件撤回与旧批次兼容 (round diff/review baseline, revert-round guards, legacy batch resume) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | - |
-
-### F12: 共享 Core AI 运行时、KV-Cache 复用、提示词预测与 Drove 智能配置
-
-Shared `Core.ai` runtime with immutable >1024-token prefix, `AiSessionPool`, TTL cache, input compaction, circuit breaker, all 13 `ai.*` RPCs (`ai.status`, `ai.settings.set`, `ai.models`, `ai.test`, `ai.probe_prompt_mode`, `ai.complete`, `ai.classify_terminal_state`, `ai.handoff_recommend`, `ai.briefing`, `ai.summarize_agent`, `ai.commit_message`, `ai.polish_prompt`, `ai.predict_prompt`), and Drove config/probe RPCs (`drove.settings.get`/`set`, `agents.probe`, `drove.probe`, `drove.ai.test`, `drove.roles.ai_configure`, `drove.magpie.test`) with `0600` secret storage.
-
-**Source globs**: `herdr-core/crates/herdr2/src/ai/**`, `herdr-core/crates/herdr2/src/drove/ai.rs`, `herdr-core/crates/herdr2/src/drove/config.rs`, `herdr-core/crates/herdr2/src/drove/probe.rs`, `herdr-core/crates/herdr2/src/drove/magpie.rs`
-
-| ID | Title | Tier | Mode | Priority | Platforms | Covers |
-| --- | --- | --- | --- | --- | --- | --- |
-| `TC-CORE-054` | Drove 配置管理、--consume 密钥清除、Probe 与 Magpie 测试 (drove.settings.get/set, probe, ai.test, magpie.test) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:6 |
+| `TC-CORE-054` | Agent/Model 探测与 Core AI 配置安全存储 (agents.probe, ai.status, ai.settings.set, ai.test) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:4 |
 | `TC-CORE-055` | Core AI 运行时配置、KV-Cache >1024 Prefix 与熔断器 (ai.status, ai.settings.set, ai.test, ai.probe_prompt_mode, ai.complete) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:6 |
-| `TC-CORE-056` | Core AI 与 Drove 智能辅助 RPC 全集验证 (classify_terminal_state, handoff_recommend, briefing, summarize, commit_message, polish, roles.ai_configure) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:7 |
-| `TC-CORE-057` | L4 实模验证：Drove Quick 与 AI Briefing 真实模型链路 (Live LLM Drove quick + ai.briefing) | `L4-live-llm` | `ai-exploratory` | `P2` | linux, macos, windows | rpc:2 |
+| `TC-CORE-056` | Core AI 智能辅助 RPC 全集验证 (classify_terminal_state, handoff_recommend, briefing, summarize, commit_message, polish) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:6 |
+| `TC-CORE-057` | L4 实模验证：Core AI Briefing 与提示词润色真实模型链路 (Live LLM ai.briefing + ai.polish_prompt) | `L4-live-llm` | `ai-exploratory` | `P2` | linux, macos, windows | rpc:2 |
 | `TC-CORE-061` | Core AI 上下文提示词预测与草稿补全 (ai.predict_prompt next_turn & inline draft completion) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:1 |
 
 ### F13: 桌面工作区模型、布局引擎与 Core 文档同步
@@ -294,36 +252,21 @@ Local control socket `$HERDR2_APP_HOME/herdr2-app.sock` (`control.rs`: `commands
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
 | `TC-APP-020` | 本地控制套接字、单实例唤醒与畸形参数校验 (herdr2-app.sock ls/status/commands/do/shot & raise_running) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | - |
-| `TC-APP-021` | Frame 原生屏幕：Command Palette、Welcome 与 Settings 面板 (palette, welcome, settings frames) | `L2-app-sandbox` | `hybrid` | `P0` | linux, macos, windows | rpc:1, app:3, frames:3 |
-| `TC-APP-022` | 主题切换、界面语言与缩放比例控制 (app.theme, app.language, app.zoom_in/out/reset) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | rpc:1, app:7, frames:1 |
+| `TC-APP-021` | Frame 原生屏幕：Command Palette、Welcome 与 Settings 面板 (palette, welcome, settings frames) | `L2-app-sandbox` | `hybrid` | `P0` | linux, macos, windows | app:3, frames:3 |
+| `TC-APP-022` | 主题切换、界面语言与缩放比例控制 (app.theme, app.language, app.zoom_in/out/reset) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | app:7, frames:1 |
 | `TC-APP-023` | 窗口管理与平台应用生命周期命令 (window.minimize/maximize/close & app.quit/hide/hide_others/show_all) | `L2-app-sandbox` | `scripted` | `P1` | linux, macos, windows | app:7 |
 | `TC-APP-024` | 窗口无损重启与 App/UI/Core 三通道更新链路 (app.restart, app.check_updates, app.apply_ui_update, app.update, app.update_core) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | rpc:1, app:5, frames:1 |
 
-### F18: Drove Web 只读可观测工作台与 HTTP/SSE 联邦
-
-Localhost HTTP/1.1 + SSE server (`127.0.0.1:7799` / `H2_DROVE_PORT`) and React workbench (`drove-web/src/`): 7 pages (`dag`, `coordinator`, `tasks`, `workers`, `reviews`, `daemon`, `agents`), `Host` header & `window.__DROVE_TOKEN__` auth, `405 configured_in_app` enforcement on `PUT /api/agents` & `PUT /api/ai/config`, real-time SSE `/api/events`, `?on=<machine>` / `<machine>/<id>` SSH proxy (`drove.http_proxy`, `drove.web.open`), sanitized read-only Worktree Governance summary via `GET /api/health` (keeping `/api/worktrees` & `/api/worktrees/gc` `internal_admin`-only), Coordinator Awareness diagnostics bar (`coordinatorAwareness`), `PriorEvidence` & `SpecRevision` task panels, DAG `normalizeSnapshot` edge resolution, and `?mock=1` deterministic fallback.
-
-**Source globs**: `drove-web/src/**/*.ts`, `drove-web/src/**/*.tsx`, `drove-web/src/styles/*.css`, `drove-web/tests/**/*.ts`, `herdr-core/crates/herdr2/src/drove/http.rs`, `herdr-core/crates/herdr2/src/drove/remote.rs`
-
-| ID | Title | Tier | Mode | Priority | Platforms | Covers |
-| --- | --- | --- | --- | --- | --- | --- |
-| `TC-WEB-001` | Drove Web HTTP 安全边界：Host 校验、Token 鉴权与 405 只读策略 (Host header, __DROVE_TOKEN__ & 405 configured_in_app) | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:1 |
-| `TC-WEB-002` | Drove Web 7 页面导航、URL 路由与 Mock 模式渲染 E2E (Workbench 7 pages & ?mock=1 Playwright E2E) | `L3-web-e2e` | `hybrid` | `P0` | linux, macos, windows | rpc:1 |
-| `TC-WEB-003` | Drove Web DAG 边归一化与 Esc 浮层优先级交互 (normalizeSnapshot edge resolution & Esc overlay precedence) | `L3-web-e2e` | `scripted` | `P1` | linux, macos, windows | rpc:1 |
-| `TC-WEB-004` | Drove Web 实时 SSE /api/events 与切片分页加载 E2E (Live SSE streaming, item paging, verify-log & review-diff) | `L3-web-e2e` | `scripted` | `P0` | linux, macos, windows | rpc:1 |
-| `TC-WEB-005` | Drove Web Run 管理动作 E2E：暂停、恢复、重命名、排序与回收站 (Web Run pause/resume/rename/reorder/trash/restore/delete) | `L3-web-e2e` | `scripted` | `P1` | linux, macos, windows | rpc:1 |
-| `TC-WEB-006` | 跨机 SSH Drove Web 联邦代理与 $/drove_open_web 通知路由 (drove.http_proxy, ?on=<machine> & <machine>/<run_id>) | `L1-core-isolated` | `hybrid` | `P1` | linux, macos, windows | rpc:3 |
-
 ### F19: 跨仓协议契约、OpenRPC/App Commands/Defaults 一致性与双版本隔离
 
-Cross-repo static and contract invariants: `herdr-core/schema/h2.openrpc.json` (130 methods) in sync with `api.rs` & `cli.rs`; `herdr-app/src/commands.rs` (108 commands) in sync with `defaults/AGENTS.md` & `defaults/herdr.d.ts`; all 29 `defaults/mods/*` and 3 `defaults/frame/*` valid against `layouts/*.json` and `herdr2 check`; `drove-web/src/types.ts` aligned with `drove/types.rs` via `drove-web/tests/contracts_and_storage.test.ts`; and strict `herdr2`/`h2`/`H2_*`/`HERDR2_*` isolation from legacy `herdr`/`hc`/`HC_*`/`HERDR_*`.
+Cross-repo static and contract invariants: `herdr-core/schema/h2.openrpc.json` in sync with `api.rs` & `cli.rs`; `herdr-app/src/commands.rs` in sync with `defaults/AGENTS.md` & `defaults/herdr.d.ts`; all 29 `defaults/mods/*` and 3 `defaults/frame/*` valid against `layouts/*.json` and `herdr2 check`; and strict `herdr2`/`h2`/`H2_*`/`HERDR2_*` isolation from legacy `herdr`/`hc`/`HC_*`/`HERDR_*`.
 
-**Source globs**: `crates/herdr-proto/**`, `herdr-core/schema/h2.openrpc.json`, `herdr-app/src/commands.rs`, `herdr-app/defaults/AGENTS.md`, `herdr-app/defaults/herdr.d.ts`, `drove-web/src/types.ts`, `drove-web/tests/contracts_and_storage.test.ts`, `herdr-core/crates/herdr2/src/drove/types.rs`, `scripts/arch_guard.py`, `scripts/qa/sync_check.py`
+**Source globs**: `crates/herdr-proto/**`, `herdr-core/schema/h2.openrpc.json`, `herdr-app/src/commands.rs`, `herdr-app/defaults/AGENTS.md`, `herdr-app/defaults/herdr.d.ts`, `scripts/arch_guard.py`, `scripts/qa/sync_check.py`
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
-| `TC-CONTRACT-001` | 跨仓契约静态校验：OpenRPC 130 方法与 App Commands 108 命令一致性 (h2.openrpc.json <-> api.rs; commands.rs <-> AGENTS.md) | `L0-static` | `scripted` | `P0` | linux, macos, windows | rpc:1 |
-| `TC-CONTRACT-002` | 跨仓类型与布局静态契约：Layouts <-> Mods 与 Drove Web Types <-> Rust Types (Layouts/Mods & TS/Rust type alignment) | `L0-static` | `scripted` | `P0` | linux, macos, windows | - |
+| `TC-CONTRACT-001` | 跨仓契约静态校验：OpenRPC 与 App Commands 一致性 (h2.openrpc.json <-> api.rs; commands.rs <-> AGENTS.md) | `L0-static` | `scripted` | `P0` | linux, macos, windows | rpc:1 |
+| `TC-CONTRACT-002` | 跨端静态契约：Layouts <-> Mods 布局引用一致性 (Layouts/Mods alignment) | `L0-static` | `scripted` | `P0` | linux, macos, windows | - |
 | `TC-CONTRACT-003` | 双版本彻底隔离静态与运行时扫描 (Strict herdr2/H2_*/HERDR2_* vs legacy herdr/HC_*/HERDR_* isolation) | `L0-static` | `scripted` | `P0` | linux, macos, windows | rpc:2 |
 
 ### F20: 主从双 Agent 协同（Pair Mode，CLI/ACP 主副会话）

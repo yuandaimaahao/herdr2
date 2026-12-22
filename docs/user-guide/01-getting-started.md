@@ -54,7 +54,7 @@ Herdr2 包含两部分：**后台守护进程与 CLI（`h2`）** 和 **原生桌
   irm https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/app-install.ps1 | iex
   ```
 
-### 1.3 验证安装与注入 5 个配套 Skills
+### 1.3 验证安装与注入配套 Skills
 
 安装完成后，确保 `~/.local/bin`（macOS / Linux）或 `%LOCALAPPDATA%\Programs\h2` 与 `%LOCALAPPDATA%\Programs\herdr2`（Windows）已在 `PATH` 中，在新终端里执行：
 
@@ -68,7 +68,7 @@ h2 server start
 h2 server status
 ```
 
-**推荐顺手注入配套 Skills**：执行以下命令，将 **5 个内置配套技能**（`herdr2`、`drove`、`drove-add`、`drove-setup`、**`pair`**）自动安装到本机已检测到的编码助手（Antigravity、Claude Code、Codex、Grok、OpenCode、TRAE CLI、ZCode、Windsurf 等），让它们原生懂得用 `h2`、`/pair` 与 `/drove` 协作编排：
+**推荐顺手注入配套 Skills**：执行以下命令，将 **2 个内置配套技能**（`herdr2`、**`pair`**）自动安装到本机已检测到的编码助手（Antigravity、Claude Code、Codex、Grok、OpenCode、TRAE CLI、ZCode、Windsurf 等），让它们原生懂得用 `h2` 与 `/pair` 协作：
 
 ```bash
 h2 skill install --all
@@ -114,7 +114,7 @@ Herdr2 将整个系统拆分为两个解耦组件：
 > - **✨ 润色输入（`Ctrl+Alt+P`）**：在原生 CLI 终端、对话视图输入框与闪念清单里一键把口语化草稿原地改写为结构化工程 Prompt（支持 `Ctrl+Alt+U` 反悔撤销）；
 > - **上下文提示词预测（`Ctrl+Alt+G`）**：输入框为空时智能预测下一步指令，输入半句草稿时结合项目上下文自动补全（对话视图行内幽灵文本 `Tab` 采纳，CLI 弹窗选择填入且不自动误发）；
 > - **CLI 终端智能状态仲裁**：AI 优先精准判断终端里的编码工具是卡在待确认提问（`blocked`，配合 `BlockedHold` 防误跳）还是已完工（`done`）；
-> - **日常全链路提效**：右侧「变更」面板 **AI 生成提交说明**、「任务」面板 **AI 优化定时计划**、跨 Agent **接力/分叉摘要与智能推荐**、**Catch-up 回归简报**、**快照故障定位**与 **Drove 角色自动配置**。
+> - **日常全链路提效**：右侧「变更」面板 **AI 生成提交说明**、「任务」面板 **AI 优化定时计划**、跨 Agent **接力/分叉摘要与智能推荐**、**Catch-up 回归简报**与 **快照故障定位**。
 >
 > Core AI 采用轻量调用与按需缓存，单次开销极低；详细配置与功能说明见 [第 04 篇：全局 Core AI、润色与预测](./04-handoff-checkpoints-and-ai.md#1-全局-core-ai-助手herdr2-的必配核心中枢)。
 
@@ -137,11 +137,11 @@ Herdr2 将整个系统拆分为两个解耦组件：
 2. **左中「智能体（Agents）」实时状态栏**：
    - 汇聚所有活跃的 **CLI 智能体会话（`t*`）** 与交互式终端。
    - 自动按紧急程度分组置顶：**待确认（Blocked，红标 `!`） > 已完成（Done） > 运行中（Working） > 空闲（Idle）**。
-   - 如果某个主 Agent 绑定了 **`/pair` 副手** 或派生了子 Agent（含 Drove Worker），会在父节点下方折叠为树状子列表，点击左侧展开箭头即可查看。
+   - 如果某个主 Agent 绑定了 **`/pair` 副手** 或派生了子 Agent，会在父节点下方折叠为树状子列表，点击左侧展开箭头即可查看。
    - 顶部提供「速览」红标胶囊（快速跳转待处理会话）、回收站图标（误删会话可恢复）与历史入口。
 3. **左下「闪念清单（Flash Notes）」与全局入口**：
    - 随时按 `+` 记下一条灵感或待办，支持按**闪念组**分类管理、误删从回收站恢复、一键派发给在线 Agent，或直接点击 **「转为任务」** 送入右侧任务面板。
-   - 最底部固定「设置（`Ctrl+,`，含 CLI 智能体与迁移、IM 机器人、Drove 等）」与「添加主机（SSH）」入口。
+   - 最底部固定「设置（`Ctrl+,`，含 CLI 智能体与迁移、IM 机器人等）」与「添加主机（SSH）」入口。
 4. **顶部「标签栏」与右侧 5+1 研发面板开关**：
    - 左侧展示当前工作区的所有标签页（如 `dev-shell`、`tests`，以及以终端视图或对话视图打开的 CLI 智能体会话 `t1`、`t2`），支持点击 `+` 从菜单新建 Shell 或直接启动已安装的 AI CLI。
    - 右上角提供五大工作区研发面板开关：**文件（Files）**、**变更（Changes）**、**快照（Checkpoints）**、**会话（Sessions）**、**任务（Tasks）**（外加从窗格顶栏随时呼出的 **旁路讨论 Side Chat**），随开随关且按工作区记住状态。

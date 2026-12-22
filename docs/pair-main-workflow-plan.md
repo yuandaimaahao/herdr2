@@ -52,13 +52,13 @@ Hook 在[托管启动](../herdr-core/crates/herdr2/src/pty_adapters/launch.rs)�
 
 **确认是否绑定。** 查看 `h2 pair status --compact` 的 `bound`。启用新会话自动绑定或使用懒绑定时，即使没有手动添加副手、没有副手进程，也可能已绑定。
 
-**未绑定仍有开销。** 以托管 Codex 为例，事件触发时仍会启动 `h2`，将事件数据发给本机已有的 Core。[回调处理](../herdr-core/crates/herdr2/src/pty_adapters/hooks.rs)在提交提示和工具调用后可同步会话 ID、查找对话记录并保存元数据。压缩回调也服务于 Drove。回合结束的 `notify` 可保存含提示词的检查点，在 Git 仓库中写入 `refs/herdr2/checkpoints/…`。这些操作有进程启动、通信和磁盘开销。没有绑定和待发解绑通知时，不追加 Pair 提示、不派单。Drove 等独立功能仍可返回自己的上下文。
+**未绑定仍有开销。** 以托管 Codex 为例，事件触发时仍会启动 `h2`，将事件数据发给本机已有的 Core。[回调处理](../herdr-core/crates/herdr2/src/pty_adapters/hooks.rs)在提交提示和工具调用后可同步会话 ID、查找对话记录并保存元数据。压缩回调也复用同一会话归档。回合结束的 `notify` 可保存含提示词的检查点，在 Git 仓库中写入 `refs/herdr2/checkpoints/…`。这些操作有进程启动、通信和磁盘开销。没有绑定和待发解绑通知时，不追加 Pair 提示、不派单。其他独立功能仍可返回自己的上下文。
 
 本仓库的 [AGENTS.md](../AGENTS.md) 还要求主会话开工时执行一次 `h2 pair status --compact` 兜底。该检查独立于 Hook，解绑后仍可能看到这条只读命令。
 
 **移除副手。** [解绑成功](../herdr-core/crates/herdr2/src/pair/bindings.rs)后取消待发绑定提醒、清理 Pair 标签。若[解绑时已记录完整规则投递](../herdr-core/crates/herdr2/src/pair/retention.rs)（`fullSpecInjectedEpoch > 0`），[下一次有效提示](../herdr-core/crates/herdr2/src/pair/context.rs)最多返回一次 `unbound`，提醒主 Agent 停止派单。随后停止 Pair 注入。已进入对话历史的内容无法撤回。
 
-**优化目标。** 解绑时保留共享回调，避免干扰检查点、恢复、Drove、同项目的其他会话和中途重新绑定。无绑定且无待发通知时跳过 Pair 专属处理。优先检查高频 `PostToolUse`，会话身份和元数据未变化时避免重复查找与落盘。用回调次数、耗时和实际写入次数验证效果，单独检查返回内容。
+**优化目标。** 解绑时保留共享回调，避免干扰检查点、恢复、同项目的其他会话和中途重新绑定。无绑定且无待发通知时跳过 Pair 专属处理。优先检查高频 `PostToolUse`，会话身份和元数据未变化时避免重复查找与落盘。用回调次数、耗时和实际写入次数验证效果，单独检查返回内容。
 
 ### 2.4 主 Agent 如何得知副手已绑定
 
@@ -149,7 +149,7 @@ git diff --cached --stat
 | C | P0 · 主 Agent 协议与 Core | 对齐 [Pair Skill](../skills/pair/SKILL.md)、[Core 手册](../herdr-core/crates/herdr2/src/SKILL.md)、桌面手册和提示词。增加「用户指定副手但不可用」「中途绑定后简短确认」「脏仓提交后继续」示例。保留 Core 最终复查 | 不重复派单，不静默替代指定副手，不吞并用户改动。用户追问时能用任务记录说明谁做了什么 |
 | D | P0 · Core 与桌面端 | 按 2.1 完成冷启动恢复。通过 `binding.awareness.launchSource`，分别记录原启动来源、本次进程和有效回调。兼容存量会话的命令推断 | 原标签页立即恢复和延迟唤醒均能继续 Pair。退回 Shell 后手动启动时资格正确变化。诊断不泄露命令全文或用户提示 |
 | E | P1 · 任务交付与 QA | 串联从首次派单到合入的任务记录。补并发推进、变基换 SHA、重启中断、审批等待和回滚回归。收集真实协作样本 | 从 `taskId` 能还原各轮派单、回执、候选和最终决定。中断不重复执行，旧候选的验收结果不能直接用于新 SHA |
-| F | P1 · Core 与 QA | 按 2.3 降低未绑定和解绑后的回调开销 | 除一次性解绑通知外，无 Pair 注入或派单。保留会话切换识别、检查点、Drove 和重新绑定能力 |
+| F | P1 · Core 与 QA | 按 2.3 降低未绑定和解绑后的回调开销 | 除一次性解绑通知外，无 Pair 注入或派单。保留会话切换识别、检查点和重新绑定能力 |
 | G | P0 · Core、CLI、MCP 与主 Agent 协议 | 按 3.1 增加显式确认接口、提示标识和确认时间。同步 OpenRPC、命令文档、手册及兼容性测试 | 当前主会话可确认一次，重复请求幂等，过期请求无效。状态查询只读，确认和实际派单分别可查 |
 | H | P1 · 桌面端与 QA | 按 2.4 展示启动来源、最近有效回调类型和时间、绑定轮次、确认时间及本次派单编号。按缺失环节提供检查指引 | 能区分尚无触发机会、缺回调、待确认和派单受阻。提示不泄露原始命令或对话，不把空闲当故障 |
 
@@ -178,9 +178,9 @@ git diff --cached --stat
 
 **验证分层。** 在 Core 运行 Pair 单元测试和 `pair`、`pair_rebind`、`pair_reviewer`、`pair_ux` 集成测试。在 App 运行 Mod 和 Rust 测试。涉及 RPC 时同步 OpenRPC 和兼容性测试。按 [Pair QA 用例](../qa/cases/09-pair-mode.yaml) 在[隔离沙盒](../scripts/qa/sandbox.sh)做端到端验证。至少保留一次真实托管 CLI 的 Hook 投递与首次派单记录，以及一次 ACP 对照。模拟进程只验证启动识别。
 
-**Hook 沙盒实测（`ca9dffb3b`）。** Linux 下用模拟 Codex 执行托管启动参数中的真实调试版 `h2` 命令。未绑定且未启用 Drove 时，提交、工具调用后和压缩后三类回调都返回 `{}`。连续 50 次 `PostToolUse` 从启动命令到收到响应的中位数为 3.9 ms，P95 为 4.7 ms。单独触发 `notify` 后查到含测试提示词的首轮检查点。懒绑定并收到完整规则后解绑，下一次提交收到一次 `unbound`，再提交、压缩和继续提交均返回 `{}`。该样本不含真实 Codex 的调度耗时，尚未验证整机重启后的完整派单链路。
+**Hook 沙盒实测（`ca9dffb3b`）。** Linux 下用模拟 Codex 执行托管启动参数中的真实调试版 `h2` 命令。未绑定且未启用额外自动化时，提交、工具调用后和压缩后三类回调都返回 `{}`。连续 50 次 `PostToolUse` 从启动命令到收到响应的中位数为 3.9 ms，P95 为 4.7 ms。单独触发 `notify` 后查到含测试提示词的首轮检查点。懒绑定并收到完整规则后解绑，下一次提交收到一次 `unbound`，再提交、压缩和继续提交均返回 `{}`。该样本不含真实 Codex 的调度耗时，尚未验证整机重启后的完整派单链路。
 
-**此前验证。** 当天本地的手动启动限制通过 131 项 Pair 集成测试及桌面端测试。隔离 Bash、zsh 用模拟 Codex 验证了手动命令被拦截、托管恢复能绑定。Core 全量测试另有 13 项失败，涉及安装、Drove、远程机器、签名和更新，严格 Clippy 仍有未改动文件的报错。发布前分别复验并记录结论。
+**此前验证。** 当天本地的手动启动限制通过 131 项 Pair 集成测试及桌面端测试。隔离 Bash、zsh 用模拟 Codex 验证了手动命令被拦截、托管恢复能绑定。Core 全量测试另有 13 项失败，涉及安装、远程机器、签名和更新，严格 Clippy 仍有未改动文件的报错。发布前分别复验并记录结论。
 
 **评估方法。** 从首次有效投递机会起，分别统计规则返回、主 Agent 确认和查询兜底的次数与耗时，单列没有触发机会的空闲会话。对明确要求副手的任务，记录样本数、实际派单数、阻塞且说明原因的次数、重复派单和静默替代次数。另计授权到首次派单的耗时，区分等待用户、Git 准备和进程启动。验收样本中，手动启动绕过、过期回执生效、未经授权派单、重复派单、误提交和静默替代均应为零。直接完成的小任务和纯讨论不计入派单率。性能对照继续采用[上下文与交付质量计划](pair-context-plan.md)的评估方式。
 
@@ -193,13 +193,13 @@ git diff --cached --stat
 | A、D 启动与恢复 | 保存原启动来源。立即恢复和停放唤醒共用目录与会话选择，重建启动参数。原对话不可用时标记 `fresh_fallback`，阻止沿用旧绑定启动副手。手动启动的 CLI 即使经过恢复包装也仍受限 | [资格测试](../herdr-core/crates/herdr2/src/pair/eligibility.rs)、[多会话重启测试](../herdr-core/crates/herdr2/tests/keep.rs)、[恢复参数测试](../herdr-core/crates/herdr2/src/pty_adapters/hooks_tests.rs) |
 | B、G、H 投递与确认 | 精简状态保留 `binding.cwd`。在 `binding.awareness` 中分别报告启动来源、最近有效回调、确认标识和确认时间。CLI、MCP 支持主动确认，侧栏独立展示任务阶段。压缩后重新确认，原进程重连沿用确认 | [回调与回执测试](../herdr-core/crates/herdr2/tests/pair/codex_hooks.rs)、[桌面端测试](../herdr-app/scripts/pair_task.test.ts) |
 | C、E 分工与交付 | 同步主会话操作说明及示例。继续通过任务记录核对已有进度、候选和合入，确认绑定不会自动派单。复测现有并发、中断、审批、隔离变基和回滚流程 | [Pair 手册](../skills/pair/SKILL.md)、[任务分支交付](../herdr-core/crates/herdr2/tests/pair/branch_delivery.rs)、[中断恢复](../herdr-core/crates/herdr2/tests/pair/attempts.rs) |
-| F 未绑定与解绑 | 无绑定时跳过 Pair 规则构造，保留一次性解绑提示。Codex 工具回调检查已固定的会话和进程，身份未变时跳过重复查找与写入。保留会话切换、检查点与 Drove | [回调测试](../herdr-core/crates/herdr2/src/pty_adapters/tests.rs)、[QA 用例](../qa/cases/09-pair-mode.yaml) |
+| F 未绑定与解绑 | 无绑定时跳过 Pair 规则构造，保留一次性解绑提示。Codex 工具回调检查已固定的会话和进程，身份未变时跳过重复查找与写入。保留会话切换与检查点 | [回调测试](../herdr-core/crates/herdr2/src/pty_adapters/tests.rs)、[QA 用例](../qa/cases/09-pair-mode.yaml) |
 
 **恢复与过期回调。** 在 Linux 测试中模拟原进程和 Core 丢失，用两个已绑定的模拟 Claude 主会话分别验证立即恢复和停放唤醒。原地址保留，新进程的旧回执失效，首条提示返回完整规则，下一条返回简短状态，派单计数保持为零。另测仅重启 Core，原进程存活时重复确认返回原时间。新版 Hook 附带启动标识摘要，来自其他启动实例的回调被丢弃。兼容旧客户端时允许缺少摘要，此时无法仅凭回调区分同一会话 ID 下的新旧进程。
 
 **真实 CLI 沙盒。** 本机 Claude Code 由沙盒内的 Herdr2 启动。本地模拟模型在收到包含 Pair 标识的请求后，指示 CLI 通过 Bash 工具依次查询、确认、派单。模拟 ACP 副手向隔离分支提交 `work.txt` 并返回回执。测试程序核对文件内容、变更范围和候选 SHA，再在临时仓库合入。单次派单 `dp_c9e981da6188` 的回执为 `received`，合入的提交为 `aeecddff7188007f1de071be3d67c50f7374e97f`。沙盒已清理。另由 [ACP 主会话集成测试](../herdr-core/crates/herdr2/tests/pair.rs) 验证 MCP 确认。以上验证工具链和状态转换，未评估真实模型自主选择副手的概率。
 
-**未绑定时的实测。** 模拟 Codex 使用真实调试版命令，关闭 Drove，预热后连续触发 50 次 `PostToolUse`，均返回 `{}`。中位数 4.27 ms，P95 为 5.07 ms。观察到目标检查点与会话归档文件的修改时间均未变化，终端状态文件仍有更新。单独调用 `notify` 仍能生成包含测试提示的检查点。绑定后接收规则再解绑，下一条有效提示仅返回一次 `unbound`，后续无 Pair 内容。此处改善的是重复落盘，样本不足以证明单次延时下降。
+**未绑定时的实测。** 模拟 Codex 使用真实调试版命令，未启用额外自动化，预热后连续触发 50 次 `PostToolUse`，均返回 `{}`。中位数 4.27 ms，P95 为 5.07 ms。观察到目标检查点与会话归档文件的修改时间均未变化，终端状态文件仍有更新。单独调用 `notify` 仍能生成包含测试提示的检查点。绑定后接收规则再解绑，下一条有效提示仅返回一次 `unbound`，后续无 Pair 内容。此处改善的是重复落盘，样本不足以证明单次延时下降。
 
 **自动检查。** Core 单元测试通过 911 项，`pair`、`pair_rebind`、`pair_reviewer`、`pair_ux` 共通过 132 项，另有一项需 AOSP Harness 模板而跳过。`keep` 与 `m0` 各通过 12 项。桌面端 540 项 Mod 测试和 Rust 测试通过。命令文档、OpenRPC 和 QA 契约已同步。Core 全量复测仍有前述 13 项失败，严格 Clippy 在本轮未改动的文件上仍有报错。
 

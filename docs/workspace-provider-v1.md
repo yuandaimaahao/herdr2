@@ -1,12 +1,12 @@
 # Herdr2 工作区协议 v1
 
-Pair 与 Drove 共同使用工作区提供者。普通 Git 项目沿用内置实现。外部工具自行管理仓库布局、远端连接、锁、候选对象、构建任务和回执。Core 管理派单、隔离目录、审批和历史。
+Pair 使用工作区提供者。普通 Git 项目沿用内置实现。外部工具自行管理仓库布局、远端连接、锁、候选对象、构建任务和回执。Core 管理派单、隔离目录、审批和历史。
 
 ## 启用
 
 1. 外部工作区在主目录提供可执行文件 `.herdr2/workspace-provider`。入口及其上级目录不能是软链接。它拥有运行 Core 的用户权限，仅对可信项目启用。
 2. 审查入口和它调用的程序后，在 Core 所在机器的配置文件 `config.toml` 同目录维护 `workspace-providers.json`。Linux 默认位置为 `~/.config/herdr2/workspace-providers.json`，设置了 `XDG_CONFIG_HOME` 时使用其下的 `herdr2/`。将主目录的绝对物理路径加入 JSON 数组。保留原有条目。配置每次调用读取，授权范围仅为所列目录。更换该目录内的代码后仍然有效。
-3. 从主目录启动 Main。使用 `h2 pair dispatch --verify provider:check "任务说明"`，或按通常方式启动 Drove worktree 任务。声明了入口但未受信任、协议不兼容或能力缺失时停止准备。未配置授权时，Pair 仍可绑定，派单会返回原因。
+3. 从主目录启动 Main。使用 `h2 pair dispatch --verify provider:check "任务说明"`。声明了入口但未受信任、协议不兼容或能力缺失时停止准备。未配置授权时，Pair 仍可绑定，派单会返回原因。
 
 示例配置
 
@@ -14,7 +14,7 @@ Pair 与 Drove 共同使用工作区提供者。普通 Git 项目沿用内置实
 ["/home/dev/projects/alpha", "/opt/workspaces/phone"]
 ```
 
-升级前用原版本完成或撤销活跃候选。Pair 和 Drove 已停止直接调用旧版 `bin/harness`。旧工作区需要升级模板，审查并授权 v1 入口，再发起新任务。把派单脚本中的 `harness:check` 改为 `provider:check`。文件范围按提供者返回的逻辑路径填写，Core 不再自动省略 `aosp/` 前缀。
+升级前用原版本完成或撤销活跃候选。Pair 已停止直接调用旧版 `bin/harness`。旧工作区需要升级模板，审查并授权 v1 入口，再发起新任务。把派单脚本中的 `harness:check` 改为 `provider:check`。文件范围按提供者返回的逻辑路径填写，Core 不再自动省略 `aosp/` 前缀。
 
 缺少路由记录的旧隔离目录应保留并人工核对，不能直接交给新入口合入或清理。旧状态文件的 `harnessRepos`、`harnessBase` 和 `harnessHash` 在读取时可识别。新响应使用 `providerRepos`、`providerBase`、`providerHash`、`providerReverts` 和 `isExternal`。读取响应的脚本需要更新字段名。
 
@@ -37,14 +37,14 @@ Core 在主目录直接启动入口，每次传一个 UTF-8 JSON 参数。stdout
 | preflight | 无 | 检查绑定、分支、工具和连接 |
 | prepare | worktree、hints | 在指定位置创建隔离目录。可返回 workerHint、reviewHint、pathRoots。后者将独立目录的绝对路径映射到逻辑仓名。Core 在目录旁记录路由，不从副手文件中选择可执行程序 |
 | snapshot | worktree、可选 base | 返回 id、tree、target、repos、files。首次基线的 files 应为空。后续使用同一基线，不能移动正式分支 |
-| status | 可选 worktree、statOnly | 返回 treeSha、changedFiles、fileHashes、patch、truncated。用于 Drove 工作区观察 |
+| status | 可选 worktree、statOnly | 返回 treeSha、changedFiles、fileHashes、patch、truncated。用于工作区观察 |
 | diff | id、可选 from 和 path | 从固定对象生成 files、patch 和 truncated。from 表示前一轮清单 |
 | live | id、worktree、可选 path | 相对基线展示当前隔离区，返回值与 diff 相同 |
 | verify | id、worktree | 校验指定对象与工作区一致。通过只表示内容一致 |
 | merge | id、worktree | 仅合入指定版本。写入前检查每个目标，保存逐仓回执，避免重试重复合入 |
 | preview-rollback | id | 只读预检回滚 |
 | rollback | id | 仅撤销对应落地提交，返回 receipt 及 landed 中每仓的 before、after |
-| release | worktree、可选 id | 销毁指定隔离区。Pair 传入 id 时要求内容匹配。Drove 清理临时目录时可省略 id。保留历史查询所需对象 |
+| release | worktree、可选 id | 销毁指定隔离区。Pair 传入 id 时要求内容匹配。清理临时目录时可省略 id。保留历史查询所需对象 |
 
 id、tree 和每仓的 base、commit、tree 为 40 或 64 位小写十六进制标识。repos 按逻辑仓名索引。files 是包含 path 和 change 的对象数组，change 取 added、modified、deleted。target 表示目标分支。必须拒绝错误基线、来源变更和其他工作区的摘要。多仓操作中断时先查回执及实际状态，禁止推测成功。
 
@@ -98,7 +98,7 @@ Core 和提供者都在能力列表中声明 `repository-backends` 时，`prepar
 从 `herdr-core/` 执行以下命令。第一组使用独立测试提供者，覆盖信任、版本、能力、派单、审批和清理。第二组使用并列放置的 AOSP Harness 模板及临时 Git 子仓。
 
 ```bash
-cargo test --locked -p herdr2 --test pair --test drove --test drove_patch_guard workspace_provider
+cargo test --locked -p herdr2 --test pair workspace_provider
 HARNESS_TEMPLATE_DIR="$(realpath ../../aosp-harness/harness)" \
   cargo test --locked -p herdr2 --test pair harness::aosp_harness_ -- --include-ignored
 ```

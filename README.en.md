@@ -6,7 +6,7 @@
 
 Traditional terminal multiplexers (like tmux) keep shells alive, but trap AI coding conversations, code diffs, and permission approvals inside raw ANSI streams. Mainstream IDEs and desktop AI apps look friendly and persist chat history across restarts, yet still bind live local terminals and in-flight agents to the window lifecycle—closing or updating the window interrupts active processes, and you cannot seamlessly inspect or steer them from CLI, SSH, or mobile IM.
 
-**Herdr2** cleanly decouples a GPU-accelerated native desktop app (`herdr2`, built on GPUI + `libghostty-vt`) from a persistent background daemon (`h2`). In one window, you get the **100% native CLI Agent TUI experience** (Claude Code, Codex, Antigravity, ZCode, etc.), **headless structured ACP agents**, **1-to-1 `/pair` master/sub-agent collaboration**, a **global Core AI hub with in-place Prompt Polish & Contextual Prompt Prediction**, and **Drove multi-agent DAG orchestration** driven by a single `/drove` command. Close the window, hot-update the UI, or drop SSH—every terminal and agent keeps running uninterrupted in the background.
+**Herdr2** cleanly decouples a GPU-accelerated native desktop app (`herdr2`, built on GPUI + `libghostty-vt`) from a persistent background daemon (`h2`). In one window, you get the **100% native CLI Agent TUI experience** (Claude Code, Codex, Antigravity, ZCode, etc.), **headless structured ACP agents**, **1-to-1 `/pair` master/sub-agent collaboration**, and a **global Core AI hub with in-place Prompt Polish & Contextual Prompt Prediction**. Close the window, hot-update the UI, or drop SSH—every terminal and agent keeps running uninterrupted in the background.
 
 ![Herdr2 Workspace Overview](./docs/user-guide/images/02-workspace-overview.png)
 
@@ -44,7 +44,7 @@ Traditional terminal multiplexers (like tmux) keep shells alive, but trap AI cod
 
 - **✨ AI Prompt Polish (`Ctrl+Alt+P` / macOS `Cmd+Alt+P`)**: Reads live session context (working directory, recent turns, tool outputs, and CLI terminal tail) to rewrite rough spoken notes into structured, unambiguous engineering prompts—working **not only in ACP chat and Flash Notes, but directly in-place inside native CLI terminal input boxes** (supporting multi-line drafts, edit-conflict protection, instant undo via **`Ctrl+Alt+U`** / `Cmd+Alt+U`, and automatic global hotkey conflict fallback).
 - **Contextual Prompt Prediction (`Ctrl+Alt+G` / macOS `Cmd+Alt+G` / Pane Bar `Predict`)**: Suggests **Next prompts** when the input is empty and **Completes drafts** when typing. Renders inline ghost text inside ACP chat (`Tab` to accept, `Esc` to dismiss) and opens a zero-key-leakage `Prompt Predictions` popup over CLI PTY panes (`↑`/`↓` or `1`–`3`, `Tab`/`Enter` inserts into the CLI input box without auto-sending, `R` refreshes).
-- **Low-Latency Intelligence Everywhere**: Powers **AI-first `blocked` vs `done` terminal state arbitration (with `BlockedHold`)**, one-click **AI Commit Message generation**, **AI schedule optimization for Tasks**, **smart Handoff recommendations & summaries**, **semantic agent titles**, **Catch-up briefings (`agent.briefing`)**, **checkpoint failure bisecting**, and **one-click Drove role auto-setup**.
+- **Low-Latency Intelligence Everywhere**: Powers **AI-first `blocked` vs `done` terminal state arbitration (with `BlockedHold`)**, one-click **AI Commit Message generation**, **AI schedule optimization for Tasks**, **smart Handoff recommendations & summaries**, **semantic agent titles**, **Catch-up briefings (`agent.briefing`)**, and **checkpoint failure bisecting**.
 
 ### 3. Context Flow, Zero-Pollution Git Checkpoints & 5+1 Workspace Panels
 
@@ -61,23 +61,10 @@ Traditional terminal multiplexers (like tmux) keep shells alive, but trap AI cod
   - **Sessions**: Aggregates historical workspace sessions across all installed CLI agents (`h2 session ls`), with structured transcript preview and one-click resume in the current or a new pane.
   - **Tasks (`h2 cron` / `h2_cron` MCP)**: Manual tasks plus natural-language (`'every monday 9am'`, `'每天早上9点'`) and 5-field cron schedules for ACP & CLI agents, with `#1` task numbers, AI schedule optimization, auto-closing idle spawned sessions, and a run history recycle bin. **Flash Notes** also support **Flash Note Groups**, a recycle bin, and **one-click conversion into manual Tasks**.
 
-### 4. Drove Multi-Agent DAG Orchestration: Plan First, Then `/drove`
-
-No hand-authored `plan.yaml` or memorizing orchestration flags. After a 30-second one-click team setup in **Settings → Drove** (**Refresh Agents** + **AI Auto-Configure**):
-1. **Plan with your main agent first**, aligning on module boundaries and verification commands;
-2. Send **`/drove`**—your main agent becomes the Coordinator, turns the plan into a dependency-aware DAG, and dispatches specialized headless ACP sub-agents (`coder` / `tester` / `writer` / `illustrator` / `reviewer` / `researcher`);
-3. Need follow-up work mid-run or after completion? Send **`/drove-add`** to hot-append tasks reusing warm idle workers.
-
-Backed by battle-tested guardrails: **minimal 3-tool `drove-worker` MCP**, **`forkFrom` warm context fork**, **in-place 429 model failover (`h2 drove route --in-place`)**, **two-layer pre-tool role scope guard + OS-level role sandboxing** (Linux `bwrap` / macOS `sandbox-exec` / Windows Restricted Token), **`#ref` pointer-first context & `#contract` board**, **Git Worktree preflight & merge isolation**, **`static | breaker | hybrid` adversarial review with a 3-stage Review Circuit-Breaker**, and a grounded **`RunBriefing` narrator**.
-
-Includes the built-in **7-Tab Drove Web Workbench** (`http://127.0.0.1:7799`, try `?mock=1` for instant interactive demo data): **DAG Graph** · **Coordinator** · **Tasks** · **Workers** · **Reviews** · **Daemon Control Plane** · **Roles Matrix**.
-
-![Drove Web Live DAG Orchestration Canvas](./docs/user-guide/images/15-drove-web-dag.png)
-
-### 5. Multi-Machine Federation, Feishu / IM Bots, Hot-Reload UI & Unified Updates
+### 4. Multi-Machine Federation, Feishu / IM Bots, Hot-Reload UI & Unified Updates
 
 - **Feishu / Lark & IM Bots Bridge (`Settings → IM Bots` / `h2 im`)**: Scan a QR code for 1-click Feishu app creation (`h2 im login`) over official Feishu WS long connections (**zero public IP or webhook tunnel required**)—complete with Card 2.0 interactive permission approvals & question cards, streaming replies, inline image decoding, first-sender auto-allowlist, and `/sessions`, `/use`, `@a1 <msg>`, `/new`, `/diff`, `/stop` commands from your phone (Core `h2 im` also supports `feishu`, `wechat`, `qq`, and `telegram`).
-- **SSH Multi-Machine Federation**: Manage local, WSL, and remote Linux/macOS servers inside one window; `Ctrl+V` automatically syncs pasted screenshots to remote terminals, and Drove Web aggregates remote `<machine>/<run_id>` runs over SSE.
+- **SSH Multi-Machine Federation**: Manage local, WSL, and remote Linux/macOS servers inside one window; `Ctrl+V` automatically syncs pasted screenshots to remote terminals.
 - **Everything in the UI Is a Hot-Reloadable Local File**: Ships with `Herdr2`, `Terminals`, and `Herdr 98` layouts, 29 JS Mods, and 3 Frame screens; edits to `layouts/*.json`, `mods/*`, `keys.json`, and `themes/*.json` reload live without interrupting terminals (unoverridable escape hatch: `Ctrl+Alt+Shift+Esc`).
 - **Unified Local + SSH Updates & Zero-Conflict Coexistence**: One-click parallel local + remote SSH upgrades (`h2 update` / top-right Update / **AI Update**) with automatic `h2 skill sync` and ~200ms zero-restart UI bundle hot updates; isolated binaries (`h2` / `herdr2`) and config paths coexist cleanly alongside upstream `hc` / `herdr-app`.
 
@@ -105,7 +92,7 @@ Please read https://raw.githubusercontent.com/yuandaimaahao/herdr2/main/skills/h
 | **Headless Linux Server / Inside WSL** | `curl -fsSL https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/core-install.sh \| sh` (`h2` daemon & CLI only) |
 | **Windows (x64)** | In PowerShell: `irm https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/app-install.ps1 \| iex` (installs App into `%LOCALAPPDATA%\Programs\herdr2` and `h2` into `%LOCALAPPDATA%\Programs\h2`, no admin rights needed) |
 
-Verify your installation and inject the **5 bundled companion skills** (`herdr2`, `drove`, `drove-add`, `drove-setup`, `pair`—automatically kept up to date on future `h2 update` / OTA upgrades via `h2 skill sync`):
+Verify your installation and inject the **2 bundled companion skills** (`herdr2`, `pair`—automatically kept up to date on future `h2 update` / OTA upgrades via `h2 skill sync`):
 
 ```bash
 h2 --version && herdr2 --version
@@ -127,13 +114,12 @@ The full illustrated handbook (currently in Chinese, verified in an isolated QA 
 2. **[02. Workspaces, Terminals & Engineering Panels](./docs/user-guide/02-workspaces-and-terminals.md)** — Spaces/Tabs/Panes, shortcut cheat sheet, Ghostty PTY + `h2`, 5 right-side panels (`Files` with Markdown split & Mermaid, `Changes` with Git Log, `Checkpoints`, `Sessions`, `Tasks`) & Flash Note Groups
 3. **[03. Headless ACP Agents, Permissions & Pair Mode](./docs/user-guide/03-headless-acp-agents.md)** — 14 presets & managed adapters, structured chat & question cards, serialized Inbox & `--steer`, 4-level permissions, **`/pair` 1-to-1 sub-agent mode**, 11-tool built-in MCP
 4. **[04. Global Core AI, Polish & Prediction, Handoff & Checkpoints](./docs/user-guide/04-handoff-checkpoints-and-ai.md)** — **Essential Core AI hub**, **AI Prompt Polish (`Ctrl+Alt+P`) & Contextual Prediction (`Ctrl+Alt+G`)**, Handoff / Fork / Side-chat / Send Context, hidden Git Ref checkpoints
-5. **[05. Drove Multi-Agent DAG Orchestration](./docs/user-guide/05-drove-orchestration.md)** — One-click role setup, **Plan → `/drove` → `/drove-add` workflow**, `static | breaker | hybrid` review & Circuit-Breaker, full tour of all 7 Drove Web workbench tabs
-6. **[06. Remote Hosts, Feishu IM Bots, Customization & Automated QA](./docs/user-guide/06-remote-customization-and-qa.md)** — SSH multi-machine federation & unified updates, **1-click Feishu/Lark QR bridge**, 3 layouts & 29 hot-reloading Mods, `herdr2 do / shot` automation & isolated sandbox QA
+5. **[06. Remote Hosts, Feishu IM Bots, Customization & Automated QA](./docs/user-guide/06-remote-customization-and-qa.md)** — SSH multi-machine federation & unified updates, **1-click Feishu/Lark QR bridge**, 3 layouts & 29 hot-reloading Mods, `herdr2 do / shot` automation & isolated sandbox QA
 
 ### Architecture & References
 
-- [Herdr2 Architecture & Principles](./docs/herdr2-architecture-and-principles.md) · [Usage & Coexistence Guide](./docs/herdr2-usage-guide.md) · [Drove Architecture](./docs/drove-architecture.md)
-- [Core Runtime](./herdr-core/README.md) · [Desktop App](./herdr-app/README.md) · [Drove Web](./drove-web/README.md) · [Living QA Catalog (20 features / 98 cases)](./qa/CATALOG.md)
+- [Herdr2 Architecture & Principles](./docs/herdr2-architecture-and-principles.md) · [Usage & Coexistence Guide](./docs/herdr2-usage-guide.md)
+- [Core Runtime](./herdr-core/README.md) · [Desktop App](./herdr-app/README.md) · [Living QA Catalog](./qa/CATALOG.md)
 
 ---
 
@@ -141,12 +127,11 @@ The full illustrated handbook (currently in Chinese, verified in an isolated QA 
 
 ```text
 herdr2/
-├── herdr-core/       # Rust background daemon & CLI (h2 / herdr2-core): ACP, Pair, Cron, IM, Checkpoints, Core AI, Drove engine
+├── herdr-core/       # Rust background daemon & CLI (h2 / herdr2-core): ACP, Pair, Cron, IM, Checkpoints, Core AI
 ├── herdr-app/        # GPUI + libghostty-vt native desktop app, hot-reloading Layouts / 29 Mods / 3 Frame screens & OTA updater
-├── drove-web/        # 7-tab Drove visual orchestration workbench frontend (Vite + TypeScript)
-├── skills/           # Bundled Agent Skills (herdr2-install / drove / drove-add / drove-setup / pair / herdr2-qa / herdr2-release)
+├── skills/           # Bundled Agent Skills (herdr2-install / pair / herdr2-qa / herdr2-release)
 ├── docs/             # User Guide (docs/user-guide/) and architecture documentation
-├── qa/               # Living feature inventory (features.yaml), tiered cases, and generated CATALOG.md (20 features / 98 cases)
+├── qa/               # Living feature inventory (features.yaml), tiered cases, and generated CATALOG.md
 └── scripts/          # Local dev hot-sync (dev.sh / dev.ps1), release packaging, and isolated sandbox QA runner (scripts/qa/)
 ```
 
@@ -160,10 +145,7 @@ Prerequisites: Rust (workspace edition 2024), Zig (for building `ghostty-sys` in
 # 1. Build background daemon & CLI (herdr-core)
 cd herdr-core && cargo build --locked -p herdr2
 
-# 2. Build Drove Web static assets
-cd ../drove-web && npm install && npm run build
-
-# 3. Build native desktop app (herdr-app)
+# 2. Build native desktop app (herdr-app)
 cd ../herdr-app && cargo build --locked
 ```
 
@@ -171,13 +153,12 @@ The root [justfile](./justfile) provides incremental dev, hot-reload, and zero-p
 
 ```bash
 just dev-ui                     # Zero-compile hot-reload for JS Mods / Layouts / Themes
-just dev-web                    # Live watch build for Drove Web
 just dev-core                   # Incremental build of herdr-core with zero-downtime h2 server restart
 just dev-app                    # Incremental build of herdr-app & window relaunch (terminals stay alive)
 just hot-sync all               # One-command WSL + Windows hot-sync build & deploy
 just test                       # Full test suite across scripts, herdr-core, and herdr-app
 just qa-drift                   # Verify 0-drift sync between code contracts and QA catalog
-just qa-run --tier L0,L1,L2,L3  # Run tiered automated QA regression & screenshots in an isolated sandbox
+just qa-run --tier L0,L1,L2     # Run tiered automated QA regression & screenshots in an isolated sandbox
 ```
 
 ---
@@ -195,7 +176,7 @@ Herdr laid an extraordinarily clean and solid foundation for Herdr2, including:
 - The **GPUI + `libghostty-vt`** native cross-platform terminal experience and **Space / Tab / Pane** workspace model;
 - The **"everything in the UI is a hot-reloadable local file"** customization philosophy (Layouts, Mods, Keys, Themes) and clean **SSH multi-machine federation**.
 
-Herdr2 builds upon this foundation to explore headless ACP v1 agents, `/pair` 1-to-1 master/sub-agent collaboration, inline permission & interactive question arbitration, a global Core AI hub (in-place Prompt Polish & Contextual Prompt Prediction), cross-model context flows (Handoff / Fork / Side-chat / Send Context), hidden Git Ref checkpoints, scheduled Tasks & Feishu IM mobile bridging, native Drove multi-agent DAG orchestration, and a 7-tab live observability Web workbench—while deliberately keeping all binaries, config paths, and runtime sessions isolated from upstream Herdr so both can coexist seamlessly. If you enjoy Herdr2's native desktop and terminal design, please check out and support the original **[Herdr](https://github.com/herdrdev/herdr-app)** project!
+Herdr2 builds upon this foundation to explore headless ACP v1 agents, `/pair` 1-to-1 master/sub-agent collaboration, inline permission & interactive question arbitration, a global Core AI hub (in-place Prompt Polish & Contextual Prompt Prediction), cross-model context flows (Handoff / Fork / Side-chat / Send Context), hidden Git Ref checkpoints, and scheduled Tasks & Feishu IM mobile bridging—while deliberately keeping all binaries, config paths, and runtime sessions isolated from upstream Herdr so both can coexist seamlessly. If you enjoy Herdr2's native desktop and terminal design, please check out and support the original **[Herdr](https://github.com/herdrdev/herdr-app)** project!
 
 ### Other Key Open-Source Projects
 

@@ -25,7 +25,6 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 QA_DIR = REPO_ROOT / "qa"
 SANDBOX_SH = REPO_ROOT / "scripts" / "qa" / "sandbox.sh"
 SYNC_CHECK_PY = REPO_ROOT / "scripts" / "qa" / "sync_check.py"
-WEB_PROBE_PY = REPO_ROOT / "scripts" / "qa" / "web_probe.py"
 FAKE_ACP_PY = REPO_ROOT / "herdr-core" / "crates" / "herdr2" / "tests" / "fake_acp_agent.py"
 
 
@@ -826,10 +825,10 @@ class QARunner:
             fn=l1_11,
         )
 
-        # 12. h2 drove status/quick/wait/complete + h2 ai status/test
+        # 12. h2 ai status/test
         def l1_12() -> dict[str, Any]:
             with MockOpenAIServer() as mock_ai:
-                with tempfile.TemporaryDirectory(prefix="herdr2-qa-drove-") as td:
+                with tempfile.TemporaryDirectory(prefix="herdr2-qa-ai-") as td:
                     ai_cfg_path = pathlib.Path(td) / "ai.json"
                     ai_cfg_path.write_text(
                         json.dumps(
@@ -847,18 +846,16 @@ class QARunner:
                     ai_test = self.sandbox.h2_json(["ai", "test"])
                     assert ai_st is not None and ai_test is not None, f"ai status/test failed: {ai_st} / {ai_test}"
 
-                    drove_st = self.sandbox.h2_json(["drove", "status"])
-                    assert isinstance(drove_st, dict), f"drove status invalid: {drove_st}"
                     return {
-                        "summary": f"h2 ai status/test (mock {mock_ai.base_url}) + h2 drove status verified",
+                        "summary": f"h2 ai status/test (mock {mock_ai.base_url}) verified",
                     }
 
         self.record(
-            check_id="L1-12-drove-ai",
+            check_id="L1-12-ai",
             tier="L1",
-            title="h2 drove status & h2 ai status/test against local Mock OpenAI",
-            command="sandbox.sh h2 ai settings-set/status/test + drove status",
-            features=["F10", "F11"],
+            title="h2 ai status/test against local Mock OpenAI",
+            command="sandbox.sh h2 ai settings-set/status/test",
+            features=["F12"],
             fn=l1_12,
         )
 
@@ -905,11 +902,10 @@ class QARunner:
 
             self.sandbox.app(["do", "app.language", "--language", "en"])
             self.sandbox.app(["do", "app.theme", "--name", "paper"])
-            self.sandbox.app(["do", "app.settings", "--section", "drove"])
-            time.sleep(0.4)
-            take_shot("03-settings-drove.png")
-
             self.sandbox.app(["do", "app.settings", "--section", "ai"])
+            time.sleep(0.4)
+            take_shot("03-settings-ai.png")
+
             self.sandbox.app(["do", "overlay.close"], check=False)
             self.sandbox.app(["do", "app.palette"])
             self.sandbox.app(["do", "app.palette"])
@@ -943,39 +939,6 @@ class QARunner:
             command="sandbox.sh app-up + app do ... + app shot + sandbox.sh invariants",
             features=["F12", "F13", "F14"],
             fn=l2_app_flow,
-        )
-
-    # ---------------- L3 ----------------
-    def run_l3(self) -> None:
-        if "L3" not in self.tiers:
-            return
-        self.ensure_core()
-
-        def l3_web_probe() -> dict[str, Any]:
-            url = self.sandbox.run(["drove-url"], check=True).stdout.strip()
-            proc = subprocess.run(
-                [sys.executable, str(WEB_PROBE_PY), "--url", url, "--out-dir", str(self.evidence_dir)],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-                timeout=90,
-            )
-            evidence: list[str] = []
-            for fname in ("drove-web-live.png", "drove-web-mock.png", "web_probe.json"):
-                fp = self.evidence_dir / fname
-                if fp.is_file():
-                    evidence.append(str(fp.relative_to(self.report_dir)))
-            if proc.returncode != 0:
-                raise RuntimeError(f"web_probe.py failed (rc={proc.returncode}): {(proc.stdout or proc.stderr)[-800:]}")
-            return {"summary": f"Drove Web probe passed at {url}", "evidence": evidence}
-
-        self.record(
-            check_id="L3-drove-web-probe",
-            tier="L3",
-            title="Drove Web HTTP/SSE/405 contract & headless Chrome CDP probe",
-            command="python3 scripts/qa/web_probe.py --url <sandbox-url> --out-dir <evidence>",
-            features=["F15"],
-            fn=l3_web_probe,
         )
 
     # ---------------- L4 ----------------
@@ -1204,7 +1167,7 @@ def parse_csv(val: str | None) -> set[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Layered Herdr2 QA test runner (L0..L4)")
-    parser.add_argument("--tier", default="L0,L1,L2,L3", help="Comma-separated tiers (L0,L1,L2,L3,L4)")
+    parser.add_argument("--tier", default="L0,L1,L2", help="Comma-separated tiers (L0,L1,L2,L4)")
     parser.add_argument("--feature", default=None, help="Comma-separated feature IDs (e.g. F01,F03)")
     parser.add_argument("--case", default=None, help="Comma-separated case/check IDs (e.g. TC-001)")
     parser.add_argument("--since", default=None, help="Git ref for change-impact filtering via sync_check.py")
@@ -1248,7 +1211,6 @@ def main() -> int:
         runner.run_l0()
         runner.run_l1()
         runner.run_l2()
-        runner.run_l3()
         runner.run_l4()
     finally:
         runner.cleanup()

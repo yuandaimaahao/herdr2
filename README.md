@@ -6,7 +6,7 @@
 
 传统终端复用器（如 tmux）擅长持久托管 Shell，却把 AI 编程工具的对话、代码 diff 和审批卡死在 ANSI 字符流里；主流 IDE 或 AI 桌面工具虽然可视化友好且能保存历史会话，但运行中的本地终端与 Agent 仍与窗口生命周期绑定——关窗重启会中断进程，也难以脱离 GUI 从 CLI / SSH 或手机 IM 直接查看和操控。
 
-**Herdr2** 将高性能原生 GPU 桌面端（`herdr2`，GPUI + `libghostty-vt`）与后台持久守护进程（`h2`）彻底解耦：让你在同一个窗口里**原汁原味运行 Claude Code / Codex / Antigravity / ZCode 等原生 CLI Agent**、并行调度**无头结构化 ACP 智能体**、一键绑定 **`/pair` 主从 1v1 副手**、借助**全局 Core AI 实现原地「润色输入」与「上下文提示词预测」**，并用一句 **`/drove`** 指挥一整支带权限护栏与异构审查的 AI 工程小队。关闭窗口、热更新界面甚至断开 SSH，所有终端与智能体仍在后台持续运行。
+**Herdr2** 将高性能原生 GPU 桌面端（`herdr2`，GPUI + `libghostty-vt`）与后台持久守护进程（`h2`）彻底解耦：让你在同一个窗口里**原汁原味运行 Claude Code / Codex / Antigravity / ZCode 等原生 CLI Agent**、并行调度**无头结构化 ACP 智能体**、一键绑定 **`/pair` 主从 1v1 副手**，并借助**全局 Core AI 实现原地「润色输入」与「上下文提示词预测」**。关闭窗口、热更新界面甚至断开 SSH，所有终端与智能体仍在后台持续运行。
 
 ![Herdr2 主工作台全景](./docs/user-guide/images/02-workspace-overview.png)
 
@@ -44,7 +44,7 @@
 
 - **✨ AI 润色输入（`Ctrl+Alt+P` / macOS `Cmd+Alt+P`）**：结合当前工作目录、近期对话轮次与终端屏幕上下文，把碎片化口语一键改写成结构清晰、含约束的工程指令——**不仅支持 ACP 对话框与闪念清单，更支持在原生 CLI 终端输入框内直接原地替换**（支持多行与防误覆盖保护，按 **`Ctrl+Alt+U`** / `Cmd+Alt+U` 一秒反悔还原，系统热键冲突时自动避让）。
 - **上下文提示词预测（`Ctrl+Alt+G` / macOS `Cmd+Alt+G` / 窗格顶栏 `预测`）**：输入框为空时结合会话进展智能推荐**下一步指令（Next prompt）**；已有草稿时自动执行**上下文补全（Complete draft）**。ACP 对话框内直接渲染行内幽灵文本（`Tab` 采纳、`Esc` 取消）；原生 CLI 终端弹出零按键泄漏的 `Prompt Predictions` 悬浮窗（`↑`/`↓` 或 `1`–`3` 选择，`Tab`/`Enter` 填入 CLI 输入框而不自动发送，`R` 刷新）。
-- **全链路低延迟智能赋能**：同时驱动 **AI 优先 `blocked` / `done` 终端状态仲裁（含 `BlockedHold` 防误跳）**、右侧变更面板 **AI 一键生成 Commit Message**、**定时任务自然语言时间计划 AI 优化**、**接力智能推荐与交接摘要**、**智能体语义标题**、**Catch-up 回归简报（`agent.briefing`）**、**快照故障定位**与 **Drove 角色一键配置**。
+- **全链路低延迟智能赋能**：同时驱动 **AI 优先 `blocked` / `done` 终端状态仲裁（含 `BlockedHold` 防误跳）**、右侧变更面板 **AI 一键生成 Commit Message**、**定时任务自然语言时间计划 AI 优化**、**接力智能推荐与交接摘要**、**智能体语义标题**、**Catch-up 回归简报（`agent.briefing`）**与 **快照故障定位**。
 
 ### 3. 上下文自由流转、零污染 Git 快照与右侧 5+1 研发面板
 
@@ -61,23 +61,10 @@
   - **会话（Sessions）**：跨本机全部已安装 CLI Agent（`h2 session ls`）聚合当前目录历史会话，支持结构化预览并在当前或新窗格一键恢复。
   - **任务（Tasks / `h2 cron`）**：支持手动任务、自然语言（如 `'每天早上9点'`、`'工作日 9:30'`）与 5 段式 Cron 定时编排 ACP / CLI Agent（带 `#1` 唯一编号、空闲临时会话自动清理与运行历史回收站）；左下角**闪念清单**支持**闪念组**、回收站及**一键「转为任务」**。
 
-### 4. Drove 多智能体 DAG 编排：先 Plan，再 `/drove`
-
-无需手写 `plan.yaml` 或背诵调度命令——在「设置 → Drove」点击 **「刷新 Agent」+「AI 一键配置」** 配好角色团队后：
-1. **先和主力 Agent 聊清方案（Plan）**，对齐模块拆分与验收命令；
-2. 发一句 **`/drove`**，主 Agent 自动拆解并行 DAG 并派生专业无头子智能体（`coder` / `tester` / `writer` / `illustrator` / `reviewer` / `researcher`）并发施工；
-3. 中途或完工后想加需求，发一句 **`/drove-add`** 热追加任务，直接复用热待命（warm idle）Worker。
-
-内置硬核工程保障：**极简 3 工具 `drove-worker` MCP**、**`forkFrom` 热上下文继承**、**429 限流同 Adapter 原地保会话切模型**、**事前工具拦截 + OS 级角色沙盒**（Linux `bwrap` / macOS `sandbox-exec` / Windows Restricted Token）、**`#ref` 指针优先上下文与 `#contract` 共享契约槽**、**Git Worktree 并发隔离与合并**、**`static | breaker | hybrid` 异构破坏性证伪审查 + 三段式 Review 熔断机制**，以及带强制真实 ID 验真的 **`RunBriefing` 全局叙事简报**。
-
-配套内置 **Drove Web 7 大可视化工作台**（`http://127.0.0.1:7799`，支持 `?mock=1` 零门槛演示数据）：**编排图** · **编排者** · **任务** · **Worker** · **审查** · **Daemon 控制面** · **角色路由矩阵**。
-
-![Drove Web 实时 DAG 编排画布](./docs/user-guide/images/15-drove-web-dag.png)
-
-### 5. 多机合一、飞书 IM 远程桥接、文件级热定制与统一升级
+### 4. 多机合一、飞书 IM 远程桥接、文件级热定制与统一升级
 
 - **飞书 / Lark 机器人远程桥接（设置 → IM 机器人 / `h2 im`）**：点击「📱 扫码一键创建应用」即可完成飞书机器人配对，基于官方 WS 长连接**无需公网 IP 或内网穿透**；支持 Card 2.0 交互式权限审批与问题回答卡片、流式回复、行内图片直传，以及在手机上用 `/sessions`、`/use`、`@a1 <msg>`、`/new`、`/diff`、`/stop` 随时随地操控家里或公司的 Agent（Core `h2 im` 同时支持 `feishu` / `wechat` / `qq` / `telegram`）。
-- **SSH 多机联邦**：将本机、WSL 与远程 Linux / macOS 服务器统一汇入同一桌面窗口；远程终端支持 `Ctrl+V` 自动同步剪贴板图片，Drove Web 自动聚合远端 `<machine>/<run_id>` 实时事件流。
+- **SSH 多机联邦**：将本机、WSL 与远程 Linux / macOS 服务器统一汇入同一桌面窗口；远程终端支持 `Ctrl+V` 自动同步剪贴板图片。
 - **一切界面皆可热重载本地文件**：内置 `Herdr2` / `Terminals` / `Herdr 98` 三套布局、29 个 JS Mods 与 3 个 Frame 屏幕，修改后秒级热生效、不中断任何终端（永不失效逃生舱：`Ctrl+Alt+Shift+Esc`）。
 - **本机 + 远端统一一键升级 & 零冲突共存**：右上角 Update 按钮 / `h2 update` 支持本机与已配对 SSH 主机并行升级（含可选 **AI Update**），升级后自动执行 `h2 skill sync` 同步已安装技能，并提供约 200ms 免重启 UI 热更新；独立二进制名（`h2` / `herdr2`）与配置目录可与原版 `hc` / `herdr-app` 长期并行共存。
 
@@ -105,7 +92,7 @@
 | **无头 Linux 服务器 / WSL 内部** | `curl -fsSL https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/core-install.sh \| sh`（仅安装 `h2` 守护进程与 CLI） |
 | **Windows（x64）** | 在 PowerShell 运行 `irm https://github.com/yuandaimaahao/herdr2/releases/download/ota-latest/app-install.ps1 \| iex`（自动安装桌面端至 `%LOCALAPPDATA%\Programs\herdr2`、`h2` 至 `%LOCALAPPDATA%\Programs\h2`，无需管理员权限） |
 
-安装完成后验证环境并注入 **5 个内置配套 Skills**（`herdr2`、`drove`、`drove-add`、`drove-setup`、`pair`，后续升级会自动通过 `h2 skill sync` 保持同步）：
+安装完成后验证环境并注入 **2 个内置配套 Skills**（`herdr2`、`pair`，后续升级会自动通过 `h2 skill sync` 保持同步）：
 
 ```bash
 h2 --version && herdr2 --version
@@ -127,13 +114,12 @@ h2 skill install --all
 2. **[02. 工作区、终端与研发面板](./docs/user-guide/02-workspaces-and-terminals.md)** — 工作区/标签页/分栏、核心快捷键速查、Ghostty 真终端与 `h2` 托管、右侧 5 大面板（文件/Markdown+Mermaid、变更+Git Log、快照、历史会话、定时任务）与闪念组
 3. **[03. 无头 ACP 智能体、权限控制与 Pair 副手](./docs/user-guide/03-headless-acp-agents.md)** — 14 种内置预设与托管适配器、结构化对话与提问卡片、串行 Inbox 与 `--steer`、四档权限审批、**`/pair` 主从 1v1 双 Agent 协同**、内置 11 工具 MCP
 4. **[04. 全局 Core AI、润色与预测、接力与快照](./docs/user-guide/04-handoff-checkpoints-and-ai.md)** — **必配 Core AI 中枢**、**AI 润色输入（`Ctrl+Alt+P`）与上下文提示词预测（`Ctrl+Alt+G`）**、接力/分叉/旁路/发送上下文、隐藏 Git Ref 快照与故障定位
-5. **[05. Drove 多智能体 DAG 编排](./docs/user-guide/05-drove-orchestration.md)** — 桌面角色一键配置、**先 Plan 再 `/drove` 编排**、`/drove-add` 热追单、`static | breaker | hybrid` 审查与熔断协议、Drove Web 7 大工作台全览
-6. **[06. 远程主机、飞书 IM 机器人、深度定制与自动化自检](./docs/user-guide/06-remote-customization-and-qa.md)** — SSH 多机联邦与并行升级、**飞书 / Lark 扫码桥接**、三套布局与 29 个 Mods 热重载、`herdr2 do / shot` 自动化与隔离沙盒 QA 框架
+5. **[06. 远程主机、飞书 IM 机器人、深度定制与自动化自检](./docs/user-guide/06-remote-customization-and-qa.md)** — SSH 多机联邦与并行升级、**飞书 / Lark 扫码桥接**、三套布局与 29 个 Mods 热重载、`herdr2 do / shot` 自动化与隔离沙盒 QA 框架
 
 ### 架构与参考文档
 
-- [Herdr2 架构与实现原理](./docs/herdr2-architecture-and-principles.md) · [使用与共存指南](./docs/herdr2-usage-guide.md) · [Drove 编排架构](./docs/drove-architecture.md)
-- [Core 运行时](./herdr-core/README.md) · [桌面端](./herdr-app/README.md) · [Drove Web](./drove-web/README.md) · [QA 活体测试目录（20 项特性 / 98 用例）](./qa/CATALOG.md)
+- [Herdr2 架构与实现原理](./docs/herdr2-architecture-and-principles.md) · [使用与共存指南](./docs/herdr2-usage-guide.md)
+- [Core 运行时](./herdr-core/README.md) · [桌面端](./herdr-app/README.md) · [QA 活体测试目录](./qa/CATALOG.md)
 
 ---
 
@@ -141,12 +127,11 @@ h2 skill install --all
 
 ```text
 herdr2/
-├── herdr-core/       # Rust 后台守护进程与 CLI（h2 / herdr2-core）：ACP、Pair、Cron、IM、快照、Core AI、Drove 引擎
+├── herdr-core/       # Rust 后台守护进程与 CLI（h2 / herdr2-core）：ACP、Pair、Cron、IM、快照与 Core AI
 ├── herdr-app/        # GPUI + libghostty-vt 原生桌面端、热重载 Layouts / 29 Mods / 3 Frame 屏幕与 OTA 更新
-├── drove-web/        # Drove 7 页签可视化编排工作台前端（Vite + TypeScript）
-├── skills/           # 内置配套 Agent Skills（herdr2-install / drove / drove-add / drove-setup / pair / herdr2-qa / herdr2-release）
+├── skills/           # 内置配套 Agent Skills（herdr2-install / pair / herdr2-qa / herdr2-release）
 ├── docs/             # 用户使用手册（docs/user-guide/）与架构设计文档
-├── qa/               # 活体功能清单（features.yaml）、分层用例与自动生成的 CATALOG.md（20 项特性 / 98 用例）
+├── qa/               # 活体功能清单（features.yaml）、分层用例与自动生成的 CATALOG.md
 └── scripts/          # 本地开发热同步（dev.sh / dev.ps1）、发布打包与隔离沙盒 QA 运行器（scripts/qa/）
 ```
 
@@ -160,10 +145,7 @@ herdr2/
 # 1. 构建后台守护进程与 CLI（herdr-core）
 cd herdr-core && cargo build --locked -p herdr2
 
-# 2. 构建 Drove Web 静态产物
-cd ../drove-web && npm install && npm run build
-
-# 3. 构建原生桌面应用（herdr-app）
+# 2. 构建原生桌面应用（herdr-app）
 cd ../herdr-app && cargo build --locked
 ```
 
@@ -171,13 +153,12 @@ cd ../herdr-app && cargo build --locked
 
 ```bash
 just dev-ui                     # 零编译热重载 JS Mods / Layouts / 主题
-just dev-web                    # Drove Web 前端实时监听构建
 just dev-core                   # 增量编译 herdr-core 并零中断重启 h2 server
 just dev-app                    # 增量编译 herdr-app 并重启窗口（后台终端不中断）
 just hot-sync all               # WSL + Windows 一键热同步构建与部署
 just test                       # 运行 scripts、herdr-core 与 herdr-app 全量测试
 just qa-drift                   # 校验代码契约与 QA 用例目录同步（0 漂移）
-just qa-run --tier L0,L1,L2,L3  # 在完全隔离沙盒中运行分层自动化 QA 回归与截图
+just qa-run --tier L0,L1,L2     # 在完全隔离沙盒中运行分层自动化 QA 回归与截图
 ```
 
 ---
@@ -195,7 +176,7 @@ Herdr 在设计理念与工程实现上为 Herdr2 奠定了极其坚实而优雅
 - 基于 **GPUI + `libghostty-vt`** 精心打磨的高性能原生跨平台终端桌面体验，以及 **Space / Tab / Pane** 清晰的工作区组织模型；
 - 极具创造力的 **「一切界面皆本地可热重载文件」**（Layouts、Mods、Keys 与 Themes）定制体系，以及简洁直观的 **SSH 多机联邦** 设计。
 
-Herdr2 在此基础上进一步探索了无头 ACP v1 智能体平面、`/pair` 主从 1v1 双 Agent 协同、行内权限与交互提问仲裁、全局 Core AI（原地「润色输入」与「上下文提示词预测」）、跨模型上下文流转（接力/分叉/旁路/发送上下文）、隐藏 Git Ref 轮次快照、定时任务与飞书 IM 远程桥接、原生 Drove 多智能体 DAG 编排及 7 页签可观测 Web 工作台等方向，并刻意保持与原版 Herdr 的命名与运行环境完全隔离，以示对上游项目的尊重并方便用户并行体验。如果你喜欢 Herdr2 的原生桌面与终端设计，请一定去关注并支持原版 **[Herdr](https://github.com/herdrdev/herdr-app)** 项目！
+Herdr2 在此基础上进一步探索了无头 ACP v1 智能体平面、`/pair` 主从 1v1 双 Agent 协同、行内权限与交互提问仲裁、全局 Core AI（原地「润色输入」与「上下文提示词预测」）、跨模型上下文流转（接力/分叉/旁路/发送上下文）、隐藏 Git Ref 轮次快照、定时任务与飞书 IM 远程桥接等方向，并刻意保持与原版 Herdr 的命名与运行环境完全隔离，以示对上游项目的尊重并方便用户并行体验。如果你喜欢 Herdr2 的原生桌面与终端设计，请一定去关注并支持原版 **[Herdr](https://github.com/herdrdev/herdr-app)** 项目！
 
 ### 其他关键开源项目
 

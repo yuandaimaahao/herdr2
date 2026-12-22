@@ -1,11 +1,11 @@
 ---
 name: herdr2-install
-description: "Install or upgrade the Herdr2 desktop app, h2 core CLI/daemon, and all 5 Herdr2 companion skills (`herdr2`, `drove`, `drove-add`, `drove-setup`, `pair`) on macOS, Linux, Windows, or WSL directly from GitHub Releases. Use when the user asks to install Herdr2, set up h2, download Herdr2 from GitHub, or fix a Herdr2 installation."
+description: "Install or upgrade the Herdr2 desktop app, h2 core CLI/daemon, and bundled Herdr2 companion skills (`herdr2`, `pair`) on macOS, Linux, Windows, or WSL directly from GitHub Releases. Use when the user asks to install Herdr2, set up h2, download Herdr2 from GitHub, or fix a Herdr2 installation."
 ---
 
 # Herdr2 One-Stop Agent Installer Skill
 
-Follow these exact steps to install **Herdr2** (desktop app + `h2` core daemon + 5 companion skills) cleanly on the user's machine from the official website (`https://herdr2.work`) and GitHub Releases (`https://github.com/yuandaimaahao/herdr2`).
+Follow these exact steps to install **Herdr2** (desktop app + `h2` core daemon + bundled companion skills) cleanly on the user's machine from the official website (`https://herdr2.work`) and GitHub Releases (`https://github.com/yuandaimaahao/herdr2`).
 
 ## Step 1: Detect Platform & Architecture
 
@@ -97,9 +97,9 @@ h2 server status
 herdr2 --version
 ```
 
-## Step 4: Install All 5 Herdr2 Companion Skills into Local Agents
+## Step 4: Install Herdr2 Companion Skills into Local Agents
 
-Install the 5 bundled companion skills (`herdr2`, `drove`, `drove-add`, `drove-setup`, and `pair`) into all detected coding agents (Antigravity, Claude Code, Codex, Grok, OpenCode, TRAE CLI, ZCode, Windsurf, etc.):
+Install the bundled companion skills (`herdr2` and `pair`) into all detected coding agents (Antigravity, Claude Code, Codex, Grok, OpenCode, TRAE CLI, ZCode, Windsurf, etc.):
 
 ```bash
 h2 skill install --all

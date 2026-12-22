@@ -153,8 +153,8 @@ flowchart TB
 1. **最小侵入替换 `hc::Core`**
    - 将 [`herdr-app/src/hc.rs`](../herdr-app/src/hc.rs) 底层委托给 `herdr_mux::CoreMux`，保持 `AppWindow`、`Terminal` 与 JS Mods 调用的 `core.call(...)`、`core.attach(...)` 签名不变。
    - 终端分屏 `Terminal::attach("ubuntu-wsl/t11w")` 时，`CoreMux` 直接在 `ubuntu-wsl` 直连管道上开启终端字节流 Channel（省去 `herdr-app -> Win h2.exe -> WSL h2` 的双倍内存拷贝与转发延迟，输入回显和刷屏帧率直接提升）。
-2. **保留执行核间按需点对点回连（兼容跨机父子 Agent 与 Drove）**
-   - 当某个执行核内部的 Agent 通过 `h2 mcp` 显式跨机派生子 Agent（如 `h2 run --on devbox`）时，两台执行核之间仍按共享 `endpoints.json` 按需直连通信，确保跨机父子通知（`CALLS_BACK`）与远程 Drove Worker 100% 正常工作。
+2. **保留执行核间按需点对点回连（兼容跨机父子 Agent）**
+   - 当某个执行核内部的 Agent 通过 `h2 mcp` 显式跨机派生子 Agent（如 `h2 run --on devbox`）时，两台执行核之间仍按共享 `endpoints.json` 按需直连通信，确保跨机父子通知（`CALLS_BACK`）正常工作。
 3. **跨架构一键升级修复**
    - `h2 update` 与桌面右上角升级按钮直接遍历 `endpoints.json` 中所有直连线路：根据各条线路 `hello` 上报的 `(os, arch)`（如 Windows `x86_64`、WSL/SSH `linux-x86_64`、`linux-aarch64`）分别拉取对应平台的 Release 资产并行升级，彻底解决此前 Windows 主控更新 WSL 报平台不匹配的问题。
 

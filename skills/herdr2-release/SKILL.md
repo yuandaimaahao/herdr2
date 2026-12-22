@@ -22,7 +22,7 @@ Use this skill whenever the user wants to **publish a new version of Herdr2** (f
 | Channel | Trigger | What Gets Published | Who Receives It |
 | --- | --- | --- | --- |
 | **UI Hot-Update (No Restart)** | Push to `main` touching `herdr-app/defaults/**` (or `ota-update.yml` dispatch) | `herdr2-ui-bundle.tar.gz` + `ui-latest.json` on tag `ota-latest` | Existing installed Herdr2 users see top-right **Update / 更新** button (~200ms live reload, zero terminal interruption) |
-| **Core / App Rolling OTA** | Push to `main` touching `herdr-core/**`, `drove-web/**`, or `herdr-app/src/**` | `core-latest.json` / `app-latest.json` + platform archives on tag `ota-latest` | Existing installed users via top-right **Update / 更新** button or `h2 update` |
+| **Core / App Rolling OTA** | Push to `main` touching `herdr-core/**` or `herdr-app/src/**` | `core-latest.json` / `app-latest.json` + platform archives on tag `ota-latest` | Existing installed users via top-right **Update / 更新** button or `h2 update` |
 | **Full Versioned Release** | Push git tag `vX.Y.Z` (or `release.yml` dispatch) | `Herdr2-X.Y.Z-macos-aarch64.dmg`, `Herdr2-X.Y.Z-macos-x86_64.dmg`, `herdr2_X.Y.Z_amd64.deb`, `herdr2-X.Y.Z-linux-x86_64.tar.gz`, `herdr2-install-SKILL.md`, `SHA256SUMS.txt` + syncs `ota-latest`; Windows installs via `app-install.ps1` from `ota-latest` | New & existing users downloading directly from GitHub Releases |
 
 ---
@@ -66,7 +66,7 @@ python3 -m unittest discover -s scripts -p "test_*.py"
 # 3. Core CLI unit tests + docs + Skill integration tests (separate commands!)
 (cd herdr-core && H2_SKIP_WEB_BUILD=1 cargo test --locked -p herdr2 --lib cli::skill)
 (cd herdr-core && H2_SKIP_WEB_BUILD=1 cargo test --locked -p herdr2 --test cli_docs --test skill)
-# Also run `--test machines` if `machines.rs` changed, and `(cd drove-web && npm run build)` if `drove-web/` changed.
+# Also run `--test machines` if `machines.rs` changed.
 
 # 4. App updater, core discovery, hotkeys, and GPUI QuickJS render tests
 (cd herdr-app && cargo test --locked --bin herdr2 -- \
@@ -91,7 +91,7 @@ If platform-gated Rust code (`#[cfg(windows)]` / `#[cfg(target_os = "macos")]`) 
 bash scripts/release-local.sh build
 ```
 
-This bakes `HERDR2_DEFAULT_RELEASES_URL=https://github.com/<owner>/herdr2/releases/download/ota-latest` into both binaries (compile-time `option_env!`, same as CI), builds drove-web, then produces `dist/installers/` (deb + universal tar.gz) and `dist/ota/` (app/core archives for linux-x86_64 + windows-x86_64). Windows cross-compiles go through cargo-xwin + `scripts/zig-xwin.sh` (auto-installed on first run).
+This bakes `HERDR2_DEFAULT_RELEASES_URL=https://github.com/<owner>/herdr2/releases/download/ota-latest` into both binaries (compile-time `option_env!`, same as CI), then produces `dist/installers/` (deb + universal tar.gz) and `dist/ota/` (app/core archives for linux-x86_64 + windows-x86_64). Windows cross-compiles go through cargo-xwin + `scripts/zig-xwin.sh` (auto-installed on first run).
 
 **Windows MSVC / Zig flags**: the shared root `vendor/ghostty` must keep MSVC 14.52 / Zig 0.16 flags (`-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`, `-Wno-unused-command-line-argument`, `-Wno-pragma-clang-attribute`, `-Wno-array-bounds`) in `pkg/simdutf/build.zig` and `src/build/SharedDeps.zig`.
 

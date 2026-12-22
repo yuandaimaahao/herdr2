@@ -92,9 +92,9 @@
   </g>
   <rect x="774" y="128" width="46" height="20" rx="6" fill="#D1FAE5"/>
   <text x="797" y="142" text-anchor="middle" class="font step-num" fill="#047857">05</text>
-  <text x="774" y="172" class="font card-title">Drove 编排</text>
-  <text x="774" y="193" class="font card-desc">多角色并行 DAG</text>
-  <text x="774" y="210" class="font card-desc">自动验收与审查</text>
+  <text x="774" y="172" class="font card-title">Pair 协作</text>
+  <text x="774" y="193" class="font card-desc">主从 1v1 副手</text>
+  <text x="774" y="210" class="font card-desc">独立审查与交付</text>
 
   <!-- Arrow 5->6 -->
   <line x1="914" y1="171" x2="938" y2="171" stroke="#94A3B8" stroke-width="1.8" marker-end="url(#arrow)"/>

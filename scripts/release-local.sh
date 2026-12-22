@@ -74,25 +74,22 @@ build() {
   export HERDR2_DEFAULT_RELEASES_URL="$OTA_BASE_URL"
   export H2_REQUIRE_WEB_BUNDLE=1
 
-  log "1/7 drove-web bundle"
-  (cd drove-web && { [ -d node_modules ] || npm ci; } && npm run build)
-
-  log "2/7 herdr-core (linux-x86_64)"
+  log "1/7 herdr-core (linux-x86_64)"
   (cd herdr-core && cargo build --release --locked -p herdr2)
 
-  log "3/7 herdr-app (linux-x86_64) + OTA archive"
+  log "2/7 herdr-app (linux-x86_64) + OTA archive"
   bash herdr-app/scripts/package
   mkdir -p dist/installers dist/ota
   cp herdr-app/dist/herdr2-linux-x86_64.tar.gz dist/ota/herdr2-app-linux-x86_64.tar.gz
   sh herdr-core/scripts/package herdr-core/target/release/herdr2 dist/ota/herdr2-core-linux-x86_64.tar.gz
 
-  log "4/7 Linux installers (.deb + universal tar.gz)"
+  log "3/7 Linux installers (.deb + universal tar.gz)"
   bash scripts/package-linux-installer.sh \
     herdr-app/target/release/herdr2 \
     herdr-core/target/release/herdr2 \
     "$VERSION" x86_64 dist/installers
 
-  log "5/7 herdr-core (windows-x86_64 cross via cargo-xwin)"
+  log "4/7 herdr-core (windows-x86_64 cross via cargo-xwin)"
   ensure_xwin
   # xwin pulls the MSVC/UCRT SDK from aka.ms & Microsoft CDNs, which are often
   # unreachable from CN networks; route through the local proxy when present.
@@ -119,11 +116,11 @@ build() {
   export XWIN_ARCH=x86_64
   (cd herdr-core && cargo xwin build --release --locked --target x86_64-pc-windows-msvc -p herdr2)
 
-  log "6/7 herdr-app (windows-x86_64 cross) + OTA archive"
+  log "5/7 herdr-app (windows-x86_64 cross) + OTA archive"
   bash herdr-app/scripts/package x86_64-pc-windows-msvc
   cp herdr-app/dist/herdr2-windows-x86_64.tar.gz dist/ota/herdr2-app-windows-x86_64.tar.gz
 
-  log "7/8 herdr-core Windows OTA zip"
+  log "6/7 herdr-core Windows OTA zip"
   python3 - "$ROOT" <<'PYEOF'
 import pathlib, sys, zipfile
 root = pathlib.Path(sys.argv[1])
@@ -137,7 +134,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
 print(f"wrote {out}")
 PYEOF
 
-  log "8/8 Windows Inno Setup installer (Herdr2-Setup-$VERSION-windows-x86_64.exe)"
+  log "7/7 Windows Inno Setup installer (Herdr2-Setup-$VERSION-windows-x86_64.exe)"
   local iscc_bin=""
   if iscc_bin="$(find_iscc)"; then
     rm -rf dist/stage-app dist/stage-core

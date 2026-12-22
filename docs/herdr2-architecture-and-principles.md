@@ -9,7 +9,7 @@
 在 Herdr2 架构演进过程中，纯无头版本曾将桌面端全部改成固定对话面板、移除了交互式终端，导致无法在工作区直接打开 Shell 或使用原生 CLI。最终定型的 **Herdr2 混合双平面架构（Hybrid Dual-Plane Architecture）** 在同一个守护进程（**130 个 OpenRPC 方法**）与原生桌面端（**108 条窗口命令、29 个内置 JS Mods、3 个 Frame 屏幕**）下，清晰划分两条正交职责边界：
 
 1. **人类工作区通道（PTY/ConPTY + `libghostty-vt`）**：面向需要人机实时交互的终端、Shell 与交互式编码 CLI（地址 `t1`, `t2`, ...），运行于持久化 `holder` 子进程中，桌面端通过 `ghostty-sys` 做硬件加速文本网格渲染与全功能键鼠编码。
-2. **后台无头智能体通道（Headless ACP over stdio NDJSON）**：面向无头结构化对话、`/pair` 1v1 副手、定时任务与 Drove 车队派生的自主协作智能体（地址 `a1`, `a2`, ...），不分配 PTY/ConPTY、不注入任何 `TERM*` 变量，通过强类型 JSON-RPC 2.0 驱动并暴露内置 MCP 闭环。
+2. **后台无头智能体通道（Headless ACP over stdio NDJSON）**：面向无头结构化对话、`/pair` 1v1 副手与定时任务的自主协作智能体（地址 `a1`, `a2`, ...），不分配 PTY/ConPTY、不注入任何 `TERM*` 变量，通过强类型 JSON-RPC 2.0 驱动并暴露内置 MCP 闭环。
 
 ![Herdr2 总体分层架构：双平面混合运行时](./images/herdr2-architecture.svg)
 
@@ -26,7 +26,7 @@
   - `State.reg`（`agents.json`）+ `transcripts/<addr>.jsonl`：存储所有无头 ACP Agent 记录与结构化会话历史；
   - `State.pty_reg`（`terminals.json`）+ `holder` 进程链接（`Link`）：存储工作区交互式终端、`screens`（`ghostty_vt::Terminal` 服务端镜像）及窗口状态。
 - **API 层面严格分离与名称去重（共 130 个 OpenRPC 方法）**：
-  - `api/pty.rs` 服务 `terminal.*`，`api/run.rs` 与 `api.rs` 服务 `agent.*`，并扩展 `checkpoint.*`、`session.*`、`cron.*`、`pair.*`、`adapter.*`、`skill.*`、`ai.*`、`im.*`、`drove.*`、`machine.*`、`events.*`、`doc.*` 等领域接口；
+  - `api/pty.rs` 服务 `terminal.*`，`api/run.rs` 与 `api.rs` 服务 `agent.*`，并扩展 `checkpoint.*`、`session.*`、`cron.*`、`pair.*`、`adapter.*`、`skill.*`、`ai.*`、`im.*`、`machine.*`、`events.*`、`doc.*` 等领域接口；
   - 两类注册表均禁止在同一会话内抢占对方正在存活（`is_live()`）的 `--name` 别名，保证 `h2 get <name>`、`h2 read <name>` 无歧义；
   - `agent.{rm,read,send,interrupt,put}` 在遇到统一 CLI 地址时通过 `resolve_any` 判断 `TargetKey` 并准确路由到 `agent` 或 `pty` 分支，而 `terminal.list` 与 `agent.list` 始终严格隔离、互不泄漏。
 
@@ -58,14 +58,14 @@
 
 ### 2.4 无头 ACP 引擎、14 预设托管适配器与热备池（`acp/*`, `warm_pool.rs`, `adapter.rs`）
 
-当调用 `h2 run`、`h2 mcp` 内的 `h2_run`、Pair 副手或 Drove Worker 时，走完全独立的 ACP 路径：
+当调用 `h2 run`、`h2 mcp` 内的 `h2_run` 或 Pair 副手时，走完全独立的 ACP 路径：
 
 1. **14 种内置预设与托管适配器注册表**：`BUILTIN_PRESETS` 内置 `claude`、`codex`、`agy`（别名 `antigravity`）、`grok`、`opencode`、`copilot`、`kimi`、`qwen`、`pi`、`hermes`、`dsh`、`glm`、`zcode`、`trae` 共 14 套预设；`h2 adapter` 支持从官方 ACP Registry 自动下载安装与升级托管适配器至 `~/.local/share/herdr2/adapters/`。
 2. **热备待命池（`warm_pool.rs`）**：针对握手或运行时冷启动较慢的适配器（如 `agy`），守护进程在后台维护预完成协议握手的待命子进程池，新建 ACP 会话或绑定 Pair 副手时直接命中接管，显著降低首轮响应延迟。
 3. **零终端进程环境（`api/run.rs`）**：`child_env` 清理掉任何继承自宿主 Shell 的 `TERMINAL_VARS`（`TERM`、`COLORTERM`、`TERM_PROGRAM`、`TERM_PROGRAM_VERSION`）与 `H2_TERMINAL_*`，仅保留业务所需 `H2_AGENT_ID`、`H2_AGENT_SOCKET`、`H2_SESSION`。
 4. **协议握手屏蔽与配置能力协商（`acp/proto.rs`）**：发送 `InitializeParams::herdr2()`，显式声明 `ClientCapabilities::headless()`（`fs: { readTextFile: false, writeTextFile: false }`、`terminal: false`），并声明 `session.configOptions.boolean: {}` 支持模型、思考强度（`reasoning_effort` / `thought_level`）、`fast-mode` 与会话模式的实时协商（优先 `session/set_config_option`，不支持时回退 `session/set_model`）。
 5. **三协程传输（`acp/transport.rs`）**：异步 piped stdin/stdout/stderr，单步握手超时 `HANDSHAKE_TIMEOUT = 30s`，保留最近 `64` 行 `stderr`（单行最多 `512` 字节）以便握手失败时给出精准诊断，并绑定平台 `AgentGuard` 防止孤儿进程。
-6. **双 Profile 内置 MCP 自动注入（`acp/mod.rs`, `mcp.rs`）**：默认注入包含 **11 个标准工具**的 `herdr2` MCP（`h2_run`、`h2_send`、`h2_wait`、`h2_read`、`h2_handoff`、`h2_ls`、`h2_approve`、`h2_deny`、`h2_answer`、`h2_cron`、`h2_pair`）；Drove Worker 会话则按 `mcp_profile = "drove-worker"` 注入极简 **3 工具** MCP（`drove_finish`、`drove_ask`、`drove_context`）。
+6. **内置 MCP 自动注入（`acp/mod.rs`, `mcp.rs`）**：默认注入包含 **11 个标准工具**的 `herdr2` MCP（`h2_run`、`h2_send`、`h2_wait`、`h2_read`、`h2_handoff`、`h2_ls`、`h2_approve`、`h2_deny`、`h2_answer`、`h2_cron`、`h2_pair`）。
 
 ### 2.5 串行 Inbox、`--steer`、11 类强类型 Transcript 与权限/提问仲裁
 
@@ -87,7 +87,7 @@
 
 ### 2.7 全局 Core AI、Cron 调度与原生 IM 桥接（`ai.rs`, `cron.rs`, `im/*`）
 
-- **Core AI 控制面（`ai.rs`）**：统一承载低延迟提示词润色（`polish_prompt`）、上下文下一步预测与草稿补全（`predict_prompt`）、非协议 CLI 终端 AI 优先状态仲裁、Git Commit 生成、接力推荐/蒸馏、快照故障二分定位（`checkpoint.bisect`）与 Drove 控制面决策；密钥以 `0600` 独立存放于 `ai.key` 并支持外发前凭据脱敏与前缀 KV 缓存自适应探测。
+- **Core AI 控制面（`ai.rs`）**：统一承载低延迟提示词润色（`polish_prompt`）、上下文下一步预测与草稿补全（`predict_prompt`）、非协议 CLI 终端 AI 优先状态仲裁、Git Commit 生成、接力推荐/蒸馏与快照故障二分定位（`checkpoint.bisect`）；密钥以 `0600` 独立存放于 `ai.key` 并支持外发前凭据脱敏与前缀 KV 缓存自适应探测。
 - **双平面任务调度器（`cron.rs`）**：支持手动任务、中英文自然语言时间计划（及 Core AI 优化）与 5 段式 Cron，以唯一 `#1` 短编号调度无头 ACP 或 CLI 会话，归档 Markdown 输出并提供运行历史回收站与空闲派生会话自动清理。
 - **原生 IM 机器人桥接（`im/*`）**：内置飞书 / Lark 扫码一键建应用（`h2 im login`）与官方 WS 长连接客户端（免公网 IP/Webhook），支持 Card 2.0 权限审批卡与提问卡片、流式回复、行内 `data:` 图片解码及首位发信人自动白名单（同时在 Core 层支持 `feishu`、`wechat`、`qq`、`telegram`）。
 

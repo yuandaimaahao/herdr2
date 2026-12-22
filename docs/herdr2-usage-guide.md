@@ -1,7 +1,7 @@
 # Herdr2 作用与使用指南
 
 **Herdr2** 是一套采用**“工作区真终端 + 后台无头 ACP 智能体”混合双平面架构**的 AI 编程工作台与多智能体编排底座，包含：
-- **`h2` / `herdr2`（Core 守护进程与 CLI，130 个 OpenRPC 方法）**：同时管理交互式人类工作区终端（`t1`, `t2`, ...）、后台无头 ACP 智能体（`a1`, `a2`, ...）、`/pair` 主从 1v1 副手、定时任务（`cron`）、飞书等原生 IM 机器人（`im`）、隐藏 Git Ref 快照、全局 Core AI 与 Drove DAG 编排引擎；
+- **`h2` / `herdr2`（Core 守护进程与 CLI，130 个 OpenRPC 方法）**：同时管理交互式人类工作区终端（`t1`, `t2`, ...）、后台无头 ACP 智能体（`a1`, `a2`, ...）、`/pair` 主从 1v1 副手、定时任务（`cron`）、飞书等原生 IM 机器人（`im`）、隐藏 Git Ref 快照与全局 Core AI；
 - **`Herdr2`（`herdr2` / `herdr2-app` 桌面端，108 条窗口命令）**：基于 GPUI 与 `libghostty-vt` 的原生多 Space/Tab/分屏桌面客户端，内置 29 个可热重载 JS Mods、3 个 Frame 屏幕与右侧 5+1 研发面板。
 
 ---
@@ -102,7 +102,7 @@ h2 --version
 h2 server status
 h2 server restart        # 重启守护进程时保留 kept 的终端 holder 与 --keep ACP 会话
 
-# 注入全部 5 个内置配套 Skills（herdr2 / drove / drove-add / drove-setup / pair）
+# 注入全部内置配套 Skills（herdr2 / pair）
 h2 skill install --all
 h2 skill status
 
@@ -226,9 +226,9 @@ h2 cron run "#1"
 
 ## 5. 内置 MCP、飞书 IM 机器人与跨机联邦
 
-### 5.1 自动注入的 `h2 mcp` 工具集（11 + 3 工具）
+### 5.1 自动注入的 `h2 mcp` 工具集（11 个工具）
 
-默认配置下（`inject_mcp = true`），`h2` 在启动普通 ACP 会话时自动注入包含 **11 个工具**的标准 `herdr2` MCP 服务（而对 Drove 派生的专项 Worker 则自动切换为 `drove-worker` Profile，仅注入 `drove_finish`、`drove_ask`、`drove_context` **3 个工具**）：
+默认配置下（`inject_mcp = true`），`h2` 在启动普通 ACP 会话时自动注入包含 **11 个工具**的标准 `herdr2` MCP 服务：
 
 | MCP 工具名 | 作用 | 等价 CLI |
 |---|---|---|

@@ -4,14 +4,14 @@
 
 ## 工作区协议升级
 
-Pair 和 Drove 现已共用[工作区协议 v1](workspace-provider-v1.md)。新版模板的入口是 `.herdr2/workspace-provider`。首次启用需要在用户配置中授权主目录。旧模板必须升级，协议字段和启用步骤以 v1 文档为准。
+Pair 现已使用[工作区协议 v1](workspace-provider-v1.md)。新版模板的入口是 `.herdr2/workspace-provider`。首次启用需要在用户配置中授权主目录。旧模板必须升级，协议字段和启用步骤以 v1 文档为准。
 
 ## 实施顺序与验收
 
 1. **本机 Git 交付**。以已有隐藏候选 Commit 为准，删除 Pair 为本机审查生成的 .local.patch。Reviewer 从已固定的对象取得累计差异和本轮差异。按派单保留历史引用，合入或返工后仍可查询，按历史生命周期释放。用真实 Git 测试篡改工作区、历史查询、返工和回滚。旧记录和独立外部仓导入仍可读。
-2. **Harness 候选协议**。复用 Drove 的子仓 worktree 与 Buildlink 配置。对每个仓记录路径、基线、完整 Commit 和 Tree，使用临时索引和隐藏引用，聚合清单摘要。对固定对象按需生成差异。验证新增、删除、二进制、模式、分支和目录漂移、缺仓、断线与本地索引保护。
+2. **Harness 候选协议**。复用工作区 Provider 的子仓 worktree 与 Buildlink 配置。对每个仓记录路径、基线、完整 Commit 和 Tree，使用临时索引和隐藏引用，聚合清单摘要。对固定对象按需生成差异。验证新增、删除、二进制、模式、分支和目录漂移、缺仓、断线与本地索引保护。
 3. **Pair 适配**。在 Git 隔离前识别已绑定的 Harness。预检、创建任务目录、返工复用、固定版本、按摘要确认。主仓保持干净且仍在原基线才允许合入。逐仓记录结果和恢复依据，拒绝不完整审查、过期批准和静默覆盖。通过临时 Harness 与假 Buildlink 进行离线测试。
-4. **跨端收口**。Drove 逐步复用同一协议。外部仓能提供受信对象访问方式后再停用手工导入。合入与回滚的结果按仓记录，保留失败现场。远端无连接时明确显示不可用。
+4. **跨端收口**。外部仓能提供受信对象访问方式后再停用手工导入。合入与回滚的结果按仓记录，保留失败现场。远端无连接时明确显示不可用。
 5. **构建和设备**。先在正式树合入后持锁增量编译。持久化任务、工程身份、候选摘要、Job ID 和日志偏移，断线查原任务，未知结果禁止自动重复写入。独立完整构建视图需要另行验证 Soong、输出目录、权限和设备桥。桌面端按仓展示差异、任务和授权状态。验收分别记录静态检查、集成构建、设备健康和业务测试。
 
 ## 约束与迁移
@@ -26,12 +26,12 @@ Pair 和 Drove 现已共用[工作区协议 v1](workspace-provider-v1.md)。新�
 | --- | --- | --- |
 | 单仓 Pair | 从 Git 候选按需生成审查内容，不写 `.local.patch`。按派单保留提交引用。 | 旧历史与独立外部仓导入继续兼容补丁。 |
 | 多仓 Pair | 识别主 Harness，按 feature 仓清单建立隔离区。返工复用，下一任务换目录。支持固定、实时、按路径和本轮差异。 | 当前一次准备 feature 的全部声明仓。严格范围越界会保留现场，需修正后重交。 |
-| 多仓交付 | Pair 和 Drove 使用同一份候选协议。主会话确认完整摘要，逐仓快进或 revert。Drove 需要审查时保留接口所需的归档。 | 多仓无法整体原子提交。缺少回执时先核查各仓，禁止猜测是否落地。隐藏引用尚未自动回收。 |
+| 多仓交付 | Pair 使用统一候选协议。主会话确认完整摘要，逐仓快进或 revert。 | 多仓无法整体原子提交。缺少回执时先核查各仓，禁止猜测是否落地。隐藏引用尚未自动回收。 |
 | 远端构建 | 调用现有 Buildlink 客户端，不改服务端。合入后显式发起持锁任务，按批次保存 Job ID 和日志偏移。 | 本轮通过本地 Git 和模拟 Buildlink 验证。未连接真实服务器、编译 Android 或操作设备。自动唤醒、桌面逐仓视图与隔离 Soong 构建仍待实现。 |
 
 ### 启用和日常操作
 
-使用包含本次变更的 Herdr2 Core 和 AOSP Harness 模板。已部署的工作区先按模板升级流程更新，再审查并授权主目录的 v1 入口。缺少入口时，旧 Harness 的 Pair 和 Drove 隔离都会报错。首次绑定、服务端连接和设备授权仍由使用者完成。
+使用包含本次变更的 Herdr2 Core 和 AOSP Harness 模板。已部署的工作区先按模板升级流程更新，再审查并授权主目录的 v1 入口。缺少入口时，旧 Harness 的 Pair 隔离会报错。首次绑定、服务端连接和设备授权仍由使用者完成。
 
 1. 从主 Harness 启动 Main 并绑定副手。派单使用 `h2 pair dispatch --verify provider:check "任务说明"`。该验证只检查 Git 对象与任务隔离树是否对应，不代表编译通过。
 2. 用 `h2 pair diff --id "$ID"` 审查派单。返工可以加 `--attempt`，查看具体子仓用 `--path frameworks/base`。Git 对象保留在源码机，差异只在查看或审查时生成。
@@ -46,5 +46,5 @@ Pair 和 Drove 现已共用[工作区协议 v1](workspace-provider-v1.md)。新�
 ```bash
 (cd ../aosp-harness && python3 tests/test-harness.py -k candidate)
 (cd herdr-core && HARNESS_TEMPLATE_DIR="$(realpath ../../aosp-harness/harness)" \
-  cargo test --locked -p herdr2 --test pair --test drove harness_commit_delivery -- --ignored)
+  cargo test --locked -p herdr2 --test pair harness_commit_delivery -- --ignored)
 ```
