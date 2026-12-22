@@ -154,7 +154,12 @@ pub(super) fn pending(messages: &[PairMessage], revision: u64) -> Vec<String> {
         .collect()
 }
 
-fn message(kind: MessageKind, rev: u64, id: Option<&str>, text: Option<&str>) -> Result<PairMessage, RpcError> {
+pub(super) fn message(
+    kind: MessageKind,
+    rev: u64,
+    id: Option<&str>,
+    text: Option<&str>,
+) -> Result<PairMessage, RpcError> {
     let id = id.unwrap_or_default();
     let text = text.unwrap_or_default().trim();
     if id.is_empty() || id.len() > 64 || !id.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c)) {
@@ -179,7 +184,7 @@ fn message(kind: MessageKind, rev: u64, id: Option<&str>, text: Option<&str>) ->
     })
 }
 
-fn append(messages: &mut Vec<PairMessage>, mut entry: PairMessage) -> Result<PairMessage, RpcError> {
+pub(super) fn append(messages: &mut Vec<PairMessage>, mut entry: PairMessage) -> Result<PairMessage, RpcError> {
     if let Some(old) = messages.iter().find(|m| m.message_id == entry.message_id) {
         entry.sequence = old.sequence;
         entry.at_ms = old.at_ms;

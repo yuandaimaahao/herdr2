@@ -178,7 +178,7 @@ pub enum PairSub {
     Worker,
     /// Read dispatch messages for this main after a sequence number.
     Inbox(PairInboxArgs),
-    /// Wait for messages or settlement for up to 30 seconds.
+    /// Wait for messages or settlement for up to 600 seconds.
     Wait(PairWaitArgs),
     /// Answer an open question for this main without modifying requirements.
     Reply(PairReplyArgs),
@@ -189,7 +189,7 @@ pub enum PairSub {
     /// Send mid-turn steering guidance to the paired sub-agent.
     Steer {
         /// Only act on this dispatch ID.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// Steering guidance text.
         text: String,
@@ -239,7 +239,7 @@ pub enum PairSub {
         #[arg(long)]
         main: Option<String>,
         /// Specific dispatch ID (`dp_...`). Defaults to the latest dispatch.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// Read staged, unstaged and untracked edits in the active isolated worktree.
         #[arg(long)]
@@ -272,7 +272,7 @@ pub enum PairSub {
         #[arg(long)]
         main: Option<String>,
         /// Require this specific latest worker dispatch.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// Target remote machine.
         #[arg(long, value_name = "MACHINE")]
@@ -281,7 +281,7 @@ pub enum PairSub {
     /// Finish the active Main takeover and integrate the checkout directly.
     Finish {
         /// Require this specific latest dispatch.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// Bound main agent or terminal.
         #[arg(long)]
@@ -299,7 +299,7 @@ pub enum PairSub {
         #[arg(long)]
         main: Option<String>,
         /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// Explicit candidate commit SHA; must match the dispatch's pinned candidate.
         #[arg(long)]
@@ -314,7 +314,7 @@ pub enum PairSub {
         #[arg(long)]
         main: Option<String>,
         /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// Real commit now on the target branch representing the integrated work.
         #[arg(long)]
@@ -329,7 +329,7 @@ pub enum PairSub {
         #[arg(long)]
         main: Option<String>,
         /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// Target remote machine (`h2 machine ls`).
         #[arg(long, value_name = "MACHINE")]
@@ -342,7 +342,7 @@ pub enum PairSub {
         #[arg(long)]
         main: Option<String>,
         /// Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// On conflicts, keep the rebase paused and let the bound worker resolve it in the isolated worktree.
         #[arg(long)]
@@ -360,7 +360,7 @@ pub enum PairSub {
         #[arg(long)]
         main: Option<String>,
         /// Specific dispatch ID (`dp_...`). Defaults to latest dispatch.
-        #[arg(long, alias = "id")]
+        #[arg(long = "id", visible_alias = "dispatch-id")]
         dispatch_id: Option<String>,
         /// Legacy only. Overwrite post-dispatch workspace changes with the full pre-dispatch snapshot.
         #[arg(long)]

@@ -17,6 +17,21 @@ fn pair_task_status(status: &str) -> &'static str {
 }
 
 impl CommunicationRuntime {
+    /// Keeps the mirrored communication task version aligned with a Pair steering revision so
+    /// a worker `h2 task update --version <N>` matches the effective Pair task version.
+    pub fn sync_pair_task_version(&self, task_id: &str, version: u64) {
+        let mut store = self.lock();
+        let Some(task) = store.tasks.get_mut(task_id) else { return };
+        if task.task_version == version {
+            return;
+        }
+        task.task_version = version;
+        task.updated_at = now_ms();
+        if self.save(&mut store).is_ok() {
+            self.notify();
+        }
+    }
+
     /// Appends a Pair event to the main session and mirrors it to the worker session
     /// whenever the two are distinct, keeping an independent sequence per session.
     fn append_pair_mirrored(

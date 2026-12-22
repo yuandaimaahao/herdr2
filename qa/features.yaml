@@ -689,7 +689,16 @@ features:
       Background and synchronous failures retire the active dispatch and retain diagnostics.
       External batches retain repository identity and content hashes. Restricted ACP review requires
       Linux bwrap and rejects non-read permission requests. Default review uses prompts and local checks.
-      Workers report their own checks. Core never reruns them. Main takeover retains idle sessions and finishes directly without review. Pending candidates require owner
+      Workers report their own checks. Core never reruns them. `--verify` is optional prompt-level
+      verification guidance (natural-language expectations or suggested checks) injected into the
+      worker prompt: Core never executes it, the worker dynamically chooses verification methods
+      tailored to its changes and reports honestly in `workerCheck`, and Main is the final
+      verification backstop. `pair wait --until-settled` waits up to 600s, `pair diff` supports
+      `--stat`, `--path`/`--exclude` filters and `--offset`/`--max-bytes` byte pagination, every
+      `h2 pair` subcommand uses `--id` as the primary flag (`--dispatch-id` remains a visible
+      alias), and worker `h2 task update` acknowledged/progress/blocked updates bridge into the
+      active Pair dispatch mailbox while completion candidates always require `h2 pair receipt`.
+      Main takeover retains idle sessions and finishes directly without review. Pending candidates require owner
       integration or rework. Discard confirmations check the live checkout fingerprint.
       Revert previews run owner checks. Detached workers keep their checkout until exit. Legacy records support
       hash-bound patch reversal and explicit full-snapshot restoration. Managed Pair worktrees stay hidden from
@@ -709,6 +718,7 @@ features:
       - "herdr-core/crates/herdr2/src/api/pair.rs"
       - "herdr-core/crates/herdr2/src/cli/pair.rs"
       - "herdr-core/crates/herdr2/src/cli/pair_args.rs"
+      - "herdr-core/crates/herdr2/src/cli/pair_*.rs"
       - "herdr-core/crates/herdr2/src/mcp.rs"
       - "herdr-core/crates/herdr2/tests/pair/**/*.rs"
       - "herdr-app/defaults/mods/pair/**/*"

@@ -2357,7 +2357,7 @@ Commands:
   receipt      Submit a version 1 completion report as JSON on stdin. Only for the assigned local Pair worker
   worker       Run task, progress, ask, propose, blocked, ack or inbox as the assigned worker. Pipe a JSON object on stdin
   inbox        Read dispatch messages for this main after a sequence number
-  wait         Wait for messages or settlement for up to 30 seconds
+  wait         Wait for messages or settlement for up to 600 seconds
   reply        Answer an open question for this main without modifying requirements
   resume       Explicitly continue the latest paused task asynchronously after all answers
   dispatch     Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and reported checks
@@ -2758,7 +2758,7 @@ Options:
       --attempt                        Show this worker round only, relative to its recorded starting tree
       --json                           JSON output even in a terminal
       --main <MAIN>                    Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
-      --dispatch-id <DISPATCH_ID>      Specific dispatch ID (`dp_...`). Defaults to the latest dispatch
+      --id <DISPATCH_ID>               Specific dispatch ID (`dp_...`). Defaults to the latest dispatch [alias: --dispatch-id]
       --live                           Read staged, unstaged and untracked edits in the active isolated worktree
       --external-repo <EXTERNAL_REPO>  Read only the named external repository's saved review patches
       --path <PATH>                    Filter unified diff to matching relative file path(s), directory prefixes, or globs (repeatable)
@@ -2905,12 +2905,12 @@ Finish the active Main takeover and integrate the checkout directly
 Usage: h2 pair finish [OPTIONS]
 
 Options:
-      --dispatch-id <DISPATCH_ID>  Require this specific latest dispatch
-      --json                       JSON output even in a terminal
-      --main <MAIN>                Bound main agent or terminal
-      --task-id <TASK_ID>          Require this specific takeover task
-      --on <MACHINE>               Target remote machine
-  -h, --help                       Print help
+      --id <DISPATCH_ID>   Require this specific latest dispatch [alias: --dispatch-id]
+      --json               JSON output even in a terminal
+      --main <MAIN>        Bound main agent or terminal
+      --task-id <TASK_ID>  Require this specific takeover task
+      --on <MACHINE>       Target remote machine
+  -h, --help               Print help
 ```
 
 ## h2 pair gc
@@ -2983,12 +2983,12 @@ Accept a pending candidate by fast-forward or apply its snapshot delta to the wo
 Usage: h2 pair merge [OPTIONS]
 
 Options:
-      --json                       JSON output even in a terminal
-      --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
-      --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate
-      --candidate <CANDIDATE>      Explicit candidate commit SHA; must match the dispatch's pinned candidate
-      --on <MACHINE>               Target remote machine (`h2 machine ls`)
-  -h, --help                       Print help
+      --json                   JSON output even in a terminal
+      --main <MAIN>            Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --id <DISPATCH_ID>       Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate [alias: --dispatch-id]
+      --candidate <CANDIDATE>  Explicit candidate commit SHA; must match the dispatch's pinned candidate
+      --on <MACHINE>           Target remote machine (`h2 machine ls`)
+  -h, --help                   Print help
 ```
 
 ## h2 pair merged
@@ -2999,12 +2999,12 @@ Owner-only: record the real commit produced by a manual integration of a pending
 Usage: h2 pair merged [OPTIONS] --commit <COMMIT>
 
 Options:
-      --json                       JSON output even in a terminal
-      --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
-      --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate
-      --commit <COMMIT>            Real commit now on the target branch representing the integrated work
-      --on <MACHINE>               Target remote machine (`h2 machine ls`)
-  -h, --help                       Print help
+      --json              JSON output even in a terminal
+      --main <MAIN>       Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate [alias: --dispatch-id]
+      --commit <COMMIT>   Real commit now on the target branch representing the integrated work
+      --on <MACHINE>      Target remote machine (`h2 machine ls`)
+  -h, --help              Print help
 ```
 
 ## h2 pair patch
@@ -3082,12 +3082,12 @@ Rebase a pinned task-branch candidate onto the current target branch tip (owner 
 Usage: h2 pair rebase [OPTIONS]
 
 Options:
-      --json                       JSON output even in a terminal
-      --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
-      --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate
-      --delegate                   On conflicts, keep the rebase paused and let the bound worker resolve it in the isolated worktree
-      --on <MACHINE>               Target remote machine (`h2 machine ls`)
-  -h, --help                       Print help
+      --json              JSON output even in a terminal
+      --main <MAIN>       Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate [alias: --dispatch-id]
+      --delegate          On conflicts, keep the rebase paused and let the bound worker resolve it in the isolated worktree
+      --on <MACHINE>      Target remote machine (`h2 machine ls`)
+  -h, --help              Print help
 ```
 
 ## h2 pair receipt
@@ -3210,11 +3210,11 @@ Owner-only: return a pending candidate to the worker for edits (rework, nothing 
 Usage: h2 pair reject [OPTIONS]
 
 Options:
-      --json                       JSON output even in a terminal
-      --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
-      --dispatch-id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate
-      --on <MACHINE>               Target remote machine (`h2 machine ls`)
-  -h, --help                       Print help
+      --json              JSON output even in a terminal
+      --main <MAIN>       Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --id <DISPATCH_ID>  Specific dispatch ID (`dp_...`). Defaults to the latest pending candidate [alias: --dispatch-id]
+      --on <MACHINE>      Target remote machine (`h2 machine ls`)
+  -h, --help              Print help
 ```
 
 ## h2 pair reply
@@ -3292,7 +3292,7 @@ Options:
       --expected-tree <EXPECTED_TREE>  Confirm the live checkout fingerprint from --dry-run (required for Main edits)
       --json                           JSON output even in a terminal
       --main <MAIN>                    Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
-      --dispatch-id <DISPATCH_ID>      Specific dispatch ID (`dp_...`). Defaults to latest dispatch
+      --id <DISPATCH_ID>               Specific dispatch ID (`dp_...`). Defaults to latest dispatch [alias: --dispatch-id]
       --force                          Legacy only. Overwrite post-dispatch workspace changes with the full pre-dispatch snapshot
       --dry-run                        Preview mode/affectedFiles/conflicts/warnings without touching the workspace
       --on <MACHINE>                   Target remote machine (`h2 machine ls`)
@@ -3340,15 +3340,15 @@ Arguments:
   <TEXT>  Steering guidance text
 
 Options:
-      --dispatch-id <DISPATCH_ID>  Only act on this dispatch ID
-      --json                       JSON output even in a terminal
-      --main <MAIN>                Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
-      --no-interrupt               Queue behind the current turn instead of interrupting immediately
-      --rev-kind <KIND>            Task-record revision kind: append (default), correct or replace
-      --target-version <N>         Revision version this correct/replace rewrites (0 = original goal)
-      --rev-task-id <ID>           Task identity guard: refuse when the active task differs
-      --on <MACHINE>               Target remote machine (`h2 machine ls`)
-  -h, --help                       Print help
+      --id <DISPATCH_ID>    Only act on this dispatch ID [alias: --dispatch-id]
+      --json                JSON output even in a terminal
+      --main <MAIN>         Main agent or terminal (`t*`, `a*`, or name). Defaults to current session
+      --no-interrupt        Queue behind the current turn instead of interrupting immediately
+      --rev-kind <KIND>     Task-record revision kind: append (default), correct or replace
+      --target-version <N>  Revision version this correct/replace rewrites (0 = original goal)
+      --rev-task-id <ID>    Task identity guard: refuse when the active task differs
+      --on <MACHINE>        Target remote machine (`h2 machine ls`)
+  -h, --help                Print help
 ```
 
 ## h2 pair takeover
@@ -3359,11 +3359,11 @@ Take over a failed or rejected dispatch in its original isolated checkout
 Usage: h2 pair takeover [OPTIONS]
 
 Options:
-      --json                       JSON output even in a terminal
-      --main <MAIN>                Bound main agent or terminal. Defaults to the calling session
-      --dispatch-id <DISPATCH_ID>  Require this specific latest worker dispatch
-      --on <MACHINE>               Target remote machine
-  -h, --help                       Print help
+      --json              JSON output even in a terminal
+      --main <MAIN>       Bound main agent or terminal. Defaults to the calling session
+      --id <DISPATCH_ID>  Require this specific latest worker dispatch [alias: --dispatch-id]
+      --on <MACHINE>      Target remote machine
+  -h, --help              Print help
 ```
 
 ## h2 pair unbind
@@ -3385,7 +3385,7 @@ Options:
 ## h2 pair wait
 
 ```text
-Wait for messages or settlement for up to 30 seconds
+Wait for messages or settlement for up to 600 seconds
 
 Usage: h2 pair wait [OPTIONS] --id <ID>
 

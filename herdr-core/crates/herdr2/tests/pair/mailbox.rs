@@ -659,3 +659,166 @@ fn until_settled_deadline_returns_accumulated_messages() {
         "{page}"
     );
 }
+
+#[test]
+fn pair_id_primary_flag_and_dispatch_id_alias_work_across_subcommands() {
+    for flag in ["--id", "--dispatch-id"] {
+        let (s, main) = setup();
+        let d = s.json(&["pair", "dispatch", "--main", &main, "--sync-context", "false", "SH:echo one > one.txt"]);
+        assert_eq!(d["status"], "pending", "{flag}: {d}");
+        let id = d["dispatchId"].as_str().unwrap();
+        let diff = s.json(&["pair", "diff", "--main", &main, flag, id]);
+        assert_eq!(diff["dispatchId"], id, "diff {flag}: {diff}");
+        let preview = s.json(&["pair", "rollback", "--main", &main, flag, id, "--dry-run"]);
+        assert_eq!(preview["dispatchId"], id, "rollback {flag}: {preview}");
+        let rejected = s.json(&["pair", "reject", "--main", &main, flag, id]);
+        assert_eq!(rejected["dispatchId"], id, "reject {flag}: {rejected}");
+
+        let (s, main) = setup();
+        let d = s.json(&["pair", "dispatch", "--main", &main, "--sync-context", "false", "SH:echo two > two.txt"]);
+        assert_eq!(d["status"], "pending", "{flag}: {d}");
+        let id = d["dispatchId"].as_str().unwrap();
+        let candidate = d["candidate"]["commit"].as_str().unwrap();
+        let merged = s.json(&["pair", "merge", "--main", &main, flag, id, "--candidate", candidate]);
+        assert_eq!(merged["merged"], true, "merge {flag}: {merged}");
+        assert_eq!(merged["dispatchId"], id, "merge {flag}: {merged}");
+    }
+}
+
+fn write_task_bridge_worker(s: &Session, name: &str) -> std::path::PathBuf {
+    let path = s.root.join(name);
+    std::fs::write(
+        &path,
+        r#"import json, os, pathlib, subprocess, sys, time
+raw = os.environ["H2_TEST_PROMPT"]
+ident = json.JSONDecoder().raw_decode(raw.rsplit("Use identity ", 1)[1])[0]
+mode = sys.argv[1]
+result_path = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else None
+session = os.environ.get("H2_AGENT_ID") or os.environ.get("H2_TERMINAL_ID")
+def h2(*args, stdin=None):
+    return subprocess.run([os.environ["H2_BIN"], "--json", *args], input=stdin, text=True, capture_output=True)
+def task_update(status, version, payload):
+    args = ["task", "update", "--session", session, "--id", ident["taskId"],
+            "--version", str(version), "--status", status, "--body", json.dumps(payload)]
+    r = h2(*args)
+    assert r.returncode == 0, (args, r.stdout, r.stderr)
+    return json.loads(r.stdout)
+def receipt(task_rev=None):
+    rep = dict(ident, changed=False, workerCheck={"status": "passed", "summary": "task bridge verified"})
+    if task_rev is not None:
+        rep["taskRev"] = task_rev
+    r = h2("pair", "receipt", stdin=json.dumps(rep))
+    assert r.returncode == 0, r.stderr
+if mode == "progress":
+    time.sleep(0.5)
+    task_update("progress", 0, {"summary": "step from task update"})
+    time.sleep(1.2)
+    receipt()
+elif mode == "ack_blocked":
+    task_update("acknowledged", 0, {"summary": "worker acked"})
+    time.sleep(0.2)
+    task_update("blocked", 0, {"reason": "Need fixture"})
+    time.sleep(1.2)
+elif mode == "steer":
+    marker = pathlib.Path(sys.argv[3])
+    deadline = time.time() + 8
+    while not marker.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    res = task_update("progress", 1, {"summary": "after steer"})
+    if result_path:
+        result_path.write_text(json.dumps(res))
+    time.sleep(0.2)
+    receipt(task_rev=1)
+"#,
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn task_update_ack_progress_blocked_bridge_into_pair_mailbox_and_wake_wait() {
+    // Progress wakes `wait --until-settled --wake-on-progress` before the worker settles.
+    let (s, main) = setup();
+    let script = write_task_bridge_worker(&s, "task_bridge.py");
+    let task = format!("SH:python3 {} progress", script.display());
+    let d = main_call(&s, &main, json!({"action":"dispatch","wait":false,"task":task,"sync_context":false}), true);
+    let id = d["dispatchId"].as_str().unwrap();
+    let page = main_call(
+        &s,
+        &main,
+        json!({"action":"wait","dispatch_id":id,"timeout":5,"until_settled":true,"wake_on_progress":true}),
+        true,
+    );
+    assert_eq!(page["status"], "dispatching", "{page}");
+    assert!(!page["timedOut"].as_bool().unwrap(), "{page}");
+    let progress = page["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["kind"] == "progress")
+        .cloned()
+        .unwrap_or_else(|| panic!("missing bridged progress: {page}"));
+    assert_eq!(progress["text"], "step from task update", "{progress}");
+    wait_until("progress dispatch settled", || {
+        s.json(&["pair", "status", "--main", &main])["binding"]["activeDispatchId"].is_null()
+    });
+
+    // Acknowledged and blocked bridge into inbox; async blocked wakes settlement wait.
+    let (s, main) = setup();
+    let script = write_task_bridge_worker(&s, "task_bridge.py");
+    let task = format!("SH:python3 {} ack_blocked", script.display());
+    let d = main_call(&s, &main, json!({"action":"dispatch","wait":false,"task":task,"sync_context":false}), true);
+    let id = d["dispatchId"].as_str().unwrap();
+    let page = main_call(&s, &main, json!({"action":"wait","dispatch_id":id,"timeout":5,"until_settled":true}), true);
+    assert_eq!(page["status"], "dispatching", "{page}");
+    assert!(!page["timedOut"].as_bool().unwrap(), "{page}");
+    assert_eq!(page["pending"], json!(["tu-blocked-2"]), "{page}");
+    let messages = page["messages"].as_array().unwrap();
+    assert!(messages.iter().any(|m| m["kind"] == "ack" && m["text"] == "worker acked"), "{page}");
+    assert!(messages.iter().any(|m| m["kind"] == "blocked" && m["text"] == "Need fixture"), "{page}");
+    let inbox = main_call(&s, &main, json!({"action":"inbox","dispatch_id":id}), true);
+    assert!(inbox["messages"].as_array().unwrap().iter().any(|m| m["messageId"] == "tu-blocked-2"), "{inbox}");
+}
+
+#[test]
+fn pair_steer_syncs_communication_task_version_for_followup_task_update() {
+    let (s, main) = setup();
+    let script = write_task_bridge_worker(&s, "task_bridge.py");
+    let marker = s.root.join("steer-synced");
+    let result = s.root.join("task-update-result.json");
+    let task = format!(
+        "SH:python3 {} steer {} {}",
+        script.display(),
+        shell_quote(result.to_str().unwrap()),
+        shell_quote(marker.to_str().unwrap())
+    );
+    let d = main_call(&s, &main, json!({"action":"dispatch","wait":false,"task":task,"sync_context":false}), true);
+    let id = d["dispatchId"].as_str().unwrap().to_owned();
+    let sub = d["subAddr"].as_str().unwrap().to_owned();
+    let task_id = d["taskId"].as_str().unwrap().to_owned();
+    wait_until("worker mid-turn", || get(&s, &sub)["status"]["state"] == "working");
+    let steer =
+        s.json(&["pair", "steer", "--main", &main, "--id", &id, "--no-interrupt", "keep the existing API contract"]);
+    assert_eq!(steer["delivered"], true, "{steer}");
+    let snapshot = rpc_ok(&s, "communication.snapshot", json!({}));
+    let mirrored = snapshot["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["task_id"] == task_id)
+        .unwrap_or_else(|| panic!("task {task_id} missing: {snapshot}"));
+    assert_eq!(mirrored["task_version"], 1, "{mirrored}");
+    std::fs::write(&marker, "").unwrap();
+    wait_until("task update version 1 result", || result.exists());
+    let updated: Value = serde_json::from_slice(&std::fs::read(&result).unwrap()).unwrap();
+    assert_eq!(updated["task_version"], 1, "{updated}");
+    assert_eq!(updated["status"], "progress", "{updated}");
+    wait_until("steered dispatch settled", || {
+        s.json(&["pair", "status", "--main", &main])["binding"]["activeDispatchId"].is_null()
+    });
+    let inbox = main_call(&s, &main, json!({"action":"inbox","dispatch_id":id}), true);
+    assert!(
+        inbox["messages"].as_array().unwrap().iter().any(|m| m["kind"] == "progress" && m["text"] == "after steer"),
+        "{inbox}"
+    );
+}

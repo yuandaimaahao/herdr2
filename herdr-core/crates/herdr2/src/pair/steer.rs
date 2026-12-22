@@ -97,6 +97,9 @@ impl PairRuntime {
         if let Some(e) = revision_error {
             return Err(RpcError::invalid_params(e));
         }
+        if let (Some(tid), Some(version)) = (active_task.as_deref(), steer_version) {
+            core.communication.sync_pair_task_version(tid, version);
+        }
         // A steer amends the active turn. Never replay earlier commands, examples or
         // superseded text. Only rework dispatches need the recovery excerpt.
         let kind_label = match (rev_spec.kind.as_deref().unwrap_or("append"), rev_spec.target_version) {

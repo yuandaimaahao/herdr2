@@ -61,6 +61,7 @@ mod stage;
 mod steer;
 pub mod store;
 mod takeover;
+mod task_bridge;
 pub(crate) mod task_record;
 pub(crate) mod telemetry;
 pub mod types;
