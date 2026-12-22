@@ -24,7 +24,7 @@
 | `F08` | `herdr-core` | 隐藏 Git Ref 检查点、纯增量 Diff 与回滚二分 | L1-core-isolated | 3 | 6 / 0 / 0 / 0 |
 | `F09` | `herdr-core` | 文件、文档、命令执行与跨机 SSH 联邦 | L1-core-isolated | 8 | 21 / 0 / 0 / 0 |
 | `F12` | `herdr-core` | 共享 Core AI 运行时、KV-Cache 复用与提示词预测 | L1-core-isolated, L4-live-llm | 5 | 14 / 0 / 0 / 0 |
-| `F13` | `herdr-app` | 桌面工作区模型、布局引擎与 Core 文档同步 | L2-app-sandbox | 5 | 2 / 37 / 10 / 0 |
+| `F13` | `herdr-app` | 桌面工作区模型、布局引擎与 Core 文档同步 | L2-app-sandbox | 5 | 2 / 38 / 10 / 0 |
 | `F14` | `herdr-app` | Ghostty-sys GPU 终端渲染、输入选择与程序探测 | L2-app-sandbox | 4 | 4 / 20 / 3 / 0 |
 | `F15` | `herdr-app` | 双通道 Agents 侧栏、权限与中断直达、润色及上下文预测 | L2-app-sandbox, L4-live-llm | 6 | 11 / 23 / 7 / 0 |
 | `F16` | `herdr-app` | 29 个内置 JS Mods、3 个 Frame 屏幕、文件树管理与热重载沙盒 | L0-static, L2-app-sandbox | 8 | 4 / 16 / 29 / 3 |
@@ -194,7 +194,7 @@ Desktop workspace tree (`space.*`, `tab.*`, `pane.*`) and layout engine (`layout
 | --- | --- | --- | --- | --- | --- | --- |
 | `TC-APP-001` | Space 工作空间生命周期与 herdr2-app Core 文档持久化 (space.new/close/rename/move/select/next/prev) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | rpc:2, app:8, mods:3 |
 | `TC-APP-002` | Tab 页签生命周期、合并与 Settle 状态切换 (tab.new/close/rename/move/merge/select/settle/unsettle/next/prev) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | app:10, mods:2 |
-| `TC-APP-003` | Picker 快速跳转与 Worktree 新建/切换/移除弹窗 (picker & worktree mods) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | app:2, mods:2 |
+| `TC-APP-003` | Picker 快速跳转与 Worktree 新建/切换/移除弹窗 (picker & worktree mods) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | app:3, mods:2 |
 | `TC-APP-004` | Pane 分屏、分离、缩放、焦点导航与交换 (pane.split/close/detach/zoom/focus/go/swap) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | app:7, mods:2 |
 | `TC-APP-005` | 布局引擎切换、克隆、节点显隐/尺寸调整与逃生重置 (layout.* commands, win98 & app.reset) | `L2-app-sandbox` | `hybrid` | `P0` | linux, macos, windows | app:10, mods:1 |
 

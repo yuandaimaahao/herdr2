@@ -13,6 +13,7 @@ mod panes_and_models;
 mod space_auto_close;
 mod spaces_and_pair;
 mod vm_recovery;
+mod window_misc;
 mod worktree_last_agent_close;
 
 /// Runs `window::tests::<name>` alone in a test process of its own, on a
@@ -160,6 +161,63 @@ pub(super) fn answering_params() -> (std::sync::Arc<crate::hc::Core>, std::sync:
     let child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     let core = Arc::new(crate::hc::Core { hello: Value::Null, writer, routes, next_id: AtomicU64::new(1), child: Mutex::new(Some(child)), lost, mux: None });
     (core, runs)
+}
+
+
+/// A core whose `terminal.run` replies wait for the test's release channel so
+/// in-flight worktree creation state can be observed. Other calls answer `{}`.
+pub(super) fn gated_terminal_core() -> (
+    std::sync::Arc<crate::hc::Core>,
+    std::sync::mpsc::Receiver<serde_json::Value>,
+    std::sync::mpsc::Sender<Result<serde_json::Value, serde_json::Value>>,
+) {
+    use serde_json::{Value, json};
+    use std::process::Stdio;
+    use std::sync::atomic::AtomicU64;
+    use std::sync::{Arc, Mutex, mpsc};
+    let (writer, frames) = mpsc::channel::<Vec<u8>>();
+    let (runs_tx, runs) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<Result<Value, Value>>();
+    let (lost_tx, lost) = async_channel::bounded(1);
+    std::mem::forget(lost_tx);
+    let routes = Arc::new(Mutex::new(crate::hc::Routes::default()));
+    let replies = routes.clone();
+    std::thread::spawn(move || {
+        for (_n, frame) in frames.into_iter().enumerate() {
+            let Some(Ok(req)) = frame.get(herdr_proto::wire::HEADER..).map(serde_json::from_slice::<Value>) else {
+                continue;
+            };
+            let reply = if req["method"] == "terminal.run" {
+                let _ = runs_tx.send(req["params"].clone());
+                match release_rx.recv() {
+                    Ok(reply) => reply,
+                    Err(_) => return,
+                }
+            } else {
+                Ok(json!({}))
+            };
+            let id = req["id"].as_u64().unwrap_or_default();
+            if let Some(tx) = replies.lock().unwrap().replies.remove(&id) {
+                let _ = tx.send(reply);
+            }
+        }
+    });
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--help")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let core = Arc::new(crate::hc::Core {
+        hello: Value::Null,
+        writer,
+        routes,
+        next_id: AtomicU64::new(1),
+        child: Mutex::new(Some(child)),
+        lost,
+        mux: None,
+    });
+    (core, runs, release_tx)
 }
 
 include!("../pane_size_tests.rs");

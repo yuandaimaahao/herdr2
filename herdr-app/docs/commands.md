@@ -95,6 +95,16 @@ Make a tab in a space with a native CLI agent. New tabs always open in the termi
 | `worktree_name` | no |
 | `view` | no |
 
+## `worktree.trust_provider`
+
+Authorize a workspace provider owner path in that machine's `workspace-providers.json` (on defaults to this computer), then optionally run `retry` ({name, args}).
+
+| Argument | Required |
+|---|---|
+| `path` | yes |
+| `on` | no |
+| `retry` | no |
+
 ## `tab.close`
 
 Close a tab and end its terminals.

@@ -643,6 +643,11 @@ The main ones:
   `tab.new` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
   such tabs go last in their space, in the order made. `focus` is a boolean.
+- Isolated worktree tabs launch asynchronously: while creating, shared
+  `worktree.creating` is `{active, label, folder, worktree_name, machine, started_ms}`
+  (null when done). If a workspace provider is untrusted, the blocked dialog
+  offers `worktree.trust_provider` (`{path, on?, retry?}`) to add its canonical
+  owner path to that machine's `workspace-providers.json` and retry.
 - Panes: `pane.split {direction: "right" | "down" | "left" | "up", pane?, ratio?, focus?, folder?, keep_open?, argv? | mod?, props?, shell?}` (a new
   terminal, or a mod pane; `ratio` in `5..=95` sets the new pane's percentage share; `focus: false` keeps focus on the current pane; `keep_open: true` leaves the pane open on screen after `argv` exits; `shell: "none"` runs `argv` directly; otherwise `argv` starts in your interactive shell, for its PATH, and the
   pane ends with it, keeping its exit code; that shell PATH needs sh, bash, zsh, dash, ksh or

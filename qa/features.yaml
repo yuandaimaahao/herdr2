@@ -359,6 +359,7 @@ features:
         - space.next
         - space.prev
         - tab.new
+        - worktree.trust_provider
         - tab.close
         - tab.rename
         - tab.move
