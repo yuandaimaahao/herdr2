@@ -238,13 +238,7 @@ pub(super) fn parse_claude_jsonl_with_settings(path: &Path, settings: Option<&Va
                         media::merge_dedup_attachments(&mut attachments, media::extract_inline_image_paths(&joined));
                         if !joined.is_empty() || !attachments.is_empty() {
                             turn += 1;
-                            entries.push(Entry::User {
-                                turn,
-                                from: None,
-                                text: joined,
-                                attachments,
-                                ts_ms,
-                            });
+                            entries.push(Entry::User { turn, from: None, text: joined, attachments, ts_ms });
                         }
                     }
                     _ => {}
@@ -766,13 +760,7 @@ pub(crate) fn parse_codex_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
                     media::merge_dedup_attachments(&mut attachments, media::extract_inline_image_paths(clean));
                     if !clean.is_empty() || !attachments.is_empty() {
                         turn += 1;
-                        entries.push(Entry::User {
-                            turn,
-                            from: None,
-                            text: clean.to_string(),
-                            attachments,
-                            ts_ms,
-                        });
+                        entries.push(Entry::User { turn, from: None, text: clean.to_string(), attachments, ts_ms });
                     }
                 } else if ev_type == Some("token_count")
                     && let Some(info) = v.pointer("/payload/info")
@@ -906,7 +894,8 @@ pub(crate) fn parse_codex_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
                             let content_imgs = media::extract_content_images(payload.get("content"));
                             if has_event_user_msg {
                                 if !content_imgs.is_empty()
-                                    && let Some(Entry::User { attachments, .. }) = entries.iter_mut().rev().find(|e| matches!(e, Entry::User { .. }))
+                                    && let Some(Entry::User { attachments, .. }) =
+                                        entries.iter_mut().rev().find(|e| matches!(e, Entry::User { .. }))
                                 {
                                     media::merge_dedup_attachments(attachments, content_imgs);
                                 }
@@ -931,16 +920,13 @@ pub(crate) fn parse_codex_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
                                     .unwrap_or_default();
                                 let joined = parts.join("\n\n");
                                 let mut attachments = content_imgs;
-                                media::merge_dedup_attachments(&mut attachments, media::extract_inline_image_paths(&joined));
+                                media::merge_dedup_attachments(
+                                    &mut attachments,
+                                    media::extract_inline_image_paths(&joined),
+                                );
                                 if !joined.is_empty() || !attachments.is_empty() {
                                     turn += 1;
-                                    entries.push(Entry::User {
-                                        turn,
-                                        from: None,
-                                        text: joined,
-                                        attachments,
-                                        ts_ms,
-                                    });
+                                    entries.push(Entry::User { turn, from: None, text: joined, attachments, ts_ms });
                                 }
                             }
                         }

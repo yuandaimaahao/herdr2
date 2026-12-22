@@ -19,6 +19,7 @@ function worker(b) {
   if (status === "starting") return { label: tr("Worker starting", "Pair 启动中"), color: "#3b82f6" };
   if (status === "awaiting_user") return { label: tr("Awaiting your action", "Pair 等待处理"), color: "#f59e0b" };
   if (status === "error") return { label: tr("Worker failed", "Pair 启动失败"), color: "#ef4444" };
+  if (b?.busyOp === "explore") return { label: tr("Pair exploring", "Pair 探查中"), color: "#3b82f6" };
   if (b && !b.subAddr && !b.subLive && status === "ready") return { label: tr("Worker not started", "Pair 未启动"), color: "#94a3b8" };
   if (!b?.subLive) return { label: tr("Worker offline", "Pair 未运行"), color: "#94a3b8" };
   if (b.pendingPermission || b.pendingQuestion) return { label: tr("Worker waiting", "Pair 等待回复"), color: "#f59e0b" };
@@ -429,14 +430,65 @@ function firstDispatchCard(d, t) {
       .child(d.pill("pair-task-refresh", tr("Refresh", "刷新"), false, (_e, cx) => refresh(d, cx))));
 }
 
+function busyOpLabel(op, phase) {
+  if (op === "explore") {
+    const map = {
+      prepare_checkout: tr("Exploring · preparing checkout", "探查中 · 准备工作区"),
+      ensure_worker: tr("Exploring · starting Pair", "探查中 · 启动 Pair"),
+      snapshot_before: tr("Exploring · snapshotting worktree", "探查中 · 采集工作区快照"),
+      running_worker: tr("Exploring · investigating repo", "探查中 · 正在探查代码"),
+      snapshot_after: tr("Exploring · verifying read-only", "探查中 · 校验只读状态"),
+    };
+    return map[phase] || tr("Exploring…", "正在探查…");
+  }
+  if (op === "dispatch") {
+    const map = {
+      preparing: tr("Dispatching · preparing task", "派发中 · 准备任务"),
+      running_worker: tr("Dispatching · Pair running", "派发中 · Pair 执行中"),
+    };
+    return map[phase] || tr("Dispatching…", "正在派发…");
+  }
+  return phase ? `${op} · ${phase}` : String(op);
+}
+
+function busyOpCard(d, t) {
+  const b = d.binding;
+  if (!b?.busyOp) return null;
+  const sec = Number.isFinite(b.busyElapsedMs) && b.busyElapsedMs >= 1000 ? ` · ${Math.round(b.busyElapsedMs / 1000)}s` : "";
+  const card = h_flex()
+    .id("pair-busy-op")
+    .items_center()
+    .justify_between()
+    .gap(8)
+    .px(10)
+    .py(7)
+    .rounded(8)
+    .bg("#3b82f618")
+    .border_1()
+    .border_color("#3b82f655")
+    .child(div().flex_1().min_w(0).text_size(11.8).text_color("#3b82f6").child(`${busyOpLabel(b.busyOp, b.busyPhase)}${sec}`));
+  if (typeof d.doSimpleAction === "function" && d.mainLocal) {
+    card.child(
+      d.pill("pair-busy-reset", tr("Cancel & Reset", "中断并重置"), false, (_e, cx) => {
+        d.doSimpleAction(cx, "reset", ["reset", "--main", d.mainLocal], tr("Pair operation cancelled and reset.", "已中断当前操作并重置 Pair。"));
+      }),
+    );
+  }
+  return card;
+}
+
 function render(d, t) {
   const b = d.binding, rec = latest(b);
+  const busyCard = busyOpCard(d, t);
   if (!rec?.id) {
     if (d.manualCliMain) return null;
     const startup = workerStartupCard(d, t);
     const first = firstDispatchCard(d, t);
-    if (!startup) return first;
-    return v_flex().id("pair-startup-wrap").gap(6).child(startup).when(Boolean(first), (el) => el.child(first));
+    if (!startup && !busyCard) return first;
+    return v_flex().id("pair-startup-wrap").gap(6)
+      .when(Boolean(busyCard), (el) => el.child(busyCard))
+      .when(Boolean(startup), (el) => el.child(startup))
+      .when(Boolean(first), (el) => el.child(first));
   }
   const task = current(b);
   const phase = task?.phase || (rec.status === "merged" && rec.landed?.worktreeApplied ? "applied" : rec.status);
@@ -447,6 +499,7 @@ function render(d, t) {
   const field = (input, id) => Input.new(input).id(id).w_full().h(27).px(7).rounded(5).border_1().border_color(t.border).text_color(t.foreground);
   const button = (id, label, action, primary = false) => d.pill(id, label, primary, (_e, cx) => act(d, cx, rec, action));
   const card = v_flex().id("pair-task").gap(6).p(10).min_w(0).rounded(8).border_1().border_color(t.border).bg(t.raised);
+  if (busyCard) card.child(busyCard);
   if (!d.manualCliMain && b.awareness) card.child(awarenessCard(b, t, d, !unavailable(b)));
   const startup = startupInfo(b);
   if (startup) card.child(line(startup[0], startup[1]));

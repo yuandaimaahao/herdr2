@@ -118,7 +118,7 @@ pub(crate) fn inspect_uncovered(
     base: &str,
     landed_candidate: Option<&Candidate>,
 ) -> Result<(String, Vec<String>, Vec<UncoveredPath>, bool), String> {
-    inspect_uncovered_impl(dir, base, landed_candidate, false)
+    inspect_uncovered_impl(dir, base, landed_candidate, false, None)
 }
 
 /// Keep-ignored variant for non-destructive task switches: ignored files are never scanned,
@@ -130,9 +130,13 @@ fn inspect_uncovered_impl(
     base: &str,
     landed_candidate: Option<&Candidate>,
     keep_ignored: bool,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<(String, Vec<String>, Vec<UncoveredPath>, bool), String> {
-    let scan = if keep_ignored { super::inspect_discard_exclude_ignored } else { super::inspect_discard };
-    let (fingerprint, all_paths) = scan(dir, base)?;
+    let (fingerprint, all_paths) = if keep_ignored {
+        super::inspect_discard_exclude_ignored(dir, base)?
+    } else {
+        super::revert::inspect_discard_cancellable(dir, base, cancel)?
+    };
     let env = &[("GIT_OPTIONAL_LOCKS", "0")];
     if !git_z(dir, &["ls-files", "--unmerged", "-z"], env)?.is_empty() {
         return Err("unmerged index entries present in worktree".into());
@@ -159,7 +163,7 @@ fn inspect_uncovered_impl(
     let ignored_set: BTreeSet<String> = if keep_ignored {
         BTreeSet::new()
     } else {
-        git_z(dir, &["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], env)?.into_iter().collect()
+        super::revert::list_protected_ignored_paths(dir, env, cancel)?.into_iter().collect()
     };
     // Tracked-layer changes relative to the base: their loss-relevant superset. In keep mode
     // only these can be destroyed by the refresh, so purely untracked paths never block.
@@ -244,7 +248,18 @@ pub(crate) fn save_verified(
     id: &str,
     landed_candidate: Option<&Candidate>,
 ) -> RecoveryOutcome {
-    save_verified_impl(root, dir, base, id, landed_candidate, false)
+    save_verified_impl(root, dir, base, id, landed_candidate, false, None)
+}
+
+pub(crate) fn save_verified_cancellable(
+    root: &Path,
+    dir: &Path,
+    base: &str,
+    id: &str,
+    landed_candidate: Option<&Candidate>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> RecoveryOutcome {
+    save_verified_impl(root, dir, base, id, landed_candidate, false, cancel)
 }
 
 /// Keep-ignored variant: ignored and purely untracked content never blocks (nothing in a
@@ -257,7 +272,7 @@ pub(crate) fn save_verified_keep_ignored(
     id: &str,
     landed_candidate: Option<&Candidate>,
 ) -> RecoveryOutcome {
-    save_verified_impl(root, dir, base, id, landed_candidate, true)
+    save_verified_impl(root, dir, base, id, landed_candidate, true, None)
 }
 
 fn save_verified_impl(
@@ -267,12 +282,13 @@ fn save_verified_impl(
     id: &str,
     landed_candidate: Option<&Candidate>,
     keep_ignored: bool,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> RecoveryOutcome {
     if let Err(reason) = validate_owned_worktree(root, dir).and_then(|()| require_hex_sha("recovery base", base)) {
         return RecoveryOutcome::Failed { reason };
     }
     let (fp_before, _all_paths, uncovered, has_coverable) =
-        match inspect_uncovered_impl(dir, base, landed_candidate, keep_ignored) {
+        match inspect_uncovered_impl(dir, base, landed_candidate, keep_ignored, cancel) {
             Ok(v) => v,
             Err(reason) => return RecoveryOutcome::Failed { reason },
         };
@@ -502,7 +518,7 @@ pub(crate) fn refresh_owned_worktree_keep_ignored(
     require_hex_sha("base commit", prev_base)?;
     require_hex_sha("base commit", new_base)?;
     ignore_exposure_guard(dir, new_base)?;
-    let outcome = save_verified_impl(root, dir, prev_base, recovery_id, landed_candidate, true);
+    let outcome = save_verified_impl(root, dir, prev_base, recovery_id, landed_candidate, true, None);
     let expected_fp = match &outcome {
         RecoveryOutcome::Clean { fingerprint } | RecoveryOutcome::Complete { fingerprint, .. } => fingerprint.clone(),
         RecoveryOutcome::Incomplete { reference, .. } => {

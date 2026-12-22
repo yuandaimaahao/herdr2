@@ -154,6 +154,10 @@ pub(crate) struct Release<'a> {
 }
 impl Release<'_> {
     pub fn run(self, dir: &Path) -> ReleaseOutcome {
+        self.run_cancellable(dir, None)
+    }
+
+    pub fn run_cancellable(self, dir: &Path, cancel: Option<&std::sync::atomic::AtomicBool>) -> ReleaseOutcome {
         let is_provider = provider::managed(dir) || self.marker.starts_with("provider=");
         let missing = dir.symlink_metadata().err().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         if missing {
@@ -349,10 +353,20 @@ impl Release<'_> {
                 Some(b) => b,
                 None => return ReleaseOutcome::NeedsAttention { reason: "missing recovery base".into() },
             };
-            let outcome = worktree::save_verified(&root, dir, &base, &self.recovery_id, self.landed_candidate);
+            let outcome = worktree::reuse::save_verified_cancellable(
+                &root,
+                dir,
+                &base,
+                &self.recovery_id,
+                self.landed_candidate,
+                cancel,
+            );
             match outcome {
                 worktree::RecoveryOutcome::Clean { fingerprint } => {
-                    if worktree::inspect_discard(dir, &base).map(|(fp, _)| fp).ok().as_deref()
+                    if worktree::revert::inspect_discard_cancellable(dir, &base, cancel)
+                        .map(|(fp, _)| fp)
+                        .ok()
+                        .as_deref()
                         != Some(fingerprint.as_str())
                     {
                         return ReleaseOutcome::Retryable {
@@ -361,7 +375,10 @@ impl Release<'_> {
                     }
                 }
                 worktree::RecoveryOutcome::Complete { reference, fingerprint } => {
-                    if worktree::inspect_discard(dir, &base).map(|(fp, _)| fp).ok().as_deref()
+                    if worktree::revert::inspect_discard_cancellable(dir, &base, cancel)
+                        .map(|(fp, _)| fp)
+                        .ok()
+                        .as_deref()
                         != Some(fingerprint.as_str())
                     {
                         return ReleaseOutcome::Retryable {

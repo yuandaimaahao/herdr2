@@ -742,7 +742,7 @@ impl PairRuntime {
         // Keep the worker/checkout and drift check alive for cleanup even if the caller disconnects.
         tokio::spawn(async move {
             let _guard = guard;
-            let cancel = core.pair.begin_cancellable_op(&main_addr);
+            let cancel = core.pair.begin_cancellable_op(&main_addr, "explore", "prepare_checkout");
             run_worker(core, binding, p.task, cancel).await
         })
         .await
@@ -890,6 +890,7 @@ async fn run_worker_inner(
     if cancel.is_cancelled() {
         return Err(RpcError::new("cancelled", "investigation was cancelled", "retry the investigation"));
     }
+    cancel.set_phase("ensure_worker");
     let (sub_target, sub_addr, freshly_spawned, use_quiet) = core.pair.ensure_sub_agent(core, &binding).await?;
     if freshly_spawned && !super::is_main_open(core, &main_addr) {
         super::terminate_sub_targets(core, &[sub_target], true).await;
@@ -907,10 +908,12 @@ async fn run_worker_inner(
         });
     }
     let prompt = build_explore_prompt(&question, &base, true, decision.preserved);
+    cancel.set_phase("snapshot_before");
     let before = snapshot(iso.clone(), "before investigation", cancel.flag()).await?;
     if cancel.is_cancelled() {
         return Err(RpcError::new("cancelled", "investigation was cancelled", "retry the investigation"));
     }
+    cancel.set_phase("running_worker");
     let turn = run_worker_turn(
         core,
         &binding,
@@ -927,6 +930,7 @@ async fn run_worker_inner(
     if cancel.is_cancelled() {
         return Err(RpcError::new("cancelled", "investigation was cancelled", "retry the investigation"));
     }
+    cancel.set_phase("snapshot_after");
     let after = snapshot(iso.clone(), "after investigation", cancel.flag()).await?;
     if after.fingerprint != before.fingerprint {
         return Err(drift_error(&iso, &before, &after));

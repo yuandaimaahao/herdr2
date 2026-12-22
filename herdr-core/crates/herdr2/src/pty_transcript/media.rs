@@ -105,11 +105,7 @@ fn stage_base64_in(cache_dir: &Path, raw_mime: Option<&str>, data: &str, name: O
             return None;
         }
     }
-    let display_name = name
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or(file_name);
+    let display_name = name.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or(file_name);
     Some(Attachment {
         kind: "image".to_string(),
         mime_type: Some(mime.to_string()),
@@ -247,7 +243,11 @@ fn extract_content_block_image_in(cache_dir: &Path, block: &Value) -> Option<Att
     if let Some(src) = block.get("source") {
         let stype = src.get("type").and_then(Value::as_str).unwrap_or("");
         if stype == "base64" || src.get("data").and_then(Value::as_str).is_some() {
-            let mime = src.get("media_type").or_else(|| src.get("mimeType")).or_else(|| src.get("mime_type")).and_then(Value::as_str);
+            let mime = src
+                .get("media_type")
+                .or_else(|| src.get("mimeType"))
+                .or_else(|| src.get("mime_type"))
+                .and_then(Value::as_str);
             if let Some(data) = src.get("data").and_then(Value::as_str) {
                 return stage_base64_in(cache_dir, mime, data, name);
             }
@@ -358,8 +358,9 @@ pub(super) fn extract_inline_image_paths(text: &str) -> Vec<Attachment> {
     }
     // 2. Whitespace-delimited tokens (handles `/tmp/a.png`, `@/tmp/a.png`, `file:///tmp/a.png`).
     for raw_tok in text.split_whitespace() {
-        let tok = raw_tok
-            .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '\'' | '"' | '`' | '<' | '>'));
+        let tok = raw_tok.trim_matches(|c: char| {
+            matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '\'' | '"' | '`' | '<' | '>')
+        });
         let stripped = tok.strip_prefix('@').unwrap_or(tok);
         if (stripped.starts_with("file://") || is_absolute_candidate(stripped))
             && let Some(att) = attachment_from_local_path(stripped)
@@ -381,8 +382,7 @@ fn push_dedup(dst: &mut Vec<Attachment>, att: Attachment) {
         return;
     }
     let dup = dst.iter().any(|existing| {
-        (att.path.is_some() && existing.path == att.path)
-            || (att.uri.is_some() && existing.uri == att.uri)
+        (att.path.is_some() && existing.path == att.path) || (att.uri.is_some() && existing.uri == att.uri)
     });
     if !dup {
         dst.push(att);
@@ -394,7 +394,8 @@ mod tests {
     use super::*;
     use crate::transcript::Entry;
 
-    const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const TINY_PNG_B64: &str =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
     #[test]
     fn stages_base64_and_data_url_idempotently() {
@@ -422,11 +423,7 @@ mod tests {
         fs::write(&img1, &png_bytes).unwrap();
         fs::write(&img2, &png_bytes).unwrap();
 
-        let prompt = format!(
-            "Check '{}' and @{} and /nonexistent/fake.png please",
-            img1.display(),
-            img2.display()
-        );
+        let prompt = format!("Check '{}' and @{} and /nonexistent/fake.png please", img1.display(), img2.display());
         let found = extract_inline_image_paths(&prompt);
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].name.as_deref(), Some("screen shot.png"));

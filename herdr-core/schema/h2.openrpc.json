@@ -7163,6 +7163,29 @@
             "minimum": 0,
             "type": "integer"
           },
+          "busyElapsedMs": {
+            "description": "Elapsed milliseconds since `busy_op` started.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "busyOp": {
+            "description": "Currently active per-main lock holder (e.g. `\"explore\"`, `\"dispatch\"`), when busy.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "busyPhase": {
+            "description": "Current phase of `busy_op` (e.g. `\"prepare_checkout\"`, `\"snapshot_before\"`, `\"running_worker\"`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "consecutiveFailures": {
             "default": 0,
             "description": "Consecutive non-passing dispatches (`verify_failed` / `timeout` / `error`) for the 2-round rework circuit-breaker.",

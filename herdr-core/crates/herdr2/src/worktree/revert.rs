@@ -6,6 +6,93 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+const DISPOSABLE_IGNORED_DIRS: &[&str] = &[
+    "target",
+    "node_modules",
+    "dist",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".parcel-cache",
+    ".turbo",
+    ".vite",
+    ".cache",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".venv",
+    "venv",
+    ".gradle",
+    ".dart_tool",
+    ".zig-cache",
+    "zig-out",
+    "bazel-out",
+    "bazel-bin",
+    "bazel-testlogs",
+];
+
+/// Returns true for disposable, reproducible build/dependency artifacts when already excluded by
+/// `.gitignore` (e.g. Rust `target/`, JS `node_modules/` & `dist/`, Python caches/venvs).
+/// Sensitive files (`.env`, private keys, etc.) are NEVER treated as disposable.
+pub(crate) fn is_disposable_ignored_artifact(rel: &str) -> bool {
+    let norm = rel.trim_start_matches("./").trim_end_matches('/').replace('\\', "/");
+    if norm.is_empty() || super::snapshot::is_sensitive_path(&norm) {
+        return false;
+    }
+    if norm.ends_with(".pyc") || norm.ends_with(".pyo") {
+        return true;
+    }
+    norm.split('/').any(|seg| DISPOSABLE_IGNORED_DIRS.contains(&seg))
+}
+
+/// Lists untracked `.gitignore`d files that still warrant safety inspection/quarantine (such as
+/// `.env` or user-created ignored notes), skipping disposable build/dependency directories
+/// (`target/`, `node_modules/`, `dist/`, etc.) at the directory level via `--directory` so
+/// worktree GC/retirement never traverses or hashes tens of thousands of build artifacts.
+pub(crate) fn list_protected_ignored_paths(
+    dir: &Path,
+    env: &[(&str, &str)],
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<String>, String> {
+    let bytes = run_git_bytes_cancellable(
+        dir,
+        &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory", "-z"],
+        env,
+        cancel,
+    )?;
+    let names = std::str::from_utf8(&bytes).map_err(|_| "cannot safely preview non-UTF8 filenames")?;
+    let mut protected = Vec::new();
+    let mut expand_dirs = Vec::new();
+    for entry in names.split_terminator('\0') {
+        if entry.is_empty() {
+            continue;
+        }
+        if let Some(dir_rel) = entry.strip_suffix('/') {
+            if !is_disposable_ignored_artifact(dir_rel) {
+                expand_dirs.push(dir_rel.to_string());
+            }
+        } else if !is_disposable_ignored_artifact(entry) {
+            protected.push(entry.to_string());
+        }
+    }
+    for chunk in expand_dirs.chunks(PATHSPEC_CHUNK) {
+        let mut args = vec!["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--"];
+        for d in chunk {
+            args.push(d.as_str());
+        }
+        let sub_bytes = run_git_bytes_cancellable(dir, &args, env, cancel)?;
+        let sub_names = std::str::from_utf8(&sub_bytes).map_err(|_| "cannot safely preview non-UTF8 filenames")?;
+        for name in sub_names.split_terminator('\0') {
+            if !name.is_empty() && !is_disposable_ignored_artifact(name) {
+                protected.push(name.to_string());
+            }
+        }
+    }
+    Ok(protected)
+}
+
 fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
     cancel.is_some_and(|c| c.load(Ordering::Acquire))
 }
@@ -293,7 +380,15 @@ pub(crate) struct WorktreeState {
 /// Fingerprint both layers reset by checkout -f, plus ignored files removed by clean -fdx.
 /// hash-object without -w hashes file contents without changing the index or object store.
 pub(crate) fn inspect_discard(dir: &Path, base: &str) -> Result<(String, Vec<String>), String> {
-    let (state, paths) = scan_worktree(dir, base, false, false)?;
+    inspect_discard_cancellable(dir, base, None)
+}
+
+pub(crate) fn inspect_discard_cancellable(
+    dir: &Path,
+    base: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<(String, Vec<String>), String> {
+    let (state, paths) = scan_worktree_cancellable(dir, base, false, false, cancel)?;
     Ok((state.fingerprint, paths))
 }
 
@@ -352,19 +447,17 @@ fn scan_worktree_cancellable(
     )?;
     input.extend(&cached_raw);
     let mut paths = Vec::new();
-    let others = if exclude_ignored_others {
-        &["ls-files", "--others", "--exclude-standard", "-z"][..]
-    } else {
-        &["ls-files", "--others", "-z"][..]
-    };
     for args in [
         &["diff", "--no-renames", "--name-only", "-z", base, "--"][..],
-        &["diff", "--cached", "--no-renames", "--name-only", "-z", base, "--"],
-        others,
+        &["diff", "--cached", "--no-renames", "--name-only", "-z", base, "--"][..],
+        &["ls-files", "--others", "--exclude-standard", "-z"][..],
     ] {
         let bytes = run_git_bytes_cancellable(dir, args, &env, cancel)?;
         let names = std::str::from_utf8(&bytes).map_err(|_| "cannot safely preview non-UTF8 filenames")?;
         paths.extend(names.split_terminator('\0').map(String::from));
+    }
+    if !exclude_ignored_others {
+        paths.extend(list_protected_ignored_paths(dir, &env, cancel)?);
     }
     paths.sort();
     paths.dedup();
@@ -865,6 +958,42 @@ mod explore_snapshot_tests {
         let cancel = AtomicBool::new(true);
         let err = inspect_worktree_state_exclude_ignored(&dir, &base, Some(&cancel)).unwrap_err();
         assert_eq!(err, "cancelled");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn inspect_discard_and_uncovered_skip_disposable_build_dirs_but_protect_env_and_notes() {
+        let (dir, _base) = init_repo("gc-build-dirs");
+        std::fs::write(dir.join(".gitignore"), "target/\nnode_modules/\ndist/\n.env\nnotes.ignored\n").unwrap();
+        git(&dir, &["add", ".gitignore"], &[]).unwrap();
+        git(&dir, &["commit", "-m", "ignore rules"], &actor_env()).unwrap();
+        let base = git(&dir, &["rev-parse", "HEAD"], &[]).unwrap();
+        let (clean_fp, clean_paths) = inspect_discard(&dir, &base).unwrap();
+        assert!(clean_paths.is_empty());
+
+        // Disposable ignored build/dependency artifacts must not affect fingerprint or trigger quarantine.
+        std::fs::create_dir_all(dir.join("herdr-app/target/debug")).unwrap();
+        std::fs::write(dir.join("herdr-app/target/debug/huge.o"), "obj").unwrap();
+        std::fs::create_dir_all(dir.join("drove-web/node_modules/esbuild")).unwrap();
+        std::fs::write(dir.join("drove-web/node_modules/esbuild/index.js"), "js").unwrap();
+        std::fs::create_dir_all(dir.join("drove-web/dist/assets")).unwrap();
+        std::fs::write(dir.join("drove-web/dist/assets/app.js"), "bundle").unwrap();
+        let (after_build_fp, after_build_paths) = inspect_discard(&dir, &base).unwrap();
+        assert_eq!(clean_fp, after_build_fp);
+        assert!(after_build_paths.is_empty());
+        let (_, _, uncovered_build, has_cov) = super::super::reuse::inspect_uncovered(&dir, &base, None).unwrap();
+        assert!(uncovered_build.is_empty());
+        assert!(!has_cov);
+
+        // Ordinary ignored notes and sensitive `.env` must STILL be detected and protected.
+        std::fs::write(dir.join("notes.ignored"), "keep me").unwrap();
+        std::fs::write(dir.join(".env"), "SECRET=1").unwrap();
+        let (_, protected_paths) = inspect_discard(&dir, &base).unwrap();
+        assert!(protected_paths.contains(&".env".to_string()));
+        assert!(protected_paths.contains(&"notes.ignored".to_string()));
+        let (_, _, uncovered_prot, _) = super::super::reuse::inspect_uncovered(&dir, &base, None).unwrap();
+        assert!(uncovered_prot.iter().any(|u| u.path == ".env" && u.reason == "sensitive"));
+        assert!(uncovered_prot.iter().any(|u| u.path == "notes.ignored" && u.reason == "ignored"));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
