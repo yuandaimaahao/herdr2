@@ -22,3 +22,6 @@ herdr-vscode/dist/
 **/zig-out/
 **/.zig-cache/
 **/zig-cache/
+
+# drove-web frontend build scratch (dist output + deps only, no sources)
+/drove-web/
