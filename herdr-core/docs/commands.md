@@ -2816,6 +2816,14 @@ Options:
       --verify <VERIFY>
           Optional check for the worker to run and report. Core never runs it
 
+      --verify-target <TARGET>
+          Workspace provider verification target (`op=verification`, requires `--verify-required`)
+
+      --verify-required <CHECK>
+          Required workspace provider verification checks (`build`, `deploy`, `device-check`, `feature-check`)
+          
+          [possible values: build, deploy, device-check, feature-check]
+
       --sync-context <SYNC_CONTEXT>
           Force or skip first-turn main->sub context sync
           

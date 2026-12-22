@@ -99,3 +99,49 @@ fn config_set_cli_parses_split_guard_mode() {
     assert!(PairSplitGuardMode::ConfirmOnce.is_default());
     assert!(!PairSplitGuardMode::Off.is_default());
 }
+
+#[test]
+fn dispatch_cli_parses_provider_verification_flags() {
+    use crate::pair::verification::{PairVerificationCheck, cli_verification_params};
+    use clap::Parser as _;
+
+    let cli = crate::cli::Cli::try_parse_from([
+        "h2",
+        "pair",
+        "dispatch",
+        "--verify",
+        "provider:check",
+        "--verify-target",
+        "services",
+        "--verify-required",
+        "build,feature-check",
+        "verify provider target",
+    ])
+    .unwrap();
+    match cli.cmd.expect("pair subcommand") {
+        crate::cli::Cmd::Pair(PairCli { sub: PairSub::Dispatch(args) }) => {
+            let PairDispatchArgs { verify, verify_target, verify_required, task, .. } = *args;
+            assert_eq!(verify.as_deref(), Some("provider:check"));
+            assert_eq!(verify_target.as_deref(), Some("services"));
+            assert_eq!(verify_required, vec![PairVerificationCheck::Build, PairVerificationCheck::FeatureCheck]);
+            assert_eq!(task.as_deref(), Some("verify provider target"));
+            let encoded = cli_verification_params(verify_target, verify_required).unwrap().unwrap();
+            assert_eq!(encoded["target"], "services");
+            assert_eq!(encoded["required"], json!(["build", "feature-check"]));
+        }
+        _ => panic!("expected pair dispatch subcommand"),
+    }
+
+    assert!(crate::cli::Cli::try_parse_from(["h2", "pair", "dispatch", "--verify-target", "services", "x"]).is_err());
+    assert!(crate::cli::Cli::try_parse_from(["h2", "pair", "dispatch", "--verify-required", "build", "x"]).is_err());
+    assert!(cli_verification_params(None, vec![]).unwrap().is_none());
+    assert!(cli_verification_params(Some("services".into()), vec![]).is_err());
+    assert!(cli_verification_params(None, vec![PairVerificationCheck::Build]).is_err());
+    assert!(
+        cli_verification_params(
+            Some("services".into()),
+            vec![PairVerificationCheck::Build, PairVerificationCheck::Build],
+        )
+        .is_err()
+    );
+}

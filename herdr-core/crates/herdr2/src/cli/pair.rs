@@ -630,6 +630,8 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 allow_large,
                 check,
                 verify,
+                verify_target,
+                verify_required,
                 sync_context,
                 strict_files,
                 no_wait,
@@ -705,6 +707,11 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             if let Some(v) = verify {
                 params["verifyCmd"] = json!(v);
+            }
+            if let Some(spec) = crate::pair::verification::cli_verification_params(verify_target, verify_required)
+                .map_err(RpcError::invalid_params)?
+            {
+                params["verification"] = spec;
             }
             if let Some(sc) = sync_context {
                 params["syncContext"] = json!(sc);

@@ -545,17 +545,19 @@ fn aosp_harness_provider_verification_gate() {
     git(&s, &owner, &["commit", "-m", "add services target"]);
 
     let main = bind(&s, &owner);
-    // 1. Dispatch with verification requirement but NO build evidence -> blocked (verify_failed).
-    let first = rpc_ok(
-        &s,
-        "pair.dispatch",
-        json!({
-            "main": main,
-            "syncContext": false,
-            "task": "SH:echo verified >> aosp/frameworks/base/hello.txt; git -C aosp/frameworks/base commit -am verified",
-            "verification": { "target": "services", "required": ["build"] }
-        }),
-    );
+    // 1. Dispatch via CLI with verification requirement but NO build evidence -> blocked (verify_failed).
+    let first = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main,
+        "--sync-context=false",
+        "--verify-target",
+        "services",
+        "--verify-required",
+        "build",
+        "SH:echo verified >> aosp/frameworks/base/hello.txt; git -C aosp/frameworks/base commit -am verified",
+    ]);
     assert_eq!(first["status"], "verify_failed", "{first}");
     let cand1 = first["candidate"]["commit"].as_str().unwrap();
     let wt = PathBuf::from(first["worktree"].as_str().unwrap());

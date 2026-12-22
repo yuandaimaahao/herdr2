@@ -92,6 +92,7 @@ Core 和提供者都在能力列表中声明 `repository-backends` 时，`prepar
 - `paired.route` 只允许转发普通工作区操作。Core 检查会话目录、工作树注册和归属标记，再向已授权主目录发送 `sessionRoot` 和内层 `request`。主入口核对创建时留存的绑定，使用主目录的程序处理会话数据，返回内层请求的 `op` 与结果。授权列表不变。旧入口不认识该操作时停止。
 - `recovery-manifest` 需与 `inspect-release`、`save-recovery`、`release-if-unchanged` 一起声明。前两项接收 `worktree`、`id`。检查返回 `clean`、`files`、`fingerprint` 和 `uncovered`，保存另外返回 `complete` 和 `reference`。恢复摘要支持 `diff` 的 `id` 和 `from`，仅供接管和返工比较，禁止作为正式候选。指纹绑定 HEAD、暂存树与工作树。清理时必须再次匹配 `expectedFingerprint`，有未覆盖文件或未保存的变化时返回 `released=false` 并保留现场。
 - `rebase` 接收当前的 `id`、`base`、`worktree`，仅在隔离仓重放干净的线性提交。返回 `status` 和 `base`。成功变基返回 `rebased`、新基线和完整的 `candidate`（同 snapshot）。无需变基时返回 `up_to_date`，冲突时返回 `conflict` 和 `conflictFiles` 并保留原任务。Core 归档旧验证与评审记录，合入必须使用新摘要。暂不支持向副手委托 Provider 冲突。
+- `verification` 对应独立于副手自述 `workerCheck` 的提供者证据门禁：派单传入 `--verify-target <TARGET> --verify-required <build,deploy,device-check,feature-check>` 时，Core 在结算与合入前调用 `op=verification`（传入 `worktree`、`id`、`verification`），要求返回匹配的 `target`、`candidate`、非空 `buildId`、`fresh=true`、`sourceRestored=true` 且所列 `checks` 均为 `PASS`，否则阻断合入。
 
 ## 复验
 

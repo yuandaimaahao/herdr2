@@ -13,8 +13,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// One supported verification check in a provider verification requirement.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema, clap::ValueEnum,
+)]
 #[serde(rename_all = "kebab-case")]
+#[clap(rename_all = "kebab-case")]
 pub enum PairVerificationCheck {
     Build,
     Deploy,
@@ -73,6 +76,28 @@ impl PairVerificationSpec {
 
     pub fn required_names(&self) -> Vec<&'static str> {
         self.required.iter().map(|c| c.as_str()).collect()
+    }
+}
+
+/// Builds the RPC `verification` value from CLI flags, rejecting partial or invalid specs.
+pub(crate) fn cli_verification_params(
+    target: Option<String>,
+    required: Vec<PairVerificationCheck>,
+) -> Result<Option<Value>, String> {
+    match target {
+        Some(target) => {
+            if required.is_empty() {
+                return Err("--verify-target requires --verify-required <CHECK,...>".into());
+            }
+            let spec = PairVerificationSpec { target, required }.normalize().map_err(|e| e.message)?;
+            serde_json::to_value(spec).map(Some).map_err(|e| format!("failed to encode verification: {e}"))
+        }
+        None => {
+            if !required.is_empty() {
+                return Err("--verify-required requires --verify-target <TARGET>".into());
+            }
+            Ok(None)
+        }
     }
 }
 

@@ -19,14 +19,20 @@ message. A worker never writes into another session's stdin or PTY.
 
 ```sh
 h2 pair status --compact
-h2 pair bind --kind cli <worker>
-h2 task dispatch --worker <worker> --objective "..." \
-  --accept "..." --verify "..."
-h2 pair wait --id <dispatch-id>
+h2 pair bind --kind cli --agent <worker>
+h2 pair dispatch --no-wait --stdin --compact \
+  --acceptance '...' --verify '...' <<'EOF'
+<task specification>
+EOF
+h2 pair wait --id <dispatch-id> --after 0
 h2 pair diff --id <dispatch-id>
 h2 pair result --id <dispatch-id>
 h2 pair merge --id <dispatch-id> --candidate <digest>
 ```
+
+For WorkspaceProvider v1 projects (such as AOSP Harness), pass
+`--verify provider:check` for manifest checks, and optionally enforce provider
+evidence gates with `--verify-target <target> --verify-required build[,deploy,device-check,feature-check]`.
 
 Write the objective, acceptance criteria, file scope, constraints and checks
 before dispatch. Binding and dispatch are separate. Inspect the cumulative Diff,

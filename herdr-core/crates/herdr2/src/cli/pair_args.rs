@@ -797,6 +797,12 @@ pub struct PairDispatchArgs {
     /// Optional check for the worker to run and report. Core never runs it.
     #[arg(long)]
     pub verify: Option<String>,
+    /// Workspace provider verification target (`op=verification`, requires `--verify-required`).
+    #[arg(long, value_name = "TARGET", requires = "verify_required")]
+    pub verify_target: Option<String>,
+    /// Required workspace provider verification checks (`build`, `deploy`, `device-check`, `feature-check`).
+    #[arg(long, value_enum, value_delimiter = ',', value_name = "CHECK", requires = "verify_target")]
+    pub verify_required: Vec<crate::pair::verification::PairVerificationCheck>,
     /// Force or skip first-turn main->sub context sync.
     #[arg(long)]
     pub sync_context: Option<bool>,
