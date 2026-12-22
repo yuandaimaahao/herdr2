@@ -1,5 +1,5 @@
 //! Persistent Core AI configuration (`~/.config/herdr2/ai.json`), 0600 secret storage
-//! (`<state>/secrets/ai.key`), and seamless backward-compatible fallback to legacy Drove paths.
+//! (`<state>/secrets/ai.key`).
 
 use crate::paths::{Paths, write_atomic};
 use crate::rpc::RpcError;
@@ -19,9 +19,6 @@ pub struct AiPaths {
     pub ai_key_file: PathBuf,
     pub models_cache_file: PathBuf,
     pub endpoint_caps_file: PathBuf,
-    pub legacy_drove_config: PathBuf,
-    pub legacy_drove_key_file: PathBuf,
-    pub legacy_drove_models_cache: PathBuf,
     /// Desktop app settings file (`herdr2-app/settings.json`) used as a language fallback when `ai.json` has no explicit `language`.
     pub app_settings_file: PathBuf,
 }
@@ -33,10 +30,6 @@ impl AiPaths {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| config_dir.join("ai.json"));
-        let legacy_drove_config = std::env::var_os("H2_DROVE_CONFIG")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| config_dir.join("drove.json"));
         let app_settings_file = std::env::var_os("HERDR2_APP_HOME")
             .filter(|v| !v.is_empty())
             .map(|dir| PathBuf::from(dir).join("settings.json"))
@@ -44,15 +37,11 @@ impl AiPaths {
                 config_dir.parent().unwrap_or_else(|| Path::new(".")).join("herdr2-app").join("settings.json")
             });
         let secrets_dir = paths.state.join("secrets");
-        let drove_state = paths.state.join("drove");
         Self {
             config_file,
             ai_key_file: secrets_dir.join("ai.key"),
             models_cache_file: paths.state.join("ai-models-cache.json"),
             endpoint_caps_file: paths.state.join("ai-endpoint-caps.json"),
-            legacy_drove_config,
-            legacy_drove_key_file: drove_state.join("secrets").join("ai.key"),
-            legacy_drove_models_cache: drove_state.join("models-cache.json"),
             app_settings_file,
             secrets_dir,
         }
@@ -428,7 +417,7 @@ fn sanitize_loaded_effort(cfg: &mut AiCoreConfig) {
         if matches!(clean.as_str(), "auto" | "none" | "low" | "medium" | "high") { clean } else { default_effort() };
 }
 
-/// Loads `ai.json`, transparently falling back to legacy `drove.json`'s `ai` block on first upgrade.
+/// Loads `ai.json`, returning defaults when the file is missing.
 pub fn load_config(paths: &AiPaths) -> Result<AiCoreConfig, RpcError> {
     match std::fs::read_to_string(&paths.config_file) {
         Ok(text) => {
@@ -438,42 +427,7 @@ pub fn load_config(paths: &AiPaths) -> Result<AiCoreConfig, RpcError> {
             sanitize_loaded_effort(&mut cfg);
             Ok(cfg)
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            if let Ok(legacy_text) = std::fs::read_to_string(&paths.legacy_drove_config)
-                && let Ok(val) = serde_json::from_str::<Value>(&legacy_text)
-                && let Some(ai_obj) = val.get("ai")
-                && ai_obj.is_object()
-            {
-                let mut cfg = AiCoreConfig::default();
-                if let Some(b) = ai_obj.get("enabled").and_then(Value::as_bool) {
-                    cfg.enabled = b;
-                }
-                if let Some(s) = ai_obj.get("baseUrl").and_then(Value::as_str) {
-                    cfg.base_url = s.trim().to_string();
-                }
-                if let Some(s) = ai_obj.get("model").and_then(Value::as_str) {
-                    cfg.model = s.trim().to_string();
-                }
-                if let Some(s) = ai_obj.get("effort").and_then(Value::as_str) {
-                    cfg.effort = s.trim().to_ascii_lowercase();
-                }
-                if let Some(s) = ai_obj.get("contextWindow").and_then(Value::as_str) {
-                    cfg.context_window = Some(s.trim().to_ascii_lowercase());
-                }
-                if let Some(n) = ai_obj.get("maxTokens").and_then(Value::as_u64) {
-                    cfg.max_tokens = u32::try_from(n).ok();
-                }
-                if let Some(s) = ai_obj.get("language").and_then(Value::as_str)
-                    && let Ok(norm) = normalize_ai_language(s)
-                {
-                    cfg.language = norm;
-                }
-                let _ = validate_config(&mut cfg);
-                sanitize_loaded_effort(&mut cfg);
-                return Ok(cfg);
-            }
-            Ok(AiCoreConfig::default())
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(AiCoreConfig::default()),
         Err(e) => {
             Err(RpcError::new("config", format!("{}: {e}", paths.config_file.display()), "check file permissions"))
         }
@@ -506,28 +460,17 @@ pub fn write_secret_file(path: &Path, content: &str) -> io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
-/// Resolves the AI API key with precedence:
-/// `H2_AI_API_KEY` -> `H2_DROVE_AI_API_KEY` -> `<state>/secrets/ai.key` -> `<state>/drove/secrets/ai.key`.
+/// Resolves the AI API key with precedence: `H2_AI_API_KEY` -> `<state>/secrets/ai.key`.
 pub fn read_ai_key(paths: &AiPaths) -> (Option<String>, &'static str) {
     if let Ok(v) = std::env::var("H2_AI_API_KEY")
         && !v.trim().is_empty()
     {
         return (Some(v.trim().to_string()), "env:H2_AI_API_KEY");
     }
-    if let Ok(v) = std::env::var("H2_DROVE_AI_API_KEY")
-        && !v.trim().is_empty()
-    {
-        return (Some(v.trim().to_string()), "env:H2_DROVE_AI_API_KEY");
-    }
     if let Ok(s) = std::fs::read_to_string(&paths.ai_key_file)
         && !s.trim().is_empty()
     {
         return (Some(s.trim().to_string()), "file");
-    }
-    if let Ok(s) = std::fs::read_to_string(&paths.legacy_drove_key_file)
-        && !s.trim().is_empty()
-    {
-        return (Some(s.trim().to_string()), "file:legacy");
     }
     (None, "none")
 }
@@ -545,14 +488,11 @@ pub fn write_ai_key(paths: &AiPaths, key: &str) -> Result<(), RpcError> {
 }
 
 pub fn clear_ai_key(paths: &AiPaths) -> io::Result<()> {
-    for p in [&paths.ai_key_file, &paths.legacy_drove_key_file] {
-        match std::fs::remove_file(p) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
+    match std::fs::remove_file(&paths.ai_key_file) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
     }
-    Ok(())
 }
 
 pub fn mask_key(key: &str) -> String {
@@ -572,16 +512,6 @@ pub fn load_models_cache(paths: &AiPaths) -> PersistedAiModelsCache {
         && let Ok(parsed) = serde_json::from_str::<PersistedAiModelsCache>(&text)
     {
         return parsed;
-    }
-    if let Ok(text) = std::fs::read_to_string(&paths.legacy_drove_models_cache)
-        && let Ok(val) = serde_json::from_str::<Value>(&text)
-    {
-        let base_url = val["aiBaseUrl"].as_str().unwrap_or("").to_string();
-        let models = val["aiModels"]
-            .as_array()
-            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-            .unwrap_or_default();
-        return PersistedAiModelsCache { updated_at: now_iso(), base_url, models };
     }
     PersistedAiModelsCache::default()
 }
@@ -616,52 +546,6 @@ pub fn save_endpoint_caps<T: Serialize>(paths: &AiPaths, caps: &BTreeMap<String,
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn loads_legacy_drove_config_and_key_seamlessly() {
-        let tmp = crate::test_tmp().join(format!("ai-cfg-legacy-{}", crate::platform::random_hex()));
-        let paths = Paths {
-            socket: tmp.join("core.sock"),
-            holder_socket: tmp.join("holder.sock"),
-            state: tmp.join("state"),
-            config: tmp.join("config/config.toml"),
-        };
-        std::fs::create_dir_all(tmp.join("config")).unwrap();
-        std::fs::create_dir_all(tmp.join("state/drove/secrets")).unwrap();
-        std::fs::write(
-            tmp.join("config/drove.json"),
-            r#"{"ai":{"enabled":true,"baseUrl":"https://api.example.com/v1","model":"deepseek-chat","effort":"low","contextWindow":"64k","maxTokens":1024}}"#,
-        )
-        .unwrap();
-        std::fs::write(tmp.join("state/drove/secrets/ai.key"), "sk-legacy-1234567890\n").unwrap();
-
-        let ai_paths = AiPaths::from_paths(&paths);
-        let cfg = load_config(&ai_paths).unwrap();
-        assert_eq!(cfg.base_url, "https://api.example.com/v1");
-        assert_eq!(cfg.model, "deepseek-chat");
-        assert_eq!(cfg.context_window.as_deref(), Some("64k"));
-        assert_eq!(cfg.max_tokens, Some(1024));
-        assert!(cfg.pty_status_arbitration);
-        assert!(cfg.notes_digest);
-        assert!(cfg.prompt_cache_enabled);
-
-        if std::env::var_os("H2_AI_API_KEY").is_none() && std::env::var_os("H2_DROVE_AI_API_KEY").is_none() {
-            let (k, src) = read_ai_key(&ai_paths);
-            assert_eq!(k.as_deref(), Some("sk-legacy-1234567890"));
-            assert_eq!(src, "file:legacy");
-
-            write_ai_key(&ai_paths, "sk-new-9876543210").unwrap();
-            let (k2, src2) = read_ai_key(&ai_paths);
-            assert_eq!(k2.as_deref(), Some("sk-new-9876543210"));
-            assert_eq!(src2, "file");
-
-            clear_ai_key(&ai_paths).unwrap();
-            let (k3, _) = read_ai_key(&ai_paths);
-            assert!(k3.is_none());
-        }
-
-        let _ = std::fs::remove_dir_all(tmp);
-    }
 
     #[test]
     fn invalid_stored_effort_falls_back_to_low_on_load() {

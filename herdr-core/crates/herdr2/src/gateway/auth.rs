@@ -1,6 +1,6 @@
 //! Device token persistence, one-time pairing codes, rate limiting, and terminal QR rendering.
 
-use crate::drove::crypto::{rand_id, rand_secret, secure_eq, sha256_hex};
+use crate::crypto::{rand_id, rand_secret, secure_eq, sha256_hex};
 use crate::paths::read_state;
 use crate::rpc::RpcError;
 use qrcode::QrCode;

@@ -394,10 +394,10 @@ export const imActionsMethods = {
     this.imCatalogLoading[key] = true;
     try {
       const args = key === "__local__"
-        ? ["drove", "settings"]
-        : ["drove", "settings", "--on", key];
+        ? ["probe"]
+        : ["probe", "--on", key];
       const data = await this.imHcJson(args);
-      const agents = Array.isArray(data?.agents?.agents) ? data.agents.agents : [];
+      const agents = Array.isArray(data?.agents) ? data.agents : [];
       this.imAgentCatalogs[key] = agents;
       return agents;
     } catch {
@@ -412,8 +412,8 @@ export const imActionsMethods = {
     const cached = this.imAgentCatalogs?.[key];
     if (Array.isArray(cached) && cached.length > 0) return cached;
     if (key === "__local__") {
-      const fromDrove = this.probedAgents?.();
-      if (Array.isArray(fromDrove) && fromDrove.length > 0) return fromDrove;
+      const localProbed = this.probedAgents?.();
+      if (Array.isArray(localProbed) && localProbed.length > 0) return localProbed;
     }
     return [];
   },

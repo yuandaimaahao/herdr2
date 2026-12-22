@@ -1,7 +1,7 @@
 //! A worker may report through the local RPC instead of printing a machine trailer.
 //! Only the worker stage can publish. Admission, persistence and replay use one lock.
 use super::*;
-use crate::drove::crypto::sha256_hex;
+use crate::crypto::sha256_hex;
 
 fn refused(msg: &str) -> RpcError {
     RpcError::new("invalid_state", msg, "Check the current dispatch and revision. Do not repeat the work.")
@@ -58,6 +58,8 @@ impl PairBinding {
 impl PairRuntime {
     pub(crate) fn record_receipt(&self, core: &Core, p: PairReceiptParams) -> Result<PairReceiptAck, RpcError> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let main_addr = p.main.clone();
+        let sub_addr = p.caller.clone();
         let b = inner.state.bindings.get(&p.main).ok_or_else(|| refused("no current binding"))?;
         if !b.matches_worker(&p.caller, &p.key) {
             return Err(refused("worker identity mismatch"));
@@ -102,6 +104,10 @@ impl PairRuntime {
         let now = now_ms();
         let ack = PairReceiptAck { dispatch_id: r.id.clone(), task_rev: task.version, received_ms: now, digest };
         report.worker_check.summary = crate::ai::compact::redact_secrets(&report.worker_check.summary);
+        let bridge_task_id = report.task_id.clone();
+        let bridge_task_rev = report.task_rev;
+        let bridge_changed = report.changed;
+        let bridge_worker_check = serde_json::to_value(&report.worker_check).unwrap_or_default();
         let mut next = inner.state.clone();
         let bound = next.bindings.get_mut(&p.main).expect("binding checked");
         let tr = bound.tasks.get_mut(&report.task_id).expect("task checked");
@@ -114,6 +120,16 @@ impl PairRuntime {
             .map_err(|_| RpcError::new("unavailable", "receipt persistence failed", "retry the same report"))?;
         inner.state = next;
         drop(inner);
+        let _ = core.communication.bridge_pair_receipt(
+            &main_addr,
+            &sub_addr,
+            &ack.dispatch_id,
+            Some(&bridge_task_id),
+            bridge_task_rev,
+            &ack.digest,
+            bridge_changed,
+            bridge_worker_check,
+        );
         self.notify_change(core);
         Ok(ack)
     }

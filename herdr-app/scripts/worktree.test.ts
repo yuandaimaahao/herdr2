@@ -452,21 +452,13 @@ test("if branch deletion fails after worktree removal, retry only deletes the br
   expect(calls).toEqual([["branch", "-D", "--", "feat/retry"]]);
 });
 
-test("Open worktree dialog excludes daemon-owned Pair/Drove worktrees while keeping user worktrees", async () => {
+test("Open worktree dialog excludes daemon-owned Pair worktrees while keeping user worktrees", async () => {
   const porcelain = [
     "worktree /repo",
     "HEAD 1111111",
     "branch refs/heads/main",
     "",
     "worktree /home/user/.local/state/herdr2/default/pair/pair/worktrees/herdr2-wt-123-abc",
-    "HEAD 1111111",
-    "detached",
-    "",
-    "worktree /home/user/.local/state/herdr2/default/drove/worktrees/herdr2-wt-456-def",
-    "HEAD 1111111",
-    "detached",
-    "",
-    "worktree /home/user/.local/state/herdr2/default/drove/worktrees/run_42/herdr2-wt-789-ghi",
     "HEAD 1111111",
     "detached",
     "",
@@ -505,7 +497,7 @@ test("Open worktree dialog excludes daemon-owned Pair/Drove worktrees while keep
   ]);
 });
 
-test("Remove worktree dialog refuses removing daemon-owned Pair/Drove worktrees", async () => {
+test("Remove worktree dialog refuses removing daemon-owned Pair worktrees", async () => {
   const pairWt = "/home/user/.local/state/herdr2/default/pair/worktrees/herdr2-wt-123-abc";
   const calls: string[][] = [];
   const h = await initRemoveDialog(pairWt, {
@@ -519,10 +511,10 @@ test("Remove worktree dialog refuses removing daemon-owned Pair/Drove worktrees"
   });
   const tree = h.worktree.render({}).node;
   expect(findById(tree, "wt-confirm")).toBeNull();
-  expect(textOf(tree)).toContain("daemon-managed Pair/Drove isolated worktree");
+  expect(textOf(tree)).toContain("daemon-managed Pair isolated worktree");
   calls.length = 0;
   const err = await h.worktree.remove();
-  expect(err).toContain("Managed Pair/Drove worktrees cannot be removed");
+  expect(err).toContain("Managed Pair worktrees cannot be removed");
   expect(calls.filter((a) => a[0] === "worktree" && a[1] === "remove")).toHaveLength(0);
 });
 

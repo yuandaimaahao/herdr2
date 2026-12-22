@@ -1,5 +1,5 @@
 //! Shared byte-immutable control-plane system prompt (>1024 tokens) and deterministic JSON
-//! user-message canonicalization so all Core & Drove AI calls share the same KV-cache prefix.
+//! user-message canonicalization so all Core AI calls share the same KV-cache prefix.
 
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -27,7 +27,7 @@ GLOBAL RULES (STRICT):
 SUPPORTED OPERATIONS (`op`):
 
 [OP: session_seed]
-Purpose: Pin static background context (such as a Drove Run's objective, workspace root, roles, or a task specification) for subsequent turns in the same conversation.
+Purpose: Pin static background context (such as an objective, workspace root, roles, or a task specification) for subsequent turns in the same conversation.
 Output JSON: {"ack":true}
 
 [OP: pty_status]
@@ -83,8 +83,8 @@ Purpose: Extract concrete workspace file paths mentioned or strongly implied by 
 Output JSON: {"files":["path/to/file"],"acceptance":"1 concise sentence"}
 
 [OP: task_diagnose]
-Purpose: Analyze a failed Drove task attempt and produce structured root-cause diagnosis and recovery guidance.
-Output JSON: {"rootCause":"...","evidence":["..."],"recommendedAction":"...","suggestedCommand":"h2 drove retry ...","hint":"..."}
+Purpose: Analyze a failed task attempt and produce structured root-cause diagnosis and recovery guidance.
+Output JSON: {"rootCause":"...","evidence":["..."],"recommendedAction":"...","suggestedCommand":"...","hint":"..."}
 
 [OP: auto_title]
 Purpose: Generate a concise 3-6 word plain title for a newly created coding Run from its objective.
@@ -137,11 +137,6 @@ JSON: {"polished":"...","summary":"<=30c"}
 Predict up to `max_suggestions` (1-3) ready-to-send developer prompts for the coding agent (`acp`|`cli`) from `mode` (`next_turn`|`complete`), optional `draft`, `context`/`recent_turns`/`recent_steps`/`screen_tail`/`git_status`, `variety_hint`. Never reply as assistant. `next_turn`: distinct concrete next actions grounded in context; `complete`: extend `draft` (prefer exact prefix), preserve leading `/command` & language; for `cli` avoid `\n\n`; match `lang`.
 JSON: {"suggestions":[{"label":"<=12c","text":"...","kind":"next|verify|fix|complete|commit"}]}
 
-[OP: run_briefing]
-Purpose: Grounded situational briefing for a Drove Run from `tasks`, `pending_messages`, `failed_attempts`, `contracts`, `events`.
-Rules: Every item in `threads`/`attention`/`risks` MUST cite >=1 real entity from `<input>` (`refs`: `[{"kind":"task|attempt|message|event|contract","target":"exact id/key","label":"short key"}]`); never invent ungrounded claims. `headline` <=50 zh/<=100 en chars; `runningSummary` <=120 zh/<=240 en chars or `null`; match `lang`.
-Output JSON: {"headline":"...","runningSummary":null,"threads":[{"id":"t1","title":"...","state":"running|blocked|done|failed","now":"...","refs":[...]}],"attention":[{"id":"a1","kind":"question|failure|circuit|stall","severity":"high|medium","title":"...","why":"...","refs":[...]}],"risks":[{"id":"r1","text":"...","refs":[...]}]}
-
 [OP: cron_schedule]
 Parse/polish `description` (+`current_local_time`) -> valid `schedule` (`manual`/5-field cron/`every <d>`/`in <d>`/ISO/`null`) & `optimized_description` (`lang`).
 JSON: {"schedule":"...|null","optimized_description":"...","summary":"<=30c"}
@@ -182,7 +177,6 @@ pub fn op_expects_json(op: &str) -> bool {
             | "polish_prompt"
             | "predict_prompt"
             | "roles_configure"
-            | "run_briefing"
             | "cron_schedule"
             | "pair_cli_digest"
             | "pair_mutation_detect"
@@ -221,7 +215,7 @@ pub fn compact_system_for_op(op: &str) -> &'static str {
             "Pure text JSON extractor (no tools). Extract workspace files and 1-sentence acceptance criterion. Reply JSON only: {\"files\":[\"...\"],\"acceptance\":\"...\"}."
         }
         "task_diagnose" => {
-            "Pure text JSON diagnoser (no tools). Diagnose failed Drove task. Reply JSON only: {\"rootCause\":\"...\",\"evidence\":[\"...\"],\"recommendedAction\":\"...\",\"suggestedCommand\":\"h2 drove retry ...\",\"hint\":\"...\"}."
+            "Pure text JSON diagnoser (no tools). Diagnose failed task. Reply JSON only: {\"rootCause\":\"...\",\"evidence\":[\"...\"],\"recommendedAction\":\"...\",\"suggestedCommand\":\"...\",\"hint\":\"...\"}."
         }
         "auto_title" => {
             "Pure text assistant (no tools). Generate a concise 3-6 word title for this coding run. Plain text only, no quotes."
@@ -258,9 +252,6 @@ pub fn compact_system_for_op(op: &str) -> &'static str {
         }
         "predict_prompt" => {
             "Pure text JSON prompt predictor (no tools). Predict up to `max_suggestions` (default 3) concise, ready-to-send developer prompts for the coding agent based on session context, recent turns/steps, screen_tail, and optional git_status. For mode=\"next_turn\", propose distinct concrete next actions; for mode=\"complete\", extend `draft` naturally (preferring exact draft prefix) while preserving leading slash commands and language. Never answer as the assistant. Reply JSON only: {\"suggestions\":[{\"label\":\"<=12 chars\",\"text\":\"...\",\"kind\":\"next|verify|fix|complete|commit\"}]}."
-        }
-        "run_briefing" => {
-            "Pure text JSON situational narrator (no tools). Summarize Drove Run state into {\"headline\":\"...\",\"runningSummary\":null,\"threads\":[],\"attention\":[],\"risks\":[]} citing ONLY real task/attempt/message/event/contract IDs from input in `refs`."
         }
         "cron_schedule" => {
             "Pure text JSON schedule parser/optimizer (no tools). Convert `description` into a valid Herdr2 `schedule` (`manual` for manual-only/on-demand tasks, 5-field cron like `0 9 * * 1-5`, `every 30m`, `in 15m`, or ISO-8601 resolved from `current_local_time`) plus concise `optimized_description` in `lang` and `summary` (<=30 chars). Set `schedule` to null if unparseable. Reply JSON only: {\"schedule\":\"...|null\",\"optimized_description\":\"...\",\"summary\":\"...\"}."
@@ -350,7 +341,6 @@ mod tests {
             "commit_message",
             "polish_prompt",
             "predict_prompt",
-            "run_briefing",
             "cron_schedule",
             "pair_cli_digest",
             "pair_mutation_detect",

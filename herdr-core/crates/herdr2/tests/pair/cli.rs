@@ -894,7 +894,7 @@ done
 
 fn bind_qoder(s: &Session, mock: &std::path::Path, repo: &str) -> String {
     let main_t = spawn_mock_claude_terminal(s, repo);
-    let m = main_t.clone();
+    let m = main_t;
     s.json(&[
         "pair",
         "bind",

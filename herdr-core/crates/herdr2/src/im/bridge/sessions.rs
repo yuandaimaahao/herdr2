@@ -25,7 +25,7 @@ impl ConversationBridge {
                     && !is_trashed_local(&a.labels, &a.address, live, a.keep, &app_trash_map)
             })
             .collect();
-        agents.sort_by(|a, b| b.created_ms.cmp(&a.created_ms));
+        agents.sort_by_key(|a| std::cmp::Reverse(a.created_ms));
         for a in agents {
             let status = a.status.as_ref().map_or("idle", |s| s.state.as_str()).to_string();
             let status_detail = a
@@ -88,7 +88,7 @@ impl ConversationBridge {
                     && is_cli_agent_terminal(t)
             })
             .collect();
-        terms.sort_by(|a, b| b.created_ms.cmp(&a.created_ms));
+        terms.sort_by_key(|t| std::cmp::Reverse(t.created_ms));
         for t in terms {
             let status = t.status.as_ref().map_or("idle", |s| s.state.as_str()).to_string();
             let status_detail = t
@@ -605,7 +605,7 @@ impl ConversationBridge {
 
     pub(super) fn active_target_cwd(&self, cfg: &ImAccountConfig, peer_id: &str) -> Option<String> {
         let target = self.host.active_target(&cfg.id, peer_id)?;
-        let Some(core) = self.inproc_core() else { return None };
+        let core = self.inproc_core()?;
         match parse_target_kind(&target) {
             Some((None, TargetKey::Agent(aid))) => core.lock().reg.agents.get(&aid).map(|a| a.cwd.clone()),
             Some((None, TargetKey::Terminal(tid))) => core
@@ -656,7 +656,7 @@ impl ConversationBridge {
 
     pub(super) async fn turn_changes_summary_for_target(&self, addr: &str, cwd: &str) -> Option<String> {
         // First check if Herdr2 captured a checkpoint for this turn
-        let Some(core) = self.inproc_core() else { return None };
+        let core = self.inproc_core()?;
         let ckpt_files: Vec<String> = {
             let mut st = core.lock();
             let tc = core.target_checkpoints(&mut st, addr);

@@ -84,7 +84,7 @@ pub struct RepoCheckpointSnapshot {
 /// combined with a SHA-256 digest of the exact logical name so distinct names
 /// that sanitize to the same slug cannot share a ref.
 fn repo_checkpoint_key(logical_name: &str) -> String {
-    let digest = crate::drove::crypto::sha256_hex(logical_name.as_bytes());
+    let digest = crate::crypto::sha256_hex(logical_name.as_bytes());
     let readable: String = crate::checkpoint::slug_segment(logical_name).chars().take(32).collect();
     format!("{readable}-{}", &digest[..16])
 }

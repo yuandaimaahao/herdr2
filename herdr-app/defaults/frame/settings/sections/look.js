@@ -513,7 +513,7 @@ export const lookMethods = {
           t,
           this.tr("Default terminal shell", "默认终端类型"),
           this.tr("Fixed shell used for local terminals, splits, and CLI agents.", "本地新建终端、分栏以及启动 CLI 智能体时固定使用的终端类型。"),
-          this.drovePicker(
+          this.sectionPicker(
             t,
             "term-shell",
             currentShellLabel,
@@ -545,7 +545,7 @@ export const lookMethods = {
           t,
           this.tr("External code editor", "外部代码编辑器"),
           this.tr("Editor launched when jumping from a workspace or file (supports Local, WSL, and Remote-SSH).", "从工作区或文件跳转时启动的外部编辑器（自动适配本机、WSL 与 Remote-SSH）。"),
-          this.drovePicker(
+          this.sectionPicker(
             t,
             "ext-editor",
             curEditorLabel,

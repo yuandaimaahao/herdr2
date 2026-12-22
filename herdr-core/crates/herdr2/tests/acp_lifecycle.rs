@@ -267,14 +267,14 @@ fn acp_available_commands_update_populates_get_read_and_omits_from_list() {
     assert_eq!(cmds[0]["source"], "command");
     assert_eq!(cmds[1]["name"], "compact");
     assert_eq!(cmds[1]["input_hint"], "[focus]");
-    assert_eq!(cmds[2]["name"], "$drove");
+    assert_eq!(cmds[2]["name"], "$custom-skill");
     assert_eq!(cmds[2]["source"], "skill");
 
     // `agent.read` returns normalized available_commands too.
     let read = s.json(&["read", "--json", &agent]);
     let read_cmds = read["available_commands"].as_array().expect("read available_commands");
     assert_eq!(read_cmds.len(), 3);
-    assert_eq!(read_cmds[2]["name"], "$drove");
+    assert_eq!(read_cmds[2]["name"], "$custom-skill");
 
     // `agent.list` stays compact without available_commands.
     let list = s.json(&["ls"]);

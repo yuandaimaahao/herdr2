@@ -1,8 +1,8 @@
 # herdr2 (`h2`)
 
-`herdr2` (`h2`) is the persistent **dual-plane background daemon and CLI** for AI-assisted software engineering: it hosts both **headless ACP (Agent Client Protocol) JSON-RPC 2.0 over stdio sub-agents (`a*`)** and **persistent `holder`-backed PTY workspace terminals (`t*`)**, along with hidden Git Ref Checkpoints, shared Core AI, 1-to-1 Pair Mode, scheduled/manual Tasks (`cron`), native IM Bridge (`im`), and Drove multi-agent DAG orchestration.
+`herdr2` (`h2`) is the persistent **dual-plane background daemon and CLI** for AI-assisted software engineering: it hosts both **headless ACP (Agent Client Protocol) JSON-RPC 2.0 over stdio sub-agents (`a*`)** and **persistent `holder`-backed PTY workspace terminals (`t*`)**, along with hidden Git Ref Checkpoints, shared Core AI, 1-to-1 Pair Mode, and scheduled/manual Tasks (`cron`), native IM Bridge (`im`).
 
-Headless ACP agents (`a*`) receive no PTY, no terminal window, and no terminal identity environment variables (`TERM`, `COLORTERM`, `TERM_PROGRAM` are omitted). Client capabilities advertise `fs: { readTextFile: false, writeTextFile: false }` and `terminal: false` (plus form `elicitation` outside Drove workers) so child agents execute file/tool operations internally under their own policy and OS sandbox, while interactive workspace terminals (`t*`) stay alive across desktop restarts and SSH disconnects.
+Headless ACP agents (`a*`) receive no PTY, no terminal window, and no terminal identity environment variables (`TERM`, `COLORTERM`, `TERM_PROGRAM` are omitted). Client capabilities advertise `fs: { readTextFile: false, writeTextFile: false }` and `terminal: false` (plus form `elicitation`) so child agents execute file/tool operations internally under their own policy and OS sandbox, while interactive workspace terminals (`t*`) stay alive across desktop restarts and SSH disconnects.
 
 ## Quick start
 
@@ -52,7 +52,7 @@ h2 interrupt lead
 
 ## CLI Skills (`h2 skill`)
 
-Herdr2 v2.1.0 standardizes on native CLI agents and bundled Skills (`herdr2` and `pair`). Legacy MCP, Drove, and managed ACP adapter entries are no longer part of the new CLI product surface.
+Herdr2 v2.1.0 standardizes on native CLI agents and bundled Skills (`herdr2` and `pair`). Legacy MCP and managed ACP adapter entries are no longer part of the new CLI product surface.
 
 ## Core subsystems
 

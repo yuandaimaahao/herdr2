@@ -14,6 +14,11 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
 
+/// Starts a background `std::process::Command` without popping up a console window on Windows.
+pub(crate) fn bg_std_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    crate::platform::bg_command(program)
+}
+
 pub const MAX_STDOUT: usize = 8 << 20;
 pub const MAX_STDERR: usize = 1 << 20;
 pub const MAX_STDIN: usize = 8 << 20;

@@ -400,6 +400,19 @@ fn pairs_to_map(pairs: Vec<Label>) -> BTreeMap<String, String> {
 }
 
 pub fn execute(paths: &Paths, cli: CronCli) -> Result<Out, RpcError> {
+    let in_cron = std::env::var_os("H2_CRON_JOB_ID").is_some_and(|v| !v.is_empty());
+    if in_cron
+        && matches!(
+            &cli.sub,
+            CronSub::Create { .. } | CronSub::Edit { .. } | CronSub::Resume { .. } | CronSub::Run { .. }
+        )
+    {
+        return Err(RpcError::new(
+            "invalid_params",
+            "cron mutation/trigger actions are disabled inside scheduled cron runs to prevent runaway recursion",
+            "scheduled runs may list, inspect, pause, cancel or remove jobs; create or trigger from outside the cron run",
+        ));
+    }
     match cli.sub {
         CronSub::Ls { all, here, on } => {
             let mut params = json!({ "all": all, "here_only": here });

@@ -4,7 +4,7 @@ pub(super) use gpui::prelude::*;
 mod agents_and_worktrees;
 mod assets_and_launch;
 mod cli_auto_mount;
-mod drove_and_explorer_spaces;
+mod explorer_spaces;
 mod idle_parked_agents;
 mod layouts_and_overlays;
 mod pair_pty_status;

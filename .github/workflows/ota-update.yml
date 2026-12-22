@@ -9,7 +9,6 @@ on:
       - 'herdr-app/crates/**'
       - 'herdr-app/Cargo.*'
       - 'herdr-core/**'
-      - 'drove-web/**'
   workflow_dispatch:
     inputs:
       build_ui:
@@ -85,7 +84,7 @@ jobs:
           CHANGED=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || git diff-tree --no-commit-id --name-only -r HEAD)
           UI=false; CORE=false; APP=false
           echo "$CHANGED" | grep -q '^herdr-app/defaults/' && UI=true || true
-          echo "$CHANGED" | grep -Eq '^(herdr-core/|drove-web/)' && CORE=true || true
+          echo "$CHANGED" | grep -Eq '^herdr-core/' && CORE=true || true
           echo "$CHANGED" | grep -Eq '^herdr-app/(src/|crates/|Cargo\.)' && APP=true || true
           echo "ui=$UI" >> "$GITHUB_OUTPUT"
           echo "core=$CORE" >> "$GITHUB_OUTPUT"
@@ -111,12 +110,6 @@ jobs:
       - name: Verify Shipped JS Mods (Bun)
         working-directory: herdr-app
         run: bun scripts/run-mod-tests.ts
-      - name: Verify Drove Web Build & Contracts
-        working-directory: drove-web
-        run: |
-          npm ci
-          npm run build
-          bun test
 
   publish-ui-ota:
     needs: [detect, verify]
@@ -183,12 +176,6 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0
-
-      - name: Build drove-web
-        working-directory: drove-web
-        run: |
-          npm ci
-          npm run build
 
       - name: Build & package herdr-core (Unix)
         if: runner.os != 'Windows'
@@ -297,13 +284,6 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0
-
-      - name: Build drove-web (macOS bundled h2)
-        if: runner.os == 'macOS'
-        working-directory: drove-web
-        run: |
-          npm ci
-          npm run build
 
       - name: Install Linux desktop deps
         if: runner.os == 'Linux'

@@ -900,8 +900,8 @@ pub struct AppWindow {
     ai_unavailable_until: Option<Instant>,
     /// Last interface language pushed to each connected core (`""` = local, else remote machine name).
     synced_ai_language: HashMap<String, settings::Language>,
-    /// Machines whose Drove agent/model cache has already been checked (and pre-warmed if missing) this session.
-    warmed_drove_probe: HashSet<String>,
+    /// Machines whose agent/model probe cache has already been checked (and pre-warmed if missing) this session.
+    warmed_agent_probe: HashSet<String>,
     /// Monotonic counter for `files.open` requests routed to the Files panel.
     file_open_seq: u64,
     /// Monotonic counter for `files.new_file` / `files.new_folder` requests routed to the Files panel.
@@ -1068,7 +1068,7 @@ impl AppWindow {
             last_agent_titles: HashMap::new(),
             ai_unavailable_until: None,
             synced_ai_language: HashMap::new(),
-            warmed_drove_probe: HashSet::new(),
+            warmed_agent_probe: HashSet::new(),
             file_open_seq: 0,
             file_create_seq: 0,
             file_rename_seq: 0,
@@ -1329,7 +1329,7 @@ impl AppWindow {
         }));
         Self::note_core(&w.core);
         w.sync_ai_language();
-        w.warm_drove_probe();
+        w.warm_agent_probe();
         w.sync(window, cx);
         w.restore_focus(window, cx);
         // The first time the app opens: the frame's welcome (it sets
@@ -1382,7 +1382,7 @@ impl AppWindow {
         });
     }
 
-    /// Returns true when a `drove.probe` snapshot has no full probe cache yet, or has installed
+    /// Returns true when an `agents.probe` snapshot has no full probe cache yet, or has installed
     /// agents without any discovered models cached.
     fn probe_snapshot_needs_full_refresh(snap: &Value) -> bool {
         if snap.get("fullProbe").and_then(Value::as_bool) != Some(true) {
@@ -1399,10 +1399,10 @@ impl AppWindow {
         !installed.iter().any(|a| a.get("models").and_then(Value::as_array).is_some_and(|m| !m.is_empty()))
     }
 
-    /// Pre-warms Drove agent & model probe caches in the background right after the app starts
+    /// Pre-warms agent & model probe caches in the background right after the app starts
     /// (and whenever a remote machine connects) when no cached full probe exists yet, so opening
-    /// Settings -> Drove displays agents and models immediately.
-    fn warm_drove_probe(&mut self) {
+    /// Settings -> Agents displays agents and models immediately.
+    fn warm_agent_probe(&mut self) {
         if cfg!(test) || std::env::var_os("HERDR2_NO_AUTO_PROBE").is_some() {
             return;
         }
@@ -1411,13 +1411,13 @@ impl AppWindow {
             .iter()
             .filter(|(_, slot)| slot.connected)
             .map(|(m, _)| m.clone())
-            .filter(|m| !self.warmed_drove_probe.contains(m))
+            .filter(|m| !self.warmed_agent_probe.contains(m))
             .collect();
         if targets.is_empty() {
             return;
         }
         for m in &targets {
-            self.warmed_drove_probe.insert(m.clone());
+            self.warmed_agent_probe.insert(m.clone());
         }
         for m in targets {
             let core = self.core.clone();
@@ -1428,23 +1428,23 @@ impl AppWindow {
                 if !m.is_empty() {
                     quick_params["on"] = json!(&m);
                 }
-                let Ok(snap) = core.call_timeout("drove.probe", quick_params, Duration::from_secs(15)) else {
+                let Ok(snap) = core.call_timeout("agents.probe", quick_params, Duration::from_secs(15)) else {
                     return;
                 };
                 if !Self::probe_snapshot_needs_full_refresh(&snap) {
                     return;
                 }
                 tracing::info!(
-                    "drove: warming uncached agent/model probe in background ({})",
+                    "agents.probe: warming uncached agent/model probe in background ({})",
                     if m.is_empty() { "local" } else { m.as_str() }
                 );
                 let mut full_params = json!({ "refresh": true });
                 if !m.is_empty() {
                     full_params["on"] = json!(&m);
                 }
-                if let Err(err) = core.call_timeout("drove.probe", full_params, Duration::from_secs(210)) {
+                if let Err(err) = core.call_timeout("agents.probe", full_params, Duration::from_secs(210)) {
                     tracing::debug!(
-                        "drove: background probe warm-up skipped/failed ({}): {err}",
+                        "agents.probe: background probe warm-up skipped/failed ({}): {err}",
                         if m.is_empty() { "local" } else { m.as_str() }
                     );
                 }
@@ -1457,7 +1457,7 @@ impl AppWindow {
         self.core_generation += 1;
         self.ended_acp.clear();
         self.synced_ai_language.clear();
-        self.warmed_drove_probe.clear();
+        self.warmed_agent_probe.clear();
         self.documents_watching = false;
         for (machine, slot) in &mut self.documents {
             slot.available = false;
@@ -1469,7 +1469,7 @@ impl AppWindow {
         Self::note_core(&core);
         self.core = core.clone();
         self.sync_ai_language();
-        self.warm_drove_probe();
+        self.warm_agent_probe();
         self.publish(cx);
         for t in self.terms.values() {
             t.view.update(cx, |v, cx| v.reattach(core.clone(), cx));
@@ -3472,7 +3472,7 @@ impl AppWindow {
                 self.documents.get(m).is_some_and(|slot| slot.connected)
             });
             self.sync_ai_language();
-            self.warm_drove_probe();
+            self.warm_agent_probe();
             let before = self.model.spaces.len();
             self.model.spaces.retain(|s| s.machine.as_deref().is_none_or(|m| states.contains_key(m)));
             changed |= before != self.model.spaces.len();
@@ -4133,7 +4133,7 @@ impl AppWindow {
         let ephemeral_ended: Vec<String> = self
             .ended_acp
             .iter()
-            .filter(|(_, rec)| is_side_chat_record(rec) || is_pair_child_record(rec) || is_drove_worker_record(rec))
+            .filter(|(_, rec)| is_side_chat_record(rec) || is_pair_child_record(rec))
             .map(|(a, _)| a.clone())
             .collect();
         let mut evicted_ephemeral_ended = false;
@@ -4153,7 +4153,6 @@ impl AppWindow {
                 && self.model.acp_pane_of(a).is_some()
                 && !is_side_chat_record(rec)
                 && !is_pair_child_record(rec)
-                && !is_drove_worker_record(rec)
         });
         // Side-chat agents belong strictly in their parent's right-side panel, never in tabs.
         let mounted_side_chats: Vec<String> = self
@@ -4174,7 +4173,7 @@ impl AppWindow {
             self.check_closed(missing, window, cx);
         }
         let mut orphans = self.live.iter()
-            .filter(|(a, r)| !is_acp_addr(a) && r.get("acp").and_then(Value::as_bool) != Some(true) && !is_trashed_record(r) && !is_side_chat_record(r) && !is_pair_child_record(r) && !is_drove_worker_record(r))
+            .filter(|(a, r)| !is_acp_addr(a) && r.get("acp").and_then(Value::as_bool) != Some(true) && !is_trashed_record(r) && !is_side_chat_record(r) && !is_pair_child_record(r))
             .filter(|(a, _)| self.model.pane_of(a).is_none() && !self.changing_terminals.contains(*a) && !self.closing_terminals.contains_key(*a))
             .filter_map(|(a, r)| {
                 let machine = a.split_once('/').map(|(m, _)| m);
@@ -4720,7 +4719,7 @@ impl AppWindow {
         let follow = folder.is_none();
         let on = machine.as_deref();
         // The focused pane's folder only means something on its own machine.
-        // Never inherit a daemon-managed Pair/Drove worktree directory for a user space.
+        // Never inherit a daemon-managed Pair worktree directory for a user space.
         let here = || self.model.focused_pane().and_then(|p| self.model.address_of(&p))
             .filter(|a| a.split_once('/').map(|(m, _)| m) == on)
             .and_then(|a| self.cwds.get(&a).cloned())
@@ -4908,7 +4907,7 @@ impl AppWindow {
                     let user_closing = self.closing_terminals.contains_key(&addr);
                     let is_spawn_failed = result.as_ref().is_ok_and(|v| v["reason"].as_str() == Some("spawn_failed"));
                     let is_ephemeral_finished = result.as_ref().is_ok_and(|v| {
-                        v["state"] == "finished" && (is_side_chat_record(v) || is_pair_child_record(v) || is_drove_worker_record(v))
+                        v["state"] == "finished" && (is_side_chat_record(v) || is_pair_child_record(v))
                     });
                     let close = match &result {
                         Ok(_) => user_closing || is_ephemeral_finished,
@@ -4955,7 +4954,7 @@ impl AppWindow {
                             && v["reason"].as_str() == Some("exited")
                             && v.pointer("/labels/herdr.keep_open").and_then(Value::as_str) == Some("1");
                         let ephemeral_finished =
-                            v["state"] == "finished" && (is_pair_child_record(v) || is_drove_worker_record(v));
+                            v["state"] == "finished" && is_pair_child_record(v);
                         (!keep_open && matches!(v["reason"].as_str(), Some("exited" | "killed")))
                             || ephemeral_finished
                             || (is_acp_addr(&addr) && v["state"] == "finished")
@@ -5140,7 +5139,7 @@ impl AppWindow {
             let matched = self.resolve_agent_space(addr, rec);
             let same_machine = self.model.spaces.iter().find(|pr| pr.machine.as_deref() == addr_machine && !space_routing::is_managed_worker_worktree_path(&pr.folder));
             let agent_cwd = self.agent_live_cwd(addr, rec);
-            let managed_worker = is_pair_child_record(rec) || is_drove_worker_record(rec) || agent_cwd.as_deref().is_some_and(space_routing::is_managed_worker_worktree_path);
+            let managed_worker = is_pair_child_record(rec) || agent_cwd.as_deref().is_some_and(space_routing::is_managed_worker_worktree_path);
             let chosen = if matches!(place, "right" | "down") {
                 active_same.or(matched).or(same_machine)
             } else if matched.is_some() {
@@ -5173,7 +5172,7 @@ impl AppWindow {
             let matched = self.resolve_agent_space(addr, rec);
             let same_machine = self.model.spaces.iter().find(|pr| pr.machine.as_deref() == addr_machine && !space_routing::is_managed_worker_worktree_path(&pr.folder));
             let agent_cwd = self.agent_live_cwd(addr, rec);
-            let managed_worker = is_pair_child_record(rec) || is_drove_worker_record(rec) || agent_cwd.as_deref().is_some_and(space_routing::is_managed_worker_worktree_path);
+            let managed_worker = is_pair_child_record(rec) || agent_cwd.as_deref().is_some_and(space_routing::is_managed_worker_worktree_path);
             let chosen = if matches!(place, "right" | "down") {
                 active_same.or(matched).or(same_machine)
             } else if matched.is_some() {
@@ -9475,16 +9474,6 @@ fn is_pair_child_record(rec: &Value) -> bool {
     is_pair_sub_record(rec) || is_pair_reviewer_record(rec) || is_pair_explorer_record(rec)
 }
 
-/// Returns `true` for Drove pool workers and reviewers (non-empty `drove.worker` or `drove.run` labels).
-fn is_drove_worker_record(rec: &Value) -> bool {
-    rec.pointer("/labels/drove.worker")
-        .and_then(Value::as_str)
-        .is_some_and(|s| !s.trim().is_empty())
-        || rec.pointer("/labels/drove.run")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-}
-
 /// Qualifies a local address with the machine prefix of `sibling_addr` when needed.
 fn qualify_peer_addr(raw: &str, sibling_addr: &str) -> String {
     let trimmed = raw.trim();
@@ -9528,14 +9517,13 @@ fn is_sub_agent_of(addr: &str, rec: &Value, parent: &str) -> bool {
     child && (!kept || is_pair_child_record(rec))
 }
 
-/// Returns `true` for sub-agents spawned by a parent session or Drove worker pool.
+/// Returns `true` for sub-agents spawned by a parent session.
 fn is_acp_subagent(rec: &Value) -> bool {
     is_pair_child_record(rec)
         || rec
             .get("parent")
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty())
-        || is_drove_worker_record(rec)
 }
 
 fn is_side_chat_record(rec: &Value) -> bool {
@@ -9621,7 +9609,7 @@ fn effective_running_argv(rec: &serde_json::Map<String, Value>, child_seen: bool
 /// it still runs. A listing taken just before it ended still shows it running,
 /// and labels outlive the program: putting it back would show a dead pane.
 fn adoptable(record: &Value, space: &str, tab: Option<&str>, machine: Option<&str>) -> bool {
-    if record["acp"] == true || record["address"].as_str().is_some_and(is_acp_addr) || is_side_chat_record(record) || is_pair_child_record(record) || is_drove_worker_record(record) {
+    if record["acp"] == true || record["address"].as_str().is_some_and(is_acp_addr) || is_side_chat_record(record) || is_pair_child_record(record) {
         return false;
     }
     let label = record.pointer("/labels/herdr.space").and_then(Value::as_str);

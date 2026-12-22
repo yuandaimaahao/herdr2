@@ -1,11 +1,8 @@
 #!/bin/sh
-# Builds a release binary (with the embedded Drove Web bundle) into ~/.local/bin,
+# Builds a release binary into ~/.local/bin,
 # then restarts the core cleanly (without handing the build shell's env to the core).
 set -eu
 cd "$(dirname "$0")/.."
-if [ -f "../drove-web/package.json" ] && [ "${H2_SKIP_WEB_BUILD:-0}" != 1 ]; then
-  export H2_REQUIRE_WEB_BUNDLE=1
-fi
 nice -n 10 cargo build --release
 bin="${H2_INSTALL_DIR:-$HOME/.local/bin}"
 mkdir -p "$bin"

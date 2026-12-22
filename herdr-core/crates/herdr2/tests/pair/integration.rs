@@ -184,15 +184,13 @@ fn pair_uses_whole_isolated_tree_including_edits_after_patch_export() {
     let script = s.root.join("sub-ambiguous.sh");
     std::fs::write(
         &script,
-        format!(
-            "#!/bin/sh\n\
+        "#!/bin/sh\n\
              set -eu\n\
              DID=$(printf '%s\\n' \"$H2_TEST_PROMPT\" | sed -n 's/.*\\[Pair Dispatch \\(dp_[^]]*\\)\\].*/\\1/p' | head -n1)\n\
              \"$H2_BIN\" pair patch record --id \"$DID\" .\n\
              echo sub-edit >> hello.txt\n\
              \"$H2_BIN\" pair patch export --id \"$DID\" --files hello.txt\n\
              echo user-extra >> hello.txt\n",
-        ),
     )
     .unwrap();
     #[cfg(unix)]

@@ -8,7 +8,7 @@ Enforces:
   4. Strict ECMA-262 ES module syntax validation on all `herdr-app/defaults` `.js`/`.mjs` files.
   5. Dynamic Bun mod test discovery (`run-mod-tests.ts`).
   6. Shared `herdr-proto` wire/event single source of truth & `EventKind` coverage.
-  7. Concurrency & async event-loop safety in `herdr-core` (no `std::thread::sleep` in async runtime modules, bounded `DroveRuntime` mutex count).
+  7. Concurrency & async event-loop safety in `herdr-core` (no `std::thread::sleep` in async runtime modules).
   8. Platform `#[cfg]` boundary ratchet (`sweep.rs` == 0, non-`platform/` count ratcheted).
   9. Source file size cap (48 KiB hard cap for new files, monotonic downward ratchet for legacy files in `scripts/arch_guard_baseline.json`).
  10. Zero QA contract drift (`scripts/qa/sync_check.py --drift`).
@@ -34,7 +34,6 @@ DEFAULT_BASELINE_PATH = REPO_ROOT / "scripts" / "arch_guard_baseline.json"
 NEW_FILE_HARD_CAP_BYTES = 48 * 1024  # 48 KiB per AGENTS.md
 RATCHET_SLACK_BYTES = 1024
 DUPLICATE_JS_MIN_BYTES = 8 * 1024
-MAX_DROVE_RUNTIME_MUTEXES = 12
 
 SOURCE_EXTS = {".rs", ".js", ".mjs", ".ts", ".tsx"}
 SKIP_DIRS = {".git", "target", "node_modules", "dist", "vendor", "__pycache__", ".zig-cache", "zig-out"}
@@ -216,7 +215,7 @@ def check_async_safety(repo_root: pathlib.Path) -> list[str]:
         return errors
 
     async_sensitive = ("runtime.rs", "server.rs", "api.rs")
-    async_dirs = ("acp", "drove", "im", "pair", "cron", "api", "runtime")
+    async_dirs = ("acp", "im", "pair", "cron", "api", "runtime")
 
     targets: list[pathlib.Path] = []
     for name in async_sensitive:
@@ -229,7 +228,7 @@ def check_async_safety(repo_root: pathlib.Path) -> list[str]:
             targets.extend(sorted(dp.rglob("*.rs")))
 
     for rs in targets:
-        if rs.name == "tests.rs" or rs.name.endswith("_tests.rs") or rs.relative_to(core_src).as_posix() == "drove/cli.rs":
+        if rs.name == "tests.rs" or rs.name.endswith("_tests.rs"):
             continue
         prod = _strip_cfg_test_tail(rs.read_text(encoding="utf-8", errors="ignore"))
         for idx, line in enumerate(prod.splitlines(), 1):
@@ -239,16 +238,6 @@ def check_async_safety(repo_root: pathlib.Path) -> list[str]:
                     f"`{rel}:{idx}` calls blocking `thread::sleep` inside an async runtime module; use `tokio::time::sleep` or `Notify` (or annotate `// arch-guard: blocking-thread-ok` only on dedicated blocking threads)"
                 )
 
-    drove_mod = core_src / "drove/mod.rs"
-    if drove_mod.is_file():
-        txt = drove_mod.read_text(encoding="utf-8", errors="ignore")
-        m = re.search(r"pub struct DroveRuntime\s*\{([^}]*)\}", txt, re.S)
-        if m:
-            mutex_count = len(re.findall(r"\bMutex<", m.group(1)))
-            if mutex_count > MAX_DROVE_RUNTIME_MUTEXES:
-                errors.append(
-                    f"`DroveRuntime` has {mutex_count} separate `Mutex` fields (max {MAX_DROVE_RUNTIME_MUTEXES}); group lifecycle state into `DroveTracking`"
-                )
     return errors
 
 
@@ -274,7 +263,7 @@ def count_non_platform_cfgs(repo_root: pathlib.Path) -> tuple[int, int]:
 
 def collect_source_sizes(repo_root: pathlib.Path) -> dict[str, int]:
     sizes: dict[str, int] = {}
-    for sub in ("crates", "herdr-core/crates", "herdr-app/src", "herdr-app/defaults", "herdr-app/scripts", "drove-web/src", "herdr-vscode/src", "scripts"):
+    for sub in ("crates", "herdr-core/crates", "herdr-app/src", "herdr-app/defaults", "herdr-app/scripts", "herdr-vscode/src", "scripts"):
         base = repo_root / sub
         if not base.is_dir():
             continue

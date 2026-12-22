@@ -1,16 +1,13 @@
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, Popup } from "gpui-base";
+import { v_flex, h_flex, Popup } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, machines, run, h2, checking, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, notify, props, window, layout, settings, keys } from "herdr";
 import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "./briefing_model.js";
 import { qualifyPeerAddr, isPairChild, lineageBadgeInfo, synthesizePairPendingKids, openPairDialogFor, launchPendingPairSub, launchPendingPairReviewer, renderEmptyPairCard } from "./pair_helpers.js";
-import { UI_FEATURES } from "@herdr/shared/ui_features.js";
 import { resolvePairUiState } from "@herdr/shared/pair.js";
 import { buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec, buildWorktreeCloseOverlaySpec, buildWorktreeRemoveOverlaySpec, buildWorktreeBatchMergeOverlaySpec } from "./worktree_tree.js";
 import { renderSpaceGroupHeader, renderWorktreeSubHeader, renderWorktreeCategoryChildren } from "./space_headers.js";
-
-const droveUiEnabled = () => typeof UI_FEATURES !== "undefined" && Boolean(UI_FEATURES?.drove);
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -207,8 +204,6 @@ const trashTitle = (it) => {
   const ctx = { address: it?.address, programName: progName, programKey: progKey };
   const custom = String(it?.custom_name ?? "").trim();
   if (custom && !isAutoCustomName(custom, ctx)) return custom;
-  const drove = String(it?.drove_display ?? "").trim();
-  if (drove) return drove;
   const tabName = String(it?.tab_name ?? "").trim();
   if (tabName && !isAutoCustomName(tabName, ctx)) return tabName;
   const semantic = String(it?.semantic_title ?? "").trim();
@@ -274,8 +269,6 @@ export default class Agents extends View {
       this.briefingStatusAddr = null;
       this.batchBusy = new Set();
       this.resolvedIds = new Set();
-      this.replyInputs = new Map();
-      this.replyTexts = new Map();
       const awayShared = typeof shared === "function" ? shared("briefing.away") : null;
       this.awayMinutes = Number(props()?.awayMinutes ?? awayShared?.away_minutes ?? 0) || null;
       if (awayShared && typeof setShared === "function") {
@@ -815,27 +808,6 @@ export default class Agents extends View {
     cx?.notify?.();
   }
 
-  replyDroveQuestion(item, cx) {
-    if (!droveUiEnabled()) return;
-    const text = String(this.replyTexts.get(item.id) ?? "").trim();
-    if (!text || !item?.messageId || typeof h2 !== "function" || this.batchBusy.has(item.id)) return;
-    this.batchBusy.add(item.id);
-    cx?.notify?.();
-    cx?.spawn?.(async (acx) => {
-      try {
-        const args = ["drove", "reply", item.messageId, text];
-        if (item.machine) args.push("--on", item.machine);
-        const r = await h2(args);
-        if (r && r.code === 0) {
-          this.resolvedIds.add(item.id);
-          this.replyTexts.delete(item.id);
-        }
-      } catch {}
-      this.batchBusy.delete(item.id);
-      acx?.notify?.();
-    });
-  }
-
   focusBriefingTarget(item, openChanges = false) {
     const overlay = props()?.overlay;
     if (item?.address) {
@@ -848,10 +820,6 @@ export default class Agents extends View {
         run("layout.select", { stack: "panel-body", child: "changes" });
         run("layout.show", { id: "panel" });
       }
-    } else if (droveUiEnabled() && item?.runId && typeof h2 === "function") {
-      const args = ["drove", "web", "--run", item.runId];
-      if (item.machine) args.push("--on", item.machine);
-      h2(args).catch?.(() => {});
     }
     if (overlay) closeOverlay(overlay);
   }
@@ -881,7 +849,7 @@ export default class Agents extends View {
 
     const blockers = (snap.criticalBlockers ?? []).filter((x) => !this.resolvedIds.has(x.id));
     const clusters = (snap.permissionClusters ?? []).filter((g) => !this.resolvedIds.has(`cluster:${g.clusterKey}`));
-    const decisions = (snap.pendingDecisions ?? []).filter((x) => !this.resolvedIds.has(x.id) && (droveUiEnabled() || x?.kind !== "drove_question"));
+    const decisions = (snap.pendingDecisions ?? []).filter((x) => !this.resolvedIds.has(x.id));
     const ready = (snap.readyToReview ?? []).filter((x) => !this.resolvedIds.has(x.id));
     const working = snap.workingItems ?? [];
     const idle = snap.idleItems ?? [];
@@ -1073,14 +1041,6 @@ export default class Agents extends View {
                 .when(Boolean(item.spaceName), (el) =>
                   el.child(div().truncate().max_w(120).text_size(10.5).text_color(t.dim).child(item.spaceName)),
                 )
-                .when((item.blockedDownstreamCount ?? 0) > 0, (el) =>
-                  el.child(
-                    pill(
-                      tr(`Blocks +${item.blockedDownstreamCount} downstream`, `阻塞 +${item.blockedDownstreamCount} 下游`),
-                      errColor,
-                    ),
-                  ),
-                ),
             )
             .child(div().truncate().text_size(11.5).text_color(badgeColor ?? t.muted).child(item.summary)),
         )
@@ -1162,66 +1122,6 @@ export default class Agents extends View {
                   .hover((s) => s.bg(t.hover).text_color(t.foreground))
                   .on_click(() => this.focusBriefingTarget({ address: addr, kind: "acp_permission" }))
                   .child(`${g.labels?.[idx] || addr} (${addr})`),
-              ),
-            ),
-        );
-    };
-
-    const renderQuestionCard = (item) => {
-      let state = this.replyInputs.get(item.id);
-      if (!state) {
-        state = InputState.new({ placeholder: tr("Type quick reply and press Enter…", "输入简短回复后按回车或点发送…") });
-        state.on("change", (_e, icx) => {
-          this.replyTexts.set(item.id, state.value());
-          icx?.notify?.();
-        });
-        state.on("submit", (_e, icx) => this.replyDroveQuestion(item, icx));
-        this.replyInputs.set(item.id, state);
-      }
-      const busy = this.batchBusy.has(item.id);
-      return v_flex()
-        .id(`br-q-${item.id}`)
-        .px(10)
-        .py(8)
-        .gap(6)
-        .flex_none()
-        .rounded(8)
-        .bg(t.raised)
-        .border_1()
-        .border_color(t.border)
-        .child(
-          h_flex()
-            .gap(6)
-            .items_center()
-            .child(pill("Drove", accent))
-            .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_semibold().text_color(t.foreground).child(item.title))
-            .when((item.blockedDownstreamCount ?? 0) > 0, (el) =>
-              el.child(pill(tr(`Blocks +${item.blockedDownstreamCount}`, `阻塞 +${item.blockedDownstreamCount}`), errColor)),
-            ),
-        )
-        .child(div().text_size(11.5).text_color(t.muted).child(item.summary))
-        .child(
-          h_flex()
-            .gap(6)
-            .items_center()
-            .child(
-              Input.new(state)
-                .flex_1()
-                .h(26)
-                .px(8)
-                .rounded(5)
-                .border_1()
-                .border_color(t.input)
-                .bg(t.background)
-                .text_size(11.5)
-                .text_color(t.foreground),
-            )
-            .child(
-              actionBtn(
-                `br-q-send-${item.id}`,
-                busy ? "…" : tr("Reply", "回复"),
-                (evCx) => this.replyDroveQuestion(item, evCx),
-                { primary: true, disabled: busy },
               ),
             ),
         );
@@ -1363,7 +1263,7 @@ export default class Agents extends View {
                   renderItemCard(
                     item,
                     errColor,
-                    item.address || droveUiEnabled()
+                    item.address
                       ? [actionBtn(`br-go-${item.id}`, tr("Inspect", "立即排查"), () => this.focusBriefingTarget(item), { danger: true })]
                       : [],
                   ),
@@ -1377,10 +1277,6 @@ export default class Agents extends View {
               .children(clusters.map(renderClusterCard))
               .children(
                 decisions.map((item) => {
-                  if (item.kind === "drove_question") {
-                    if (!droveUiEnabled()) return null;
-                    return renderQuestionCard(item);
-                  }
                   const btns = item.kind === "acp_permission" && item.address
                     ? [
                         actionBtn(`br-ok-${item.id}`, tr("Approve", "允许"), (evCx) => this.resolveSinglePermission(item, true, evCx), { primary: true }),
@@ -1406,9 +1302,7 @@ export default class Agents extends View {
                           actionBtn(`br-diff-${item.id}`, tr("Review Diff", "检视 Diff"), () => this.focusBriefingTarget(item, true), { primary: true }),
                           actionBtn(`br-open-${item.id}`, tr("Open", "打开"), () => this.focusBriefingTarget(item, false)),
                         ]
-                      : (droveUiEnabled()
-                          ? [actionBtn(`br-open-${item.id}`, tr("Open Run", "查看任务"), () => this.focusBriefingTarget(item, false))]
-                          : [])),
+                      : []),
                   ]),
                 ),
               ),

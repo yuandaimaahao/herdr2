@@ -275,8 +275,7 @@ fn acp_and_pty_peek_render_slash_and_codex_at_command_completion_popups(cx: &mut
             "turn":1,"transcript_seq":1,"config_options":[],
             "available_commands":[
                 {"name":"compact","description":"Compact conversation","input_hint":"[instructions]","source":"command"},
-                {"name":"pair","description":"Paired sub-agent helper","source":"skill"},
-                {"name":"drove","description":"Multi-agent DAG planning","source":"skill"}
+                {"name":"pair","description":"Paired sub-agent helper","source":"skill"}
             ],
             "report":{"app":"claude-code"},"program":claude_prog,"cwd":"/fixture/project"
         }
@@ -303,10 +302,6 @@ fn acp_and_pty_peek_render_slash_and_codex_at_command_completion_popups(cx: &mut
         claude_tree.contains("/pair"),
         "skill /pair missing: {claude_tree}"
     );
-    assert!(
-        !claude_tree.contains("/drove"),
-        "built-in /drove skill should be hidden in composer suggestions: {claude_tree}"
-    );
 
     // 2. ACP Codex agent typing `@` surfaces Codex commands, $skills, and workspace files.
     let codex_prog = json!({"key":"codex", "name":"Codex", "icon":null, "tint":false, "tile":"#1c1d21", "color":"#ffffff", "shell":false, "agent":true});
@@ -324,8 +319,7 @@ fn acp_and_pty_peek_render_slash_and_codex_at_command_completion_popups(cx: &mut
                 "turn":1,"transcript_seq":1,"config_options":[],
                 "available_commands":[
                     {"name":"plan","description":"Turn plan mode on.","source":"command"},
-                    {"name":"$pair","description":"Paired sub-agent helper","source":"skill"},
-                    {"name":"$drove","description":"Multi-agent DAG planning","source":"skill"}
+                    {"name":"$pair","description":"Paired sub-agent helper","source":"skill"}
                 ],
                 "report":{"app":"codex"},"program":codex_prog,"cwd":"/fixture/project"
             }
@@ -352,10 +346,6 @@ fn acp_and_pty_peek_render_slash_and_codex_at_command_completion_popups(cx: &mut
     assert!(
         codex_tree.contains("$pair"),
         "codex $pair skill missing on @ trigger: {codex_tree}"
-    );
-    assert!(
-        !codex_tree.contains("$drove"),
-        "codex $drove skill should be hidden on @ trigger: {codex_tree}"
     );
     assert!(
         codex_tree.contains("@README.md"),
@@ -439,8 +429,7 @@ fn acp_completion_tab_and_enter_complete_without_sending(cx: &mut TestAppContext
                 "available_commands": [
                     { "name": "compact", "description": "Compact context", "source": "command" },
                     { "name": "plan", "description": "Plan mode", "source": "command" },
-                    { "name": "$helper", "description": "Custom skill helper", "source": "skill" },
-                    { "name": "$drove", "description": "Multi-agent orchestration", "source": "skill" }
+                    { "name": "$helper", "description": "Custom skill helper", "source": "skill" }
                 ],
                 "report": { "app": "codex" }, "program": codex_prog, "cwd": "/fixture/project"
             }
@@ -602,7 +591,7 @@ fn acp_completion_tab_and_enter_complete_without_sending(cx: &mut TestAppContext
         "second Enter should send completed `/compact`: {sends:?}"
     );
 
-    // 4) Dollar skill trigger + real Tab keystroke (built-in $drove stays hidden while $helper completes).
+    // 4) Dollar skill trigger + real Tab keystroke completes $helper.
     let (tree, sends) = run_scenario(
         cx,
         "this.input.set_value('use $he'); this.input.set_selected_range({start:7,end:7}); this.input.focus();",
@@ -626,11 +615,11 @@ fn acp_completion_tab_and_enter_complete_without_sending(cx: &mut TestAppContext
          this.input.focus();",
         "down enter",
     );
-    // With Codex @ not at prompt start, skills ($drove) come first, then files (README.md is index 1!).
+    // With Codex @ not at prompt start, skills ($helper) come first, then files (README.md is index 1!).
     // Suffix starts with `\n`, so `applyComposerCompletion` cleanly avoids adding a trailing space before `\n`.
     assert!(
         tree.contains(r"VALUE=[[check\n@README.md\nplease]]"),
-        "Down should select 2nd item (@README.md after $drove) and Enter should insert it without moving cursor off line: {tree}"
+        "Down should select 2nd item (@README.md after $helper) and Enter should insert it without moving cursor off line: {tree}"
     );
     assert!(
         sends.is_empty(),

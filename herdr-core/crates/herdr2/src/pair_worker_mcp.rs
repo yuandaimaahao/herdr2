@@ -360,7 +360,7 @@ mod tests {
                 "pair_finish"
             ]
         );
-        for forbidden in ["h2_pair", "h2_run", "h2_send", "drove_finish"] {
+        for forbidden in ["h2_pair", "h2_run", "h2_send"] {
             assert!(!names.contains(&forbidden));
         }
     }

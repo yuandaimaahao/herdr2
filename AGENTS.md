@@ -2,14 +2,14 @@
 
 本文件适用于整个仓库。修改 Core 或桌面端前，先读 [herdr-core/AGENTS.md](herdr-core/AGENTS.md) 或 [herdr-app/AGENTS.md](herdr-app/AGENTS.md)，并查看对应目录是否有 `AGENTS.local.md`。子目录的具体约定优先。
 
-开始前用 `git status --short` 确认已有改动。只修改任务涉及的内容，保留他人未提交的工作。提交时沿用小写 Conventional Commits，例如 `fix(drove): …`。
+开始前用 `git status --short` 确认已有改动。只修改任务涉及的内容，保留他人未提交的工作。提交时沿用小写 Conventional Commits，例如 `fix(pair): …`。
 
 ## 代码放在哪里
 
-- **Core** 在 `herdr-core/crates/herdr2/src/`，负责守护进程、`h2` CLI、RPC、Pair 和 Drove。无头 ACP Agent（`a*`）只走 stdio NDJSON，不分配 PTY、不抓取终端画面。交互终端（`t*`）由 `holder` 和 `pty_reg` 管理。
+- **Core** 在 `herdr-core/crates/herdr2/src/`，负责守护进程、`h2` CLI、RPC 和 Pair。无头 ACP Agent（`a*`）只走 stdio NDJSON，不分配 PTY、不抓取终端画面。交互终端（`t*`）由 `holder` 和 `pty_reg` 管理。
 - **共享协议** 在 `crates/herdr-proto/src/`。Core 和 App 共用帧编解码、事件与端点逻辑。新增 Core 事件时同步更新 `events.rs` 的 `EventKind` 和解析逻辑，检查订阅端与测试。
 - **桌面端** 的窗口、终端渲染和公共 API 在 `herdr-app/src/`。面板、菜单和交互流程优先写在 `herdr-app/defaults/mods/` 或 `frame/`，复用 `defaults/shared/`。Mod 使用 GPUI Kit，以 `defaults/gpui-kit.d.ts` 和 `defaults/herdr.d.ts` 为准，不依赖 DOM 或 Node.js API。
-- **Drove Web** 在 `drove-web/src/`，由 Core 提供静态资源。改动 `herdr-core/crates/herdr2/src/drove/` 的 HTTP 接口时，一并核对前端类型和契约测试。**VS Code 扩展** 在 `herdr-vscode/src/`，涉及快照、回滚或事件流时检查扩展的调用方式。
+- **VS Code 扩展** 在 `herdr-vscode/src/`，涉及快照、回滚或事件流时检查扩展的调用方式。
 
 新增 Rust、JS、TS 源文件遵守 48 KiB 上限。旧文件过大时按职责拆分，避免为通过检查而放宽 `scripts/arch_guard_baseline.json`。Core 和 App 共用 `vendor/ghostty/`，第三方源码补丁记录在 [vendor/PATCHES.md](vendor/PATCHES.md)。
 
@@ -31,7 +31,7 @@
 
 ## 按改动范围验证
 
-根目录没有 Cargo 工作区。进入表中目录分别执行命令。Rust 使用 stable，Zig 和 Linux 系统依赖参照 [CI 配置](.github/workflows/ci.yml)。两个 npm 项目首次构建前分别运行 `npm ci`。Core 会打包 Drove Web，跨端验证时先构建前端。
+根目录没有 Cargo 工作区。进入表中目录分别执行命令。Rust 使用 stable，Zig 和 Linux 系统依赖参照 [CI 配置](.github/workflows/ci.yml)。npm 项目首次构建前运行 `npm ci`。
 
 | 工作目录 | 验证命令 |
 | --- | --- |
@@ -40,10 +40,9 @@
 | `crates/herdr-proto/` | `cargo test --locked`，共享协议变更还要验证 Core 和 App |
 | `herdr-core/` | `cargo fmt --all -- --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked` |
 | `herdr-app/` | `bun scripts/run-mod-tests.ts`、`cargo test --locked` |
-| `drove-web/` | `npm run build && bun test` |
 | `herdr-vscode/` | `npm run compile && bun test ./test` |
 
-根目录 `just test` 串行运行架构检查、Python 测试、两个前端项目及 Core、App 测试。没有安装 `just` 时可按上表执行，其他任务的底层命令见 [justfile](justfile)。交付时说明实际运行的检查、结果和未验证项。
+根目录 `just test` 串行运行架构检查、Python 测试、VS Code 扩展及 Core、App 测试。没有安装 `just` 时可按上表执行，其他任务的底层命令见 [justfile](justfile)。交付时说明实际运行的检查、结果和未验证项。
 
 ## 隔离运行时测试
 

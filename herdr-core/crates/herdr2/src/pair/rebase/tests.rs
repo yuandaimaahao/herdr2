@@ -342,7 +342,7 @@ fn multi_repo_rebase_refusal_is_explicit_and_does_not_mutate_state() {
         worktree: Some("/tmp/ws/pair/worktrees/tasks/t1/dp_multi_rb".into()),
         status: "pending".into(),
         delivery: Some("commits".into()),
-        candidate: Some(candidate.clone()),
+        candidate: Some(candidate),
         ..Default::default()
     });
     let mut state = PairStateFile::default();

@@ -16,12 +16,10 @@ function isManagedWorkerWorktreePath(path) {
     if (seg.startsWith("herdr2-wt-")) {
       if (seg.startsWith("herdr2-wt-provider-") || seg.startsWith("herdr2-wt-harness-")) return true;
       if (i >= 1 && (segs[i - 1] === "worktrees" || segs[i - 1] === "explore" || segs[i - 1] === "verify")
-        && segs.slice(0, i - 1).some((p) => p === "pair" || p === "drove" || p.includes("herdr2"))) {
+        && segs.slice(0, i - 1).some((p) => p === "pair" || p.includes("herdr2"))) {
         return true;
       }
-      if (i >= 2 && segs[i - 2] === "worktrees" && segs.slice(0, i - 2).includes("drove")) return true;
     }
-    if (seg.startsWith("drove-") && i >= 1 && segs[i - 1].endsWith(".worktrees")) return true;
   }
   return false;
 }

@@ -16,10 +16,6 @@ import com.herdr2.proto.AcpModels
 import com.herdr2.proto.CheckpointDiffModel
 import com.herdr2.proto.CheckpointMetaModel
 import com.herdr2.proto.DiffFile
-import com.herdr2.proto.DroveModels
-import com.herdr2.proto.DroveRunSnapshotModel
-import com.herdr2.proto.DroveRunSummaryModel
-import com.herdr2.proto.DroveWorkerItemModel
 import com.herdr2.proto.FileReadModel
 import com.herdr2.proto.FsListModel
 import com.herdr2.proto.TranscriptEntry
@@ -455,75 +451,6 @@ class HerdrRepository(context: Context) {
             put("confirm", confirm)
         }
         return gatewayClient.call("checkpoint.rollback", params, timeoutMs = 30_000L)
-    }
-
-    // --- M5: Drove Multi-Agent Orchestration --------------------------------
-
-    suspend fun droveHttpProxy(
-        method: String,
-        path: String,
-        query: String = "",
-        body: JsonElement? = null,
-    ): Result<JsonObject> {
-        val params = buildJsonObject {
-            put("method", method)
-            put("path", path)
-            put("query", query)
-            if (body != null) put("body", body)
-        }
-        return gatewayClient.call("drove.http_proxy", params, timeoutMs = 20_000L).mapCatching { elem ->
-            val obj = elem.jsonObject
-            val status = obj["status"]?.jsonPrimitive?.intOrNull ?: 500
-            val respBody = obj["body"] as? JsonObject ?: JsonObject(emptyMap())
-            if (status !in 200..299) {
-                val msg = respBody["message"]?.jsonPrimitive?.contentOrNull
-                    ?: respBody["error"]?.jsonPrimitive?.contentOrNull
-                    ?: "Drove HTTP $status"
-                error(msg)
-            }
-            respBody
-        }
-    }
-
-    suspend fun listDroveRuns(): Result<List<DroveRunSummaryModel>> =
-        droveHttpProxy("GET", "/api/runs").map { DroveModels.parseRunsList(it) }
-
-    suspend fun getDroveRunSnapshot(runId: String): Result<DroveRunSnapshotModel> =
-        droveHttpProxy("GET", "/api/runs/$runId").mapCatching {
-            DroveModels.parseRunSnapshot(it) ?: error("Invalid run snapshot")
-        }
-
-    suspend fun listDroveWorkerItems(workerId: String): Result<List<DroveWorkerItemModel>> =
-        droveHttpProxy("GET", "/api/workers/$workerId/items", query = "limit=150").map {
-            DroveModels.parseWorkerItems(it)
-        }
-
-    suspend fun replyDroveMessage(messageId: String, replyBody: String): Result<JsonObject> =
-        droveHttpProxy(
-            method = "POST",
-            path = "/api/messages/$messageId/reply",
-            body = buildJsonObject { put("body", replyBody.trim()) },
-        )
-
-    suspend fun controlDroveRun(runId: String, action: String): Result<JsonObject> =
-        droveHttpProxy(method = "POST", path = "/api/runs/$runId/$action")
-
-    suspend fun subscribeDroveEvents(onEvent: () -> Unit): Result<Int> {
-        return gatewayClient.call("drove.subscribe", JsonObject(emptyMap())).mapCatching { elem ->
-            val ch = elem.jsonObject["channel"]?.jsonPrimitive?.intOrNull
-                ?: error("missing drove.subscribe channel")
-            gatewayClient.attachChannelHandler(ch) { frame ->
-                if (frame.kind == Wire.DATA) {
-                    gatewayClient.sendFrame(Wire.encodeCredit(ch, frame.payload.size))
-                    onEvent()
-                }
-            }
-            ch
-        }
-    }
-
-    fun unsubscribeChannel(channel: Int) {
-        gatewayClient.detachChannel(channel)
     }
 
     fun isConnected(): Boolean = gatewaySnapshot.value.status == ConnectionStatus.Connected

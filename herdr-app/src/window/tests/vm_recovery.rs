@@ -44,7 +44,7 @@ fn acp_launch_failure_notifies_user_when_login_is_required() {
         true,
         false,
     );
-    assert_eq!(generic["notification"]["title"], "Codex ACP 启动失败");
+    assert_eq!(generic["notification"]["title"], "Codex CLI 启动失败");
     assert_eq!(generic["notification"]["level"], "error");
     assert!(generic["notification"]["body"].as_str().unwrap().contains("timed out"));
 

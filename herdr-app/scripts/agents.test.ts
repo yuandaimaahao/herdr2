@@ -3,7 +3,6 @@ import { readFile } from "node:fs/promises";
 import { resolveSemanticLabel, resolveSubAgentLabel, buildHoverTooltip, buildLocalFallbackBriefing, mergeBriefingSnapshots, summarizeBriefingButtonState, isAutoCustomName, isTellingTitle } from "../defaults/mods/agents/briefing_model.js";
 import { buildGroupedSpaceTree, worktreeMetaForAgent, buildWorktreeMergeOverlaySpec, buildWorktreeCloseOverlaySpec, buildWorktreeRemoveOverlaySpec, buildWorktreeBatchMergeOverlaySpec, formatWorktreeMergeStatus, summarizeGroupWorktreeMerge } from "../defaults/mods/agents/worktree_tree.js";
 import { element, findById, textOf, loadSpaceHeaders } from "./test_harness.ts";
-import { UI_FEATURES } from "../defaults/shared/ui_features.js";
 import { resolvePairUiState } from "../defaults/shared/pair.js";
 
 const source = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
@@ -47,7 +46,6 @@ function harness(pins: string[], globals: Record<string, unknown> = {}) {
     buildWorktreeBatchMergeOverlaySpec,
     ...spaceHeaders,
     ...pairHelpers,
-    UI_FEATURES,
     resolvePairUiState,
     checking: () => true,
     ...globals,
@@ -556,50 +554,6 @@ test("clicking agent status dot opens manual status popover and chooses agent.st
   expect(closedOverlays).toEqual(["ov-1", "ov-1"]);
 });
 
-test("drove ACP sub-agent row renders drove.display / title in subRow", () => {
-  const codex = { name: "Codex", key: "codex", agent: true };
-  const list = [
-    { address: "t1", pane: "p1", tab: "tb1", space: "s1", space_name: "win-app", program: codex, title: "Coordinator", status: "working", seq: 1 },
-  ];
-  const liveTerms = [
-    { address: "t1", parent: null, state: "live", status: "working", manual_status: null, program: codex, labels: {} },
-    {
-      address: "a9",
-      acp: true,
-      parent: "t1",
-      state: "live",
-      status: "working",
-      manual_status: null,
-      name: null,
-      title: "coder · api-auth",
-      program: codex,
-      labels: { "drove.display": "coder · api-auth", "drove.role": "coder" },
-    },
-  ];
-  const { agents } = harness([], {
-    agents: () => list,
-    terminals: () => liveTerms,
-    panes: () => [{ pane: "p1", tab: "tb1", terminal: "t1", program: codex, title: "Coordinator" }],
-    focused: () => null,
-    spaces: () => [{ tabs: [{ id: "tb1", name: "Project", named: true }] }],
-    layout: () => ({ id: "sidebar", size: { px: 268 } }),
-    shared: () => "grouped",
-    theme: () => ({}),
-    props: () => ({}),
-    openOverlay() {},
-    closeOverlay() {},
-    setAgentOrder() {},
-    div: element, v_flex: element, h_flex: element, svg: element, image: element,
-  });
-  const textOf = (node: any): string => {
-    if (typeof node === "string") return node;
-    if (!node || typeof node !== "object") return "";
-    return (node.children ?? []).map(textOf).join(" ");
-  };
-  const treeNode = agents.render({}).node;
-  expect(textOf(treeNode)).toContain("coder · api-auth");
-});
-
 test("agents header trash button opens recycle bin popup and dispatches restore, purge, and empty_trash", () => {
   const claude = { name: "Claude Code", key: "claude", agent: true };
   const trash = [
@@ -842,7 +796,7 @@ test("zero-click hover tooltip formats status, live micro_summary, and cwd/branc
   expect(lines[2]).toContain("/home/dev/repo (feat/auth)");
 });
 
-test("catch-up briefing clusters similar permissions and merges Drove downstream blockers", () => {
+test("catch-up briefing clusters similar permissions and merges AI headline", () => {
   const local = buildLocalFallbackBriefing({
     isZh: true,
     awayMinutes: 12,
@@ -864,19 +818,17 @@ test("catch-up briefing clusters similar permissions and merges Drove downstream
 
   const merged = mergeBriefingSnapshots(local, {
     generatedMs: 2000,
-    headline: "核心 schema 失败正阻塞 3 个下游任务；2 个测试审批可一键全批。",
+    headline: "2 个测试审批可一键全批。",
     headlineFromAi: true,
-    counts: { critical: 1, needsYou: 2, readyReview: 1, working: 0 },
-    criticalBlockers: [
-      { id: "drove_task:t_schema", kind: "drove_blocker", title: "schema: Update OpenRPC", summary: "Blocking 3 downstream", status: "error", blockedDownstreamCount: 3 },
-    ],
+    counts: { critical: 0, needsYou: 2, readyReview: 1, working: 0 },
+    criticalBlockers: [],
     permissionClusters: local.permissionClusters,
     pendingDecisions: [],
     readyToReview: [],
     workingItems: [],
   });
   expect(merged.headlineFromAi).toBe(true);
-  expect(merged.criticalBlockers[0].blockedDownstreamCount).toBe(3);
+  expect(merged.criticalBlockers).toHaveLength(0);
   expect(merged.readyToReview).toHaveLength(1);
 });
 

@@ -229,7 +229,7 @@ export const updatesViewMethods = {
             .items_center()
             .flex_wrap()
             .child(
-              this.drovePicker(
+              this.sectionPicker(
                 t,
                 "ai-update-agent",
                 curOpt ? (curOpt.name || curOpt.id) : this.tr("Select agent…", "选择 Agent…"),
@@ -247,7 +247,7 @@ export const updatesViewMethods = {
               ),
             )
             .child(
-              this.drovePicker(
+              this.sectionPicker(
                 t,
                 "ai-update-model",
                 curModel || this.tr("Auto (default)", "自动（默认）"),

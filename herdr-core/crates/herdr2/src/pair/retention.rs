@@ -11,7 +11,7 @@ const BASE_RETRY_BACKOFF_MS: u64 = 30_000;
 const MAX_RETRY_BACKOFF_MS: u64 = 1_800_000;
 
 fn default_checkout_id() -> String {
-    crate::drove::crypto::rand_id("wt")
+    crate::crypto::rand_id("wt")
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
@@ -176,7 +176,7 @@ pub(super) fn validate_path(state_dir: &Path, dir: &Path) -> Result<(), String> 
 /// Validates a multi-repository aggregate task checkout path under
 /// `<state_dir>/worktrees/tasks/<session_tag>/<task_id>` without following symlinks.
 pub(super) fn validate_multi_repo_path(state_dir: &Path, dir: &Path) -> Result<(), String> {
-    if !dir.file_name().is_some() {
+    if dir.file_name().is_none() {
         return Err("outside managed multi-repository task checkouts".into());
     }
     if dir.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
@@ -290,7 +290,7 @@ impl PairRuntime {
                 recovery_refs: Vec::new(),
                 uncovered: Vec::new(),
                 fingerprint: None,
-                multi_repo_manifest: multi_repo_manifest.clone(),
+                multi_repo_manifest,
             },
         );
         Ok(())
@@ -712,7 +712,7 @@ impl RetiredCheckout {
             provider_concluded: self.provider_concluded && self.kept.is_none(),
             force_discard: self.force_discard,
             recovery_id: if self.kept.is_some() {
-                format!("kept_{}", crate::drove::crypto::sha256_hex(self.marker.as_bytes()))
+                format!("kept_{}", crate::crypto::sha256_hex(self.marker.as_bytes()))
             } else {
                 format!("retired_{}", self.checkout_id)
             },
@@ -823,7 +823,7 @@ mod tests {
             let paths = Paths {
                 socket: scratch.path.join("core.sock"),
                 holder_socket: scratch.path.join("holder.sock"),
-                state: state_root.clone(),
+                state: state_root,
                 config: scratch.path.join("config.toml"),
             };
             paths.create_dirs().unwrap();
@@ -993,7 +993,7 @@ mod tests {
         let entry = env.retire();
         let spoof = fs::canonicalize(&env.binding.cwd).unwrap().join("A1");
         assert!(validate_multi_repo_path(&env.pair_dir, &spoof).is_err());
-        let mut spoofed = entry.clone();
+        let mut spoofed = entry;
         spoofed.multi_repo_manifest = Some(env.manifest.clone());
         let reason = assert_needs_attention(spoofed.release(&env.pair_dir, &spoof));
         assert!(reason.contains("outside") || reason.contains("manifest") || reason.contains("changed"), "{reason}");

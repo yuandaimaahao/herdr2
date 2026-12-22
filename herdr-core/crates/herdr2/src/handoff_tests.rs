@@ -154,14 +154,14 @@ fn side_chat_package_includes_read_only_constraint_and_fork_worktree_roundtrips(
     run_git(&repo, &["commit", "-q", "-m", "init"]);
     // Uncommitted edit in origin repo must be rejected by preflight check.
     std::fs::write(repo.join("app.txt"), "base\norigin-dirty\n").unwrap();
-    let blocked = crate::drove::integrate::create_fork_worktree(&state, &repo.to_string_lossy(), "t1").unwrap_err();
+    let blocked = crate::worktree::create_fork_worktree(&state, &repo.to_string_lossy(), "t1").unwrap_err();
     assert!(blocked.contains("\"code\":\"dirty_worktree\""), "expected dirty_worktree blocker: {blocked}");
 
     // Commit the edit so origin repo is clean, then fork worktree succeeds directly off HEAD.
     run_git(&repo, &["add", "app.txt"]);
     run_git(&repo, &["commit", "-q", "-m", "origin clean"]);
 
-    let (wt, branch) = crate::drove::integrate::create_fork_worktree(&state, &repo.to_string_lossy(), "t1").unwrap();
+    let (wt, branch) = crate::worktree::create_fork_worktree(&state, &repo.to_string_lossy(), "t1").unwrap();
     let wt_path = Path::new(&wt);
     assert!(wt_path.is_dir());
     assert_eq!(branch, "herdr/fork-t1");
@@ -185,14 +185,14 @@ fn side_chat_package_includes_read_only_constraint_and_fork_worktree_roundtrips(
     run_git(wt_path, &["commit", "-q", "-m", "fork feature"]);
     std::fs::write(wt_path.join("fork_wip.txt"), "wip\n").unwrap();
 
-    let summary = crate::drove::integrate::inspect_fork_worktree(&repo.to_string_lossy(), &wt, Some(&branch));
+    let summary = crate::worktree::inspect_fork_worktree(&repo.to_string_lossy(), &wt, Some(&branch));
     assert_eq!(summary.branch, branch);
     assert!(summary.ahead_commits.iter().any(|c| c.contains("fork feature")), "summary={summary:?}");
     assert!(summary.dirty_files.iter().any(|f| f.contains("fork_wip.txt")), "summary={summary:?}");
     assert!(wt_path.is_dir(), "inspect must never delete the worktree");
 
     // Cleanup preserves dirty fork worktrees and unmerged fork branches so edits/commits are never lost.
-    crate::drove::integrate::cleanup_fork_worktree(&repo.to_string_lossy(), wt_path, Some(&branch));
+    crate::worktree::cleanup_fork_worktree(&repo.to_string_lossy(), wt_path, Some(&branch));
     assert!(wt_path.exists(), "dirty fork worktree must be preserved on cleanup");
     let branch_exists = std::process::Command::new("git")
         .args(["-C", &repo.to_string_lossy(), "rev-parse", "--verify", &format!("refs/heads/{branch}")])
@@ -204,7 +204,7 @@ fn side_chat_package_includes_read_only_constraint_and_fork_worktree_roundtrips(
 
     // Once uncommitted edits are cleaned, unmerged fork branch stays while clean worktree dir is removed.
     std::fs::remove_file(wt_path.join("fork_wip.txt")).unwrap();
-    crate::drove::integrate::cleanup_fork_worktree(&repo.to_string_lossy(), wt_path, Some(&branch));
+    crate::worktree::cleanup_fork_worktree(&repo.to_string_lossy(), wt_path, Some(&branch));
     assert!(!wt_path.exists(), "clean worktree dir should be removed on cleanup");
     let branch_exists = std::process::Command::new("git")
         .args(["-C", &repo.to_string_lossy(), "rev-parse", "--verify", &format!("refs/heads/{branch}")])
@@ -216,7 +216,7 @@ fn side_chat_package_includes_read_only_constraint_and_fork_worktree_roundtrips(
 
     // Once the fork branch has genuinely been merged into HEAD, cleanup removes the branch too.
     run_git(&repo, &["merge", "--ff-only", &branch]);
-    crate::drove::integrate::cleanup_fork_worktree(&repo.to_string_lossy(), wt_path, Some(&branch));
+    crate::worktree::cleanup_fork_worktree(&repo.to_string_lossy(), wt_path, Some(&branch));
     let branch_exists = std::process::Command::new("git")
         .args(["-C", &repo.to_string_lossy(), "rev-parse", "--verify", &format!("refs/heads/{branch}")])
         .output()

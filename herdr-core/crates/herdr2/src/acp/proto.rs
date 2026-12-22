@@ -1560,9 +1560,6 @@ mod tests {
         assert_eq!(value["clientCapabilities"]["elicitation"]["form"], json!({}));
         assert_eq!(value["clientCapabilities"]["_meta"]["parameterizedModelPicker"], true);
         assert_eq!(value["clientInfo"]["name"], "herdr2");
-
-        let drove_val = serde_json::to_value(InitializeParams::herdr2_for(false)).unwrap();
-        assert!(drove_val["clientCapabilities"].get("elicitation").is_none());
     }
 
     #[test]
@@ -1985,7 +1982,7 @@ mod tests {
                         "input": { "hint": "[instructions]" }
                     },
                     {
-                        "name": "$drove",
+                        "name": "$custom-skill",
                         "description": "Multi-agent DAG planning",
                         "input": null
                     },
@@ -2014,7 +2011,7 @@ mod tests {
                         source: Some("command".into()),
                     },
                     AcpAvailableCommand {
-                        name: "$drove".into(),
+                        name: "$custom-skill".into(),
                         description: "Multi-agent DAG planning".into(),
                         input_hint: None,
                         source: Some("skill".into()),

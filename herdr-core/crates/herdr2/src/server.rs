@@ -93,7 +93,6 @@ pub fn serve() -> io::Result<()> {
             tokio::spawn(core.clone().run_jobs(jobs));
         }
         crate::remote::start_all(&core);
-        crate::drove::start_background(&core);
         crate::cron::start_background(&core);
         core.gateway.start_if_enabled(&core);
         // Real daemon traffic: `im.*` RPCs forward to the standalone im daemon
@@ -136,7 +135,6 @@ pub(crate) async fn finish(core: &Core) -> io::Result<()> {
     }
     core.gateway.shutdown();
     core.cron.shutdown();
-    core.drove.shutdown();
     if core.restart.load(std::sync::atomic::Ordering::SeqCst) {
         core.handover().await?;
     }
@@ -292,7 +290,6 @@ pub(crate) async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut w
 
 pub(crate) fn cleanup_conn(core: &Arc<Core>, conn: &Arc<Conn>) {
     core.detach(conn, None);
-    core.drove.unsubscribe_conn(conn, None);
     core.im.uplink.detach_conn(conn);
     crate::remote::conn_gone(core, conn);
     crate::remote::peer_left(core, conn);
@@ -468,7 +465,6 @@ impl FrameSession {
             }
             (ch, wire::CLOSE) => {
                 core.detach(conn, Some(ch));
-                core.drove.unsubscribe_conn(conn, Some(ch));
                 conn.with(|out| out.close(ch, b""));
             }
             _ => {}

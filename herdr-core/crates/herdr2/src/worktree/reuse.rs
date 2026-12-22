@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! State crossing a task boundary in a private Git checkout.
 use super::{
     Candidate, git, git_head_of, git_z, is_ephemeral_cache_path, ownership_marker_path, require_hex_sha, snapshot,

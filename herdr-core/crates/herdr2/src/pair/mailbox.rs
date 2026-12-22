@@ -379,8 +379,10 @@ impl PairRuntime {
             result.pending = pending(&journal, rev);
             result.can_resume = paused && result.pending.is_empty();
             let acknowledged = ack.kind == MessageKind::Ack;
-            result.messages.push(ack);
+            result.messages.push(ack.clone());
             if journal.len() != r.messages.len() {
+                let bridge_task_id = task_id.clone();
+                let bridge_sub_addr = r.sub_addr.clone().or_else(|| b.sub_addr.clone()).unwrap_or_default();
                 let mut next = inner.state.clone();
                 let binding = next.bindings.get_mut(main).expect("checked");
                 binding.updated_ms = now_ms();
@@ -393,6 +395,26 @@ impl PairRuntime {
                 })?;
                 inner.state = next;
                 drop(inner);
+                let kind = match ack.kind {
+                    MessageKind::Progress => "progress",
+                    MessageKind::Question => "question",
+                    MessageKind::Proposal => "proposal",
+                    MessageKind::Blocked => "blocked",
+                    MessageKind::Ack => "ack",
+                    MessageKind::Decision => "decision",
+                };
+                let payload = json!({
+                    "task_rev": ack.task_rev,
+                    "message_id": ack.message_id,
+                    "reply_to": ack.reply_to,
+                    "stage": ack.stage,
+                    "options": ack.options,
+                    "recommended": ack.recommended,
+                    "selected": ack.selected,
+                    "text": ack.text,
+                });
+                let _ =
+                    core.communication.bridge_pair_mailbox(kind, main, &bridge_sub_addr, id, &bridge_task_id, payload);
                 self.notify_change(core);
             }
         } else if worker.is_some_and(|p| matches!(p.action, WorkerAction::Task)) {

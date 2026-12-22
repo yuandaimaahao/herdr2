@@ -254,11 +254,11 @@ fn update_automatically_syncs_already_installed_local_and_remote_skills() {
     std::fs::create_dir_all(local.root.join(".claude")).unwrap();
     std::fs::create_dir_all(local.root.join(".cursor")).unwrap();
     std::fs::create_dir_all(local.root.join(".grok")).unwrap();
-    local.json(&["skill", "install", "--agent", "claude", "--skills", "herdr2,drove"]);
+    local.json(&["skill", "install", "--agent", "claude", "--skills", "herdr2,pair"]);
     let custom_dir = local.root.join("custom-skills");
-    local.json(&["skill", "install", "--target", custom_dir.to_str().unwrap(), "--skills", "drove-add"]);
+    local.json(&["skill", "install", "--target", custom_dir.to_str().unwrap(), "--skills", "pair"]);
     std::fs::write(local.root.join(".claude/skills/herdr2/SKILL.md"), "old local herdr2").unwrap();
-    std::fs::write(custom_dir.join("drove-add/SKILL.md"), "old custom drove-add").unwrap();
+    std::fs::write(custom_dir.join("pair/SKILL.md"), "old custom pair").unwrap();
 
     // Remote: already has stale .codex skill and detected-but-uninstalled .cursor & .grok dirs.
     std::fs::create_dir_all(remote.root.join(".codex/skills/herdr2")).unwrap();
@@ -286,8 +286,8 @@ fn update_automatically_syncs_already_installed_local_and_remote_skills() {
     assert!(
         std::fs::read_to_string(local.root.join(".claude/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2")
     );
-    assert!(std::fs::read_to_string(custom_dir.join("drove-add/SKILL.md")).unwrap().contains("name: drove-add"));
-    assert!(!local.root.join(".claude/skills/drove-setup/SKILL.md").exists());
+    assert!(std::fs::read_to_string(custom_dir.join("pair/SKILL.md")).unwrap().contains("name: pair"));
+
     assert!(!local.root.join(".cursor/skills").exists());
     assert!(!local.root.join(".grok/skills").exists());
 
@@ -295,7 +295,7 @@ fn update_automatically_syncs_already_installed_local_and_remote_skills() {
     assert!(
         std::fs::read_to_string(remote.root.join(".codex/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2")
     );
-    assert!(!remote.root.join(".codex/skills/drove/SKILL.md").exists());
+
     assert!(!remote.root.join(".cursor/skills").exists());
     assert!(!remote.root.join(".grok/skills").exists());
 }

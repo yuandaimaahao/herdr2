@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fully isolated QA sandbox controller for Herdr2 (Core + App + Drove Web).
+# Fully isolated QA sandbox controller for Herdr2 (Core + App).
 # Never touches host H2_SESSION, ~/.config/herdr2*, ~/.local/state/herdr2,
 # $XDG_RUNTIME_DIR/herdr2, or the real desktop.
 set -euo pipefail
@@ -29,7 +29,6 @@ STATE_DIR="$ROOT/state"
 RUN_DIR="$ROOT/run"
 APP_HOME="$ROOT/app-home"
 OPENED_LOG="$ROOT/opened.log"
-PORT_FILE="$ROOT/drove-port"
 APP_PID_FILE="$ROOT/app.pid"
 APP_LOG="$ROOT/app.log"
 DISPLAY_PID_FILE="$ROOT/display.pid"
@@ -81,28 +80,6 @@ resolve_app_bin() {
   return 1
 }
 
-resolve_drove_web_dir() {
-  if [[ -d "$REPO_ROOT/drove-web/dist" ]]; then
-    echo "$REPO_ROOT/drove-web/dist"
-  elif [[ -d "$MAIN_REPO/drove-web/dist" ]]; then
-    echo "$MAIN_REPO/drove-web/dist"
-  else
-    echo "$REPO_ROOT/drove-web/dist"
-  fi
-}
-
-pick_free_port() {
-  python3 -c '
-import socket
-s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(("127.0.0.1", 0))
-port = s.getsockname()[1]
-s.close()
-print(port)
-'
-}
-
 pick_free_x_display() {
   local n
   for n in $(seq 99 199); do
@@ -132,16 +109,8 @@ EOF
   chmod +x "$BIN_DIR/xdg-open"
   ln -sfn "$BIN_DIR/xdg-open" "$BIN_DIR/open"
 
-  if [[ -f "$PORT_FILE" ]]; then
-    DROVE_PORT="$(tr -d '[:space:]' < "$PORT_FILE")"
-  else
-    DROVE_PORT="$(pick_free_port)"
-    printf '%s\n' "$DROVE_PORT" > "$PORT_FILE"
-  fi
-
-  # Strip host parent session & Drove worker identities to guarantee total isolation.
+  # Strip host parent session identities to guarantee total isolation.
   unset H2_AGENT_ID H2_AGENT_SOCKET H2_TERMINAL_ID H2_TERMINAL_SOCKET H2_SCOPE
-  unset H2_DROVE_URL H2_DROVE_WORKER_TOKEN H2_DROVE_WORKER_ID H2_DROVE_ATTEMPT_ID
 
   export H2_SESSION="$SESSION_ID"
   export XDG_CONFIG_HOME="$CONFIG_DIR"
@@ -149,9 +118,6 @@ EOF
   export XDG_RUNTIME_DIR="$RUN_DIR"
   export HERDR2_APP_HOME="$APP_HOME"
   export HERDR2_APP_NO_SOUND=1
-  export H2_DROVE_NO_OPEN=1
-  export H2_DROVE_PORT="$DROVE_PORT"
-  export H2_DROVE_WEB_DIR="$(resolve_drove_web_dir)"
   export PATH="$BIN_DIR:$PATH"
 }
 
@@ -379,15 +345,6 @@ cmd_app() {
   fi
   export HERDR2_DEV_DEFAULTS="$REPO_ROOT/herdr-app/defaults"
   exec "$APP_BIN" "$@"
-}
-
-cmd_drove_url() {
-  ensure_sandbox_env
-  local port="$DROVE_PORT"
-  if [[ "$port" == "0" || -z "$port" ]]; then
-    port="$("$CORE_BIN" drove settings --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("webPort") or "")' 2>/dev/null || true)"
-  fi
-  echo "http://127.0.0.1:${port}"
 }
 
 cmd_invariants() {
@@ -624,7 +581,6 @@ Commands:
   app-down          Stop isolated Herdr2 App and headless display
   h2 <args...>      Run isolated h2 core CLI command
   app <args...>     Run isolated Herdr2 App CLI command (ls/status/do/shot/...)
-  drove-url         Print isolated Drove Web URL (http://127.0.0.1:<port>)
   invariants        Print JSON health, panic, consistency, and process report
   clean             Stop everything, verify zero orphan processes, remove sandbox root
 
@@ -652,7 +608,6 @@ case "$subcmd" in
   app-down)   cmd_app_down "$@" ;;
   h2)         cmd_h2 "$@" ;;
   app)        cmd_app "$@" ;;
-  drove-url)  cmd_drove_url "$@" ;;
   invariants) cmd_invariants "$@" ;;
   clean)      cmd_clean "$@" ;;
   -h|--help|help) usage ;;

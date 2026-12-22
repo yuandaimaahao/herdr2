@@ -11,8 +11,8 @@
 //!   does NOT touch (e.g. concurrent human edits made during the dispatch) are ignored,
 //!   left alone, and never block the rollback,
 //! - a clean `git apply --reverse --check` against the current working tree.
-//! Ambiguous changes to a touched file (post disagrees with pre+patch there) refuse the
-//! rollback outright; there is no silent fallback to a full snapshot restore.
+//!   Ambiguous changes to a touched file (post disagrees with pre+patch there) refuse the
+//!   rollback outright; there is no silent fallback to a full snapshot restore.
 //!
 //! The mutation itself is `git apply --reverse` on the working tree ONLY (never `--index`,
 //! never `--3way`), so unrelated concurrent files, pre-existing dirt, and the user's staged
@@ -286,7 +286,7 @@ fn run_patch(repo: &RepoInfo, req: &RollbackRequest) -> Result<RollbackOutcome, 
             "pass `--force` to restore the full pre-dispatch snapshot instead",
         ));
     };
-    let current_hash = crate::drove::crypto::sha256_hex(patch_body.as_bytes());
+    let current_hash = crate::crypto::sha256_hex(patch_body.as_bytes());
     if current_hash != bound_hash {
         return Err(unavailable(
             format!(
@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn legacy_rollback_refuses_missing_truncated_and_mixed_patches() {
         use std::fs;
-        let dir = std::env::temp_dir().join(format!("h2-legacy-{}", crate::drove::crypto::rand_id("rb")));
+        let dir = std::env::temp_dir().join(format!("h2-legacy-{}", crate::crypto::rand_id("rb")));
         fs::create_dir_all(&dir).unwrap();
         let run = |args: &[&str]| {
             let out = std::process::Command::new("git")
@@ -501,7 +501,7 @@ mod tests {
             pre_ref: "HEAD^".into(),
             post_ref: Some("HEAD".into()),
             patch_file: Some(slot.display().to_string()),
-            patch_hash: Some(crate::drove::crypto::sha256_hex(patch.as_bytes())),
+            patch_hash: Some(crate::crypto::sha256_hex(patch.as_bytes())),
             patch_truncated: false,
             external_files: vec![],
             external_repos: vec![],
@@ -537,7 +537,7 @@ mod tests {
 
     #[test]
     fn ls_tree_entries_parse_mode_and_sha_per_path() {
-        let raw = "100644 blob aa11bb22\tsrc/a.rs\0100755 blob cc33dd44\tsrc/b.rs\0garbage-without-tab\0";
+        let raw = "100644 blob aa11bb22\tsrc/a.rs\x00100755 blob cc33dd44\tsrc/b.rs\0garbage-without-tab\0";
         let map = parse_ls_tree_entries(raw);
         assert_eq!(map.get("src/a.rs").map(String::as_str), Some("100644 aa11bb22"));
         assert_eq!(map.get("src/b.rs").map(String::as_str), Some("100755 cc33dd44"));

@@ -472,7 +472,7 @@ test("Welcome Agents & ACP step summarizes detected agents, installs adapters, a
           }),
         };
       }
-      if (args[0] === "drove" && args[1] === "probe") {
+      if (args[0] === "probe") {
         return { code: 0, stdout: JSON.stringify({ fullProbe: true, agents: [{ id: "codex", installed: true, models: ["gpt-5.4"] }] }) };
       }
       return { code: 0, stdout: "{}" };

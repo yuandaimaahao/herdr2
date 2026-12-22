@@ -123,12 +123,12 @@ function makeView(Settings: any, opts: { lang?: string; url?: string; key?: stri
   view.aiError = null;
   view.aiProbingPromptMode = false;
   view.aiPromptProbeResult = null;
-  view.droveMachine = "remote-box";
-  view.droveKeyDirty = false;
+  view.probeMachine = "remote-box";
+  view.aiKeyDirty = false;
   let urlVal = opts.url ?? "";
   let keyVal = opts.key ?? "";
-  view.droveUrlInput = { value: () => urlVal, set_value: (v: string) => { urlVal = v; } };
-  view.droveKeyInput = { value: () => keyVal, set_value: (v: string) => { keyVal = v; } };
+  view.aiUrlInput = { value: () => urlVal, set_value: (v: string) => { urlVal = v; } };
+  view.aiKeyInput = { value: () => keyVal, set_value: (v: string) => { keyVal = v; } };
   view.setUrl = (v: string) => { urlVal = v; };
   view.setKey = (v: string) => { keyVal = v; };
   return view;

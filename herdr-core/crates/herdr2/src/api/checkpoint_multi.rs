@@ -50,10 +50,10 @@ fn prefix_multi_repo_patch(patch: &str, logical_name: &str) -> String {
     patch
         .lines()
         .map(|line| {
-            if let Some(rest) = line.strip_prefix("diff --git a/") {
-                if let Some((left, right)) = rest.split_once(" b/") {
-                    return format!("diff --git a/{logical_name}/{left} b/{logical_name}/{right}");
-                }
+            if let Some(rest) = line.strip_prefix("diff --git a/")
+                && let Some((left, right)) = rest.split_once(" b/")
+            {
+                return format!("diff --git a/{logical_name}/{left} b/{logical_name}/{right}");
             }
             if let Some(rest) = line.strip_prefix("--- a/") {
                 return format!("--- a/{logical_name}/{rest}");

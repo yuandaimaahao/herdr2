@@ -2,7 +2,7 @@
 // the 48 KiB cap: where a space currently is, which paths belong to daemon-managed
 // worker worktrees, and the policy that decides when the list may auto-scroll.
 
-// Daemon-owned Pair/Drove isolated worktrees must never appear in the workspace list
+// Daemon-owned Pair isolated worktrees must never appear in the workspace list
 // under any circumstances (regardless of labels, restarts, shells, or unbind --keep-sub).
 export function isManagedWorkerWorktreePath(path) {
   if (typeof path !== "string" || !path.trim()) return false;
@@ -12,12 +12,10 @@ export function isManagedWorkerWorktreePath(path) {
     if (seg.startsWith("herdr2-wt-")) {
       if (seg.startsWith("herdr2-wt-provider-") || seg.startsWith("herdr2-wt-harness-")) return true;
       if (i >= 1 && (segs[i - 1] === "worktrees" || segs[i - 1] === "explore" || segs[i - 1] === "verify")
-        && segs.slice(0, i - 1).some((p) => p === "pair" || p === "drove" || p.includes("herdr2"))) {
+        && segs.slice(0, i - 1).some((p) => p === "pair" || p.includes("herdr2"))) {
         return true;
       }
-      if (i >= 2 && segs[i - 2] === "worktrees" && segs.slice(0, i - 2).includes("drove")) return true;
     }
-    if (seg.startsWith("drove-") && i >= 1 && segs[i - 1].endsWith(".worktrees")) return true;
   }
   return false;
 }
@@ -49,8 +47,8 @@ export function place(s, ps) {
 export const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 export const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 
-// A Pair worker, its reviewer or explorer, and a Drove worker can each hold a
-// dedicated space. Any space backed by a daemon-managed Pair/Drove worktree path
+// A Pair worker, its reviewer or explorer can each hold a
+// dedicated space. Any space backed by a daemon-managed Pair worktree path
 // is ALWAYS hidden regardless of labels, snapshot completeness, or extra panes.
 // For other dedicated spaces without a managed worktree path, keep the space
 // visible if it also holds a regular pane or tab, or once labels are cleared.
@@ -59,8 +57,7 @@ export function managedWorkerSpaces(sp, ps, terminalsList) {
   for (const t of terminalsList ?? []) {
     const labels = t.labels ?? {};
     const role = labels["pair.role"];
-    const drove = [labels["drove.worker"], labels["drove.run"]].some(v => typeof v === "string" && v.trim());
-    if (role === "sub" || role === "reviewer" || role === "explorer" || drove) workers.add(t.address);
+    if (role === "sub" || role === "reviewer" || role === "explorer") workers.add(t.address);
   }
   const workerPanes = new Map();
   for (const p of ps) {

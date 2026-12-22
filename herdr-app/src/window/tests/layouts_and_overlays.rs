@@ -589,7 +589,7 @@ fn acp_tab_and_pane_close_park(cx: &mut gpui::TestAppContext) {
         this.model.focus_pane("pb");
         this.sync(window, cx);
 
-        // Sub-agents spawned by a main agent (or Drove workers) do not auto-create tabs on reconcile.
+        // Sub-agents spawned by a main agent do not auto-create tabs on reconcile.
         this.live.insert("a3".into(), json!({
             "address": "a3",
             "acp": true,
@@ -597,15 +597,8 @@ fn acp_tab_and_pane_close_park(cx: &mut gpui::TestAppContext) {
             "state": "live",
             "labels": {}
         }));
-        this.live.insert("a5".into(), json!({
-            "address": "a5",
-            "acp": true,
-            "state": "live",
-            "labels": { "drove.worker": "wrk_1" }
-        }));
         this.reconcile(window, cx);
         assert!(this.model.acp_pane_of("a3").is_none());
-        assert!(this.model.acp_pane_of("a5").is_none());
 
         // Clicking or focusing an unmounted ACP sub-agent opens ACP Peek instead of creating a tab.
         let out = this.run_as("terminal.peek", json!({ "terminal": "a3" }), false, window, cx);

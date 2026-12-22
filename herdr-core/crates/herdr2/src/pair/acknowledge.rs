@@ -88,7 +88,7 @@ fn project(st: &State, b: &PairBinding, incoming_sid: Option<&str>) -> PairAware
         instance,
         incoming_sid.or(sid).or(b.injected_session_id.as_deref())
     ]);
-    let notice_id = crate::drove::crypto::sha256_hex(material.to_string().as_bytes())[..32].to_owned();
+    let notice_id = crate::crypto::sha256_hex(material.to_string().as_bytes())[..32].to_owned();
     let acknowledged_ms =
         b.notice.as_ref().and_then(|n| n.ack.as_ref()).filter(|a| a.notice_id == notice_id).map(|a| a.acknowledged_ms);
     PairAwareness {

@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Safe working-tree file metadata and permission handling for explicit round reverts.
 use std::fs::Metadata;
 use std::io;

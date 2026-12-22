@@ -86,16 +86,6 @@ fn kept_root_cli_agents_auto_mount_policy() {
     });
     assert!(!crate::window::agent_restore::should_auto_mount_cli(&side_chat_cli));
 
-    let drove_worker_cli = json!({
-        "address": "t14",
-        "state": "live",
-        "keep": true,
-        "parent": null,
-        "program": { "key": "claude", "agent": true },
-        "labels": { "drove.worker": "wrk_1" }
-    });
-    assert!(!crate::window::agent_restore::should_auto_mount_cli(&drove_worker_cli));
-
     let explicit_space_cli = json!({
         "address": "t15",
         "state": "live",

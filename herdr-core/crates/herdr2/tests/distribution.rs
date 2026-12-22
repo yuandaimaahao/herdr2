@@ -290,7 +290,7 @@ fn the_install_script_installs_when_the_temp_dir_cannot_execute() {
         return;
     }
     let script = format!(
-        "set -e; mount --make-rprivate /; mount -t tmpfs -o size=256M,noexec tmpfs {}; \
+        "set -e; mount --make-rprivate /; mount -t tmpfs -o size=2G,noexec tmpfs {}; \
          export TAR_OPTIONS=--no-same-owner; \
          export H2_INSTALL_DIR={} TMPDIR={} HERDR2_RELEASES_URL={}; \
          /usr/bin/sh {}/../../distribution/install.sh; \

@@ -429,6 +429,7 @@ impl ConversationBridge {
     /// Layer-2 watcher closer: finishes the streaming card with the formatted fallback body,
     /// first preserving whatever the card already rendered (a structured reply must never be
     /// wiped by a no-output fallback), and falls back to chunked send when `finish` fails.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn finish_pty_layer2_reply(
         &self,
         cfg: &ImAccountConfig,
@@ -503,6 +504,7 @@ pub(super) fn count_genuine_user_turns(entries: &[Entry]) -> usize {
 /// Once `count_genuine_user_turns(entries) > baseline.before_user_count` (or if the CLI stays
 /// non-working past `QUEUED_TURN_START_GRACE`), flips `*queued_gate = false` and resets turn/working
 /// trackers to the newly started turn.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn update_queued_turn_gate(
     queued_gate: &mut bool,
     baseline: &PtyReplyBaseline,
@@ -557,10 +559,7 @@ fn genuine_user_indices(entries: &[Entry]) -> Vec<usize> {
 /// own `Entry::User` up to (exclusive) the next genuine user turn, plus that turn's user floor.
 /// A newly arriving Turn #N+1 therefore can neither wipe Turn #N's delta nor leak into it, and
 /// the committed cursor never advances past Turn #N+1's boundary.
-pub(super) fn scope_entries_to_watcher_turn<'a>(
-    entries: &'a [Entry],
-    before_user_count: usize,
-) -> (&'a [Entry], Option<usize>) {
+pub(super) fn scope_entries_to_watcher_turn(entries: &[Entry], before_user_count: usize) -> (&[Entry], Option<usize>) {
     let genuine = genuine_user_indices(entries);
     if genuine.len() > before_user_count {
         let turn_user_idx = genuine[before_user_count];

@@ -32,7 +32,7 @@ concurrent calls and flow-controlled event streams (`events.subscribe`).
 
 ## ACP Agent Lifecycle & Permissions
 
-- Every launched agent connects to an ACP adapter over stdio NDJSON (`initialize` with `fs: false, terminal: false` plus `elicitation.form` outside Drove workers, then `session/new` or `session/load`).
+- Every launched agent connects to an ACP adapter over stdio NDJSON (`initialize` with `fs: false, terminal: false`, and `elicitation.form`, then `session/new` or `session/load`).
 - By default (`inject_mcp: true`), `herdr2` injects its built-in MCP server (`h2 mcp`) into `mcpServers`.
 - Incoming prompts from `agent.send` enqueue serially into the agent's inbox (`inbox_len`); `--steer` (`steer: true`) sends `session/cancel` and places the prompt at the front of the queue.
 - Permission prompts from `session/request_permission` are evaluated against `permission_mode` (`approve-reads` default). Non-auto-resolved requests set `status.state = "blocked"` with `pending_permission` (`request_id`, `session_id`, `title`, `kind`, `options`) and resolve via `agent.approve` / `agent.deny`.

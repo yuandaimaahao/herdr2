@@ -316,7 +316,7 @@ export class WorktreeMergeController {
           tcx?.notify?.();
         };
         const onArgs = this.machine ? ["--on", this.machine] : [];
-        const res = await h2(["drove", "probe", "--json", ...onArgs], { timeout: 15000 });
+        const res = await h2(["probe", "--json", ...onArgs], { timeout: 15000 });
         if (res?.code === 0 && res.stdout) {
           const parsed = JSON.parse(res.stdout);
           const snap = Array.isArray(parsed?.agents) ? parsed : parsed?.agents;
@@ -325,7 +325,7 @@ export class WorktreeMergeController {
             this.probingModels = true;
             tcx?.notify?.();
             try {
-              const refresh = await h2(["drove", "probe", "--refresh", "--json", ...onArgs], { timeout: 90000 }).catch(() => null);
+              const refresh = await h2(["probe", "--refresh", "--json", ...onArgs], { timeout: 90000 }).catch(() => null);
               if (refresh?.code === 0 && refresh.stdout) {
                 const freshParsed = JSON.parse(refresh.stdout);
                 saveCatalog(mergeSnapshot(Array.isArray(freshParsed?.agents) ? freshParsed : freshParsed?.agents));

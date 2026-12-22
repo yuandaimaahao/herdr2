@@ -10,7 +10,7 @@
 //!    and for `detect = true` auto-resuming non-OSC-7577 programs (`ssh`, `nvim`,
 //!    `lazygit`, `htop`, etc.).
 
-use crate::drove::crypto::{secure_eq, sha256_hex};
+use crate::crypto::{secure_eq, sha256_hex};
 use crate::foreground::Foreground;
 use crate::rpc::RpcError;
 use crate::terminals::Terminal;
@@ -462,7 +462,7 @@ fn decode_strict_base64_utf8(elem: &str) -> Option<String> {
         return Some(String::new());
     }
     let bytes = if elem.contains('=') {
-        if elem.len() % 4 != 0 {
+        if !elem.len().is_multiple_of(4) {
             return None;
         }
         base64::engine::general_purpose::STANDARD.decode(elem).ok()?

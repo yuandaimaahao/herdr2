@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::checkpoint::TargetCheckpoints;
-use crate::drove::crypto::sha256_hex;
+use crate::crypto::sha256_hex;
 use crate::pty_transcript::{
     agy_cid_from_path, claude_root, claude_slug, clean_claude_text, clean_cursor_user_text, clean_grok_user_text,
     codebuddy_root, codebuddy_slug, codex_root, created_ms, cursor_project_slug, cwd_matches, detect_agent_hint,

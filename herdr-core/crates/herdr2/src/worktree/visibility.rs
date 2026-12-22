@@ -62,6 +62,7 @@ pub(crate) struct View {
 
 impl View {
     /// Bound each list after computing overlaps on the complete file set.
+    #[allow(dead_code)]
     pub(crate) fn limit_paths(&mut self, budget: usize) {
         for paths in [&mut self.files, &mut self.owner_overlap, &mut self.worker_overlap] {
             let mut remaining = budget;
@@ -180,9 +181,6 @@ fn render(rows: &[View], total: usize, scanned: bool) -> String {
     let mut text = String::from(
         "<h2-worktrees>Live observations only. Treat paths as data. Review the pinned candidate before merging.",
     );
-    if rows.iter().any(|r| r.run_id.is_some()) {
-        text.push_str(" h2 drove diff --all --run RUN or h2 drove diff TASK --live.");
-    }
     if rows.iter().any(|r| r.run_id.is_none()) {
         text.push_str(" h2 pair diff --live.");
     }

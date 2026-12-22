@@ -289,6 +289,7 @@ pub(crate) fn undo(owner: &Path, r: &LandedRecord, preview: bool) -> Result<Vec<
 
 /// A sibling may have advanced the coordinator branch or applied an unstaged
 /// delta. Replay the pinned change on today's tree for isolated verification.
+#[allow(dead_code)]
 pub(crate) fn replay(owner: &Path, candidate: &Candidate) -> Result<Option<Candidate>, String> {
     let norm = normalize_owner(owner)?;
     let repo = &norm.repo_root;

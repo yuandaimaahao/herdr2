@@ -12,7 +12,7 @@ Templates and presets launch the configured agent commands as your account.
 
 Do not run core as root or as an administrator unless you intend to give its clients that access.
 ACP permission policies (`approve-reads` default) gate adapter tool permission requests via `blocked` state (`pending_permission` / `pending_question`).
-For Drove workers and Pair Mode sub-agents, `herdr2` enforces OS-level process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS, and Restricted Token + Job Objects on Windows) to restrict writes to declared workspace paths.
+For Pair Mode sub-agents, `herdr2` enforces OS-level process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS, and Restricted Token + Job Objects on Windows) to restrict writes to declared workspace paths.
 Native IM Bridge bots enforce per-account sender allowlist gating (`h2 im allowlist <id> add <sender>`), rejecting messages from unapproved external senders before reaching any agent session.
 
 ## Who can connect
@@ -60,7 +60,7 @@ See [machines](machines.md).
 On Unix, sockets live under `$XDG_RUNTIME_DIR/herdr2/<session>.sock` when set, falling back to `/run/user/<uid>/herdr2/` and then the session's state directory.
 `H2_SOCKET` overrides the client endpoint (else `socket` in `config.toml`).
 
-State includes `agents.json`, `terminals.json`, per-agent and terminal JSONL transcripts under `transcripts/<address>.jsonl`, `machines.json`, `peers.json`, `docs.json`, `pair.json`, `cron/`, `im/`, `drove/`, `ai.json`, `ai.key` (stored separately with mode `0600`), and `core.log`. Treat the state directory as private since transcripts and credentials may contain secrets.
+State includes `agents.json`, `terminals.json`, per-agent and terminal JSONL transcripts under `transcripts/<address>.jsonl`, `machines.json`, `peers.json`, `docs.json`, `pair.json`, `cron/`, `im/`, `ai.json`, `ai.key` (stored separately with mode `0600`), and `core.log`. Treat the state directory as private since transcripts and credentials may contain secrets.
 
 ## Updates and signing
 

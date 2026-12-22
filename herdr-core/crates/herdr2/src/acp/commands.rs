@@ -711,9 +711,9 @@ mod tests {
 
     #[test]
     fn parses_yaml_frontmatter_and_block_descriptions() {
-        let md = "---\nname: drove\ndescription: >\n  Multi-agent DAG planning\n  and parallel execution.\nargument-hint: \"[goal]\"\n---\n# Ignored\n";
+        let md = "---\nname: herdr2\ndescription: >\n  Multi-agent DAG planning\n  and parallel execution.\nargument-hint: \"[goal]\"\n---\n# Ignored\n";
         let meta = parse_markdown_frontmatter(md);
-        assert_eq!(meta.name.as_deref(), Some("drove"));
+        assert_eq!(meta.name.as_deref(), Some("herdr2"));
         assert_eq!(meta.description, "Multi-agent DAG planning and parallel execution.");
         assert_eq!(meta.input_hint.as_deref(), Some("[goal]"));
 
@@ -731,7 +731,7 @@ mod tests {
         let home = tmp.join("home");
         std::fs::create_dir_all(cwd.join(".claude/commands/ops")).unwrap();
         std::fs::create_dir_all(cwd.join(".claude/skills/my-skill")).unwrap();
-        std::fs::create_dir_all(home.join(".codex/skills/drove")).unwrap();
+        std::fs::create_dir_all(home.join(".codex/skills/my-codex-skill")).unwrap();
         std::fs::write(
             cwd.join(".claude/commands/ops/deploy.md"),
             "---\ndescription: Deploy release artifacts\nargument-hint: <env>\n---\nRun deploy.\n",
@@ -743,8 +743,8 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            home.join(".codex/skills/drove/SKILL.md"),
-            "---\nname: drove\ndescription: Multi-agent DAG orchestration\n---\n",
+            home.join(".codex/skills/my-codex-skill/SKILL.md"),
+            "---\nname: my-codex-skill\ndescription: Multi-agent DAG orchestration\n---\n",
         )
         .unwrap();
 
@@ -758,9 +758,9 @@ mod tests {
 
         let codex = discover_commands_with_home("codex", &cwd, Some(&home));
         assert!(codex.iter().any(|c| c.name == "plan"));
-        let drove = codex.iter().find(|c| c.name == "$drove").expect("codex skill with $ prefix");
-        assert_eq!(drove.source.as_deref(), Some("skill"));
-        assert_eq!(drove.description, "Multi-agent DAG orchestration");
+        let codex_skill = codex.iter().find(|c| c.name == "$my-codex-skill").expect("codex skill with $ prefix");
+        assert_eq!(codex_skill.source.as_deref(), Some("skill"));
+        assert_eq!(codex_skill.description, "Multi-agent DAG orchestration");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -775,7 +775,7 @@ mod tests {
                 source: None,
             },
             AcpAvailableCommand {
-                name: "$drove".into(),
+                name: "$my-codex-skill".into(),
                 description: "DAG orchestration".into(),
                 input_hint: None,
                 source: None,

@@ -1,7 +1,6 @@
 // Pure view-model helpers for rendering headless ACP transcripts in a T3 Code-style conversation UI.
 
 import { isQuestionTool } from "./question_model.js";
-import { UI_FEATURES, isDroveSkillId } from "@herdr/shared/ui_features.js";
 
 export {
   isQuestionTool,
@@ -2884,11 +2883,8 @@ function fuzzyScore(query, target) {
  */
 export function buildCompletionItems(triggerState, opts = {}) {
   if (!triggerState || !triggerState.trigger) return [];
-  const includeDroveSkills = opts.includeDroveSkills ?? Boolean(UI_FEATURES?.drove);
   const rawCommands = normalizeAvailableCommands(opts.commands);
-  const commands = includeDroveSkills
-    ? rawCommands
-    : rawCommands.filter((c) => !isDroveSkillId(c.bareName));
+  const commands = rawCommands;
   const files = Array.isArray(opts.files) ? opts.files : [];
   const tasks = Array.isArray(opts.tasks) ? opts.tasks : [];
   const isCodex = Boolean(opts.isCodex);
@@ -3265,7 +3261,7 @@ export function supportsPairMain(term, paneInfo = null) {
   if (!term && !paneInfo) return false;
   const lineageKind = String(term?.lineage?.kind || "").toLowerCase().replace("_", "-");
   if (lineageKind === "side-chat") return false;
-  if (term?.labels?.["pair.role"] === "sub" || term?.labels?.["pair.role"] === "reviewer" || term?.labels?.["drove.worker"]) return false;
+  if (term?.labels?.["pair.role"] === "sub" || term?.labels?.["pair.role"] === "reviewer") return false;
   if (String(term?.labels?.["pair.agent"] || "").trim()) return true;
   const addr = String(term?.address || paneInfo?.terminal || "").trim();
   const localAddr = addr.includes("/") ? addr.slice(addr.lastIndexOf("/") + 1) : addr;

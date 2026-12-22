@@ -7,7 +7,7 @@ Single-APK native Android client (Kotlin + Jetpack Compose + Material 3 Adaptive
 - `:core:proto` — Pure-JVM 9-byte multiplexed wire frame codec (`Wire`), JSON-RPC 2.0 envelopes (`JsonRpc`), `EventLines` reducer, and `herdr2://pair` URI parser.
 - `:core:network` — Single-WebSocket OkHttp multiplexed client (`GatewayClient`) with 20s Ping/Pong keepalive, automatic LAN-first / frp fallback routing, exponential backoff reconnect, and pairing HTTP client (`PairClient`).
 - `:app` — Adaptive UI shell:
-  - **Phone (`Compact`, < 600dp)**: Bottom 4-Tab thumb-zone navigation (`收件箱` / `会话` / `Drove` / `工作区`), Action Inbox first, quick Approve/Deny cards.
+  - **Phone (`Compact`, < 600dp)**: Bottom 4-Tab thumb-zone navigation (`收件箱` / `会话` / `工作区`), Action Inbox first, quick Approve/Deny cards.
   - **Tablet (`Medium` / `Expanded`, >= 600dp)**: Left `NavigationRail`, session sidebar, main workstation pane, and toggleable right inspector.
 
 ## Local Build & Test

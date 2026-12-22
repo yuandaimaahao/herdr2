@@ -823,9 +823,8 @@ async fn setup_session(
     let adapter_key = adapter_quirk_key(&spec.argv);
     let init_timeout = step_timeout("ACP initialize failed")?;
     let t_init = std::time::Instant::now();
-    let enable_elicitation = !spec.env.contains_key("H2_DROVE_WORKER_TOKEN");
     let raw_init = transport
-        .request("initialize", &InitializeParams::herdr2_for(enable_elicitation), init_timeout)
+        .request("initialize", &InitializeParams::herdr2(), init_timeout)
         .await
         .map_err(|e| e.into_rpc_error("ACP initialize failed", &transport.recent_stderr()))?;
     let init_ms = t_init.elapsed().as_millis();
@@ -1459,7 +1458,7 @@ async fn prepare_acp_prompt(
         if from != Some("pair") {
             core.pair.cancel_mid_turn_bind_notice(core.as_ref(), &addr);
         }
-        let real_user_message = !matches!(from, Some("pair" | "drove"));
+        let real_user_message = !matches!(from, Some("pair"));
         core.pair.take_turn_context(core, &addr, acp_sid.as_deref(), true, Some(clean_prompt), real_user_message).await
     };
     let mut parts: Vec<&str> = Vec::new();
@@ -1828,8 +1827,7 @@ async fn arbitrate_acp_turn_before_finish(
     let snapshot = {
         let st = core.lock();
         let a = st.reg.agents.get(&id).filter(|a| a.is_live())?;
-        if a.labels.contains_key("drove.worker")
-            || a.pending_permission.is_some()
+        if a.pending_permission.is_some()
             || a.pending_question.is_some()
             || st.inboxes.get(&id).is_some_and(|q| !q.is_empty())
         {
@@ -1896,7 +1894,6 @@ fn finish_turn(
         a.pending_permission = None;
         a.pending_question = None;
     }
-    let mut turn_err = None;
     let mut turn_usage_detail = None;
     let mut turn_was_cancelled = turn_cancelled;
     let mut ai_digest: Option<(Option<String>, Option<String>)> = None;
@@ -1906,9 +1903,8 @@ fn finish_turn(
             let parsed: SessionPromptResult = serde_json::from_value(val).unwrap_or_default();
             let cancelled = turn_cancelled || parsed.stop_reason.eq_ignore_ascii_case("cancelled");
             turn_was_cancelled = cancelled;
-            let is_drove_worker = st.reg.agents.get(&id).is_some_and(|a| a.labels.contains_key("drove.worker"));
             let is_pair_child = st.reg.agents.get(&id).is_some_and(|a| is_pair_child_label(&a.labels));
-            let suppress_user_blocked = is_drove_worker || is_pair_child;
+            let suppress_user_blocked = is_pair_child;
             let has_queued_inbox = st.inboxes.get(&id).is_some_and(|q| !q.is_empty());
             let (pending_q_tool, question_summary) = {
                 let entries = st.transcripts.get(&id).map(|t| t.entries()).unwrap_or(&[]);
@@ -1998,7 +1994,6 @@ fn finish_turn(
                 CallError::Closed => "agent closed stdio during turn".into(),
                 CallError::Io(e) => e,
             };
-            turn_err = Some(msg.clone());
             core.record_transcript(
                 &mut st,
                 id,
@@ -2014,16 +2009,6 @@ fn finish_turn(
     let mut pair_main_usage = None;
     let mut pair_sub_usage = None;
     if let Some(a) = st.reg.agents.get(&id) {
-        if let Some(wid) = a.labels.get("drove.worker") {
-            let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::TurnFinished {
-                worker_id: wid.clone(),
-                agent_id: id,
-                turn_num,
-                error: turn_err,
-                usage: a.context_usage,
-                detail: turn_usage_detail,
-            });
-        }
         if is_pair_child_label(&a.labels) {
             pair_sub_usage = Some((a.context_usage, turn_usage_detail));
         } else if a.labels.contains_key("pair.agent") {
@@ -2109,7 +2094,6 @@ fn handle_update(core: &Core, id: u32, turn_num: u64, params: &Value) {
         }
         ParsedUpdate::Usage(usage) => {
             let mut detail = proto::extract_usage_update_detail(params);
-            let mut drove_wid = None;
             let mut meter_pair = false;
             let mut effective_usage = usage;
             {
@@ -2117,7 +2101,6 @@ fn handle_update(core: &Core, id: u32, turn_num: u64, params: &Value) {
                 if let Some(a) = st.reg.agents.get_mut(&id) {
                     let prev = a.context_usage;
                     effective_usage = AcpContextUsage::merge(prev, usage);
-                    drove_wid = a.labels.get("drove.worker").cloned();
                     meter_pair = is_pair_child_label(&a.labels) || a.labels.contains_key("pair.agent");
                     if prev != Some(effective_usage) {
                         a.context_usage = Some(effective_usage);
@@ -2140,36 +2123,18 @@ fn handle_update(core: &Core, id: u32, turn_num: u64, params: &Value) {
             if meter_pair {
                 core.pair.record_sub_turn_usage(id, turn_num, Some(effective_usage), detail);
             }
-            if let Some(worker_id) = drove_wid {
-                let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::UsageUpdated {
-                    worker_id,
-                    turn_num: Some(turn_num),
-                    usage: Some(effective_usage),
-                    detail,
-                });
-            }
             return;
         }
         ParsedUpdate::Other => {
             if let Some(detail) = proto::extract_usage_update_detail(params) {
-                let (drove_wid, meter_pair) = {
-                    let st = core.lock();
-                    let a = st.reg.agents.get(&id);
-                    (
-                        a.and_then(|a| a.labels.get("drove.worker").cloned()),
-                        a.is_some_and(|a| is_pair_child_label(&a.labels) || a.labels.contains_key("pair.agent")),
-                    )
-                };
+                let meter_pair = core
+                    .lock()
+                    .reg
+                    .agents
+                    .get(&id)
+                    .is_some_and(|a| is_pair_child_label(&a.labels) || a.labels.contains_key("pair.agent"));
                 if meter_pair {
                     core.pair.record_sub_turn_usage(id, turn_num, detail.context, Some(detail));
-                }
-                if let Some(worker_id) = drove_wid {
-                    let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::UsageUpdated {
-                        worker_id,
-                        turn_num: Some(turn_num),
-                        usage: detail.context,
-                        detail: Some(detail),
-                    });
                 }
             }
             return;
@@ -2186,28 +2151,16 @@ fn handle_permission(core: &Core, transport: &Transport, id: u32, turn_num: u64,
         return;
     };
     let mut st = core.lock();
-    let (decision, guard_note, worker_id_opt) = if let Some(a) = st.reg.agents.get(&id) {
-        let wid = a.labels.get("drove.worker").cloned();
-        if let Some((dec, note)) = tool_policy::decide_worker_permission(a, &parsed, params) {
-            (dec, note, wid)
+    let decision = if let Some(a) = st.reg.agents.get(&id) {
+        if let Some((dec, _note)) = tool_policy::decide_worker_permission(a, &parsed) {
+            dec
         } else {
-            (permissions::decide(a.permission_mode, parsed.kind.as_deref(), &parsed.options), None, wid)
+            permissions::decide(a.permission_mode, parsed.kind.as_deref(), &parsed.options)
         }
     } else {
-        (
-            permissions::decide(permissions::PermissionMode::default(), parsed.kind.as_deref(), &parsed.options),
-            None,
-            None,
-        )
+        permissions::decide(permissions::PermissionMode::default(), parsed.kind.as_deref(), &parsed.options)
     };
     let ts_ms = crate::runtime::now_ms();
-
-    if let (Some(note), Some(wid)) = (&guard_note, worker_id_opt) {
-        let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::Transcript {
-            worker_id: wid,
-            entry: Entry::Error { turn: turn_num, message: note.clone(), ts_ms },
-        });
-    }
 
     match decision {
         Decision::AutoSelect(opt_id) => {
@@ -2302,9 +2255,7 @@ fn handle_elicitation(core: &Core, transport: &Transport, id: u32, turn_num: u64
         return;
     };
     let mut st = core.lock();
-    let auto_cancel = st.reg.agents.get(&id).is_some_and(|a| {
-        a.labels.contains_key("drove.worker") || a.permission_mode == permissions::PermissionMode::DenyAll
-    });
+    let auto_cancel = st.reg.agents.get(&id).is_some_and(|a| a.permission_mode == permissions::PermissionMode::DenyAll);
     if auto_cancel {
         transport.reply_result(rpc_id, elicitation_cancelled());
         return;
@@ -2983,7 +2934,7 @@ mod tests {
         assert!(build_session_meta(&codex_worker, true).is_none());
 
         assert_eq!(
-            adapter_quirk_key(&["herdr2.exe".into(), "__drove-sandbox".into(), "--".into(), "codex-acp.cmd".into()]),
+            adapter_quirk_key(&["herdr2.exe".into(), "__sandbox".into(), "--".into(), "codex-acp.cmd".into()]),
             Some("codex-acp.cmd".into())
         );
     }

@@ -200,7 +200,7 @@ export const updatesActionsMethods = {
     }
     const agent = chosen?.id ?? null;
     const model = String(this.aiUpdateModel ?? "").trim() || null;
-    const disabledReason = agent ? this.droveFixEffortDisabledReason(agent, model) : null;
+    const disabledReason = agent ? this.effortDisabledReason(agent, model) : null;
     if (agent && this.aiUpdateEffort && !disabledReason) {
       this.aiUpdateEffort = this.clampEffortFor(agent, model, this.aiUpdateEffort, localProbed);
     }
@@ -220,7 +220,7 @@ export const updatesActionsMethods = {
     if (!next) return;
     this.aiUpdateAgent = next;
     this.aiUpdateModel = null;
-    if (this.aiUpdateEffort && !this.droveFixEffortDisabledReason(next, null)) {
+    if (this.aiUpdateEffort && !this.effortDisabledReason(next, null)) {
       this.aiUpdateEffort = this.clampEffortFor(next, null, this.aiUpdateEffort, this.localProbedAgents());
     }
     cx?.notify?.();
@@ -230,7 +230,7 @@ export const updatesActionsMethods = {
     const next = String(modelId ?? "").trim() || null;
     this.aiUpdateModel = next;
     const agent = this.canonicalFixAgentId(this.aiUpdateAgent);
-    if (agent && this.aiUpdateEffort && !this.droveFixEffortDisabledReason(agent, next)) {
+    if (agent && this.aiUpdateEffort && !this.effortDisabledReason(agent, next)) {
       this.aiUpdateEffort = this.clampEffortFor(agent, next, this.aiUpdateEffort, this.localProbedAgents());
     }
     cx?.notify?.();
@@ -251,10 +251,10 @@ export const updatesActionsMethods = {
 
   loadAiUpdateCatalog(cx) {
     if ((typeof checking === "function" && checking()) || this.aiUpdateCatalogLoading) return;
-    const needKnown = typeof knownAgents === "function" && !Array.isArray(this.droveFixKnownAgents?.["__local__"]);
+    const needKnown = typeof knownAgents === "function" && !Array.isArray(this.knownAgentsByMachine?.["__local__"]);
     const hasLocalProbed =
       (Array.isArray(this.aiUpdateLocalProbed) && this.aiUpdateLocalProbed.length > 0) ||
-      ((this.droveMachine ?? null) === null && Array.isArray(this.droveData?.agents?.agents) && this.droveData.agents.agents.length > 0);
+      ((this.probeMachine ?? null) === null && Array.isArray(this.probeData?.agents?.agents) && this.probeData.agents.agents.length > 0);
     const needProbed = !hasLocalProbed && typeof hc === "function";
     if (!needKnown && !needProbed) return;
     this.aiUpdateCatalogLoading = true;
@@ -267,7 +267,7 @@ export const updatesActionsMethods = {
                 try {
                   const list = await knownAgents({});
                   if (Array.isArray(list)) {
-                    this.droveFixKnownAgents = { ...(this.droveFixKnownAgents ?? {}), __local__: list };
+                    this.knownAgentsByMachine = { ...(this.knownAgentsByMachine ?? {}), __local__: list };
                   }
                 } catch {}
               })()
@@ -275,7 +275,7 @@ export const updatesActionsMethods = {
           needProbed
             ? (async () => {
                 try {
-                  const snap = await this.droveHcJson(["drove", "probe"], { local: true, timeout: 15000 });
+                  const snap = await this.cliHcJson(["probe"], { local: true, timeout: 15000 });
                   if (Array.isArray(snap?.agents) && snap.agents.length > 0) {
                     this.aiUpdateLocalProbed = snap.agents;
                   }
@@ -305,9 +305,9 @@ export const updatesActionsMethods = {
   toggleAiUpdatePanel(cx, extraError = null) {
     if (this.aiUpdateOpen) {
       this.aiUpdateOpen = false;
-      if (typeof this.picking === "string" && this.picking.startsWith("drove:ai-update-")) {
+      if (typeof this.picking === "string" && this.picking.startsWith("pick:ai-update-")) {
         this.picking = null;
-        this.droveModelSubmit = null;
+        this.pickerSubmit = null;
       }
       cx?.notify?.();
       return;
@@ -341,7 +341,7 @@ export const updatesActionsMethods = {
         }
         const pickedId = this.canonicalFixAgentId(picked.id || selectedAgent || picked.name);
         let cleanModel = pickedId === "zcode" ? null : (String(selectedModel ?? "").trim() || null);
-        const effortDisabled = Boolean(this.droveFixEffortDisabledReason(pickedId, cleanModel));
+        const effortDisabled = Boolean(this.effortDisabledReason(pickedId, cleanModel));
         let cleanEffort = !effortDisabled && selectedEffort
           ? this.clampEffortFor(pickedId, cleanModel, selectedEffort, this.localProbedAgents())
           : null;

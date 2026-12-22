@@ -1,7 +1,6 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { keys } from "herdr";
-import { UI_FEATURES } from "@herdr/shared/ui_features.js";
 
 export const aiViewMethods = {
   ai(t, cx) {
@@ -170,12 +169,10 @@ export const aiViewMethods = {
               .bg(t.surface)
               .overflow_hidden()
               .child(
-                this.droveCardRow(
+                this.cardRow(
                   t,
                   this.tr("Enable Core AI assistant", "启用全局 AI 助手"),
-                  UI_FEATURES?.drove
-                    ? this.tr("Local lightweight AI runtime (auto-detects OpenAI & Claude protocols) used by PTY status arbitration, parent note digests, and Drove orchestration on this machine.", "本机独立的轻量 AI 运行时（自动识别 OpenAI 与 Claude 协议），服务于本机的终端状态仲裁、子 Agent 摘要与 Drove 编排。")
-                    : this.tr("Local lightweight AI runtime (auto-detects OpenAI & Claude protocols) used by PTY status arbitration, parent note digests, and Pair coordination on this machine.", "本机独立的轻量 AI 运行时（自动识别 OpenAI 与 Claude 协议），服务于本机的终端状态仲裁、子 Agent 摘要与 Pair 主从协同。"),
+                  this.tr("Local lightweight AI runtime (auto-detects OpenAI & Claude protocols) used by PTY status arbitration, parent note digests, and Pair coordination on this machine.", "本机独立的轻量 AI 运行时（自动识别 OpenAI 与 Claude 协议），服务于本机的终端状态仲裁、子 Agent 摘要与 Pair 主从协同。"),
                   this.toggle(t, "st-ai-on", aiOn, (_e, cx) => this.saveAiPatch({ enabled: !aiOn }, cx)),
                   true,
                 ),
@@ -213,7 +210,7 @@ export const aiViewMethods = {
                               ),
                           ),
                       )
-                      .child(div().px(8).py(2).rounded(7).border_1().border_color(t.border).bg(t.background).child(Input.new(this.droveUrlInput).h(26).text_size(12.5).text_color(t.foreground))),
+                      .child(div().px(8).py(2).rounded(7).border_1().border_color(t.border).bg(t.background).child(Input.new(this.aiUrlInput).h(26).text_size(12.5).text_color(t.foreground))),
                   )
                   .child(
                     v_flex()
@@ -230,7 +227,7 @@ export const aiViewMethods = {
                             el.child(div().truncate().text_size(11).text_color(t.dim).child(this.tr(`Saved: ${st.keyMasked}`, `已保存：${st.keyMasked}`))),
                           ),
                       )
-                      .child(div().px(8).py(2).rounded(7).border_1().border_color(t.border).bg(t.background).child(Input.new(this.droveKeyInput).h(26).text_size(12.5).text_color(t.foreground))),
+                      .child(div().px(8).py(2).rounded(7).border_1().border_color(t.border).bg(t.background).child(Input.new(this.aiKeyInput).h(26).text_size(12.5).text_color(t.foreground))),
                   ),
               )
               .child(
@@ -294,7 +291,7 @@ export const aiViewMethods = {
                         ).flex_none(),
                       )
                       .child(
-                        this.drovePicker(
+                        this.sectionPicker(
                           t,
                           "core-ai-model",
                           currentAiModel || this.tr("Auto (first available)", "自动选择（首个可用）"),
@@ -307,7 +304,7 @@ export const aiViewMethods = {
                   ),
               )
               .child(
-                this.droveCardRow(
+                this.cardRow(
                   t,
                   this.tr("Reasoning Effort", "思考强度"),
                   this.tr("Controls default reasoning_effort; Nano tasks automatically use minimal thinking when set to Auto/Low.", "控制默认思考深度；设为自动或低时，超轻量分类任务会自动关闭长思考以省 Token。"),
@@ -348,11 +345,11 @@ export const aiViewMethods = {
                 ),
               )
               .child(
-                this.droveCardRow(
+                this.cardRow(
                   t,
                   this.tr("Context Size", "上下文大小"),
                   this.tr("Caps prompt input budget and sets local num_ctx (e.g. Ollama).", "限制输入预算并为本地服务（如 Ollama）下发 num_ctx。"),
-                  this.drovePicker(
+                  this.sectionPicker(
                     t,
                     "core-ai-context",
                     currentAiContext ? currentAiContext.toUpperCase() : this.tr("Auto (model default)", "默认（随模型）"),
@@ -364,11 +361,11 @@ export const aiViewMethods = {
                 ),
               )
               .child(
-                this.droveCardRow(
+                this.cardRow(
                   t,
                   this.tr("Max Output Tokens", "最大输出长度"),
                   this.tr("Max reply tokens; Auto keeps classification/digest responses compact.", "最大输出长度；设为自动时对分类与摘要任务自动收敛长度。"),
-                  this.drovePicker(
+                  this.sectionPicker(
                     t,
                     "core-ai-max-tokens",
                     currentAiMaxTokens ? `${currentAiMaxTokens} tokens` : this.tr("Auto (by tier/effort)", "自动（按任务分级）"),
@@ -413,9 +410,9 @@ export const aiViewMethods = {
                           .text_color(t.accent_foreground)
                           .hover((s) => s.opacity(0.9))
                           .on_click((_e, cx) => {
-                            const patch = { baseUrl: this.droveUrlInput.value().trim(), enabled: aiOn };
-                            const k = this.droveKeyInput.value().trim();
-                            if (this.droveKeyDirty && k) patch.apiKey = k;
+                            const patch = { baseUrl: this.aiUrlInput.value().trim(), enabled: aiOn };
+                            const k = this.aiKeyInput.value().trim();
+                            if (this.aiKeyDirty && k) patch.apiKey = k;
                             this.saveAiPatch(patch, cx, true);
                           })
                           .child(this.aiSaving ? this.tr("Saving…", "保存中…") : this.tr("Save", "保存")),
@@ -423,8 +420,8 @@ export const aiViewMethods = {
                       .child(this.button(t, "st-ai-test", this.aiTesting ? this.tr("Testing…", "测试中…") : this.tr("Test Connection", "测试连通性"), (_e, cx) => this.testCoreAi(cx)))
                       .when(Boolean(st.keyMasked), (el) =>
                         el.child(this.button(t, "st-ai-clear", this.tr("Clear Key", "清除 Key"), (_e, cx) => {
-                          this.droveKeyInput.set_value("");
-                          this.droveKeyDirty = false;
+                          this.aiKeyInput.set_value("");
+                          this.aiKeyDirty = false;
                           this.saveAiPatch({ clearKey: true }, cx);
                         })),
                       ),
@@ -462,7 +459,7 @@ export const aiViewMethods = {
               .bg(t.surface)
               .overflow_hidden()
               .child(
-                this.droveCardRow(
+                this.cardRow(
                   t,
                   this.tr("PTY Terminal State Arbitration", "非协议终端语义状态仲裁"),
                   this.tr("Fallback semantic classification for non-OSC-7501 CLI agents when quiet, surfacing approval prompts or errors in the sidebar.", "当非 OSC 7501 终端静默且启发式不确定时，异步兜底识别审批提问、错误或思考中状态。"),
@@ -471,7 +468,7 @@ export const aiViewMethods = {
                 ),
               )
               .child(
-                this.droveCardRow(
+                this.cardRow(
                   t,
                   this.tr("Child Note Error Digest", "父子通知异常智能摘要"),
                   this.tr("Append a compact root-cause digest to parent <h2> envelopes when a child agent errors or exits abnormally.", "子 Agent 报错或异常退出时，向父 Agent 的 <h2> 通知信封附加根因与建议摘要，避免盲目读取大日志。"),
@@ -647,7 +644,7 @@ export const aiViewMethods = {
                   ),
               )
               .child(
-                this.droveCardRow(
+                this.cardRow(
                   t,
                   this.tr("Handoff Semantic Distillation", "接力与合回语义记忆蒸馏"),
                   this.tr("Distill omitted middle turns and side-chat merge-backs into structured memory (rejected approaches, conventions, blockers).", "在上下文接力与旁路合回时，将截断的中间轮次与长讨论提炼为高密度避坑记忆，避免新 Agent 重蹈覆辙。"),
@@ -655,7 +652,7 @@ export const aiViewMethods = {
                 ),
               )
               .child(
-                this.droveCardRow(
+                this.cardRow(
                   t,
                   this.tr("Checkpoint Semantic Labeling", "快照语义里程碑命名"),
                   this.tr("Asynchronously summarize each turn's diff into a 10-15 char milestone label without touching manual bookmarks.", "每轮快照落盘后异步根据改动生成 10–15 字语义标签（替代“继续 / 修报错”），且绝不覆盖手动书签。"),
@@ -663,7 +660,7 @@ export const aiViewMethods = {
                 ),
               )
               .child(
-                this.droveCardRow(
+                this.cardRow(
                   t,
                   this.tr("Semantic Naming & Hover Micro-Summary", "语义命名与悬停微摘要"),
                   this.tr("Generate short task titles for unnamed tabs/agents, one-sentence hover progress tooltips, and Catch-up Briefing executive summaries.", "为未命名标签页与智能体生成简短任务标题、悬停一句话进展，以及离开重连简报顶栏总览。"),
@@ -671,7 +668,7 @@ export const aiViewMethods = {
                 ),
               )
               .child(
-                this.droveCardRow(
+                this.cardRow(
                   t,
                   this.tr("Outbound Secret Redaction", "外发内容敏感信息脱敏"),
                   this.tr("Automatically scrub API keys, Bearer tokens, PEM private keys, and URL credentials before sending terminal logs or diffs to external LLMs.", "向外部模型发送终端日志、代码 Diff 或对话片段前，自动将常见密钥、Bearer Token、私钥与 URL 凭据替换为 <REDACTED>。"),

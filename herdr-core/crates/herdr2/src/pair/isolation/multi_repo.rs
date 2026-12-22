@@ -77,7 +77,7 @@ fn is_multi_repo_checkout(path: &Path) -> bool {
 
 fn multi_repo_session_tag(main_addr: &str) -> String {
     let readable: String = crate::checkpoint::slug_segment(main_addr).chars().take(32).collect();
-    let digest = crate::drove::crypto::sha256_hex(main_addr.as_bytes());
+    let digest = crate::crypto::sha256_hex(main_addr.as_bytes());
     format!("{readable}-{}", &digest[..16])
 }
 
@@ -133,6 +133,7 @@ fn multi_repo_isolation_ctx(
 /// Creates (or verifies) a task-level aggregate checkout with one worktree and Core-owned task
 /// branch per repository. Read-only, snapshot-mode and `--from-dirty` requests fail closed with
 /// precise capability errors before creating anything.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ensure_multi_repo_dispatch_isolation(
     state_dir: &Path,
     binding: &PairBinding,
@@ -238,23 +239,19 @@ pub(super) fn ensure_multi_repo_dispatch_isolation(
                     continuing: false,
                 })
             }
-            Some("pending") => {
-                return Err(RpcError::new(
-                    "pending_candidate",
-                    format!(
-                        "dispatch {} left an approved candidate awaiting owner integration in {active}",
-                        newest.map(|r| r.id.clone()).unwrap_or_else(|| "?".into())
-                    ),
-                    "resolve the pending multi-repository checkout before dispatching another task",
-                ));
-            }
-            Some("dispatching") => {
-                return Err(RpcError::new(
-                    "busy",
-                    format!("a dispatch is still running in the isolated multi-repository checkout {active}"),
-                    "wait for it to finish",
-                ));
-            }
+            Some("pending") => Err(RpcError::new(
+                "pending_candidate",
+                format!(
+                    "dispatch {} left an approved candidate awaiting owner integration in {active}",
+                    newest.map(|r| r.id.clone()).unwrap_or_else(|| "?".into())
+                ),
+                "resolve the pending multi-repository checkout before dispatching another task",
+            )),
+            Some("dispatching") => Err(RpcError::new(
+                "busy",
+                format!("a dispatch is still running in the isolated multi-repository checkout {active}"),
+                "wait for it to finish",
+            )),
             Some(status) if repairable_status(status) && !new_task => {
                 let task_id = effective_task_id(binding, active, true, dispatch_id);
                 if task_id != manifest.task_id {
@@ -569,7 +566,7 @@ mod tests {
         assert!(ctx.notice.contains("dp_multi") && ctx.notice.contains("task branch"), "{}", ctx.notice);
 
         // Persist manifest on the binding and continue a repairable task in the same checkout.
-        let mut updated = binding.clone();
+        let mut updated = binding;
         let session_root = manifest.session_root.to_string_lossy().into_owned();
         updated.active_worktree = Some(session_root.clone());
         updated.active_worktree_base = Some(ctx.base_commit.clone());
@@ -579,7 +576,7 @@ mod tests {
         updated.history.push(crate::pair::types::PairDispatchRecord {
             id: "dp_multi".into(),
             task_id: Some("dp_multi".into()),
-            worktree: Some(session_root.clone()),
+            worktree: Some(session_root),
             status: "changes_requested".into(),
             delivery: Some("commits".into()),
             ..Default::default()
@@ -735,7 +732,7 @@ mod tests {
         let (new_binding, decision) =
             runtime.prepare_checkout(updated, true, "dp_new_task", true, false).await.unwrap();
         assert!(decision.freshly_created);
-        let new_manifest = decision.ctx.multi_repo_manifest.clone().unwrap();
+        let new_manifest = decision.ctx.multi_repo_manifest.unwrap();
         assert_eq!(new_manifest.task_id, "dp_new_task");
         assert_eq!(new_binding.active_worktree.as_deref(), Some(new_manifest.session_root.to_string_lossy().as_ref()));
         assert_eq!(new_binding.multi_repo_manifest.as_ref(), Some(&new_manifest));
@@ -767,13 +764,13 @@ mod tests {
         let session_root = old_manifest.session_root.to_string_lossy().into_owned();
         binding.active_worktree = Some(session_root.clone());
         binding.active_worktree_base = Some(old.ctx.base_commit.clone());
-        binding.active_worktree_branch = Some(old.ctx.target_branch.clone());
+        binding.active_worktree_branch = Some(old.ctx.target_branch);
         binding.active_worktree_subdir = Some(String::new());
         binding.multi_repo_manifest = Some(old_manifest.clone());
         binding.history.push(crate::pair::types::PairDispatchRecord {
             id: "dp_old_dirty".into(),
             task_id: Some("dp_old_dirty".into()),
-            worktree: Some(session_root.clone()),
+            worktree: Some(session_root),
             status: "changes_requested".into(),
             delivery: Some("commits".into()),
             ..Default::default()

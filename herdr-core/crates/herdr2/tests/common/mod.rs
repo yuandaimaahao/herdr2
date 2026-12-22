@@ -223,6 +223,28 @@ pub fn fake_ssh(local: &Session, hosts: &[(&str, &Session)]) -> (String, String)
     let mut cases = String::new();
     for (host, s) in hosts {
         let r = s.root.display();
+        let fakebin = s.root.join("fakebin");
+        std::fs::create_dir_all(&fakebin).unwrap();
+        // Cargo builds `target/debug/herdr2`, not `.../h2`; without these shadows a remote
+        // `h2` call on a host with /usr/bin/h2 would fall through to the host binary.
+        for name in ["h2", "herdr2"] {
+            let link = fakebin.join(name);
+            if std::fs::symlink_metadata(&link).is_err() {
+                if s.bin.exists() {
+                    let _ = std::os::unix::fs::symlink(&s.bin, &link);
+                } else {
+                    // A box modeled without h2: report missing until an install appears.
+                    let stub = "#!/bin/sh\n\
+                        for p in \"$HOME/.local/bin/h2\" \"$HOME/.local/bin/herdr2-core\" \"$HOME/.local/bin/herdr2\"; do\n\
+                          [ -x \"$p\" ] && exec \"$p\" \"$@\"\n\
+                        done\n\
+                        echo 'herdr2 is not installed here' >&2\n\
+                        exit 127\n";
+                    std::fs::write(&link, stub).unwrap();
+                    std::fs::set_permissions(&link, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+                }
+            }
+        }
         let bin_dir = format!("{r}/fakebin:{}", s.bin.parent().unwrap().display());
         cases.push_str(&format!(
             "  *{host}*) exec env -i HOME={r} PATH={bin_dir}:/usr/bin:/bin H2_SESSION=test HERDR2_SKILL_DETECT_PATH= \

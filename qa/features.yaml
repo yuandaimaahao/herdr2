@@ -294,181 +294,22 @@ features:
       mods: []
       frames: []
 
-  - id: F10
-    subsystem: herdr-core
-    name: Drove 单守护进程多智能体 DAG 编排与 Worker 协议
-    description: >
-      Native Rust `DroveRuntime` orchestrator: atomic plan submission and additions, dry-run graph
-      validation with bounded read-only actionable diagnostics (parallel overlap queue/split, serial
-      same-file merge/split, sensitive paths without review, duplicate verify/exec convergence, shared
-      investigations, single low-risk task Pair/direct, runtime repeated-failure replan/takeover advisories),
-      opt-in new-plan `verifyPolicy` convergence of selected identical full task verify commands into one
-      final isolated Run verify with required localVerify or passed workerCheck fallback (exec requires local
-      distinct check), preserved Run verify/maxRejections/replay/takeover/autoComplete/failure/reverify invalidation
-      gates and no result caching, legacy no-policy batch fingerprint/reviewId compatibility for interrupted batches, implicit condition dependencies, exec output checks and inline review, DAG scheduling (`foreach`, `foreachFrom`, `when`,
-      `triggerRule`, `kind: exec`), warm worker pool reuse (`PoolSignal` lock-free sync), silence
-      recovery snapshots for interrupted Git attempts,
-      stall watchdogs, durable coordinator reminders and takeover, authorized recovery, incremental recaps, read-only parallel research via `drove explore` (default fresh restricted readonly ACP + bwrap, explicit opt-in same-Run idle/healthy matching readonly researcher reuse with fresh-sandbox fallback, bounded validated evidence with path/line/symlink/traversal checks and external/unverifiable marking, explicit pinned `researchRefs` structured untrusted handoff to same-project implementation tasks), task timing and usage coverage in `drove stats`, attempt-specific retries, risk-based batch approvals, immediate decision snapshots, opt-in verified completion, `drove.subscribe` framed event stream, automatic bounded coordinator context recovery (one-shot recap on first turn/takeover/clear/compact/PostCompact plus change hints with session/generation isolation and no state mutation), and worker
-      protocol (`context`, `inbox`, `ask`, `note`, `read`, `done`) with token/attempt auth; expanded `drove stats`
-      separating real-worker warm/cold reuse from unknown non-worker samples, retry usage, measured
-      verification, coverage-aware acceptance averages and per-role token gaps, attributable control AI,
-      estimated approval exposure (per-task sum plus union, non-causal), and explicitly plan-based
-      duplicate verify/build/investigation estimates; versioned mid-flight steering (`specRevisions`,
-      `effectiveChange`, `specReceipt`, `unconfirmedRevisions`) with `drove_finish`/`worker done --spec-revision`
-      receipt alignment; read-only `coordinatorAwareness` diagnostics (`launchSource`, `hookStatus`) and
-      non-intrusive CLI tool-boundary `<h2-drove event="changed">` mid-turn notices with `pty_send` dedup;
-      and offline multi-task DAG evaluation harness (`scripts/qa/drove_eval.py`).
-    tiers: [L1-core-isolated, L4-live-llm]
-    source_globs:
-      - "herdr-core/crates/herdr2/src/drove/mod.rs"
-      - "herdr-core/crates/herdr2/src/drove/plan.rs"
-      - "herdr-core/crates/herdr2/src/drove/plan_diag.rs"
-      - "herdr-core/crates/herdr2/src/drove/verify_policy.rs"
-      - "herdr-core/crates/herdr2/src/drove/store/plan.rs"
-      - "herdr-core/crates/herdr2/src/drove/store/transitions.rs"
-      - "herdr-core/crates/herdr2/src/drove/exec.rs"
-      - "herdr-core/crates/herdr2/src/drove/scheduler.rs"
-      - "herdr-core/crates/herdr2/src/drove/router.rs"
-      - "herdr-core/crates/herdr2/src/drove/pool.rs"
-      - "herdr-core/crates/herdr2/src/drove/routes.rs"
-      - "herdr-core/crates/herdr2/src/drove/notify.rs"
-      - "herdr-core/crates/herdr2/src/drove/coordinator.rs"
-      - "herdr-core/crates/herdr2/src/drove/context.rs"
-      - "herdr-core/crates/herdr2/src/drove/awareness.rs"
-      - "herdr-core/crates/herdr2/src/drove/spec_steer.rs"
-      - "herdr-core/crates/herdr2/src/drove/types/revisions.rs"
-      - "scripts/qa/drove_eval.py"
-      - "herdr-core/crates/herdr2/src/drove/approval.rs"
-      - "herdr-core/crates/herdr2/src/drove/explore.rs"
-      - "herdr-core/crates/herdr2/src/drove/types/explore.rs"
-      - "herdr-core/crates/herdr2/src/drove/cli/launch.rs"
-      - "herdr-core/crates/herdr2/src/drove/cli/stats.rs"
-      - "herdr-core/crates/herdr2/src/drove/cli/coord.rs"
-      - "herdr-core/crates/herdr2/src/drove/http/run.rs"
-      - "herdr-core/crates/herdr2/src/drove/wait/recap.rs"
-      - "herdr-core/crates/herdr2/src/drove/wait.rs"
-      - "herdr-core/crates/herdr2/src/drove/store/drive.rs"
-      - "herdr-core/crates/herdr2/src/drove/store/journal.rs"
-      - "herdr-core/crates/herdr2/src/drove/approval/semantic.rs"
-      - "herdr-core/crates/herdr2/src/drove/store/wait.rs"
-      - "herdr-core/crates/herdr2/src/drove/store.rs"
-      - "herdr-core/crates/herdr2/src/drove/cli.rs"
-      - "herdr-core/crates/herdr2/src/drove/protocol.rs"
-      - "herdr-core/crates/herdr2/src/drove/diagnose.rs"
-    covers:
-      rpc:
-        - drove.subscribe
-      app_commands: []
-      mods: []
-      frames: []
-
-  - id: F11
-    subsystem: herdr-core
-    name: Drove 隔离沙盒、角色权限围栏、Worktree 合并与对抗评审
-    description: >
-      Drove worker OS process sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS,
-      `restricted-token` on Windows) protecting `secrets/` and `drove.json`, `roles.rs`
-      `readonly`/`scoped_write` diff violation (`422 role_scope_violation`), opt-in task-level
-      `strictFiles: true` hard delivery scope (repository-relative path/glob validation at
-      plan/edit with component-wise `**`, cumulative pinned-diff enforcement for agent, exec,
-      coordinator takeover and foreachFrom expansion — out-of-scope edits preserved, templates
-      fail wholesale on unsafe interpolation), `verify.rs` gate &
-      stagnant output hash tracking, task `spec.verifyMode` worker self-check reports
-      (default `independent` keeps the Core command gate; opt-in `worker` trusts only an explicit
-      passed `worker_check` report bound to the attempt with fail-closed admission and completion
-      gating, `both` requires report and command; explicit failed reports never pass and stick to
-      their attempt across omitted resubmissions), shared libtest zero-tests rejection (`[zero-tests]`, no auto-repair, Breaker ignores invalid verification), disposable Git verification checkouts, batch-scoped Git snapshots, candidate-bound Git and authorized workspace provider v1 integration, downstream rollback invalidation, multi-round
-      workspace provider v1 with per-repository reverts and evidence-bound incremental reads,
-      opt-in restricted reviewer access for inline and standalone reviews,
-      adversarial `review.rs` (R1 full diff, R2+ delta diff), and three-stage Review Circuit
-      Breaker (`handoff_to_coordinator` -> single `post_handoff_review` 1/1 ->
-      `awaiting_user_decision` hard stop with `--user-override` & `complete --force`),
-      plus explicit per-task coordinator takeover (`h2 drove takeover/verify TASK`) holding a
-      retained Git delivery behind a fencing token with attributable no-worker verification,
-      held-state fencing of scheduler/retry/edit/cancel/approval/recovery, and restart-safe hold recovery,
-      plus non-mutating rollback preview (`h2 drove rollback --dry-run`) with an expectedTree fingerprint
-      (checkout, task, run, downstream graph) re-verified under the graph claim and guarded pending cancel,
-      plus coordinator-only incremental candidate inspection (`h2 drove inspect TASK --since-read/--record-read`)
-      with per-task read receipts persisted outside tasks (never invalidating batch approvals or execution versions),
-      previous-tree→current-tree deltas with reversions, and full fallback on base change, coordinator
-      transfer/generation change, missing tree or unsupported delta, plus per-attempt actual round-start snapshots
-      (initial baseline / each round start / final candidate distinct), explicit `h2 drove diff TASK --attempt`
-      round deltas with cumulative fallback for legacy/provider truncation while default diff/strictFiles/approval/merge
-      stay cumulative, reviewer rework round-diff priority with cumulative context, safe coordinator-takeover Git exact-file
-      `h2 drove revert-round` (attempt-local round start, read-only preview + expectedTree, end/takeover/current
-      content/missing/executable-bit/fingerprint guards, permission preservation, immutable recovery snapshot,
-      lock-held pre-write candidate/evidence invalidation for mid-write failures, rejection of staged/untracked/ignored/
-      symlink/hardlink/attribute-conversion/sensitive/escaping/old data), and run-lifecycle CAS cleanup of round refs,
-      plus Drove checkout retention
-      governance: durable retirement ledger and startup read-only orphan inventory, ownership/path/occupancy
-      validation (workers, reviewers, reserved tasks, live agents and terminals), real immutable recovery refs
-      and exact checkpoint mapping, uncovered-data quarantine with persisted reason/fingerprint/backoff,
-      Provider v2 safe release and missing-directory owner-checked release, internal-admin-only
-      `h2 drove worktrees/gc/recovery` CLI/HTTP with worker fencing, and safe cancel/trash/delete cleanup,
-      plus non-destructive warm worktree reuse (`warm_reuse.rs`, zero `git clean`, preserving ignored build caches and failing closed to a fresh checkout on ignore-rule relaxation or collision),
-      reviewer infrastructure failure budget isolation (`reviewer_outage.rs`, `FailureKind::ReviewerUnavailable` parking tasks in `Blocked`/`Review` with pinned candidate intact without charging `task.failures` or burning `post_handoff_review_used`),
-      stale-base `MergePreflight` diagnostics and isolated worktree rebase (`h2 drove rebase [--delegate]`, `drove_rebase_*` recovery ref, superseded `priorEvidence`),
-      and bounded review navigation (`inspect_nav.rs`) plus literal `--path` filtering for Git candidates in `h2 drove inspect --since-read`.
-    tiers: [L1-core-isolated]
-    source_globs:
-      - "herdr-core/crates/herdr2/src/drove/sandbox.rs"
-      - "herdr-core/crates/herdr2/src/drove/roles.rs"
-      - "herdr-core/crates/herdr2/src/drove/verify.rs"
-      - "herdr-core/crates/herdr2/src/drove/verify/checkout.rs"
-      - "herdr-core/crates/herdr2/src/verify_quality.rs"
-      - "herdr-core/crates/herdr2/src/drove/delivery.rs"
-      - "herdr-core/crates/herdr2/src/drove/takeover.rs"
-      - "herdr-core/crates/herdr2/src/worktree/provider.rs"
-      - "herdr-core/crates/herdr2/src/drove/store/rollback.rs"
-      - "herdr-core/crates/herdr2/src/drove/integrate.rs"
-      - "herdr-core/crates/herdr2/src/drove/review.rs"
-      - "herdr-core/crates/herdr2/src/drove/inspect_read.rs"
-      - "herdr-core/crates/herdr2/src/drove/inspect_nav.rs"
-      - "herdr-core/crates/herdr2/src/drove/warm_reuse.rs"
-      - "herdr-core/crates/herdr2/src/drove/reviewer_outage.rs"
-      - "herdr-core/crates/herdr2/src/drove/rebase.rs"
-      - "herdr-core/crates/herdr2/src/drove/cli/rebase.rs"
-      - "herdr-core/crates/herdr2/src/drove/rounds.rs"
-      - "herdr-core/crates/herdr2/src/drove/round_revert.rs"
-      - "herdr-core/crates/herdr2/src/drove/cli/revert_round.rs"
-      - "herdr-core/crates/herdr2/src/worktree/revert.rs"
-      - "herdr-core/crates/herdr2/src/drove/store/read_receipt.rs"
-      - "herdr-core/crates/herdr2/src/drove/retention.rs"
-      - "herdr-core/crates/herdr2/src/drove/recovery.rs"
-      - "herdr-core/crates/herdr2/src/drove/store/checkouts.rs"
-      - "herdr-core/crates/herdr2/src/drove/cli/worktrees.rs"
-      - "herdr-core/crates/herdr2/src/worktree/retention.rs"
-    covers:
-      rpc: []
-      app_commands: []
-      mods: []
-      frames: []
-
   - id: F12
     subsystem: herdr-core
-    name: 共享 Core AI 运行时、KV-Cache 复用、提示词预测与 Drove 智能配置
+    name: 共享 Core AI 运行时、KV-Cache 复用与提示词预测
     description: >
       Shared `Core.ai` runtime with immutable >1024-token prefix, `AiSessionPool`, TTL cache,
       input compaction, circuit breaker, all 13 `ai.*` RPCs (`ai.status`, `ai.settings.set`,
       `ai.models`, `ai.test`, `ai.probe_prompt_mode`, `ai.complete`, `ai.classify_terminal_state`,
       `ai.handoff_recommend`, `ai.briefing`, `ai.summarize_agent`, `ai.commit_message`,
-      `ai.polish_prompt`, `ai.predict_prompt`), and Drove config/probe RPCs (`drove.settings.get`/`set`,
-      `drove.probe`, `drove.ai.test`, `drove.roles.ai_configure`, `drove.magpie.test`) with `0600` secret storage.
+      `ai.polish_prompt`, `ai.predict_prompt`), and `agents.probe` agent/model discovery with `0600` secret storage.
     tiers: [L1-core-isolated, L4-live-llm]
     source_globs:
       - "herdr-core/crates/herdr2/src/ai/**"
-      - "herdr-core/crates/herdr2/src/drove/ai.rs"
-      - "herdr-core/crates/herdr2/src/drove/config.rs"
-      - "herdr-core/crates/herdr2/src/drove/probe.rs"
-      - "herdr-core/crates/herdr2/src/drove/magpie.rs"
+      - "herdr-core/crates/herdr2/src/probe/**"
     covers:
       rpc:
-        - drove.settings.get
-        - drove.settings.set
-        - drove.probe
-        - drove.ai.test
-        - drove.roles.ai_configure
-        - drove.magpie.test
+        - agents.probe
         - ai.status
         - ai.settings.set
         - ai.models
@@ -761,45 +602,15 @@ features:
         - palette
         - welcome
 
-  - id: F18
-    subsystem: drove-web
-    name: Drove Web 只读可观测工作台与 HTTP/SSE 联邦
-    description: >
-      Localhost HTTP/1.1 + SSE server (`127.0.0.1:7799` / `H2_DROVE_PORT`) and React workbench
-      (`drove-web/src/`): 7 pages (`dag`, `coordinator`, `tasks`, `workers`, `reviews`, `daemon`,
-      `agents`), `Host` header & `window.__DROVE_TOKEN__` auth, `405 configured_in_app` enforcement
-      on `PUT /api/agents` & `PUT /api/ai/config`, real-time SSE `/api/events`, `?on=<machine>` /
-      `<machine>/<id>` SSH proxy (`drove.http_proxy`, `drove.web.open`), sanitized read-only Worktree
-      Governance summary via `GET /api/health` (keeping `/api/worktrees` & `/api/worktrees/gc`
-      `internal_admin`-only), Coordinator Awareness diagnostics bar (`coordinatorAwareness`),
-      `PriorEvidence` & `SpecRevision` task panels, DAG `normalizeSnapshot` edge resolution, and
-      `?mock=1` deterministic fallback.
-    tiers: [L1-core-isolated, L3-web-e2e]
-    source_globs:
-      - "drove-web/src/**/*.ts"
-      - "drove-web/src/**/*.tsx"
-      - "drove-web/src/styles/*.css"
-      - "drove-web/tests/**/*.ts"
-      - "herdr-core/crates/herdr2/src/drove/http.rs"
-      - "herdr-core/crates/herdr2/src/drove/remote.rs"
-    covers:
-      rpc:
-        - drove.web.open
-        - drove.http_proxy
-      app_commands: []
-      mods: []
-      frames: []
-
   - id: F19
     subsystem: cross-cutting
     name: 跨仓协议契约、OpenRPC/App Commands/Defaults 一致性与双版本隔离
     description: >
-      Cross-repo static and contract invariants: `herdr-core/schema/h2.openrpc.json` (130 methods)
-      in sync with `api.rs` & `cli.rs`; `herdr-app/src/commands.rs` (108 commands) in sync with
-      `defaults/AGENTS.md` & `defaults/herdr.d.ts`; all 29 `defaults/mods/*` and 3
-      `defaults/frame/*` valid against `layouts/*.json` and `herdr2 check`; `drove-web/src/types.ts`
-      aligned with `drove/types.rs` via `drove-web/tests/contracts_and_storage.test.ts`; and strict
-      `herdr2`/`h2`/`H2_*`/`HERDR2_*` isolation from legacy `herdr`/`hc`/`HC_*`/`HERDR_*`.
+      Cross-repo static and contract invariants: `herdr-core/schema/h2.openrpc.json` in sync with
+      `api.rs` & `cli.rs`; `herdr-app/src/commands.rs` in sync with `defaults/AGENTS.md` &
+      `defaults/herdr.d.ts`; all 29 `defaults/mods/*` and 3 `defaults/frame/*` valid against
+      `layouts/*.json` and `herdr2 check`; and strict `herdr2`/`h2`/`H2_*`/`HERDR2_*` isolation
+      from legacy `herdr`/`hc`/`HC_*`/`HERDR_*`.
     tiers: [L0-static]
     source_globs:
       - "crates/herdr-proto/**"
@@ -807,9 +618,6 @@ features:
       - "herdr-app/src/commands.rs"
       - "herdr-app/defaults/AGENTS.md"
       - "herdr-app/defaults/herdr.d.ts"
-      - "drove-web/src/types.ts"
-      - "drove-web/tests/contracts_and_storage.test.ts"
-      - "herdr-core/crates/herdr2/src/drove/types.rs"
       - "scripts/arch_guard.py"
       - "scripts/qa/sync_check.py"
     covers:

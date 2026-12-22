@@ -264,6 +264,7 @@ pub struct Registry {
     pub agents: BTreeMap<u32, Agent>,
 }
 
+#[derive(Default)]
 pub struct NewAgent {
     pub template: Option<crate::templates::Template>,
     pub parent: Option<String>,
@@ -282,30 +283,6 @@ pub struct NewAgent {
     pub inject_mcp: bool,
     pub permission_mode: PermissionMode,
     pub lineage: Option<crate::handoff::Lineage>,
-}
-
-impl Default for NewAgent {
-    fn default() -> Self {
-        Self {
-            template: None,
-            parent: None,
-            notify: false,
-            die_with_parent: false,
-            rm: false,
-            keep: false,
-            name: None,
-            labels: BTreeMap::new(),
-            argv: Vec::new(),
-            cwd: String::new(),
-            agent: None,
-            system_prompt: None,
-            model: None,
-            mode: None,
-            inject_mcp: false,
-            permission_mode: PermissionMode::default(),
-            lineage: None,
-        }
-    }
 }
 
 impl Registry {

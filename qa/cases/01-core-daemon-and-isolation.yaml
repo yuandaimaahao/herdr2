@@ -127,7 +127,7 @@ cases:
       - "`rpc.discover` returns OpenRPC 1.x document containing all 80 methods matching `h2.openrpc.json`."
       - "`h2 schema` exits 0 with valid JSON."
     ai_probe_hints:
-      - "Check whether `rpc.discover` includes `drove.*`, `ai.*`, and `checkpoint.*` methods with non-empty descriptions."
+      - "Check whether `rpc.discover` includes `ai.*` and `checkpoint.*` methods with non-empty descriptions."
 
   - id: TC-CORE-006
     feature: F01

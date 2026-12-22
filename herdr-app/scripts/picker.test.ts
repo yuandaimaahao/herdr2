@@ -190,7 +190,7 @@ test("picker preserves small pixel touchpad deltas", () => {
   }
 });
 
-test("picker excludes daemon-owned Pair/Drove worktree spaces while keeping user spaces", () => {
+test("picker excludes daemon-owned Pair worktree spaces while keeping user spaces", () => {
   const view = picker(0);
   testSpaces = [
     { id: "main", name: "herdr2", folder: "/home/u/herdr2", status: "working", tabs: [{ id: "tb-main", name: "main" }] },

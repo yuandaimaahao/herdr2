@@ -26,16 +26,14 @@ impl CommunicationRuntime {
         let raw_body = Self::validate_body(&p.body)?;
         let key = p
             .idempotency_key
-            .clone()
-            .unwrap_or_else(|| format!("{}:{}:{}", p.kind, p.task_id.as_deref().unwrap_or("-"), p.recipient));
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.id("idem"));
         let mut store = self.lock();
-        if let Some(existing) = store.messages.values().find(|m| m.idempotency_key == key).cloned() {
-            let events = store
-                .events
-                .iter()
-                .filter(|e| e.message_id.as_deref() == Some(&existing.message_id))
-                .cloned()
-                .collect();
+        if let Some(existing) = store.message_by_idempotency.get(&key).and_then(|id| store.messages.get(id)).cloned() {
+            let events = store.events_for_message(&existing.session_id, &existing.message_id);
             let status = store.message_status.get(&existing.message_id).cloned().unwrap_or_else(|| "accepted".into());
             return Ok(MessageResult::new(existing, status, true, events));
         }
@@ -51,8 +49,10 @@ impl CommunicationRuntime {
                     "message body exceeds artifact limit {MAX_ARTIFACT_BYTES} bytes"
                 )));
             }
-            let sha = crate::drove::crypto::sha256_hex(&raw_body);
+            let sha = crate::crypto::sha256_hex(&raw_body);
             let artifact_id = self.id("artifact");
+            let content = String::from_utf8_lossy(&raw_body).into_owned();
+            self.write_artifact_blob(&artifact_id, &content)?;
             let artifact = ArtifactRecord {
                 artifact_id: artifact_id.clone(),
                 kind: "message.body".into(),
@@ -62,7 +62,7 @@ impl CommunicationRuntime {
                 owner: p.sender.clone(),
                 created_at: now,
                 expires_at: p.expires_at,
-                content: Some(String::from_utf8_lossy(&raw_body).into_owned()),
+                content: None,
             };
             body = json!({
                 "summary": format!("body stored as artifact {artifact_id} ({} bytes)", raw_body.len()),
@@ -100,18 +100,18 @@ impl CommunicationRuntime {
             message.turn_id.as_deref(),
             json!({"status":"accepted"}),
         );
-        let queued = self.append_event(
+        let queued = self.append_message_event(
             &mut store,
-            &message.session_id,
+            &message,
             &message.sender,
             "message.queued",
-            Some(&message.message_id),
-            message.task_id.as_deref(),
             message.turn_id.as_deref(),
             json!({"recipient":message.recipient}),
         );
         store.message_status.insert(message.message_id.clone(), "queued".into());
         store.messages.insert(message.message_id.clone(), message.clone());
+        store.message_by_idempotency.insert(message.idempotency_key.clone(), message.message_id.clone());
+        store.index_message_expiry(&message);
         store.enqueue(&message.recipient, &message.message_id);
         let out = store.outbox.entry(message.sender.clone()).or_default();
         if !out.iter().any(|id| id == &message.message_id) {
@@ -128,13 +128,14 @@ impl CommunicationRuntime {
                 None,
                 json!({"artifact_id": artifact.artifact_id, "kind": artifact.kind, "size": artifact.size, "sha256": artifact.sha256}),
             );
+            store.index_artifact_expiry(&artifact);
             store.artifacts.insert(artifact.artifact_id.clone(), artifact);
         }
         if let Some(session) = store.sessions.get_mut(&message.session_id) {
             session.last_seen_seq = queued.seq;
             session.updated_at = now_ms();
         }
-        self.save(&store)?;
+        self.save(&mut store)?;
         self.notify();
         Ok(MessageResult::new(message, "queued".into(), false, vec![accepted, queued]))
     }
@@ -145,7 +146,7 @@ impl CommunicationRuntime {
             RpcError::new("not_found", format!("message {message_id:?} not found"), "use `h2 message read --id`")
         })?;
         let status = store.message_status.get(message_id).cloned().unwrap_or_else(|| "accepted".into());
-        let events = store.events.iter().filter(|e| e.message_id.as_deref() == Some(message_id)).cloned().collect();
+        let events = store.events_for_message(&message.session_id, message_id);
         Ok(MessageResult::new(message, status, false, events))
     }
 
@@ -187,27 +188,19 @@ impl CommunicationRuntime {
             }
         };
         if store.message_status.get(message_id).is_some_and(|current| current == final_status) {
-            let events = store
-                .events
-                .iter()
-                .filter(|e| e.message_id.as_deref() == Some(message_id) && e.kind == event_kind)
-                .cloned()
+            let events: Vec<EventRecord> = store
+                .events_for_message(&message.session_id, message_id)
+                .into_iter()
+                .filter(|event| event.kind == event_kind)
                 .collect();
             return Ok(MessageResult::new(message, final_status.into(), true, events));
         }
-        let event = self.append_event(
-            &mut store,
-            &message.session_id,
-            source,
-            event_kind,
-            Some(message_id),
-            message.task_id.as_deref(),
-            message.turn_id.as_deref(),
-            payload,
-        );
+        let event =
+            self.append_message_event(&mut store, &message, source, event_kind, message.turn_id.as_deref(), payload);
         store.message_status.insert(message_id.to_string(), final_status.to_string());
         if final_status == "queued" {
             store.enqueue(&message.recipient, message_id);
+            store.index_message_expiry(&message);
         } else {
             store.dequeue(&message.recipient, message_id);
         }
@@ -215,7 +208,7 @@ impl CommunicationRuntime {
             session.last_seen_seq = event.seq;
             session.updated_at = now_ms();
         }
-        self.save(&store)?;
+        self.save(&mut store)?;
         self.notify();
         Ok(MessageResult::new(message, final_status.into(), false, vec![event]))
     }
@@ -239,25 +232,21 @@ impl CommunicationRuntime {
             stored.turn_id = Some(turn_id.clone());
         }
         let mut events = Vec::new();
-        let delivered = self.append_event(
+        let delivered = self.append_message_event(
             &mut store,
-            &message.session_id,
+            &message,
             source,
             "message.delivered",
-            Some(message_id),
-            message.task_id.as_deref(),
             Some(&turn_id),
             json!({"status":"delivered","turn":turn,"turn_id":turn_id}),
         );
         events.push(delivered);
         let final_status = if started {
-            let started_event = self.append_event(
+            let started_event = self.append_message_event(
                 &mut store,
-                &message.session_id,
+                &message,
                 source,
                 "turn.started",
-                Some(message_id),
-                message.task_id.as_deref(),
                 Some(&turn_id),
                 json!({"status":"started","turn":turn,"turn_id":turn_id}),
             );
@@ -278,13 +267,27 @@ impl CommunicationRuntime {
             session.updated_at = now_ms();
         }
         let updated = store.messages.get(message_id).cloned().unwrap_or(message);
-        self.save(&store)?;
+        self.save(&mut store)?;
         self.notify();
         Ok(MessageResult::new(updated, final_status.into(), false, events))
     }
 
     pub fn inbox_messages(&self, session_id: &str) -> Vec<MessageEnvelope> {
-        self.lock().queued_for(session_id)
+        let mut store = self.lock();
+        let _ = self.expire_due_locked(&mut store, now_ms());
+        store.queued_for(session_id)
+    }
+
+    pub(crate) fn abandon_queued(&self, message_id: &str) -> Result<(), RpcError> {
+        let mut store = self.lock();
+        let Some(message) = store.messages.get(message_id).cloned() else {
+            return Ok(());
+        };
+        store.message_status.insert(message_id.to_string(), "failed".into());
+        store.dequeue(&message.recipient, message_id);
+        self.save(&mut store)?;
+        self.notify();
+        Ok(())
     }
 
     pub fn prepare_command(
@@ -331,7 +334,7 @@ impl CommunicationRuntime {
         };
         store.commands.insert(command.command_id.clone(), command.clone());
         store.command_index.insert(key, command.command_id.clone());
-        self.save(&store)?;
+        self.save(&mut store)?;
         Ok((command, false))
     }
 
@@ -340,8 +343,7 @@ impl CommunicationRuntime {
         let message = store.messages.get(&command.message_id).cloned().ok_or_else(|| {
             RpcError::new("not_found", format!("message {:?} not found", command.message_id), "use `h2 message read`")
         })?;
-        let events =
-            store.events.iter().filter(|e| e.message_id.as_deref() == Some(&command.message_id)).cloned().collect();
+        let events = store.events_for_message(&message.session_id, &command.message_id);
         Ok(MessageResult {
             message,
             status: command.status.clone(),
@@ -386,16 +388,7 @@ impl CommunicationRuntime {
                 obj.insert(key.clone(), value.clone());
             }
         }
-        let event = self.append_event(
-            &mut store,
-            &command.session_id,
-            &source,
-            event_kind,
-            Some(&command.message_id),
-            message.task_id.as_deref(),
-            turn_id.as_deref(),
-            payload,
-        );
+        let event = self.append_message_event(&mut store, &message, &source, event_kind, turn_id.as_deref(), payload);
         store.message_status.insert(command.message_id.clone(), new_status.to_string());
         if new_status == "queued" {
             store.enqueue(&message.recipient, &command.message_id);
@@ -407,9 +400,8 @@ impl CommunicationRuntime {
             session.updated_at = now_ms();
         }
         store.commands.insert(command.command_id.clone(), command.clone());
-        let events =
-            store.events.iter().filter(|e| e.message_id.as_deref() == Some(&command.message_id)).cloned().collect();
-        self.save(&store)?;
+        let events = store.events_for_message(&message.session_id, &command.message_id);
+        self.save(&mut store)?;
         self.notify();
         Ok(MessageResult {
             message,
@@ -432,23 +424,20 @@ impl CommunicationRuntime {
         session.turn_seq = session.turn_seq.saturating_add(1);
         session.updated_at = now;
         let next = format!("turn-{}", session.turn_seq);
-        let _ = self.save(&store);
+        let _ = self.save(&mut store);
         next
     }
 
     pub fn read(&self, p: MessageReadParams) -> Result<MessageReadResult, RpcError> {
-        let store = self.lock();
+        let mut store = self.lock();
+        self.expire_due_locked(&mut store, now_ms())?;
         let limit = p.limit.unwrap_or(200).clamp(1, 1000);
-        let mut events: Vec<EventRecord> = store
-            .events
-            .iter()
-            .filter(|e| e.session_id == p.session_id)
-            .filter(|e| p.after.is_none_or(|s| e.seq > s))
+        let events: Vec<EventRecord> = store
+            .events_for_session_after(&p.session_id, p.after)
             .filter(|e| p.message_id.as_deref().is_none_or(|id| e.message_id.as_deref() == Some(id)))
             .take(limit)
             .cloned()
             .collect();
-        events.sort_by_key(|e| e.seq);
         let after = p.after.unwrap_or(0);
         let has_gap = events.first().is_some_and(|e| e.seq > after.saturating_add(1));
         let next_seq = events.last().map_or(after, |e| e.seq);
@@ -459,6 +448,9 @@ impl CommunicationRuntime {
         let timeout = p.timeout.unwrap_or(30.0).clamp(0.0, 300.0);
         let deadline = Instant::now() + Duration::from_secs_f64(timeout);
         loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
             let result = self.read(MessageReadParams {
                 session_id: p.session_id.clone(),
                 after: p.after,
@@ -480,236 +472,7 @@ impl CommunicationRuntime {
                 return Ok(result);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let _ = tokio::time::timeout(remaining, self.changed.notified()).await;
+            let _ = tokio::time::timeout(remaining, changed).await;
         }
-    }
-
-    pub fn dispatch(&self, p: TaskDispatchParams) -> Result<(TaskRecord, MessageResult), RpcError> {
-        if p.objective.trim().is_empty() {
-            return Err(RpcError::invalid_params("objective is required"));
-        }
-        let id = p.task_id.unwrap_or_else(|| self.id("task"));
-        let now = now_ms();
-        let task = TaskRecord {
-            task_id: id.clone(),
-            task_version: 0,
-            owner: p.owner.clone(),
-            worker: p.worker.clone(),
-            objective: p.objective,
-            acceptance: p.acceptance,
-            constraints: p.constraints,
-            files: p.files,
-            verify: p.verify,
-            status: "dispatched".into(),
-            created_at: now,
-            updated_at: now,
-        };
-        let mut store = self.lock();
-        if let Some(existing) = store.tasks.get(&id).cloned() {
-            drop(store);
-            let msg = self.send(MessageSendParams {
-                session_id: p.session_id,
-                sender: p.owner,
-                recipient: p.worker,
-                kind: "task.dispatch".into(),
-                task_id: Some(existing.task_id.clone()),
-                task_version: Some(existing.task_version),
-                turn_id: None,
-                reply_to: None,
-                idempotency_key: p
-                    .idempotency_key
-                    .or_else(|| Some(format!("dispatch:{}:v{}", existing.task_id, existing.task_version))),
-                body: serde_json::to_value(&existing).unwrap_or_default(),
-                artifact_refs: Vec::new(),
-                expires_at: None,
-                allow_queue: p.allow_queue,
-            })?;
-            return Ok((existing, msg));
-        }
-        store.tasks.insert(id.clone(), task.clone());
-        drop(store);
-        let msg = self.send(MessageSendParams {
-            session_id: p.session_id,
-            sender: p.owner,
-            recipient: p.worker,
-            kind: "task.dispatch".into(),
-            task_id: Some(id),
-            task_version: Some(0),
-            turn_id: None,
-            reply_to: None,
-            idempotency_key: p.idempotency_key,
-            body: serde_json::to_value(&task).unwrap_or_default(),
-            artifact_refs: Vec::new(),
-            expires_at: None,
-            allow_queue: p.allow_queue,
-        })?;
-        let store = self.lock();
-        self.save(&store)?;
-        self.notify();
-        Ok((task, msg))
-    }
-
-    pub fn update_task(&self, p: TaskUpdateParams) -> Result<TaskRecord, RpcError> {
-        let mut store = self.lock();
-        if let Some(key) = p.idempotency_key.as_deref()
-            && store.events.iter().any(|e| e.payload["idempotency_key"].as_str() == Some(key))
-        {
-            return store.tasks.get(&p.task_id).cloned().ok_or_else(|| {
-                RpcError::new("not_found", format!("task {:?} not found", p.task_id), "use `h2 task list`")
-            });
-        }
-        let task = store.tasks.get_mut(&p.task_id).ok_or_else(|| {
-            RpcError::new("not_found", format!("task {:?} not found", p.task_id), "use `h2 task list`")
-        })?;
-        if task.task_version != p.task_version {
-            return Err(RpcError::new(
-                "stale_version",
-                format!("task is at version {}, request used {}", task.task_version, p.task_version),
-                "read the task and retry with its current version",
-            ));
-        }
-        if !matches!(
-            p.status.as_str(),
-            "acknowledged"
-                | "progress"
-                | "blocked"
-                | "waiting_reply"
-                | "ready_review"
-                | "completed"
-                | "failed"
-                | "cancelled"
-                | "unknown"
-                | "recovery_required"
-        ) {
-            return Err(RpcError::invalid_params("unsupported task status"));
-        }
-        task.status = p.status.clone();
-        task.updated_at = now_ms();
-        let task_copy = task.clone();
-        let mut payload = p.payload;
-        if let Some(key) = p.idempotency_key.as_deref()
-            && let Some(obj) = payload.as_object_mut()
-        {
-            obj.insert("idempotency_key".into(), Value::String(key.into()));
-        }
-        self.append_event(
-            &mut store,
-            &p.session_id,
-            &p.actor,
-            &format!("task.{}", p.status),
-            None,
-            Some(&p.task_id),
-            None,
-            payload,
-        );
-        self.save(&store)?;
-        self.notify();
-        Ok(task_copy)
-    }
-
-    pub fn steer_task(&self, p: TaskSteerParams) -> Result<TaskRecord, RpcError> {
-        let mut store = self.lock();
-        if let Some(key) = p.idempotency_key.as_deref()
-            && store.events.iter().any(|e| e.payload["idempotency_key"].as_str() == Some(key))
-        {
-            return store.tasks.get(&p.task_id).cloned().ok_or_else(|| {
-                RpcError::new("not_found", format!("task {:?} not found", p.task_id), "use `h2 task read`")
-            });
-        }
-        let task = store.tasks.get_mut(&p.task_id).ok_or_else(|| {
-            RpcError::new("not_found", format!("task {:?} not found", p.task_id), "use `h2 task read`")
-        })?;
-        if task.task_version != p.task_version {
-            return Err(RpcError::new(
-                "stale_version",
-                format!("task is at version {}, request used {}", task.task_version, p.task_version),
-                "read the task and retry with its current version",
-            ));
-        }
-        task.task_version = task.task_version.saturating_add(1);
-        if let Some(objective) = p.objective.filter(|v| !v.trim().is_empty()) {
-            task.objective = objective;
-        }
-        if !p.acceptance.is_empty() {
-            task.acceptance = p.acceptance;
-        }
-        if !p.constraints.is_empty() {
-            task.constraints = p.constraints;
-        }
-        if !p.files.is_empty() {
-            task.files = p.files;
-        }
-        if !p.verify.is_empty() {
-            task.verify = p.verify;
-        }
-        task.updated_at = now_ms();
-        let copy = task.clone();
-        let mut payload = serde_json::to_value(&copy).unwrap_or_default();
-        if let Some(key) = p.idempotency_key
-            && let Some(obj) = payload.as_object_mut()
-        {
-            obj.insert("idempotency_key".into(), Value::String(key));
-        }
-        self.append_event(&mut store, &p.session_id, &p.actor, "task.steered", None, Some(&p.task_id), None, payload);
-        self.save(&store)?;
-        self.notify();
-        Ok(copy)
-    }
-
-    pub fn artifact_read(&self, p: ArtifactReadParams) -> Result<ArtifactRecord, RpcError> {
-        let store = self.lock();
-        let artifact = store.artifacts.get(&p.artifact_id).cloned().ok_or_else(|| {
-            RpcError::new("not_found", format!("artifact {:?} not found", p.artifact_id), "check the artifact ID")
-        })?;
-        if artifact.expires_at.is_some_and(|expires| expires <= now_ms()) {
-            return Err(RpcError::new("not_found", "artifact has expired", "create a new artifact"));
-        }
-        if artifact.size as usize > MAX_ARTIFACT_BYTES {
-            return Err(RpcError::new(
-                "invalid_params",
-                "artifact exceeds the read limit",
-                "read it from its path in pages",
-            ));
-        }
-        Ok(artifact)
-    }
-
-    pub fn artifact_create(&self, p: ArtifactCreateParams) -> Result<ArtifactRecord, RpcError> {
-        if p.owner.trim().is_empty() || p.kind.trim().is_empty() || p.path_or_ref.trim().is_empty() {
-            return Err(RpcError::invalid_params("owner, kind and path_or_ref are required"));
-        }
-        let size = p.content.as_deref().map_or(0, str::len);
-        if size > MAX_ARTIFACT_BYTES {
-            return Err(RpcError::invalid_params(format!("artifact exceeds {MAX_ARTIFACT_BYTES} bytes")));
-        }
-        let sha256 = p
-            .sha256
-            .or_else(|| p.content.as_deref().map(|content| crate::drove::crypto::sha256_hex(content.as_bytes())));
-        let artifact = ArtifactRecord {
-            artifact_id: p.artifact_id.unwrap_or_else(|| self.id("artifact")),
-            kind: p.kind,
-            path_or_ref: p.path_or_ref,
-            sha256,
-            size: size as u64,
-            owner: p.owner,
-            created_at: now_ms(),
-            expires_at: p.expires_at,
-            content: p.content,
-        };
-        let mut store = self.lock();
-        store.artifacts.insert(artifact.artifact_id.clone(), artifact.clone());
-        self.append_event(
-            &mut store,
-            &artifact.owner,
-            &artifact.owner,
-            "artifact.created",
-            None,
-            None,
-            None,
-            json!({"artifact_id": artifact.artifact_id, "kind": artifact.kind, "size": artifact.size, "sha256": artifact.sha256}),
-        );
-        self.save(&store)?;
-        self.notify();
-        Ok(artifact)
     }
 }

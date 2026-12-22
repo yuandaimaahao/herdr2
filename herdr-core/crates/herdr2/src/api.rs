@@ -335,33 +335,9 @@ methods! { 'a => Ctx<'a>;
     "machine.rm" => machine_rm, MachineParams => RemoveResult,
         "Forget a machine. Its agents keep running there.",
         errors ["machine_unknown"];
-    "drove.settings.get" => drove_settings_get, DroveOnParams => crate::drove::types::DroveSettingsResult,
-        "Read Drove roles, AI configuration, optional Magpie settings, and known ACP agents.",
-        errors ["machine_unknown", "unavailable"];
-    "drove.settings.set" => drove_settings_set, crate::drove::types::DroveSettingsSetParams => crate::drove::types::DroveSettingsResult,
-        "Update Drove configuration and secrets (0600).",
-        errors ["invalid_params", "machine_unknown", "unavailable"];
-    "drove.probe" => drove_probe, DroveProbeParams => crate::drove::types::ProbeSnapshot,
+    "agents.probe" => agents_probe, crate::probe::AgentsProbeParams => crate::probe::ProbeSnapshot,
         "Probe installed ACP agents and discover their model and effort options.",
         errors ["machine_unknown", "unavailable"];
-    "drove.ai.test" => drove_ai_test, DroveAiTestParams => crate::drove::probe::AiTestResult,
-        "Test generic OpenAI-compatible AI endpoint URL and API key.",
-        errors ["invalid_params", "machine_unknown", "unavailable"];
-    "drove.roles.ai_configure" => drove_roles_ai_configure, crate::drove::types::DroveRolesAiConfigureParams => crate::drove::types::DroveRolesAiConfigureResult,
-        "Use the configured AI assistant model to automatically configure Drove roles, models, candidate strengths, and routing notes.",
-        errors ["invalid_params", "machine_unknown", "unavailable"];
-    "drove.magpie.test" => drove_magpie_test, DroveMagpieTestParams => crate::drove::magpie::MagpieTestResult,
-        "Test optional Magpie quota gateway connectivity.",
-        errors ["invalid_params", "machine_unknown", "unavailable"];
-    "drove.web.open" => drove_web_open, DroveWebOpenParams => crate::drove::types::DroveWebOpenResult,
-        "Return or open the Drove Web UI URL (proxying open requests back to desktop peers over SSH).",
-        errors ["invalid_params", "machine_unknown", "unavailable"];
-    "drove.http_proxy" => drove_http_proxy, crate::drove::http::HttpProxyRequest => crate::drove::http::HttpProxyResponse,
-        "Internal HTTP federation proxy for Drove Web across connected SSH machines.",
-        errors ["invalid_params", "machine_unknown", "unavailable"];
-    "drove.subscribe" => drove_subscribe, Empty => DroveSubscribeResult,
-        "Subscribe to Drove change and item events on a framed connection.",
-        errors ["needs_framed"];
     "ai.status" => ai_status, crate::ai::AiOnParams => crate::ai::AiStatus,
         "Read global Core AI Assistant configuration, masked secret status, available models, circuit breaker state, and KV-cache / token usage metrics.",
         errors ["machine_unknown", "unavailable"];
@@ -387,7 +363,7 @@ methods! { 'a => Ctx<'a>;
         "Recommend a complementary target agent preset, handoff mode, and pre-filled note from an upstream session's recent turns.",
         errors ["not_found", "machine_unknown", "invalid_params", "stopping"];
     "ai.briefing" => ai_briefing, crate::ai::BriefingParams => crate::ai::BriefingSnapshot,
-        "Aggregate local and remote agents, terminals, and Drove DAG runs into a priority catch-up briefing with permission clustering and downstream impact ranking.",
+        "Aggregate local and remote agents and terminals into a priority catch-up briefing with permission clustering and downstream impact ranking.",
         errors ["machine_unknown", "invalid_params", "unavailable"];
     "ai.summarize_agent" => ai_summarize_agent, crate::ai::SummarizeAgentParams => crate::ai::AgentDigestResult,
         "Generate or refresh an adaptive semantic title and one-sentence progress micro-summary for an agent or terminal.",
@@ -925,7 +901,7 @@ async fn agent_rm(core: Ctx<'_>, p: AgentParams) -> Result<RemoveResult, RpcErro
                             merged,
                         );
                     } else {
-                        crate::drove::integrate::cleanup_fork_worktree(
+                        crate::worktree::cleanup_fork_worktree(
                             &origin,
                             std::path::Path::new(&wt_path),
                             wt_branch.as_deref(),
@@ -940,7 +916,7 @@ async fn agent_rm(core: Ctx<'_>, p: AgentParams) -> Result<RemoveResult, RpcErro
     }
 }
 
-fn notify_agent_trashed(core: Ctx<'_>, id: u32, worker_id: Option<String>) {
+fn notify_agent_trashed(core: Ctx<'_>, id: u32) {
     core.park_trashed_if_unused(id);
     let addr = crate::agents::address(id);
     core.pair.on_session_closed(core.core, &addr);
@@ -950,16 +926,11 @@ fn notify_agent_trashed(core: Ctx<'_>, id: u32, worker_id: Option<String>) {
         let mut st = core.lock();
         crate::remote::orphaned_afar(core, &mut st, target);
     }
-    let sig = match worker_id {
-        Some(wid) => crate::drove::pool::PoolSignal::WorkerTrashed { worker_id: wid },
-        None => crate::drove::pool::PoolSignal::SessionClosed { address: addr },
-    };
-    let _ = core.drove.pool_tx.send(sig);
 }
 
 async fn agent_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError> {
     let id = resolve(core, &p.agent)?;
-    let (mut wake_parked, trashed_transition, worker_id) = {
+    let (mut wake_parked, trashed_transition) = {
         let mut st = core.lock();
         let is_recovering = st.recovering.contains(&id);
         let has_session = st.sessions.contains_key(&id);
@@ -977,7 +948,6 @@ async fn agent_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError> {
         a.keep = p.keep;
         let is_trashed = a.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty());
         let is_parked = a.reason.as_deref() == Some("parked");
-        let worker_id = a.labels.get("drove.worker").cloned();
         let lost = (!p.keep && a.pid.is_none() && !is_trashed && !is_parked && !is_recovering)
             .then(|| a.reason.clone().unwrap_or_else(|| "crashed".into()));
         let mut wake = p.keep && !is_trashed && !has_session && !is_recovering && is_parked;
@@ -990,11 +960,11 @@ async fn agent_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError> {
             core.changed.notify_waiters();
         }
         core.save(&st);
-        (wake, !was_trashed && is_trashed, worker_id)
+        (wake, !was_trashed && is_trashed)
     };
     if trashed_transition {
         wake_parked = false;
-        notify_agent_trashed(core, id, worker_id);
+        notify_agent_trashed(core, id);
     }
     if wake_parked {
         core.core.clone().spawn_parked_session(id);
@@ -1006,7 +976,7 @@ async fn agent_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError> {
 
 async fn agent_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcError> {
     let id = resolve(core, &p.agent)?;
-    let (trashed, wake_restored, worker_id) = {
+    let (trashed, wake_restored) = {
         let mut st = core.lock();
         let was = st.reg.agents.get(&id).cloned();
         let was_trashed = was.as_ref().is_some_and(|w| w.labels.get("herdr.trashed").is_some_and(|s| !s.is_empty()));
@@ -1024,10 +994,10 @@ async fn agent_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcError> 
             && (a.keep || a.reason.as_deref() == Some("parked"))
             && !has_session
             && !is_recovering;
-        (now_trashed, wake_restored, a.labels.get("drove.worker").cloned())
+        (now_trashed, wake_restored)
     };
     if trashed {
-        notify_agent_trashed(core, id, worker_id);
+        notify_agent_trashed(core, id);
     } else if wake_restored {
         core.core.clone().spawn_parked_session(id);
     }
@@ -1507,6 +1477,7 @@ async fn resolve_perm(core: Ctx<'_>, p: ApproveParams, approve: bool) -> Result<
         }
         let key_tok = sent?;
         core.pty_saw(p.caller.as_deref(), tid);
+        core.maybe_queue_communication_drain(&addr);
         core.flush_saved().await?;
         let outcome = if approve { "approved" } else { "denied" }.into();
         return Ok(ApproveResult { agent: addr, request_id: req_id, option_id: Some(key_tok), outcome });
@@ -1564,6 +1535,7 @@ async fn agent_answer(core: Ctx<'_>, p: AnswerParams) -> Result<AnswerResult, Rp
             "answered".into()
         };
         core.pty_saw(p.caller.as_deref(), tid);
+        core.maybe_queue_communication_drain(&addr);
         core.flush_saved().await?;
         return Ok(AnswerResult { agent: addr, request_id: req_id, outcome });
     }
@@ -1757,67 +1729,11 @@ async fn rpc_discover(_: Ctx<'_>, _: Empty) -> Result<serde_json::Value, RpcErro
     Ok(openrpc())
 }
 
-async fn drove_settings_get(
+async fn agents_probe(
     core: Ctx<'_>,
-    _: DroveOnParams,
-) -> Result<crate::drove::types::DroveSettingsResult, RpcError> {
-    Ok(core.drove.rpc_settings_get().await)
-}
-
-async fn drove_settings_set(
-    core: Ctx<'_>,
-    p: crate::drove::types::DroveSettingsSetParams,
-) -> Result<crate::drove::types::DroveSettingsResult, RpcError> {
-    core.drove.rpc_settings_set(p).await
-}
-
-async fn drove_probe(core: Ctx<'_>, p: DroveProbeParams) -> Result<crate::drove::types::ProbeSnapshot, RpcError> {
-    core.drove.rpc_probe(p.refresh).await
-}
-
-async fn drove_ai_test(core: Ctx<'_>, p: DroveAiTestParams) -> Result<crate::drove::probe::AiTestResult, RpcError> {
-    core.drove.rpc_ai_test(p.base_url, p.api_key, p.model).await
-}
-
-async fn drove_roles_ai_configure(
-    core: Ctx<'_>,
-    p: crate::drove::types::DroveRolesAiConfigureParams,
-) -> Result<crate::drove::types::DroveRolesAiConfigureResult, RpcError> {
-    core.drove.rpc_roles_ai_configure(p).await
-}
-
-async fn drove_magpie_test(
-    core: Ctx<'_>,
-    p: DroveMagpieTestParams,
-) -> Result<crate::drove::magpie::MagpieTestResult, RpcError> {
-    core.drove.rpc_magpie_test(p.gateway_url).await
-}
-
-async fn drove_web_open(
-    core: Ctx<'_>,
-    p: DroveWebOpenParams,
-) -> Result<crate::drove::types::DroveWebOpenResult, RpcError> {
-    core.drove.open_web(p.run_id.as_deref(), p.no_open)
-}
-
-async fn drove_http_proxy(
-    core: Ctx<'_>,
-    p: crate::drove::http::HttpProxyRequest,
-) -> Result<crate::drove::http::HttpProxyResponse, RpcError> {
-    core.drove.rpc_http_proxy(p).await
-}
-
-async fn drove_subscribe(core: Ctx<'_>, _: Empty) -> Result<DroveSubscribeResult, RpcError> {
-    let Some(conn) = core.conn else {
-        return Err(RpcError::new(
-            "needs_framed",
-            "drove.subscribe needs a framed connection",
-            "send hello with framed: true",
-        ));
-    };
-    let val = core.drove.rpc_subscribe(conn)?;
-    let ch = val["channel"].as_u64().unwrap_or(0) as u32;
-    Ok(DroveSubscribeResult { channel: ch })
+    p: crate::probe::AgentsProbeParams,
+) -> Result<crate::probe::ProbeSnapshot, RpcError> {
+    Ok(crate::probe::probe_cached(core.core, p.refresh).await)
 }
 
 async fn ai_status(core: Ctx<'_>, _: crate::ai::AiOnParams) -> Result<crate::ai::AiStatus, RpcError> {
@@ -1826,7 +1742,6 @@ async fn ai_status(core: Ctx<'_>, _: crate::ai::AiOnParams) -> Result<crate::ai:
 
 async fn ai_settings_set(core: Ctx<'_>, p: crate::ai::AiSettingsSetParams) -> Result<crate::ai::AiStatus, RpcError> {
     let st = core.ai.update_settings(p).await?;
-    core.drove.sync_ai_from_core();
     Ok(st)
 }
 
@@ -1843,7 +1758,6 @@ async fn ai_probe_prompt_mode(
     _: crate::ai::AiOnParams,
 ) -> Result<crate::ai::AiProbePromptModeResult, RpcError> {
     let res = core.ai.probe_prompt_mode().await?;
-    core.drove.sync_ai_from_core();
     Ok(res)
 }
 
@@ -1865,20 +1779,9 @@ async fn ai_briefing(core: Ctx<'_>, p: crate::ai::BriefingParams) -> Result<crat
         crate::ai::collect_briefing_inputs(&st, &p.terminals)
     };
 
-    let mut drove_inputs: Vec<crate::ai::BriefingDroveInput> = Vec::new();
-    for run in core.drove.store.list_runs() {
-        if run.trashed_at.is_some() {
-            continue;
-        }
-        let tasks = core.drove.store.list_tasks(&run.id);
-        let unread_messages = core.drove.store.list_messages(&run.id, Some(true), true, Some(50));
-        drove_inputs.push(crate::ai::BriefingDroveInput { run, tasks, unread_messages });
-    }
-
     let mut snap = crate::ai::build_deterministic_briefing(
         &agent_inputs,
         &core_terminals,
-        &drove_inputs,
         p.away_minutes,
         is_zh,
         crate::runtime::now_ms(),
@@ -2571,7 +2474,7 @@ async fn checkpoint_hook(core: Ctx<'_>, p: CheckpointHookParams) -> Result<Check
             .get(&id)
             .filter(|t| t.is_live() && t.holder.is_some())
             .and_then(|t| t.scope.as_deref())
-            .map(|s| crate::drove::crypto::sha256_hex(s.as_bytes()));
+            .map(|s| crate::crypto::sha256_hex(s.as_bytes()));
         if active.as_deref() != Some(&launch_id) {
             return Ok(CheckpointHookResult::default());
         }

@@ -152,13 +152,12 @@ impl std::error::Error for ConnectError {}
 
 impl Core {
     /// Connects to the user's core (starting it if needed), restarting an older
-    /// local daemon that lacks Drove or checkpoint rollback support, and switches to framed mode.
+    /// local daemon that lacks AI or checkpoint rollback support, and switches to framed mode.
     pub fn connect() -> Result<Arc<Core>> {
         let core = Self::connect_once()?;
-        let has_drove = core.hello["features"].as_array().is_some_and(|f| f.iter().any(|x| x == "drove"));
         let has_ai = core.hello["features"].as_array().is_some_and(|f| f.iter().any(|x| x == "ai"));
         let has_ckpt = core.hello["methods"].as_array().is_some_and(|m| m.iter().any(|x| x == "checkpoint.rollback"));
-        if core.hello["methods"].is_array() && (!has_drove || !has_ckpt || !has_ai) {
+        if core.hello["methods"].is_array() && (!has_ckpt || !has_ai) {
             drop(core);
             let _ = crate::spawn::command(crate::core_bin::path())
                 .args(["server", "restart"])

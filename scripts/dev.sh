@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Fast development workflow for Herdr2 (Linux / WSL2 / macOS):
 #   scripts/dev.sh ui     Zero-compile live hot-reload for defaults/{mods,frame,layouts,themes,icons}
-#   scripts/dev.sh web    Live vite build --watch for drove-web (zero Rust recompile)
 #   scripts/dev.sh core   Fast debug build of herdr-core + zero-downtime h2 server restart
 #   scripts/dev.sh app    Fast debug build of herdr-app + hot restart window (terminals stay in h2)
 #   scripts/dev.sh win    Fast incremental Windows cross-build (cargo-xwin) + stage to releases dir
@@ -38,17 +37,8 @@ case "$CMD" in
     exec "$BIN" "$@"
     ;;
 
-  web)
-    echo "[dev-web] Watching drove-web -> $ROOT/drove-web/dist (herdr-core serves disk dist live)"
-    cd "$ROOT/drove-web"
-    if [[ ! -d node_modules ]]; then
-      npm ci
-    fi
-    exec npm run build -- --watch "$@"
-    ;;
-
   core)
-    echo "[dev-core] Fast incremental debug build (skipping drove-web rebuild)..."
+    echo "[dev-core] Fast incremental debug build..."
     (cd "$ROOT/herdr-core" && H2_SKIP_WEB_BUILD=1 cargo build --locked --bin herdr2)
     BIN_DIR="${H2_INSTALL_DIR:-$HOME/.local/bin}"
     mkdir -p "$BIN_DIR"
@@ -63,7 +53,7 @@ case "$CMD" in
       ln -sfn herdr2-core "$BIN_DIR/h2"
     fi
     echo "[dev-core] Hot-restarting h2 daemon (all running terminals & kept agents stay alive)..."
-    H2_DROVE_WEB_DIR="$ROOT/drove-web/dist" "$ROOT/herdr-core/scripts/restart-core.sh" "$CORE_BIN"
+    "$ROOT/herdr-core/scripts/restart-core.sh" "$CORE_BIN"
     echo "[dev-core] Done: $("$BIN_DIR/h2" --version)"
     ;;
 
@@ -283,7 +273,7 @@ PY
         else
           echo "[hot-sync] Falling back to atomic rename swap + server restart..."
           local TS="$(date +%Y%m%d-%H%M%S)"
-          for alias_exe in h2.exe herdr2-core.exe drove.exe; do
+          for alias_exe in h2.exe herdr2-core.exe; do
             if [[ -f "$WIN_H2_DIR/$alias_exe" ]]; then
               mv -f "$WIN_H2_DIR/$alias_exe" "$WIN_H2_DIR/$alias_exe.old-$TS" 2>/dev/null || true
             fi
@@ -295,7 +285,7 @@ PY
 
         # Verify all sibling core aliases stay byte-identical
         local NEW_SZ="$(stat -c%s "$WIN_BUILT")"
-        for alias_exe in h2.exe herdr2-core.exe drove.exe; do
+        for alias_exe in h2.exe herdr2-core.exe; do
           if [[ -f "$WIN_H2_DIR/$alias_exe" ]]; then
             local CUR_SZ="$(stat -c%s "$WIN_H2_DIR/$alias_exe" 2>/dev/null || echo 0)"
             if [[ "$CUR_SZ" != "$NEW_SZ" ]]; then
@@ -495,7 +485,6 @@ PY
     cat <<EOF
 Herdr2 fast dev hot-reload workflow:
   scripts/dev.sh ui              Zero-compile live reload for defaults/{mods,frame,layouts,themes,icons}
-  scripts/dev.sh web             Live watch rebuild for drove-web/dist (no Rust compile)
   scripts/dev.sh core            Fast debug build + zero-downtime h2 server restart
   scripts/dev.sh app             Fast debug build + hot-restart window (terminals stay in h2)
   scripts/dev.sh win [app|core]  Fast incremental Windows cross-build via cargo-xwin

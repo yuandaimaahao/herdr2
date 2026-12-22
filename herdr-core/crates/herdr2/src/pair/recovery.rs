@@ -255,7 +255,7 @@ impl PairRuntime {
             let tmp_index = std::env::temp_dir().join(format!(
                 "herdr2-recovery-idx-{}-{}",
                 std::process::id(),
-                crate::drove::crypto::rand_id("idx")
+                crate::crypto::rand_id("idx")
             ));
             let idx_str = tmp_index.to_string_lossy().into_owned();
             let idx_env = [("GIT_INDEX_FILE", idx_str.as_str()), ("GIT_OPTIONAL_LOCKS", "0")];
@@ -381,18 +381,6 @@ impl PairRuntime {
             }
             (mains, cands, applied, pair_refs, r_rec, r_cands)
         };
-        let drove_cands: BTreeMap<String, String> = {
-            let mut m = BTreeMap::new();
-            for run in core.drove.store.list_runs() {
-                for task in core.drove.store.list_tasks(&run.id) {
-                    if let Some(candidate) = task.delivery.and_then(|delivery| delivery.candidate) {
-                        m.insert(candidate.commit, format!("drove run {} task {}", run.id, task.id));
-                    }
-                }
-            }
-            m
-        };
-
         let repo_str = repo_root.to_string_lossy().into_owned();
         let entries = tokio::task::spawn_blocking(move || -> Result<Vec<PairRefEntry>, RpcError> {
             let raw = run_git_ro(
@@ -415,8 +403,6 @@ impl PairRuntime {
                         ("candidate", "active_binding", Some(d.clone()), false)
                     } else if let Some(d) = retired_cands.get(sha) {
                         ("candidate", "retired_checkout", Some(d.clone()), false)
-                    } else if let Some(d) = drove_cands.get(sha) {
-                        ("candidate", "drove_run", Some(d.clone()), false)
                     } else {
                         (
                             "candidate",

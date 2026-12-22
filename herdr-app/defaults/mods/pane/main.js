@@ -21,7 +21,6 @@ export function supportsPairMain(term, paneInfo = null) {
   if (lineageKind === "side-chat") return false;
   const role = term?.labels?.["pair.role"];
   if (role === "sub" || role === "reviewer" || role === "explorer") return false;
-  if (String(term?.labels?.["drove.worker"] || "").trim() || String(term?.labels?.["drove.run"] || "").trim()) return false;
   if (String(term?.labels?.["pair.agent"] || "").trim()) return true;
   const addr = String(term?.address || paneInfo?.terminal || "").trim();
   const localAddr = addr.includes("/") ? addr.slice(addr.lastIndexOf("/") + 1) : addr;

@@ -1,7 +1,7 @@
 use super::*;
 
 // ---------------------------------------------------------------------------
-// Shared snapshot baseline lifecycle (Pair + Drove writable tasks)
+// Shared snapshot baseline lifecycle (Pair writable tasks)
 // ---------------------------------------------------------------------------
 
 /// Dirty owner fixture: committed base plus uncommitted working files.
@@ -540,17 +540,17 @@ fn save_verified_detects_uncovered_paths_keeps_refs_immutable_and_guards_refresh
 }
 
 #[test]
-fn drove_cleanup_worktree_dir_preserves_uncovered_and_removes_clean() {
-    let (root, base, wt) = fixture("drove_clean");
+fn cleanup_worktree_dir_preserves_uncovered_and_removes_clean() {
+    let (root, base, wt) = fixture("clean");
     let dir = &wt.dir;
     reuse::write_active_base(dir, &base);
     write(&dir.join(".env"), b"SECRET=keep\n");
-    crate::drove::integrate::cleanup_worktree_dir(&root.to_string_lossy(), dir);
-    assert!(dir.join(".env").is_file(), "Drove cleanup must preserve worktree with uncovered .env");
+    crate::worktree::cleanup_worktree_dir(&root.to_string_lossy(), dir);
+    assert!(dir.join(".env").is_file(), "cleanup must preserve worktree with uncovered .env");
 
     std::fs::remove_file(dir.join(".env")).unwrap();
-    crate::drove::integrate::cleanup_worktree_dir(&root.to_string_lossy(), dir);
-    assert!(!dir.exists(), "Drove cleanup must remove verified clean worktree");
+    crate::worktree::cleanup_worktree_dir(&root.to_string_lossy(), dir);
+    assert!(!dir.exists(), "cleanup must remove verified clean worktree");
 }
 
 // ---------------------------------------------------------------------------

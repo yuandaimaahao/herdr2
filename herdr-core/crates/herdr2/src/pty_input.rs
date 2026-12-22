@@ -231,6 +231,8 @@ impl Core {
         if let Some(link) = st.link(id) {
             link.input(id, &held);
         }
+        drop(st);
+        self.maybe_queue_communication_drain(&crate::terminals::address(id));
         Ok(out)
     }
 

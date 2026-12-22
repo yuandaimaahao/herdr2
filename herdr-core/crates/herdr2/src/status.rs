@@ -303,7 +303,7 @@ pub fn apply_terminal(t: &mut Terminal, r: &ghostty_vt::StatusReport) -> Change 
 }
 
 /// Preserves the terminal's true coding-agent identity when `cursor-agent` runs on top of the
-/// unified `agent-host` binary (which emits `OSC 7501 app=grok`) or when a Pair/Drove child
+/// unified `agent-host` binary (which emits `OSC 7501 app=grok`) or when a Pair child
 /// terminal reports a model/runtime alias instead of its bound CLI agent.
 pub(crate) fn normalize_terminal_reported_app(t: &Terminal, reported_app: &str) -> String {
     if reported_app.trim().is_empty() {

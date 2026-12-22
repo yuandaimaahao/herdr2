@@ -884,7 +884,7 @@ fn pair_cli_hooks_inject_invisible_context_across_claude_codex_agy_and_support_s
     assert!(ctx2.contains(&format!("<h2-pair sub=\"{sub_a}\"")), "{ctx2}");
     assert!(
         ctx2.contains("dispatch the first small, independently verifiable slice")
-            && ctx2.contains("h2 pair dispatch --stdin"),
+            && ctx2.contains("h2 pair dispatch --no-wait --stdin"),
         "{ctx2}"
     );
     assert!(!ctx2.contains("event=\"bound\""), "Turn 2 should emit compact micro-anchor: {ctx2}");

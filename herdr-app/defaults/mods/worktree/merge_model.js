@@ -199,7 +199,6 @@ function isSubOrWorkerRecord(rec) {
   const labels = rec.labels ?? {};
   const pairRole = labels["pair.role"];
   if (pairRole === "sub" || pairRole === "reviewer" || pairRole === "explorer") return true;
-  if (labels["drove.worker"] || labels["drove.run"]) return true;
   const lk = String(rec.lineage?.kind ?? "").toLowerCase().replace("_", "-");
   if (lk === "side-chat") return true;
   return false;
@@ -207,7 +206,7 @@ function isSubOrWorkerRecord(rec) {
 
 /**
  * Resolves live agents running inside the main workspace (excluding the source worktree itself,
- * trashed agents, side-chats, and Pair/Drove worker sub-agents).
+ * trashed agents, side-chats, and Pair worker sub-agents).
  */
 export function resolveMainWorkspaceAgents({
   mainSpaceId = null,

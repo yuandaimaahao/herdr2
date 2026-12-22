@@ -58,7 +58,6 @@ mod skill_cli {
         assert_eq!(inst["targets"][0]["agent"], "claude");
         assert!(s.root.join(".claude/skills/herdr2/SKILL.md").exists());
         assert!(s.root.join(".claude/skills/pair/SKILL.md").exists());
-        assert!(!s.root.join(".claude/skills/drove/SKILL.md").exists());
         assert!(!s.root.join(".gemini/skills").exists());
         assert_eq!(inst["status"]["summary"]["detectedAgents"], 1);
         assert_eq!(inst["status"]["summary"]["upToDateAgents"], 1);
@@ -95,15 +94,12 @@ mod skill_cli {
         assert!(!rohan.root.join(".claude/skills").exists());
         assert!(!rohan.root.join(".gemini/skills").exists());
 
-        // 3. Remote has .codex marker -> remote install writes all 4 skills into remote .codex/skills.
+        // 3. Remote has .codex marker -> remote install writes both bundled skills into remote .codex/skills.
         std::fs::create_dir_all(rohan.root.join(".codex")).unwrap();
         let inst = s.json(&["skill", "install", "--on", "rohan", "--all", "--detected-only"]);
         assert_eq!(inst["ok"], true);
-        assert_eq!(inst["installedCount"], 5, "inst: {inst}");
+        assert_eq!(inst["installedCount"], 2, "inst: {inst}");
         assert!(rohan.root.join(".codex/skills/herdr2/SKILL.md").exists());
-        assert!(rohan.root.join(".codex/skills/drove/SKILL.md").exists());
-        assert!(rohan.root.join(".codex/skills/drove-add/SKILL.md").exists());
-        assert!(rohan.root.join(".codex/skills/drove-setup/SKILL.md").exists());
         assert!(rohan.root.join(".codex/skills/pair/SKILL.md").exists());
 
         let st1 = s.json(&["skill", "status", "--on", "rohan"]);
@@ -120,12 +116,11 @@ mod skill_cli {
             "--target",
             spaced.to_str().unwrap(),
             "--skills",
-            "herdr2,drove-setup",
+            "herdr2,pair",
         ]);
         assert_eq!(sub["installedCount"], 2, "sub: {sub}");
         assert!(spaced.join("herdr2/SKILL.md").exists());
-        assert!(spaced.join("drove-setup/SKILL.md").exists());
-        assert!(!spaced.join("drove/SKILL.md").exists());
+        assert!(spaced.join("pair/SKILL.md").exists());
     }
 
     fn spawn_mock_ai_server(replies: Vec<String>) -> (String, Arc<AtomicUsize>) {
@@ -263,7 +258,6 @@ mod skill_cli {
         assert!(fallback["aiError"].as_str().unwrap_or("").contains("unstructured"));
         assert_eq!(fallback["installedCount"], 2);
         assert!(rohan.root.join(".claude/skills/pair/SKILL.md").exists());
-        assert!(!rohan.root.join(".claude/skills/drove/SKILL.md").exists());
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 
@@ -307,7 +301,6 @@ mod skill_cli {
             std::fs::read_to_string(s.root.join(".agents/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2")
         );
         // Uninstalled skills & agents remain untouched.
-        assert!(!s.root.join(".claude/skills/drove/SKILL.md").exists());
         assert!(!custom_dir.join("herdr2/SKILL.md").exists());
         assert!(!s.root.join(".cursor/skills").exists());
         assert!(!s.root.join(".grok/skills").exists());
@@ -334,7 +327,6 @@ mod skill_cli {
         assert!(
             std::fs::read_to_string(rohan.root.join(".codex/skills/herdr2/SKILL.md")).unwrap().contains("name: herdr2")
         );
-        assert!(!rohan.root.join(".codex/skills/drove/SKILL.md").exists());
         assert!(!rohan.root.join(".cursor/skills").exists());
         assert!(!rohan.root.join(".grok/skills").exists());
     }

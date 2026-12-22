@@ -472,7 +472,7 @@ pub async fn program_env_fast() -> std::collections::BTreeMap<String, String> {
 /// The core's environment as programs get it: never an ssh login's marks,
 /// and on Linux the login session as the user manager has it now.
 ///
-/// Cached for a short TTL (5s) outside unit tests so bursts of ACP/Drove launches
+/// Cached for a short TTL (5s) outside unit tests so bursts of ACP launches
 /// do not repeatedly spawn `busctl`, read the Windows registry, or scan PATH/NVM dirs.
 pub async fn program_env() -> std::collections::BTreeMap<String, String> {
     if !cfg!(test) {
@@ -817,7 +817,6 @@ mod no_window_audit {
         // - machines.rs (`ssh()` helper sets CREATE_NO_WINDOW in `Reach::command`)
         // - restart.rs (builds an unused dummy Command for arg inspection; never spawned)
         // - releases.rs (Unix-only sha256sum/shasum helper)
-        // - drove/sandbox.rs (Linux bwrap & macOS sandbox-exec probes gated by cfg!)
         let allowlisted = [
             "platform/mod.rs",
             "platform/windows.rs",
@@ -836,7 +835,6 @@ mod no_window_audit {
             "machines.rs",
             "restart.rs",
             "releases.rs",
-            "drove/sandbox.rs",
         ];
         let mut offenders = Vec::new();
         for file in files {
@@ -872,16 +870,5 @@ mod no_window_audit {
         super::suppress_windows_console_flash_env(&mut custom);
         assert_eq!(custom.len(), 1);
         assert_eq!(custom.get("agy_cli_disable_auto_update").map(String::as_str), Some("false"));
-    }
-
-    #[test]
-    fn windows_browser_launch_does_not_use_cmd_start() {
-        let drove = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/drove/mod.rs");
-        let text = std::fs::read_to_string(&drove).unwrap();
-        let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
-        assert!(
-            !prod.contains(r#"["/C", "start""#) && !prod.contains(r#"["/c", "start""#),
-            "drove/mod.rs must use ShellExecuteW instead of `cmd /C start` on Windows so no terminal flashes"
-        );
     }
 }

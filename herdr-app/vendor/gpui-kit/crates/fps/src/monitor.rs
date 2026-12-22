@@ -113,7 +113,7 @@ const DEFAULT_FONT: &str = "monospace";
 ///
 /// The HUD never asks for a frame of its own. A dirty view schedules a *window*
 /// draw and GPUI re-renders every view outside an [`Entity::cached`] boundary,
-/// so a HUD that drove the frame loop to keep its counter moving would be
+/// so a HUD that forced the frame loop to move its counter would be
 /// paying a full layout and paint per frame — and reporting that cost in the
 /// resource row as if it were the application's. The headline is derived from
 /// what a frame costs instead, which answers the same question for free and

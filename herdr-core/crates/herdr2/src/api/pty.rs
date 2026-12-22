@@ -54,7 +54,9 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: TerminalRunParams) -> Res
     let afar = from_afar(core);
     let started = start_pty(core, p, template, afar).await?;
     let id = started.id();
-    let _ = core.communication.session_registered(&crate::terminals::address(id), Some(&started.cwd));
+    let addr = crate::terminals::address(id);
+    let _ = core.communication.session_registered(&addr, Some(&started.cwd));
+    core.maybe_queue_communication_drain(&addr);
     let first_message = match first.filter(|text| !text.is_empty()) {
         Some(text) => Some(core.pty_first_message(id, quiet_ready, &text, caller.as_deref()).await),
         None => None,
@@ -217,11 +219,7 @@ pub(super) async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<Remo
                     merged,
                 );
             } else {
-                crate::drove::integrate::cleanup_fork_worktree(
-                    &origin,
-                    std::path::Path::new(&wt_path),
-                    wt_branch.as_deref(),
-                );
+                crate::worktree::cleanup_fork_worktree(&origin, std::path::Path::new(&wt_path), wt_branch.as_deref());
             }
         })
         .await;
@@ -274,7 +272,6 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: TerminalKeepParams) -> Resul
             let mut st = core.lock();
             crate::remote::orphaned_afar(core, &mut st, target);
         }
-        let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::SessionClosed { address: addr });
     }
     if wake_parked {
         core.core.clone().spawn_parked_pty(id);
@@ -315,7 +312,6 @@ pub(super) async fn terminal_label(core: Ctx<'_>, p: TerminalLabelParams) -> Res
             let mut st = core.lock();
             crate::remote::orphaned_afar(core, &mut st, target);
         }
-        let _ = core.drove.pool_tx.send(crate::drove::pool::PoolSignal::SessionClosed { address: addr });
     } else if wake_restored {
         core.core.clone().spawn_parked_pty(id);
     }
@@ -859,7 +855,7 @@ pub(crate) async fn spawn_pair_cli_pty(
     title: String,
     mut labels_map: BTreeMap<String, String>,
     extra_env: BTreeMap<String, String>,
-    sandbox_access: Option<crate::drove::types::RoleAccessMode>,
+    sandbox_access: Option<crate::sandbox::RoleAccessMode>,
     resume: Option<&crate::pair::resume::CliSpawnResume>,
 ) -> Result<(u32, String), RpcError> {
     not_stopping(&core.lock())?;
@@ -943,7 +939,7 @@ pub(crate) async fn spawn_pair_cli_pty(
         core.save_target_checkpoints(&mut st, tc);
 
         let spawn_argv = match sandbox_access {
-            Some(access) => crate::drove::sandbox::wrap_worker_argv(&argv, &core.drove.paths, &cwd, access, true).0,
+            Some(access) => crate::sandbox::wrap_worker_argv(&argv, &core.paths, &cwd, access, true).0,
             None => argv.clone(),
         };
         {

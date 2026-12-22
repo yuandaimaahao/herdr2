@@ -194,7 +194,7 @@ mod tests {
     #[tokio::test]
     async fn appends_incrementally_and_resets_on_model_or_turn_limit() {
         let pool = AiSessionPool::default();
-        let slot = pool.acquire_slot("drove:loop:att_1");
+        let slot = pool.acquire_slot("loop:att_1");
         let mut st = slot.lock().await;
 
         let (m1, reused1, base1) = st.prepare_turn("SYS", 42, "m1", 8000, Some("task spec"), "step 1..8");

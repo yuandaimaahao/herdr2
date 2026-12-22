@@ -32,7 +32,7 @@ impl Paths {
     pub(crate) fn hook_failure_ms(&self, terminal: &str, scope: &str) -> Option<u64> {
         let path = self.hook_failure_file(terminal)?;
         let (digest, ms): (String, u64) = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        (digest == crate::drove::crypto::sha256_hex(scope.as_bytes())).then_some(ms)
+        (digest == crate::crypto::sha256_hex(scope.as_bytes())).then_some(ms)
     }
 
     pub fn from_env() -> Result<Paths, RpcError> {
@@ -135,7 +135,7 @@ mod tests {
             state: state.clone(),
         };
         paths.create_dirs().unwrap();
-        let id = crate::drove::crypto::sha256_hex(b"old-scope");
+        let id = crate::crypto::sha256_hex(b"old-scope");
         paths.note_hook_failure("t7b", &id);
         assert!(paths.hook_failure_ms("t7b", "old-scope").is_some());
         assert_eq!(paths.hook_failure_ms("t7b", "new-scope"), None);

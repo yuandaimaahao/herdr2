@@ -418,7 +418,7 @@ fn bridge_fixture(tag: &str, live: &Value) -> BridgeFixture {
         Arc::new(MockHost { cfg: feishu_cfg(), gw: gw.clone(), target: Mutex::new(None), im_paths: im_paths.clone() });
     let bridge =
         ConversationBridge::new_mux(mux, root.join("cfg").join("config.toml"), paths.state.clone(), live_cache, host);
-    (bridge, gw, wsl, paths.state.clone(), im_paths, root)
+    (bridge, gw, wsl, paths.state, im_paths, root)
 }
 
 fn wait_for(limit: Duration, mut f: impl FnMut() -> bool) -> bool {

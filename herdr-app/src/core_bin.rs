@@ -789,8 +789,8 @@ mod tests {
             "updatedCount": 3,
             "upToDateCount": 1,
             "targets": [
-                { "agent": "claude", "target": "/home/u/.claude/skills", "updatedSkills": ["herdr2", "drove"] },
-                { "agent": "custom", "target": "/home/u/custom", "updatedSkills": ["drove-add"] }
+                { "agent": "claude", "target": "/home/u/.claude/skills", "updatedSkills": ["herdr2", "pair"] },
+                { "agent": "custom", "target": "/home/u/custom", "updatedSkills": ["pair"] }
             ]
         })
         .to_string();

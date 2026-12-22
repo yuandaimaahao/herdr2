@@ -380,7 +380,7 @@ fn digest_document_parts<T: Serialize>(
     let envelope = DigestEnvelope { schema: DIGEST_SCHEMA, kind, workspace_root, session_tag, task_id, repos };
     let bytes = serde_json::to_vec(&envelope)
         .map_err(|e| format!("failed serializing multi-repository candidate digest: {e}"))?;
-    Ok(crate::drove::crypto::sha256_hex(&bytes))
+    Ok(crate::crypto::sha256_hex(&bytes))
 }
 
 fn digest_document<T: Serialize>(kind: &str, multi: &MultiRepoCandidate, repos: T) -> Result<String, String> {
@@ -909,7 +909,7 @@ mod tests {
         bad.commit = "0".repeat(64);
         assert!(validate_multi_repo_candidate(&bad).is_err());
 
-        let mut bad = valid.clone();
+        let mut bad = valid;
         bad.provider_repos.insert(
             "extra".into(),
             crate::worktree::RepositoryCommit {

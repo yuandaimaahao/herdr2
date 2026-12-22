@@ -1,11 +1,10 @@
 # Fast development hot-reload workflow for Herdr2 on Windows:
 #   powershell -ExecutionPolicy Bypass -File scripts/dev.ps1 ui
-#   powershell -ExecutionPolicy Bypass -File scripts/dev.ps1 web
 #   powershell -ExecutionPolicy Bypass -File scripts/dev.ps1 core
 #   powershell -ExecutionPolicy Bypass -File scripts/dev.ps1 app
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("ui", "web", "core", "app", "help")]
+    [ValidateSet("ui", "core", "app", "help")]
     [string]$Command = "help"
 )
 
@@ -41,17 +40,8 @@ switch ($Command) {
         & $bin
     }
 
-    "web" {
-        Write-Host "[dev-web] Watching drove-web -> $Root\drove-web\dist"
-        Push-Location (Join-Path $Root "drove-web")
-        try {
-            if (-not (Test-Path "node_modules")) { npm ci }
-            npm run build -- --watch
-        } finally { Pop-Location }
-    }
-
     "core" {
-        Write-Host "[dev-core] Fast incremental debug build (skipping drove-web rebuild)..."
+        Write-Host "[dev-core] Fast incremental debug build..."
         $env:H2_SKIP_WEB_BUILD = "1"
         Push-Location (Join-Path $Root "herdr-core")
         try { cargo build --locked --bin herdr2 } finally { Pop-Location }
@@ -83,7 +73,6 @@ switch ($Command) {
     default {
         Write-Host "Herdr2 Windows fast dev workflow:"
         Write-Host "  scripts/dev.ps1 ui    Zero-compile live reload for defaults/{mods,frame,layouts,themes,icons}"
-        Write-Host "  scripts/dev.ps1 web   Live watch rebuild for drove-web/dist"
         Write-Host "  scripts/dev.ps1 core  Fast debug build + h2 update --from --force (zero-downtime)"
         Write-Host "  scripts/dev.ps1 app   Fast debug build + hot-restart window"
     }

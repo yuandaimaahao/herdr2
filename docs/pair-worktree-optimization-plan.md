@@ -29,11 +29,11 @@
 | **P0** | `recovery ref` 使用覆写式 `git update-ref`，无防覆盖保护 | [reuse.rs](../herdr-core/crates/herdr2/src/worktree/reuse.rs#L75-L77) | 同一 `dispatchId` 或 `kept_<hash>` 重复保存时，旧恢复点被静默覆盖 |
 | **P0** | `sessions.rs` 显式关闭/删除副手绕过 `check_unbind_guard()`；`--keep-sub` 仍清理历史 patch 与 pair refs；`retire_checkout` 入队失败仅打印 stderr 后丢失追踪 | [sessions.rs](../herdr-core/crates/herdr2/src/pair/sessions.rs#L328-L346)、[bindings.rs](../herdr-core/crates/herdr2/src/pair/bindings.rs#L530-L535)、[retention.rs](../herdr-core/crates/herdr2/src/pair/retention.rs#L149-L153) | 未合入改动或回滚依据在用户未授权放弃时消失 |
 | **P0** | Provider 释放缺少完整数据保护契约（测试实现已暴露只快照 `note` 却 `rmtree` 整个目录） | [retention.rs](../herdr-core/crates/herdr2/src/pair/retention.rs#L279-L282)、[fake_workspace_provider.py](../herdr-core/crates/herdr2/tests/common/fake_workspace_provider.py#L15) | 多仓库或目录内未纳入 snapshot 的文件在 `release` 后永久丢失 |
-| **P0** | Core 删除 Fork 会话时直接 `git branch -D` 强删分支，未核实目标分支已真正 Git 合入 | [drove/integrate.rs](../herdr-core/crates/herdr2/src/drove/integrate.rs#L641-L647)、[api.rs](../herdr-core/crates/herdr2/src/api.rs#L736-L776) | 仅发合入通知但未真实合入时，删除 Fork Agent 直接丢失用户提交 |
+| **P0** | Core 删除 Fork 会话时直接 `git branch -D` 强删分支，未核实目标分支已真正 Git 合入 | [api.rs](../herdr-core/crates/herdr2/src/api.rs#L736-L776) | 仅发合入通知但未真实合入时，删除 Fork Agent 直接丢失用户提交 |
 | **P1** | `retiredWorktrees` 按 `entry.main` 抢 dispatch 锁，且失败无结构化原因、无退避、不可查询 | [retention.rs](../herdr-core/crates/herdr2/src/pair/retention.rs#L202-L270) | 同一 main 在新 worktree 派单时阻塞旧 worktree 回收；异常条目长期堆积却不可见原因 |
 | **P1** | 路径拼出双层 `<state>/pair/pair/worktrees/herdr2-wt-*`；`marker.base` 在原地 refresh 后过期；启动未盘点普通 worktree 孤儿 | [pair/mod.rs](../herdr-core/crates/herdr2/src/pair/mod.rs#L142-L149)、[pair/mod.rs](../herdr-core/crates/herdr2/src/pair/mod.rs#L379)、[isolation.rs](../herdr-core/crates/herdr2/src/pair/isolation.rs#L60-L62) | 崩溃/重置后目录成孤儿；启动若盲目按 `marker.base` 或损坏 `state.json` 清扫会误删 |
 | **P1** | 显式 `pair bind --lazy` 仍提前创建 worktree；`reviewer-only` 配置路径存在回落 owner cwd 风险 | [bindings.rs](../herdr-core/crates/herdr2/src/pair/bindings.rs#L360-L374)、[reviewer.rs](../herdr-core/crates/herdr2/src/pair/reviewer.rs#L125) | 仅配置/延迟绑定场景产生空 worktree |
-| **P1** | 桌面端已修补副手 worktree 在工作区清单的隐藏，但需补齐两处边界：Drove `<state>/drove/worktrees/<run-id>/herdr2-wt-*` 路径识别，以及 `worktree/main.js` 删除入口拒绝托管 worktree | [space_routing.rs](../herdr-app/src/window/space_routing.rs#L3-L31)、[worktree/main.js](../herdr-app/defaults/mods/worktree/main.js#L356-L401) | 避免 Drove 运行目录或显式路径绕过防护 |
+| **P1** | 桌面端已修补副手 worktree 在工作区清单的隐藏，但需补齐 `worktree/main.js` 删除入口拒绝托管 worktree | [space_routing.rs](../herdr-app/src/window/space_routing.rs#L3-L31)、[worktree/main.js](../herdr-app/defaults/mods/worktree/main.js#L356-L401) | 避免显式路径绕过防护 |
 | **P2** | 隐藏 ref（`candidates/*`、`applied/*`、`recovery/*`、`pair/*`）缺少跨会话统一盘点与安全治理工具 | [pair/mod.rs](../herdr-core/crates/herdr2/src/pair/mod.rs#L981-L1040) | 长期使用后仓库 ref 增长，且 `merged`（`worktree_applied` / `manual`）不能简单等同可清理 |
 
 ### 1.2 双方讨论后的关键策略修正
@@ -191,12 +191,12 @@ h2 worktree refs --repo <path>
 | --- | --- | --- | --- |
 | P0.1 | **扩展 `inspect_discard()` 并引入 `RecoveryOutcome`** | `worktree/revert.rs`, `worktree/reuse.rs`, `worktree/snapshot.rs` | 完整覆盖 HEAD/index/工作区/ignored/大文件/敏感文件/符号链接/嵌套仓库；部分快照返回 `Incomplete` 而非 `Ok(Some)` |
 | P0.2 | **普通 `retired` 禁止无保护 `--force` 删除** | `pair/retention.rs`, `worktree/mod.rs` | `kept: null` 同样过安全闸门；未覆盖内容进入 `quarantined` 保留目录 |
-| P0.3 | **保护原地 `refresh` / `--new-task` / `rollback` / `cwd` 切换** | `pair/isolation.rs`, `worktree/reuse.rs`, `pair/history.rs`, `pair/bindings.rs`, `drove/integrate.rs` | 同步审计 Drove `refresh` 失败回退 `discard` 路径，区分「禁止破坏」与「刷新失败」 |
+| P0.3 | **保护原地 `refresh` / `--new-task` / `rollback` / `cwd` 切换** | `pair/isolation.rs`, `worktree/reuse.rs`, `pair/history.rs`, `pair/bindings.rs` | 同步审计 `refresh` 失败回退 `discard` 路径，区分「禁止破坏」与「刷新失败」 |
 | P0.4 | **`recovery ref` 不可变与防覆写** | `worktree/reuse.rs`, `pair/types.rs` | 采用 create-only ref 更新 + 独立恢复点 ID，二次保存不覆盖旧恢复点 |
 | P0.5 | **扩大 `unbind`、`session close`、`--keep-sub` 保护** | `pair/bindings.rs`, `pair/sessions.rs`, `pair/mod.rs` | 非 force unbind 拦截全部未决/可返工状态并做现场检查；关闭副手/主会话不绕过数据保护；`--keep-sub` 不再提前删 patch/refs，takeover 中禁止直接 `--keep-sub` |
 | P0.6 | **退休入队与状态更新事务化** | `pair/retention.rs`, `pair/mod.rs` | 写盘失败保住原绑定/禁止后续删目录与删 ref；缺失 marker 也可登记 `needs_attention` |
 | P0.7 | **Provider 无完整覆盖证明时停止自动 `release`** | `pair/retention.rs`, `pair/provider.rs`, `worktree/provider.rs` | 目录 `NotFound` 不再自动判定远程已释放；旧 Provider 需显式确认 |
-| P0.8 | **修复 Fork 会话删除强删分支漏洞** | `drove/integrate.rs`, `api.rs`, `api/pty.rs`, `tests/handoff.rs` | 解耦删 agent 与删分支；验证真实 Git 合入目标分支，禁止 `-d` 失败升级 `-D` |
+| P0.8 | **修复 Fork 会话删除强删分支漏洞** | `api.rs`, `api/pty.rs`, `tests/handoff.rs` | 解耦删 agent 与删分支；验证真实 Git 合入目标分支，禁止 `-d` 失败升级 `-D` |
 | P0.9 | **扩展 `RetiredCheckout` 诊断字段与基础查询** | `pair/retention.rs`, `pair/rpc_types.rs` | 记录 `state`、`reason`、`last_error`、`attempts`、`recovery_refs`，能直接解释每个残留目录原因 |
 
 ### P1：修通资源回收、规范路径与建立完整可观测性
@@ -208,7 +208,7 @@ h2 worktree refs --repo <path>
 | P1.3 | 引入 `checkout_id` 归属引用表与 checkout 独占锁；`sweep_retired` 按 checkout 解耦 main 锁，补齐指数退避、超时与去重；terminal 占用检查升级为 `foreground.cwd -> last_cwd -> cwd` | `pair/retention.rs`, `pair/mod.rs` |
 | P1.4 | 启动阶段区分 `StateLoadStatus`（`Loaded/Missing/Corrupt/Unreadable`），损坏即入保护模式；在 `reconcile_startup` + `kept` 恢复完成后执行**只读孤儿盘点与分级登记**（不自动删除） | `pair/store.rs`, `pair/sessions.rs`, `server.rs` |
 | P1.5 | 落地只读治理命令 `h2 pair worktrees`、`h2 pair gc --dry-run` 与恢复材料独立持久化 | `cli/pair.rs`, `pair/inspect.rs`, `api/types.rs` |
-| P1.6 | 补齐桌面端两处边界：识别 Drove `<state>/drove/worktrees/<run-id>/herdr2-wt-*` 路径；[worktree/main.js](../herdr-app/defaults/mods/worktree/main.js) 移除入口拒绝托管 checkout | `herdr-app/src/window/space_routing.rs`, `herdr-app/defaults/mods/{spaces,picker,worktree}/main.js` |
+| P1.6 | 补齐桌面端边界：[worktree/main.js](../herdr-app/defaults/mods/worktree/main.js) 移除入口拒绝托管 checkout | `herdr-app/src/window/space_routing.rs`, `herdr-app/defaults/mods/{spaces,picker,worktree}/main.js` |
 
 ### P2：安全自动化与交互闭环
 
@@ -216,8 +216,7 @@ h2 worktree refs --repo <path>
 2. 扩展 Workspace Provider v2 安全能力（`inspect-release` / `save-recovery` / `verify-recovery` / `release-if-unchanged` / 按仓库幂等重试）；
 3. 补齐 `h2 pair recovery list/inspect/restore/delete` 及解绑后历史候选的查看/导出/重新接管闭环，并在桌面端设置/Pair 弹窗呈现 `quarantined` / `needs_attention` 告警与处置入口；
 4. 实现跨 `H2_SESSION` 感知的 `h2 worktree refs` 盘点与安全清理，区分 `AppliedToWorktree`、`manual mixed`、tree-pointing `pre` ref；
-5. Drove 复用共享安全闸门并建立独立的 Drove 生命周期治理（不让 Pair reaper 越界清理 Drove）；
-6. 桌面端对已确认合入原目标分支的 `herdr/fork-*` 默认勾选同步删分支；评估桌面端默认 lazy bind（点击打开副手时再按需创建）。
+5. 桌面端对已确认合入原目标分支的 `herdr/fork-*` 默认勾选同步删分支；评估桌面端默认 lazy bind（点击打开副手时再按需创建）。
 
 ---
 

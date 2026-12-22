@@ -1,14 +1,14 @@
-//! Pair and Drove share isolated, daemon-owned Git worktrees. New tasks use the
-//! owner's working files or HEAD according to `herdr2.workspaceBase`. Candidates
-//! are immutable, single-parent commits, so live and pinned diffs have the same base.
-//! A repository-wide lock serializes integration. HEAD candidates fast-forward,
-//! snapshot deltas leave the branch and real index alone. Rework keeps its base.
-//! Only registered, marked worktrees may be recycled or removed.
+//! Daemon-owned isolated Git worktrees. Candidates are immutable single-parent
+//! commits, so live and pinned diffs share a base; only registered, marked
+//! worktrees may be recycled or removed.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod fork;
+#[allow(unused_imports)]
+pub(crate) use fork::*;
 pub mod multi_repo;
 pub(crate) mod provider;
 pub mod rebase;
@@ -218,7 +218,7 @@ pub enum MergeOutcome {
 // ---------------------------------------------------------------------------
 
 /// True for paths excluded from candidate pinning because they are ephemeral caches.
-/// Mirrors the existing Drove policy (`drove::roles::is_ephemeral_cache_path`).
+/// Shared ephemeral cache path policy.
 pub fn is_ephemeral_cache_path(rel: &str) -> bool {
     let norm = rel.trim_start_matches("./").replace('\\', "/");
     if norm.ends_with(".pyc") || norm.ends_with(".pyo") {
@@ -387,7 +387,7 @@ pub(crate) fn pin_tree(worktree_dir: &Path, base_commit: &str) -> Result<(String
     git(worktree_dir, &["read-tree", base_commit], &idx_env)?;
     git(worktree_dir, &["add", "-A"], &idx_env)?;
 
-    // Unstage ephemeral caches that `add -A` picked up (mirrors the Drove capture policy).
+    // Unstage ephemeral caches that `add -A` picked up (shared capture policy).
     let added =
         git_z(worktree_dir, &["diff", "--cached", "--name-only", "--diff-filter=A", "-z", base_commit], &idx_env)?;
     let cache_excluded: Vec<String> = added.into_iter().filter(|rel| is_ephemeral_cache_path(rel)).collect();
@@ -544,13 +544,13 @@ pub fn diff_patch(worktree_dir: &Path, candidate: &Candidate, paths: &[&str]) ->
 }
 
 // ---------------------------------------------------------------------------
-// Per-repository merge serialization (shared across Pair + Drove)
+// Per-repository merge serialization (shared across Pair)
 // ---------------------------------------------------------------------------
 
 /// Exclusive per-repository integration lock.
 ///
 /// The lock file lives in the repository's Git *common* dir, so every worktree of the repository
-/// (Pair worker worktrees, Drove worktrees, the owner checkout) serializes on the same file.
+/// (Pair worker worktrees, the owner checkout) serializes on the same file.
 /// Dropping the guard releases the lock; the lock file itself is deliberately left in place.
 pub struct RepoMergeGuard {
     file: Option<std::fs::File>,
@@ -693,7 +693,7 @@ pub fn merge_candidate(owner: &Path, candidate: &Candidate) -> Result<MergeOutco
     merge_candidate_guarded(owner, candidate, &guard)
 }
 
-/// Lock-holding variant of [`merge_candidate`] for callers (Drove) that already hold the
+/// Lock-holding variant of [`merge_candidate`] for callers that already hold the
 /// repository merge guard — e.g. acquired before waiting on cancellation so integration and
 /// cancellation agree on the same critical section. The guard is NOT reacquired here; the
 /// caller must hold it for `owner`'s repository.
@@ -999,12 +999,7 @@ pub fn record_manual_merge(
 
 mod revert;
 pub use revert::revert_landed;
-pub(crate) use revert::{
-    ROUND_FILE_MAX_BYTES, WorktreeState, commit_tree, drop_round_ref, git_attributes_convert, ignored_untracked_path,
-    index_digest, inspect_discard, inspect_discard_exclude_ignored, inspect_worktree_state, pin_recovery_ref,
-    pin_round_start, preview_revert, read_blob, read_round_target, read_round_target_state, round_snapshot_valid,
-    staged_index_paths, tree_diff, tree_regular_blob, unmerged_index_paths, write_round_target,
-};
+pub(crate) use revert::{inspect_discard, inspect_discard_exclude_ignored, inspect_worktree_state, preview_revert};
 
 // ---------------------------------------------------------------------------
 // Discard

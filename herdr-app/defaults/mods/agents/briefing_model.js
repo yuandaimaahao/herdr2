@@ -125,11 +125,10 @@ export function isAutoCustomName(rawName, { address, programName, programKey } =
 /**
  * Resolves display label with strict user-first precedence:
  * 1. User custom name (`herdr.name` / `custom_name`, ignoring stale auto/program names)
- * 2. Drove role/task display (`drove.display`)
- * 3. User-named tab (`tab.named && !isAutoTabName(tab)`)
- * 4. Adaptive `semantic_title` (replaces boring process name / path / tab number)
- * 5. Telling live terminal/agent title
- * 6. Fallback (`tab.name` / `program.name` / `address`)
+ * 2. User-named tab (`tab.named && !isAutoTabName(tab)`)
+ * 3. Adaptive `semantic_title` (replaces boring process name / path / tab number)
+ * 4. Telling live terminal/agent title
+ * 5. Fallback (`tab.name` / `program.name` / `address`)
  */
 export function resolveSemanticLabel(agent, rec, tab, lead, { manyInTab = false } = {}) {
   const prog = (manyInTab ? agent?.program?.name : lead?.program?.name) ?? agent?.program?.name ?? rec?.program?.name ?? "";
@@ -140,9 +139,6 @@ export function resolveSemanticLabel(agent, rec, tab, lead, { manyInTab = false 
   if (custom && String(custom).trim() && !isAutoCustomName(custom, { address: addr, programName: prog, programKey: progKey })) {
     return String(custom).trim();
   }
-
-  const droveDisplay = rec?.labels?.["drove.display"];
-  if (droveDisplay && String(droveDisplay).trim()) return String(droveDisplay).trim();
 
   const pairDisplay = rec?.labels?.["pair.display"];
   if (pairDisplay && String(pairDisplay).trim()) return String(pairDisplay).trim();
@@ -195,9 +191,6 @@ export function resolveSubAgentLabel(rec, pane = null) {
   if (custom && String(custom).trim() && !isAutoSubAgentName(custom, { address: addr, programName: prog, programKey: progKey })) {
     return String(custom).trim();
   }
-
-  const droveDisplay = rec?.labels?.["drove.display"];
-  if (droveDisplay && String(droveDisplay).trim()) return String(droveDisplay).trim();
 
   const pairDisplay = rec?.labels?.["pair.display"];
   if (pairDisplay && String(pairDisplay).trim()) return String(pairDisplay).trim();
@@ -502,7 +495,7 @@ export function summarizeBriefingButtonState({ agents = [], terminals = [], away
 
 /**
  * Builds an instant 0ms local Catch-up Briefing snapshot from desktop `agents()` + `terminals()`
- * before Core's `h2 ai briefing --json` (which adds Drove DAG impact & AI executive headline) resolves.
+ * before Core's `h2 ai briefing --json` (which adds the AI executive headline) resolves.
  */
 export function buildLocalFallbackBriefing({
   agents = [],
@@ -549,8 +542,6 @@ export function buildLocalFallbackBriefing({
         summary: micro || aiSummary || tr("Execution error needs investigation", "执行异常，建议优先排查"),
         status: "error",
         manualStatus,
-        blockedDownstreamCount: 0,
-        blockedDownstreamKeys: [],
         hasDiff: false,
       });
       continue;
@@ -572,8 +563,6 @@ export function buildLocalFallbackBriefing({
           summary: perm?.title || pendingQ?.title || aiSummary || micro || tr("Waiting for your confirmation", "等待你的输入或确认"),
           status: "blocked",
           manualStatus,
-          blockedDownstreamCount: 0,
-          blockedDownstreamKeys: [],
           permissionKind: perm?.kind ?? (aiKind || null),
           permissionTitle: perm?.title ?? null,
           hasDiff: false,
@@ -593,8 +582,6 @@ export function buildLocalFallbackBriefing({
         summary: micro || aiSummary || tr("Completed — ready to inspect diff", "已完成，可检视改动 Diff"),
         status: "done",
         manualStatus,
-        blockedDownstreamCount: 0,
-        blockedDownstreamKeys: [],
         hasDiff: true,
       });
       continue;
@@ -611,8 +598,6 @@ export function buildLocalFallbackBriefing({
         summary: micro || aiSummary || tr("Working in background", "后台推进中"),
         status: "working",
         manualStatus,
-        blockedDownstreamCount: 0,
-        blockedDownstreamKeys: [],
         hasDiff: false,
       });
       continue;
@@ -628,8 +613,6 @@ export function buildLocalFallbackBriefing({
       summary: micro || tr("Idle and ready for next prompt", "空闲中，随时可发新指令"),
       status: "idle",
       manualStatus,
-      blockedDownstreamCount: 0,
-      blockedDownstreamKeys: [],
       hasDiff: false,
     });
   }
@@ -660,8 +643,6 @@ export function buildLocalFallbackBriefing({
         summary: String(e.perm?.title || e.perm?.kind || tr("Approval needed", "需要权限审批")),
         status: "blocked",
         manualStatus: null,
-        blockedDownstreamCount: 0,
-        blockedDownstreamKeys: [],
         permissionKind: e.perm?.kind ?? null,
         permissionTitle: e.perm?.title ?? null,
         hasDiff: false,
@@ -719,7 +700,7 @@ export function buildLocalFallbackBriefing({
 }
 
 /**
- * Merges Core's `ai.briefing` result (Drove DAG impact, unread worker questions, AI headline)
+ * Merges Core's `ai.briefing` result (AI headline)
  * with live desktop agent/terminal state so statuses (including manual overrides) stay 1:1
  * in sync with the bottom-left Agents list without duplicating stale Core entries.
  */
@@ -749,7 +730,7 @@ export function mergeBriefingSnapshots(local, core) {
     if (item?.address) localBlockedAddrs.add(item.address);
   }
 
-  // Carry Core's DAG impact & diff metadata onto live desktop items without overriding their live status.
+  // Carry Core's diff metadata onto live desktop items without overriding their live status.
   const coreMetaByAddr = new Map();
   for (const list of [
     core.criticalBlockers,
@@ -768,14 +749,11 @@ export function mergeBriefingSnapshots(local, core) {
       if (!cm) return item;
       return {
         ...item,
-        blockedDownstreamCount: Math.max(item.blockedDownstreamCount ?? 0, cm.blockedDownstreamCount ?? 0),
-        blockedDownstreamKeys:
-          item.blockedDownstreamKeys?.length > 0 ? item.blockedDownstreamKeys : (cm.blockedDownstreamKeys ?? []),
         hasDiff: Boolean(item.hasDiff || cm.hasDiff),
       };
     });
 
-  // Only keep Core entries for non-address items (Drove tasks/questions) or remote addresses unknown locally.
+  // Only keep Core entries for non-address items or remote addresses unknown locally.
   const coreOnly = (items) =>
     (items ?? []).filter((item) => !item?.address || !localKnown.has(item.address));
 
@@ -808,9 +786,7 @@ export function mergeBriefingSnapshots(local, core) {
   const clusters = filteredCoreClusters.length > 0 ? filteredCoreClusters : (local?.permissionClusters ?? []);
   const clusteredAddrs = new Set(clusters.flatMap((g) => g.addresses ?? []));
 
-  const criticalBlockers = dedup(coreOnly(core.criticalBlockers), enrichLocal(local?.criticalBlockers)).sort(
-    (a, b) => (b.blockedDownstreamCount ?? 0) - (a.blockedDownstreamCount ?? 0),
-  );
+  const criticalBlockers = dedup(coreOnly(core.criticalBlockers), enrichLocal(local?.criticalBlockers));
   const pendingDecisions = dedup(coreOnly(core.pendingDecisions), enrichLocal(local?.pendingDecisions)).filter(
     (it) => !it.address || !clusteredAddrs.has(it.address),
   );

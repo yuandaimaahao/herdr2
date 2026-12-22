@@ -76,7 +76,6 @@ pub struct Core {
     pub(crate) image_due: Notify,
     pub ai: Arc<crate::ai::AiRuntime>,
     pub communication: Arc<crate::communication::CommunicationRuntime>,
-    pub drove: Arc<crate::drove::DroveRuntime>,
     pub cron: Arc<crate::cron::CronRuntime>,
     pub gateway: Arc<crate::gateway::GatewayRuntime>,
     pub im: Arc<crate::im::ImRuntime>,
@@ -248,7 +247,6 @@ impl Core {
         let ai = crate::ai::AiRuntime::open(&paths)?;
         let communication = crate::communication::CommunicationRuntime::open(&paths)?;
         communication.recovery_scan().map_err(|e| io::Error::other(e.message))?;
-        let drove = crate::drove::DroveRuntime::open(&paths, ai.clone())?;
         let cron = crate::cron::CronRuntime::open(&paths.state, &paths.config)?;
         let gateway = crate::gateway::GatewayRuntime::open(&paths.state, &paths.config)?;
         let im = crate::im::ImRuntime::start(&paths);
@@ -278,7 +276,6 @@ impl Core {
             image_due: Notify::new(),
             ai,
             communication,
-            drove,
             cron,
             gateway,
             im,
@@ -289,7 +286,6 @@ impl Core {
             self_ref: std::sync::OnceLock::new(),
         });
         let _ = core.self_ref.set(Arc::downgrade(&core));
-        core.drove.attach_core(&core);
         crate::exec::sweep_leftovers(&core.paths.state);
         let _ = crate::migration::archive_startup(&core.paths);
         core.reconcile_startup();
@@ -413,11 +409,7 @@ impl Core {
             Entry::Permission { title, outcome, .. } => Some(format!("[permission: {outcome}] {title}\n")),
             _ => None,
         };
-        st.transcripts.entry(id).or_default().push(entry.clone());
-        if let Some(wid) = st.reg.agents.get(&id).and_then(|a| a.labels.get("drove.worker")) {
-            let _ =
-                self.drove.pool_tx.send(crate::drove::pool::PoolSignal::Transcript { worker_id: wid.clone(), entry });
-        }
+        st.transcripts.entry(id).or_default().push(entry);
         self.emit(st, "transcript", id, payload);
         if let Some(chunk) = snippet
             && let Some(watchers) = st.output_watch.get_mut(&id)
@@ -597,8 +589,7 @@ impl Core {
             let Some(a) = st.reg.agents.get(&id).filter(|a| a.is_live()) else {
                 return;
             };
-            if a.labels.contains_key("drove.worker")
-                || a.pending_permission.is_some()
+            if a.pending_permission.is_some()
                 || a.pending_question.is_some()
                 || a.turn != turn_num
                 || a.inbox_len > 0
@@ -954,14 +945,6 @@ impl Core {
             let target = TargetKey::Agent(id);
             let _ = self.jobs.send(crate::notes::Job::Orphaned(target));
             crate::remote::orphaned_afar(self, st, target);
-            let _ = self.drove.pool_tx.send(crate::drove::pool::PoolSignal::SessionClosed { address: addr });
-        }
-        if let Some(wid) = st.reg.agents.get(&id).and_then(|a| a.labels.get("drove.worker")) {
-            let _ = self.drove.pool_tx.send(crate::drove::pool::PoolSignal::AgentExited {
-                worker_id: wid.clone(),
-                agent_id: id,
-                reason: reason.to_string(),
-            });
         }
         let rm = st.reg.agents.get(&id).is_some_and(|a| {
             !a.is_live()

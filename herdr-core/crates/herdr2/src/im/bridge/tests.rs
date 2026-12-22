@@ -1152,7 +1152,7 @@ fn extract_pty_delta_strips_earlier_turns_above_sent_prompt_near_bottom() {
     assert!(d1.contains("The fix is live."), "current reply lost: {d1}");
 
     // No echoed prompt at all: drain everything above the last prompt-looking line.
-    let mut stale = history.clone();
+    let mut stale = history;
     stale.push("❯ earlier question".into());
     stale.push("The fix is live.".into());
     stale.push("❯ ".into());

@@ -1283,7 +1283,7 @@ mod tests {
         assert!(d1.from_transcript);
         assert!(!d1.title_intent_fp.is_empty());
 
-        let mut with_tools_and_meta = base.clone();
+        let mut with_tools_and_meta = base;
         with_tools_and_meta.push(Entry::ToolCall {
             turn: 1,
             id: "tc1".into(),

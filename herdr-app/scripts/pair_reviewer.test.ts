@@ -818,7 +818,7 @@ test("PairDialog exposes full cursor/grok model catalog, filters live, and runs 
       if (args[0] === "pair" && args[1] === "config") {
         return { code: 0, stdout: JSON.stringify({}) };
       }
-      if (args[0] === "drove" && args[1] === "probe" && !args.includes("--refresh")) {
+      if (args[0] === "probe" && !args.includes("--refresh")) {
         // Simulate stale pre-fix cache with polluted tokens on cursor.
         return {
           code: 0,
@@ -831,7 +831,7 @@ test("PairDialog exposes full cursor/grok model catalog, filters live, and runs 
           }),
         };
       }
-      if (args[0] === "drove" && args[1] === "probe" && args.includes("--refresh")) {
+      if (args[0] === "probe" && args.includes("--refresh")) {
         return {
           code: 0,
           stdout: JSON.stringify({
@@ -878,7 +878,7 @@ test("PairDialog exposes full cursor/grok model catalog, filters live, and runs 
   expect(dialog.probingModels).toBe(false);
   expect(dialog.catalog.grok.models).toEqual(grokModels);
   expect(dialog.catalog.cursor.models).toEqual(cursorModels);
-  expect(h2Calls.some((a) => a[0] === "drove" && a[1] === "probe" && a.includes("--refresh"))).toBe(true);
+  expect(h2Calls.some((a) => a[0] === "probe" && a.includes("--refresh"))).toBe(true);
 
   // Open dropdown for `grok`: all 4 models render + count badge shows `4`.
   dialog.selectAgent("grok");

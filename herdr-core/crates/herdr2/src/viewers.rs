@@ -342,6 +342,15 @@ impl Core {
         } else if is_live && change.status && (needs_initial_title || is_working) {
             self.spawn_pty_digest_ai_locked(st, id, std::time::Duration::from_secs(5), None);
         }
+        let available = st.pty_reg.terminals.get(&id).is_some_and(|t| {
+            t.is_live()
+                && t.pending_permission.is_none()
+                && t.pending_question.is_none()
+                && t.status.as_ref().is_none_or(|s| matches!(s.state.as_str(), "idle" | "done"))
+        });
+        if available && (change.turn_ended || change.status) {
+            self.maybe_queue_communication_drain(&crate::terminals::address(id));
+        }
         crate::pty_adapters::on_pty_status_transition(self, st, id, &change);
     }
 

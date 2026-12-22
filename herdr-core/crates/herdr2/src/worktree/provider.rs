@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Workspace provider v1. Only the owner can select an executable. Worker directories
 //! have an adjacent routing record, never an executable discovered by walking up.
 use super::{ChangedFile, visibility::LiveDiff};
@@ -387,14 +388,14 @@ fn overlay_digest(
                 let target = fs::read_link(&path).map_err(|e| e.to_string())?;
                 format!("link:{}", target.to_str().ok_or("invalid link path")?)
             } else if meta.is_file() {
-                crate::drove::crypto::sha256_hex(&fs::read(&path).map_err(|e| e.to_string())?)
+                crate::crypto::sha256_hex(&fs::read(&path).map_err(|e| e.to_string())?)
             } else {
                 return Err("unsupported provider overlay entry".into());
             };
             entries.insert(path, digest);
         }
     }
-    Ok(crate::drove::crypto::sha256_hex(&serde_json::to_vec(&entries).map_err(|e| e.to_string())?))
+    Ok(crate::crypto::sha256_hex(&serde_json::to_vec(&entries).map_err(|e| e.to_string())?))
 }
 
 /// Return false for providers without mapped roots, which use flat file coverage instead.

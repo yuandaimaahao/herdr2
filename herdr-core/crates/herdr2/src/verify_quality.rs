@@ -1,6 +1,7 @@
+#![allow(dead_code)]
 //! Shared reading of a verification command's output.
 //!
-//! Drove rejects an exit-0 libtest run whose filter matched nothing.
+//! Verification rejects an exit-0 libtest run whose filter matched nothing.
 //! A timeout, cancellation, missing command, or that filtered-out run is not evidence
 //! of a code defect, so it must not start a repair or let a Breaker claim one.
 

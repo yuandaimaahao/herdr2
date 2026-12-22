@@ -527,10 +527,6 @@ fn acp_subagents_do_not_auto_mount_tabs_by_default() {
     assert!(crate::window::is_acp_subagent(&acp_subagent));
     assert!(!crate::window::should_auto_mount_acp(&acp_subagent));
 
-    let drove_worker = json!({ "address": "a4", "state": "live", "parent": null, "labels": { "drove.worker": "wrk_1" } });
-    assert!(crate::window::is_acp_subagent(&drove_worker));
-    assert!(!crate::window::should_auto_mount_acp(&drove_worker));
-
     let explicit_mounted = json!({ "address": "a2", "state": "live", "parent": "t1", "labels": { "herdr.space": "sp1", "herdr.parked": "" } });
     assert!(crate::window::should_auto_mount_acp(&explicit_mounted));
 
@@ -574,7 +570,7 @@ fn agent_trash_restore_and_purge(cx: &mut gpui::TestAppContext) {
             "state": "live",
             "keep": true,
             "cwd": "/tmp",
-            "labels": { "herdr.space": "space", "herdr.tab": "tb2", "herdr.name": "coder", "drove.display": "Summarizer" }
+            "labels": { "herdr.space": "space", "herdr.tab": "tb2", "herdr.name": "coder" }
         }));
         this.live.insert("a2".into(), json!({
             "address": "a2",
@@ -600,7 +596,6 @@ fn agent_trash_restore_and_purge(cx: &mut gpui::TestAppContext) {
         assert_eq!(trash[0]["custom_name"], json!("coder"));
         assert_eq!(trash[0]["semantic_title"], json!("生成单日工作总结"));
         assert_eq!(trash[0]["micro_summary"], json!("已生成 16 条提交总结"));
-        assert_eq!(trash[0]["drove_display"], json!("Summarizer"));
         assert_eq!(trash[0]["model"], json!("gpt-5.4"));
 
         // Simulate an older persisted trash entry missing semantic_title/micro_summary; sync_trashed_agents must backfill it.

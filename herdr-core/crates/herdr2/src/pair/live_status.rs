@@ -382,13 +382,19 @@ fn task_view(core: &Core, view: &PairBindingView) -> Option<super::types::PairTa
     })
 }
 
+/// True once context usage reaches the warm-reuse ceiling percentage.
+fn context_at_limit(used: u64, size: u64) -> bool {
+    const WARM_CONTEXT_MAX_PCT: u64 = 65;
+    size != 0 && u128::from(used) * 100 >= u128::from(size) * u128::from(WARM_CONTEXT_MAX_PCT)
+}
+
 /// Only use a current reading. Cumulative billing from an older process is not a live window.
 pub(super) fn context_full(st: &State, target: TargetKey) -> bool {
     let usage = match target {
         TargetKey::Agent(id) => st.reg.agents.get(&id).and_then(|a| a.context_usage),
         TargetKey::Terminal(id) => inspect_live_pty_screen(st, id).1,
     };
-    usage.is_some_and(|u| crate::drove::router::context_at_limit(u.used, u.size))
+    usage.is_some_and(|u| context_at_limit(u.used, u.size))
 }
 
 pub(super) fn inspect_live_pty_screen(

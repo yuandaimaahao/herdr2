@@ -152,11 +152,11 @@ herdr2 shot ./window-preview.png
 
 ## 4. 隔离沙盒与 AI 自动化 QA 自检（开发者/贡献者指南）
 
-如果你正在二次开发 Herdr2、编写自定义 Mod，或者想在提交代码前验证全链路回归，Herdr2 仓库内置了一套**完全隔离的 AI 自动化测试与回归框架**（`qa/` + `scripts/qa/`，当前活体目录覆盖 **20 项核心特性 / 98 条分层测试用例**）。
+如果你正在二次开发 Herdr2、编写自定义 Mod，或者想在提交代码前验证全链路回归，Herdr2 仓库内置了一套**完全隔离的 AI 自动化测试与回归框架**（`qa/` + `scripts/qa/`，当前活体目录覆盖 **23 项核心特性 / 105 条分层测试用例**）。
 
 ### 为什么「零污染」？
 
-所有沙盒测试通过 `scripts/qa/sandbox.sh` 运行，会在 `/var/tmp/herdr2-qa-<name>` 下创建完全独立的 `H2_SESSION`、`XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`HERDR2_APP_HOME`、独立 `Xvfb` 虚拟显示器与随机 `H2_DROVE_PORT`，并主动清除宿主环境变量，**绝对不会影响你当前正在使用的日常 Herdr2 窗口与 `h2` 会话**。
+所有沙盒测试通过 `scripts/qa/sandbox.sh` 运行，会在 `/var/tmp/herdr2-qa-<name>` 下创建完全独立的 `H2_SESSION`、`XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`HERDR2_APP_HOME` 与独立 `Xvfb` 虚拟显示器，并主动清除宿主环境变量，**绝对不会影响你当前正在使用的日常 Herdr2 窗口与 `h2` 会话**。
 
 ### 常用 QA 命令速查
 
@@ -168,13 +168,13 @@ python3 scripts/qa/sync_check.py --drift
 cd herdr-app && bun test scripts/*.test.ts
 
 # 3. 一键跑完整分层自动化测试：
-#    L0（静态检查与单测）+ L1（Core CLI 会话/通信协议/Pair/Cron/权限/快照/迁移/Drove）
-#    + L2（无头 GPUI 桌面端实跑与截图）+ L3（无头 Chrome 探针验证 Drove Web）
-python3 scripts/qa/runner.py --tier L0,L1,L2,L3
+#    L0（静态检查与单测）+ L1（Core CLI 会话/通信协议/Pair/Cron/权限/快照/迁移）
+#    + L2（无头 GPUI 桌面端实跑与截图）
+python3 scripts/qa/runner.py --tier L0,L1,L2
 
 # 4. 手动操作一个隔离沙盒复现问题并截屏取证，结束后彻底清理
 HERDR2_QA_SANDBOX=my-repro bash scripts/qa/sandbox.sh app-up
-HERDR2_QA_SANDBOX=my-repro bash scripts/qa/sandbox.sh app do app.settings '{"section":"drove"}'
+HERDR2_QA_SANDBOX=my-repro bash scripts/qa/sandbox.sh app do app.settings '{"section":"ai"}'
 HERDR2_QA_SANDBOX=my-repro bash scripts/qa/sandbox.sh app shot /tmp/repro.png
 HERDR2_QA_SANDBOX=my-repro bash scripts/qa/sandbox.sh clean
 ```
@@ -185,10 +185,10 @@ HERDR2_QA_SANDBOX=my-repro bash scripts/qa/sandbox.sh clean
 
 ## 结语
 
-至此，你已经完整掌握了 Herdr2 从基础终端工作区、右侧五大研发面板、CLI 会话双视图与 `/pair` 副手协同、提示词润色与预测、上下文接力与 Git 快照回滚，到 Drove 多智能体编排、SSH 多机合一、飞书 IM 扫码桥接与深度定制的全套能力。
+至此，你已经完整掌握了 Herdr2 从基础终端工作区、右侧五大研发面板、CLI 会话双视图与 `/pair` 副手协同、提示词润色与预测、上下文接力与 Git 快照回滚，到 SSH 多机合一、飞书 IM 扫码桥接与深度定制的全套能力。
 
 遇到任何不确定的快捷键或命令时，记得随时按下 **`Ctrl+Shift+P`** 搜索命令面板，或在终端中运行 **`h2 --help`** 与 **`herdr2 commands`**。祝开发愉快！
 
 ---
 
-**上一篇**：[← 05. Drove 多智能体 DAG 编排](./05-drove-orchestration.md) ｜ [返回手册首页](./README.md)
+**上一篇**：[← 04. 全局 Core AI、润色与预测、接力与快照](./04-handoff-checkpoints-and-ai.md) ｜ [返回手册首页](./README.md)

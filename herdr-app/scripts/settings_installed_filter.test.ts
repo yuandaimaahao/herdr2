@@ -46,16 +46,16 @@ const Settings = new Function(
     .replace("export default class Settings", "class Settings") + "\nreturn Settings;",
 )(...args);
 
-test("droveFixAgentOptions and aiUpdateAgentOptions never list uninstalled agents", () => {
+test("probeFixAgentOptions and aiUpdateAgentOptions never list uninstalled agents", () => {
   const view = new Settings();
-  view.droveMachine = "gpu-box";
-  view.droveFixKnownAgents = {
+  view.probeMachine = "gpu-box";
+  view.knownAgentsByMachine = {
     "gpu-box": [
       { key: "claude", name: "Claude Code", installed: true, run: ["claude"] },
       { key: "qoder", name: "Qoder", installed: false, run: ["qodercli"] },
     ],
   };
-  view.droveData = {
+  view.probeData = {
     agents: {
       fullProbe: true,
       agents: [
@@ -64,7 +64,7 @@ test("droveFixAgentOptions and aiUpdateAgentOptions never list uninstalled agent
       ],
     },
   };
-  expect(view.droveFixAgentOptions().map((o: any) => o.id)).toEqual(["claude", "codex"]);
+  expect(view.probeFixAgentOptions().map((o: any) => o.id)).toEqual(["claude", "codex"]);
 
   // AI Update inspects the local machine only; uninstalled local probes stay hidden too.
   const local = new Settings();
@@ -72,7 +72,7 @@ test("droveFixAgentOptions and aiUpdateAgentOptions never list uninstalled agent
     { id: "claude", installed: true, models: ["claude-opus-4-6"] },
     { id: "kimi", installed: false, models: [] },
   ];
-  local.droveFixKnownAgents = {
+  local.knownAgentsByMachine = {
     __local__: [
       { key: "claude", name: "Claude Code", installed: true, run: ["claude"] },
       { key: "kimi", name: "Kimi", installed: false, run: ["kimi"] },
@@ -82,7 +82,7 @@ test("droveFixAgentOptions and aiUpdateAgentOptions never list uninstalled agent
 
   // With nothing installed anywhere, the fallback catalog (all uninstalled) yields no options.
   const bare = new Settings();
-  bare.droveFixKnownAgents = {};
+  bare.knownAgentsByMachine = {};
   expect(bare.aiUpdateAgentOptions()).toEqual([]);
 });
 
@@ -117,28 +117,4 @@ test("installSkills with zero targets and installedCount reports a clean skipped
   } finally {
     disk.hcHandler = undefined;
   }
-});
-
-test("nextCandidateAgent only ever picks installed agents", () => {
-  const view = new Settings();
-  view.droveData = {
-    agents: {
-      fullProbe: true,
-      agents: [
-        { id: "qoder", installed: false, models: [] },
-        { id: "claude", installed: true, models: [] },
-        { id: "codex", installed: true, models: [] },
-      ],
-    },
-  };
-  // The uninstalled qoder is first in the probe list but is never chosen.
-  expect(view.nextCandidateAgent([])).toBe("claude");
-  expect(view.nextCandidateAgent([{ agent: "claude" }])).toBe("codex");
-  // All installed agents used: reuses an installed one instead of falling back to qoder.
-  expect(view.nextCandidateAgent([{ agent: "claude" }, { agent: "codex" }])).toBe("claude");
-
-  // Nothing installed at all: keeps the "codex" default rather than surfacing an uninstalled agent.
-  const none = new Settings();
-  none.droveData = { agents: { fullProbe: true, agents: [{ id: "qoder", installed: false, models: [] }] } };
-  expect(none.nextCandidateAgent([])).toBe("codex");
 });

@@ -1,6 +1,6 @@
 # Pair 派单、自验与接管交付方案
 
-本方案更新[原实施计划](pair-optimization-plan.md)中 P05、P06 和 P11 的交付流程。范围限于 Pair。Drove 继续使用自己的验证与审批策略。
+本方案更新[原实施计划](pair-optimization-plan.md)中 P05、P06 和 P11 的交付流程。范围限于 Pair。
 
 ## 职责
 

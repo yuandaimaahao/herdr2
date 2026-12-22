@@ -1,0 +1,171 @@
+suite: 05-core-ai
+cases:
+- id: TC-CORE-054
+  feature: F12
+  title: Agent/Model 探测与 Core AI 配置安全存储 (agents.probe, ai.status, ai.settings.set, ai.test)
+  tier: L1-core-isolated
+  mode: scripted
+  priority: P0
+  platforms:
+  - linux
+  - macos
+  - windows
+  covers:
+    rpc:
+    - agents.probe
+    - ai.status
+    - ai.settings.set
+    - ai.test
+    cli:
+    - h2 probe
+    - h2 probe --refresh
+    - h2 ai status
+    - h2 ai settings-set
+    - h2 ai test
+    app_commands: []
+    mods: []
+    frames: []
+  preconditions:
+  - Local mock OpenAI-compatible HTTP endpoint and fake ACP adapter fixture.
+  steps:
+  - Run `h2 probe --json` / `agents.probe` and verify `ProbeSnapshot` includes `probedAt`, `fullProbe`, and `agents` with installed CLI/ACP presets and discovered models.
+  - Run `h2 probe --refresh --json` and verify the refreshed snapshot keeps the same structure.
+  - Apply AI endpoint config with a temporary JSON file via `ai.settings.set` / `h2 ai settings-set --file tmp.json --consume`; inspect `ai.status` and `ai.test`.
+  oracles:
+  - '`--consume` deletes `tmp.json` immediately after reading.'
+  - Raw API key never appears in config JSON or `ai.status` response; `ai.key` has `0600` permissions.
+  - '`agents.probe` returns structured `ProbeSnapshot.agents`; `ai.test` reports the mock endpoint reachable.'
+  ai_probe_hints:
+  - 'Verify `agents.probe` with `refresh: true` re-discovers installed agents and models.'
+- id: TC-CORE-055
+  feature: F12
+  title: Core AI 运行时配置、KV-Cache >1024 Prefix 与熔断器 (ai.status, ai.settings.set, ai.test, ai.probe_prompt_mode, ai.complete)
+  tier: L1-core-isolated
+  mode: scripted
+  priority: P0
+  platforms:
+  - linux
+  - macos
+  - windows
+  covers:
+    rpc:
+    - ai.status
+    - ai.settings.set
+    - ai.models
+    - ai.test
+    - ai.probe_prompt_mode
+    - ai.complete
+    cli:
+    - h2 ai status
+    - h2 ai settings-set
+    - h2 ai models
+    - h2 ai test
+    - h2 ai probe-prompt-mode
+    app_commands: []
+    mods: []
+    frames: []
+  preconditions:
+  - Local mock OpenAI HTTP server recording request system prompts and simulating 200 OK and 500 error bursts.
+  steps:
+  - Configure AI endpoint via `ai.settings.set` (`--consume`) and verify `ai.status` and `ai.test`.
+  - Run `ai.probe_prompt_mode`, then call `ai.complete` twice with identical parameters to check TTL cache deduplication and KV-cache prefix stability (>1024 tokens).
+  - Trigger repeated HTTP 500 errors from mock server to trip the circuit breaker and inspect `ai.status`.
+  oracles:
+  - Shared control-plane system prompt (>1024 tokens) stays byte-immutable across requests; second identical `ai.complete` hits TTL cache.
+  - Circuit breaker opens cleanly on failure burst and surfaces state in `ai.status`.
+  ai_probe_hints:
+  - Verify `ai.settings.set` stores secret in `0600` file rather than `ai.json`.
+- id: TC-CORE-056
+  feature: F12
+  title: Core AI 智能辅助 RPC 全集验证 (classify_terminal_state, handoff_recommend, briefing, summarize, commit_message, polish)
+  tier: L1-core-isolated
+  mode: scripted
+  priority: P0
+  platforms:
+  - linux
+  - macos
+  - windows
+  covers:
+    rpc:
+    - ai.classify_terminal_state
+    - ai.handoff_recommend
+    - ai.briefing
+    - ai.summarize_agent
+    - ai.commit_message
+    - ai.polish_prompt
+    cli:
+    - h2 ai handoff-recommend
+    - h2 ai briefing
+    - h2 ai summarize-agent
+    - h2 ai commit-message
+    - h2 ai polish-prompt
+    app_commands: []
+    mods: []
+    frames: []
+  preconditions:
+  - Local mock OpenAI HTTP server returning deterministic JSON payloads; live fake ACP agent `a1` and PTY terminal `t1` in temp Git repo with uncommitted diff.
+  steps:
+  - Invoke `ai.classify_terminal_state` on `t1` screen tail.
+  - 'Invoke `ai.handoff_recommend` (`source: ''a1''`), `ai.briefing` (both AI and `--no-ai`), `ai.summarize_agent` (`a1` with/without `--no-ai`), `ai.commit_message`, and `ai.polish_prompt`.'
+  oracles:
+  - All 6 `ai.*` helper RPCs return schema-valid responses.
+  - '`--no-ai` deterministic fallback works offline without hitting mock server.'
+  ai_probe_hints:
+  - 'Test `ai.polish_prompt` with `kind: ''cli''` vs `kind: ''acp''` and non-empty `context`.'
+- id: TC-CORE-057
+  feature: F12
+  title: L4 实模验证：Core AI Briefing 与提示词润色真实模型链路 (Live LLM ai.briefing + ai.polish_prompt)
+  tier: L4-live-llm
+  mode: ai-exploratory
+  priority: P2
+  platforms:
+  - linux
+  - macos
+  - windows
+  covers:
+    rpc:
+    - ai.briefing
+    - ai.polish_prompt
+    cli:
+    - h2 ai briefing
+    - h2 ai polish-prompt
+    app_commands: []
+    mods: []
+    frames: []
+  preconditions:
+  - Live ACP agents and configured Core AI endpoint in isolated environment.
+  steps:
+  - Run `h2 ai briefing` against a live ACP session and `h2 ai polish-prompt` on a sample CLI/ACP prompt.
+  oracles:
+  - '`ai.briefing` summarizes the live session accurately and `ai.polish_prompt` returns a schema-valid polished prompt.'
+  ai_probe_hints:
+  - Skip automatically if live AI key or ACP credentials are unavailable.
+- id: TC-CORE-061
+  feature: F12
+  title: Core AI 上下文提示词预测与草稿补全 (ai.predict_prompt next_turn & inline draft completion)
+  tier: L1-core-isolated
+  mode: scripted
+  priority: P0
+  platforms:
+  - linux
+  - macos
+  - windows
+  covers:
+    rpc:
+    - ai.predict_prompt
+    cli:
+    - h2 ai predict-prompt
+    app_commands: []
+    mods: []
+    frames: []
+  preconditions:
+  - Isolated `herdr2` daemon with mock OpenAI-compatible HTTP endpoint returning deterministic suggestion arrays, plus live ACP agent `a1` and PTY CLI session `t1`.
+  steps:
+  - 'Call `ai.predict_prompt` with empty `draft` on `target: ''a1''` (`agentKind: ''acp''`) and `target: ''t1''` (`agentKind: ''cli''`) to test `next_turn` prediction (`maxSuggestions: 3`, `language: ''zh-CN''` and `''en''`).'
+  - 'Call `ai.predict_prompt` with non-empty `draft: ''run cargo test and ''` to test inline `complete` mode.'
+  - 'Repeat identical call with `bypassCache: false` vs `bypassCache: true` to verify TTL cache hit and explicit refresh.'
+  oracles:
+  - '`ai.predict_prompt` returns schema-valid suggestions (`verify`/`fix`/`commit`/`complete` kinds) grounded in recent session context.'
+  - '`bypassCache: false` deduplicates repeated requests via TTL cache, whereas `bypassCache: true` forces a fresh upstream completion.'
+  ai_probe_hints:
+  - Verify `ai.predict_prompt` degrades cleanly with structured error when Core AI is unconfigured or circuit-broken.

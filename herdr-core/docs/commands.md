@@ -59,6 +59,7 @@ Non-agent and files
   file read|write|edit <path> read or atomically edit a file
   machine add|ls|update|rm    manage remote machines over SSH
   ai status|test|briefing     inspect and use the shared Core AI assistant
+  probe [--refresh]           probe installed ACP agents and discover models
   cron ...                    schedule recurring or one-shot CLI work
   im ...                      manage native messaging bots
   gateway ...                 manage remote gateway devices
@@ -101,7 +102,7 @@ Commands:
   test               Test the shared Core AI assistant URL and API key
   probe-prompt-mode  Clear prior prompt-cache detection records, set prompt mode to auto, and re-detect shared-prefix vs compact mode
   handoff-recommend  Recommend a complementary target provider, handoff mode, and note for an upstream session
-  briefing           Aggregate local & remote agents and Drove runs into a priority catch-up briefing
+  briefing           Aggregate local & remote agents into a priority catch-up briefing
   summarize-agent    Generate or refresh a concise semantic title and progress micro-summary for an agent or terminal
   commit-message     Generate a concise Git commit message for uncommitted changes using Core AI
   polish-prompt      Polish a rough user prompt into a clearer, more structured prompt for an ACP or CLI agent
@@ -116,7 +117,7 @@ Options:
 ## h2 ai briefing
 
 ```text
-Aggregate local & remote agents and Drove runs into a priority catch-up briefing
+Aggregate local & remote agents into a priority catch-up briefing
 
 Usage: h2 ai briefing [OPTIONS]
 
@@ -359,6 +360,8 @@ Options:
       --kind <KIND>                
       --path-or-ref <PATH_OR_REF>  
       --content <CONTENT>          
+      --content-file <PATH>        Read artifact content from a file instead of --content
+      --stdin                      Read artifact content from stdin instead of --content
       --sha256 <SHA256>            
       --expires-at <EXPIRES_AT>    
       --id <ID>                    
@@ -2224,6 +2227,10 @@ Options:
           
       --body <BODY>
           JSON body. Plain text is wrapped as {"text": ...}
+      --body-file <PATH>
+          Read the message body from a file instead of --body
+      --stdin
+          Read the message body from stdin instead of --body
       --allow-queue
           Keep the message queued when the recipient session is unavailable
       --compact
@@ -3419,6 +3426,20 @@ Options:
   -h, --help          Print help
 ```
 
+## h2 probe
+
+```text
+Probe installed ACP agents and discover their available models and efforts
+
+Usage: h2 probe [OPTIONS]
+
+Options:
+      --json          JSON output even in a terminal
+      --refresh       Force a full ACP handshake probe instead of using the cached snapshot
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
 ## h2 put
 
 ```text
@@ -3893,6 +3914,8 @@ Options:
       --actor <ACTOR>      
       --status <STATUS>    
       --body <BODY>        
+      --body-file <PATH>   Read the task update JSON payload from a file instead of --body
+      --stdin              Read the task update JSON payload from stdin instead of --body
       --compact            Bounded one-line summary output
   -h, --help               Print help
 ```

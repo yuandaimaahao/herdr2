@@ -70,12 +70,6 @@ jobs:
         with:
           version: 0.16.0
 
-      - name: Build drove-web bundle
-        working-directory: drove-web
-        run: |
-          npm ci
-          npm run build
-
       - name: Build herdr-core & herdr-app + macOS DMG
         if: runner.os == 'macOS'
         env:

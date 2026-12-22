@@ -459,7 +459,7 @@ pub(super) fn discover_local_model_in_homes(agent_id: &str, homes: &[PathBuf]) -
                 if let Ok(text) = std::fs::read_to_string(home.join(".gemini/antigravity-cli/settings.json"))
                     && let Ok(val) = serde_json::from_str::<Value>(&text)
                     && let Some(raw_m) = val["model"].as_str().or_else(|| val["model"]["name"].as_str())
-                    && let Some(norm) = crate::drove::probe::normalize_agy_model_id(raw_m)
+                    && let Some(norm) = crate::probe::normalize_agy_model_id(raw_m)
                     && let Some(m) = normalize_model_value(&norm)
                 {
                     return Some(m);
@@ -730,7 +730,6 @@ pub(super) fn resolve_acp_session_meta(
     let tmpl = a.template.as_deref().and_then(|name| crate::templates::load(&core.paths, name).ok().flatten());
     let custom_argv = a.agent.as_deref().and_then(|k| custom_agents.get(k));
     let pair_main_labels = lookup_pair_sub_main_labels(st, &a.labels);
-    let drove_worker = core.drove.store.find_worker_by_h2_agent(&a.address);
 
     let unwrapped_argv = crate::pty_adapters::unwrap_shell_cli_argv(&a.argv);
     let agent_type = a
@@ -757,9 +756,6 @@ pub(super) fn resolve_acp_session_meta(
                 .and_then(|l| l.get("pair.agent"))
                 .and_then(|s| crate::providers::canonical_agent_key(s))
                 .map(String::from)
-        })
-        .or_else(|| {
-            drove_worker.as_ref().and_then(|w| crate::providers::canonical_agent_key(&w.agent)).map(String::from)
         })
         .or_else(|| {
             // Preserve explicit user-defined `[agents]` key from `config.toml` when configured.
@@ -789,7 +785,6 @@ pub(super) fn resolve_acp_session_meta(
         .or(env_model)
         .or_else(|| tmpl.as_ref().and_then(|t| t.model.as_deref()).and_then(normalize_model_value))
         .or_else(|| pair_main_labels.and_then(|l| l.get("pair.model")).and_then(|m| normalize_model_value(m)))
-        .or_else(|| drove_worker.as_ref().and_then(|w| w.model.as_deref()).and_then(normalize_model_value))
         .or_else(|| agent_type.as_deref().and_then(|at| discover_local_model_in_homes(at, &homes)));
 
     let embedded_effort = a
@@ -810,7 +805,6 @@ pub(super) fn resolve_acp_session_meta(
         .or(embedded_effort)
         .or(env_effort)
         .or_else(|| pair_main_labels.and_then(|l| l.get("pair.effort")).and_then(|e| normalize_effort_str(e)))
-        .or_else(|| drove_worker.as_ref().and_then(|w| w.effort.map(|e| e.as_str().to_string())))
         .or_else(|| agent_type.as_deref().and_then(|at| discover_local_effort_in_homes(at, &homes)));
 
     ResolvedSessionMeta { agent_type, model, effort, cwd: non_empty_cwd(Some(&a.cwd)) }

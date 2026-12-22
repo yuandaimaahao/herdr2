@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
-import { UI_FEATURES, isDroveSkillId } from "../defaults/shared/ui_features.js";
 
 // What a click in the Settings window writes to settings.json, without a window or a core.
 async function loadBundledSettingsSource(): Promise<string> {
@@ -31,8 +30,6 @@ const disk: {
   hcHandler?: (args: string[]) => Promise<any>;
 } = { raw: null, writes: 0, toasts: [] };
 const values: Record<string, any> = {
-  UI_FEATURES,
-  isDroveSkillId,
   View: class {},
   home: () => "/home/tester",
   appHome: () => "/home",
@@ -115,9 +112,9 @@ test("a settings.json that can't be read, or an edit that throws, says why", asy
   expect(thrown.toasts).toEqual([{ title: "Cannot read settings.json", body: "no such section", level: "error" }]);
 });
 
-test("drove probedModelsFor normalizes string arrays and object entries without duplicates", () => {
+test("probedModelsFor normalizes string arrays and object entries without duplicates", () => {
   const view = new Settings();
-  view.droveData = {
+  view.probeData = {
     agents: {
       agents: [
         { id: "claude", installed: true, models: ["claude-sonnet-4-6", "claude-opus-4-6", "claude-sonnet-4-6"] },
@@ -137,90 +134,40 @@ test("drove probedModelsFor normalizes string arrays and object entries without 
 
 test("aiAvailableModels merges endpoint models from test results and daemon status cleanly", () => {
   const view = new Settings();
-  view.droveData = {
-    aiStatus: { availableModels: ["deepseek-chat", "deepseek-reasoner"] },
-  };
-  view.droveTestResult = {
+  view.aiStatus = { availableModels: ["deepseek-chat", "deepseek-reasoner"] };
+  view.aiModelsResult = { models: ["deepseek-chat", "gpt-4o-mini"] };
+  view.aiTestResult = {
     ok: true,
     discoveredModel: "gpt-4o-mini",
     availableModels: ["gpt-4o-mini", "deepseek-chat"],
   };
-  expect(view.aiAvailableModels()).toEqual(["gpt-4o-mini", "deepseek-chat", "deepseek-reasoner"]);
+  expect(view.aiAvailableModels()).toEqual(["deepseek-chat", "gpt-4o-mini", "deepseek-reasoner"]);
 });
 
-test("roleChain and applyRoleChain support 4+ agents, reordering, and primary promotion", () => {
-  const view = new Settings();
-  const role: any = {
-    primary: { agent: "claude", model: "claude-opus-4-6", effort: "high" },
-    fallbacks: [
-      { agent: "codex", model: "gpt-5.4", effort: "high" },
-      { agent: "agy", model: null, effort: "medium" },
-      { agent: "opencode", model: "claude-sonnet-4-6", effort: "low" },
-    ],
-  };
-
-  const chain = view.roleChain(role);
-  expect(chain.map((c: any) => c.agent)).toEqual(["claude", "codex", "agy", "opencode"]);
-
-  // Promote #3 (agy) to #1
-  const reordered = [chain[2], chain[0], chain[1], chain[3]];
-  view.applyRoleChain(role, reordered);
-  expect(role.primary).toEqual({ agent: "agy", model: null, effort: "medium" });
-  expect(role.fallbacks.map((c: any) => c.agent)).toEqual(["claude", "codex", "opencode"]);
-
-  // Remove #1 -> #2 (claude) becomes new primary, remaining fallbacks preserved
-  view.applyRoleChain(role, reordered.slice(1));
-  expect(role.primary).toEqual({ agent: "claude", model: "claude-opus-4-6", effort: "high" });
-  expect(role.fallbacks.map((c: any) => c.agent)).toEqual(["codex", "opencode"]);
-});
-
-test("maybeAutoProbeDrove reuses saved fullProbe models without re-probing", () => {
+test("maybeAutoProbe reuses saved fullProbe models without re-probing", () => {
   const view = new Settings();
   let calls = 0;
-  view.probeDroveAgents = () => {
+  view.probeAgents = () => {
     calls++;
   };
-  view.droveMachine = "local";
-  view.droveData = {
+  view.probeMachine = "local";
+  view.probeData = {
     agents: { fullProbe: true, agents: [{ id: "claude", installed: true, models: ["claude-opus-4-6"] }] },
   };
-  view.maybeAutoProbeDrove({ notify() {} });
+  view.maybeAutoProbe({ notify() {} });
   expect(calls).toBe(0);
 
-  view.droveMachine = "wsl";
-  view.droveData = {
+  view.probeMachine = "wsl";
+  view.probeData = {
     agents: { fullProbe: false, agents: [{ id: "claude", installed: true, models: [] }] },
   };
-  view.maybeAutoProbeDrove({ notify() {} });
+  view.maybeAutoProbe({ notify() {} });
   expect(calls).toBe(1);
-});
-
-test("drove settings hides drove section by default while preserving definition and codex fast flag", () => {
-  expect(source).not.toContain('{ id: "drove", title: "Drove", zh: "Drove", icon: "layers" }');
-  expect(UI_FEATURES.drove).toBe(false);
-  expect(source).not.toContain("st-feedback");
-  expect(source).not.toContain("Send feedback");
-
-  const view = new Settings();
-  expect(view.isSectionVisible("drove")).toBe(false);
-  expect(view.isSectionVisible("agents")).toBe(true);
-  const role: any = {
-    primary: { agent: "codex", model: "gpt-6.1-sol", effort: "high", fast: true },
-    fallbacks: [{ agent: "claude", model: null, effort: "high", fast: false }],
-  };
-  const chain = view.roleChain(role);
-  expect(chain).toEqual([
-    { agent: "codex", model: "gpt-6.1-sol", effort: "high", fast: true, strengths: [] },
-    { agent: "claude", model: null, effort: "high", strengths: [] },
-  ]);
-  view.applyRoleChain(role, chain);
-  expect(role.primary).toEqual({ agent: "codex", model: "gpt-6.1-sol", effort: "high", fast: true });
-  expect(role.fallbacks).toEqual([{ agent: "claude", model: null, effort: "high" }]);
 });
 
 test("cursor context sizing preserves context field and falls back by model family", () => {
   const view = new Settings();
-  view.droveData = {
+  view.probeData = {
     agents: {
       agents: [
         {
@@ -237,19 +184,11 @@ test("cursor context sizing preserves context field and falls back by model fami
   expect(view.cursorContextChoicesFor("grok-4.7")).toEqual(["256k", "500k"]);
   expect(view.cursorContextChoicesFor("claude-opus-5-5")).toEqual(["300k", "1m"]);
 
-  const role: any = {
-    primary: { agent: "cursor", model: "grok-4.7", effort: "high", context: "500k" },
-    fallbacks: [{ agent: "agy", model: "gemini-4-carbon-high", effort: "high" }],
-  };
-  const chain = view.roleChain(role);
-  expect(chain[0]).toEqual({ agent: "cursor", model: "grok-4.7", effort: "high", context: "500k", strengths: [] });
-  view.applyRoleChain(role, chain);
-  expect(role.primary).toEqual({ agent: "cursor", model: "grok-4.7", effort: "high", context: "500k" });
 });
 
 test("cursor modelHasEmbeddedEffort detects built-in effort slugs and variants while allowing base models", () => {
   const view = new Settings();
-  view.droveData = {
+  view.probeData = {
     agents: {
       agents: [
         {
@@ -320,95 +259,6 @@ test("ai assistant parameter helpers format effort and parse context/maxTokens i
   expect(view.parseAiMaxTokensInput("200000")).toBe(131072);
   expect(view.parseAiMaxTokensInput("not-a-number")).toBeNull();
   expect(view.parseAiMaxTokensInput("-100")).toBeNull();
-});
-
-test("aiConfigureDroveRoles probes agents & models before calling roles-ai-config when cache is missing", async () => {
-  const view = new Settings();
-  const order: string[] = [];
-  view.droveMachine = null;
-  view.droveData = {
-    config: { roles: { coder: { primary: { agent: "claude", model: null, effort: "high" } } }, ai: { model: "m1" } },
-    agents: { fullProbe: false, agents: [{ id: "claude", installed: true, models: [] }] },
-  };
-  view.droveAiRolePromptInput = { value: () => "prefer claude" };
-  view.droveUrlInput = { value: () => "http://127.0.0.1:3425/v1" };
-  view.droveKeyInput = { value: () => "" };
-  view.droveHcJson = async (args: string[]) => {
-    order.push(args.join(" "));
-    if (args[1] === "probe") {
-      return {
-        fullProbe: true,
-        agents: [{ id: "claude", installed: true, models: ["claude-opus-4-6"] }],
-      };
-    }
-    throw new Error(`unexpected hc call: ${args.join(" ")}`);
-  };
-  view.droveCallWithJsonFile = async (args: string[], payload: any) => {
-    order.push(`${args.join(" ")}:${payload.mode}`);
-    expect(view.hasCachedAgentModels()).toBe(true);
-    return { ok: true, modelUsed: "m1", latencyMs: 12, settings: view.droveData };
-  };
-
-  let spawned: Promise<void> | null = null;
-  const cx = {
-    notify() {},
-    spawn(fn: (cx: any) => Promise<void>) {
-      spawned = fn(cx);
-    },
-  };
-  view.aiConfigureDroveRoles("all", cx);
-  await spawned;
-
-  expect(order).toEqual(["drove probe --refresh", "adapter status --refresh", "drove roles-ai-config:all"]);
-  expect(view.droveAiConfigResult?.ok).toBe(true);
-  expect(view.droveAiConfigResult?.probedRefreshed).toBe(true);
-  expect(view.droveAiConfiguring).toBe(false);
-  expect(view.droveAiStage).toBeNull();
-});
-
-test("aiConfigureDroveRoles awaits in-flight probe instead of running a duplicate probe", async () => {
-  const view = new Settings();
-  const order: string[] = [];
-  let releaseProbe!: () => void;
-  const gate = new Promise<void>((resolve) => { releaseProbe = resolve; });
-
-  view.droveMachine = null;
-  view.droveData = {
-    config: { roles: { coder: { primary: { agent: "claude", model: null, effort: "high" } } }, ai: { model: "m1" } },
-    agents: { fullProbe: false, agents: [] },
-  };
-  view.droveAiRolePromptInput = { value: () => "" };
-  view.droveUrlInput = { value: () => "http://127.0.0.1:3425/v1" };
-  view.droveKeyInput = { value: () => "" };
-  view.droveHcJson = async (args: string[]) => {
-    order.push(args.join(" "));
-    await gate;
-    return {
-      fullProbe: true,
-      agents: [{ id: "codex", installed: true, models: ["gpt-5.4"] }],
-    };
-  };
-  view.droveCallWithJsonFile = async (args: string[]) => {
-    order.push(args.join(" "));
-    expect(view.hasCachedAgentModels()).toBe(true);
-    return { ok: true, modelUsed: "m1", latencyMs: 5, settings: view.droveData };
-  };
-
-  const pending: Promise<void>[] = [];
-  const cx = {
-    notify() {},
-    spawn(fn: (cx: any) => Promise<void>) {
-      pending.push(fn(cx));
-    },
-  };
-  view.probeDroveAgents(cx);
-  view.aiConfigureDroveRoles("models", cx);
-  expect(view.droveAiStage).toBe("probing");
-  releaseProbe();
-  await Promise.all(pending);
-
-  expect(order).toEqual(["drove probe --refresh", "adapter status --refresh", "drove roles-ai-config"]);
-  expect(view.droveAiConfigResult?.probedRefreshed).toBe(true);
 });
 
 test("skillArgs appends --on <machine> only when a remote machine is selected", () => {
@@ -714,7 +564,7 @@ test("triggerUpdateCheck persists edited releases_url and opens modal when check
   expect(view.updateModal?.kind).toBe("up_to_date");
 });
 
-test("AI settings stay local to this machine and never forward --on even when droveMachine is remote", async () => {
+test("AI settings stay local to this machine and never forward --on even when probeMachine is remote", async () => {
   expect(source).not.toContain("st-ai-m-");
 
   const calls: string[][] = [];
@@ -752,22 +602,15 @@ test("AI settings stay local to this machine and never forward --on even when dr
   )(...customArgs);
 
   const view = new CustomSettings();
-  view.droveMachine = "wsl";
+  view.probeMachine = "wsl";
   let urlVal = "";
   let keyVal = "";
-  let magpieVal = "";
-  view.droveUrlInput = { value: () => urlVal, set_value: (v: string) => { urlVal = v; } };
-  view.droveKeyInput = { value: () => keyVal, set_value: (v: string) => { keyVal = v; } };
-  view.droveMagpieUrlInput = { value: () => magpieVal, set_value: (v: string) => { magpieVal = v; } };
+  view.aiUrlInput = { value: () => urlVal, set_value: (v: string) => { urlVal = v; } };
+  view.aiKeyInput = { value: () => keyVal, set_value: (v: string) => { keyVal = v; } };
 
   await view.loadAi();
   expect(calls[0]).toEqual(["ai", "status", "--json"]);
   expect(urlVal).toBe("https://api.example.com/v1");
-
-  // Switching/loading Drove on a remote machine must not overwrite local AI inputs.
-  view.syncDroveInputs({ config: { ai: { baseUrl: "http://other.invalid" }, magpie: { gatewayUrl: "http://127.0.0.1:3425" } } });
-  expect(urlVal).toBe("https://api.example.com/v1");
-  expect(magpieVal).toBe("http://127.0.0.1:3425");
 
   const pending: Promise<void>[] = [];
   const cx = { notify() {}, spawn(fn: (c: any) => Promise<void>) { pending.push(fn(cx)); } };
@@ -785,7 +628,7 @@ test("AI settings stay local to this machine and never forward --on even when dr
   expect(calls[3]).toEqual(["ai", "probe-prompt-mode", "--json"]);
 });
 
-test("runDroveProbe passes an extended 180s timeout to hc so cold-start ACP probes do not time out at 30s", async () => {
+test("runAgentProbe passes an extended 180s timeout to hc so cold-start ACP probes do not time out at 30s", async () => {
   const recorded: Array<{ args: string[]; opts: any }> = [];
   const customValues = {
     ...values,
@@ -807,13 +650,13 @@ test("runDroveProbe passes an extended 180s timeout to hc so cold-start ACP prob
   )(...customArgs);
 
   const view = new CustomSettings();
-  view.droveMachine = "gpu-box";
-  view.droveData = { config: {}, agents: { fullProbe: false, agents: [] } };
-  const ok = await view.runDroveProbe({ notify() {} });
+  view.probeMachine = "gpu-box";
+  view.probeData = { config: {}, agents: { fullProbe: false, agents: [] } };
+  const ok = await view.runAgentProbe({ notify() {} });
   expect(ok).toBe(true);
   expect(recorded).toEqual([
     {
-      args: ["drove", "probe", "--refresh", "--on", "gpu-box", "--json"],
+      args: ["probe", "--refresh", "--on", "gpu-box", "--json"],
       opts: { timeout: 180000 },
     },
     {
@@ -823,9 +666,9 @@ test("runDroveProbe passes an extended 180s timeout to hc so cold-start ACP prob
   ]);
 });
 
-test("droveProbeSummary separates healthy and errored installed agents and formats stderr details", () => {
+test("probeSummary separates healthy and errored installed agents and formats stderr details", () => {
   const view = new Settings();
-  view.droveData = {
+  view.probeData = {
     config: {},
     agents: {
       fullProbe: true,
@@ -843,7 +686,7 @@ test("droveProbeSummary separates healthy and errored installed agents and forma
     },
   };
 
-  const summary = view.droveProbeSummary();
+  const summary = view.probeSummary();
   expect(summary.installed.map((a: any) => a.id)).toEqual(["claude", "codex", "agy"]);
   expect(summary.ready.map((a: any) => a.id)).toEqual(["claude"]);
   expect(summary.errored.map((a: any) => a.id)).toEqual(["codex", "agy"]);
@@ -871,8 +714,8 @@ test("ai protocol is auto-detected without manual selector and synced on connect
   expect(source).not.toContain("st-ai-protocol-select");
 
   view.aiStatus = { baseUrl: "https://relay.example.com/v1", configured: true, availableModels: [] };
-  view.droveUrlInput = { value: () => "https://relay.example.com/v1" };
-  view.droveKeyInput = { value: () => "" };
+  view.aiUrlInput = { value: () => "https://relay.example.com/v1" };
+  view.aiKeyInput = { value: () => "" };
   view.aiCallWithJsonFile = async () => ({
     ok: true,
     protocol: "anthropic",
@@ -891,7 +734,7 @@ test("ai protocol is auto-detected without manual selector and synced on connect
   expect(view.aiStatus?.availableModels).toEqual(["claude-sonnet-4-6"]);
 });
 
-test("launchAgentToFixDroveProbeErrors targets the selected machine Home (~) space and creates one without polluting project spaces", async () => {
+test("launchAgentToFixProbeErrors targets the selected machine Home (~) space and creates one without polluting project spaces", async () => {
   const ran: Array<{ cmd: string; args: any }> = [];
   const toasts: any[] = [];
   let closed = 0;
@@ -921,8 +764,8 @@ test("launchAgentToFixDroveProbeErrors targets the selected machine Home (~) spa
   const view = new CustomSettings();
   view.person = { language: "zh-CN" };
   view.close = () => { closed++; };
-  view.droveMachine = "ubuntu-wsl";
-  view.droveData = {
+  view.probeMachine = "ubuntu-wsl";
+  view.probeData = {
     agents: {
       fullProbe: true,
       agents: [
@@ -934,7 +777,7 @@ test("launchAgentToFixDroveProbeErrors targets the selected machine Home (~) spa
 
   let task: Promise<void> | null = null;
   const cx = { notify() {}, spawn(fn: (c: any) => Promise<void>) { task = fn(cx); } };
-  view.launchAgentToFixDroveProbeErrors(cx);
+  view.launchAgentToFixProbeErrors(cx);
   await task;
 
   // Even when a project space is active on ubuntu-wsl, the fix agent launches in ubuntu-wsl's Home (~) space.
@@ -950,7 +793,7 @@ test("launchAgentToFixDroveProbeErrors targets the selected machine Home (~) spa
     { id: "sp-local-proj", name: "herdr2", folder: "/home/tester/work/herdr2", machine: null, active: true },
     { id: "sp-wsl-proj", name: "herdr2", folder: "/home/dev/work/herdr2", machine: "ubuntu-wsl", active: false },
   ];
-  view.launchAgentToFixDroveProbeErrors(cx);
+  view.launchAgentToFixProbeErrors(cx);
   await task;
   expect(ran[1].cmd).toBe("space.new");
   expect(ran[1].args.machine).toBe("ubuntu-wsl");
@@ -966,8 +809,8 @@ test("launchAgentToFixDroveProbeErrors targets the selected machine Home (~) spa
     { id: "sp-local-proj", name: "herdr2", folder: "/home/tester/work/herdr2", machine: null, active: true },
     { id: "sp-local-home", name: "~", folder: "/home/tester", machine: null, active: false },
   ];
-  view.droveMachine = null;
-  view.launchAgentToFixDroveProbeErrors(cx);
+  view.probeMachine = null;
+  view.launchAgentToFixProbeErrors(cx);
   await task;
   expect(ran[2].cmd).toBe("tab.new");
   expect(ran[2].args.space).toBe("sp-local-home");
@@ -1103,7 +946,7 @@ test("launchAiUpdate invokes a local CLI AI agent with GitHub release and failur
   expect(toasts.at(-1)?.level).toBe("error");
 });
 
-test("drove probe fix panel lets user select agent type, model, and effort and launches with chosen options", async () => {
+test("probe fix panel lets user select agent type, model, and effort and launches with chosen options", async () => {
   const ran: Array<{ cmd: string; args: any }> = [];
   const toasts: any[] = [];
   let closed = 0;
@@ -1139,8 +982,8 @@ test("drove probe fix panel lets user select agent type, model, and effort and l
   const view = new CustomSettings();
   view.person = { language: "zh-CN" };
   view.close = () => { closed++; };
-  view.droveMachine = "ubuntu-wsl";
-  view.droveData = {
+  view.probeMachine = "ubuntu-wsl";
+  view.probeData = {
     agents: {
       fullProbe: true,
       agents: [
@@ -1157,53 +1000,53 @@ test("drove probe fix panel lets user select agent type, model, and effort and l
   const cx = { notify() {}, spawn(fn: (c: any) => Promise<void>) { task = fn(cx); } };
 
   // Opening the fix panel loads knownAgents for the target machine and deduplicates aliases (antigravity -> agy).
-  view.toggleDroveProbeFixPanel(cx);
+  view.toggleProbeFixPanel(cx);
   await task;
-  expect(view.droveProbeFixOpen).toBe(true);
+  expect(view.probeFixOpen).toBe(true);
   expect(knownCalls[0]).toEqual({ on: "ubuntu-wsl" });
-  const opts = view.droveFixAgentOptions();
+  const opts = view.probeFixAgentOptions();
   expect(opts.filter((o: any) => o.id === "agy").length).toBe(1);
   expect(opts.find((o: any) => o.id === "agy")?.name).toBe("Antigravity");
   expect(opts.find((o: any) => o.id === "cursor")?.argv).toEqual(["cursor-agent", "--yolo", "--trust"]);
   expect(opts.find((o: any) => o.id === "grok")?.argv).toEqual(["grok", "--always-approve"]);
-  expect(view.droveProbeFixAgent).toBe("claude");
+  expect(view.probeFixAgent).toBe("claude");
 
   // Selecting codex + gpt-5.4 + xhigh launches codex with model and effort passed to tab.new.
-  view.setDroveProbeFixAgent("codex", cx);
-  view.setDroveProbeFixModel("gpt-5.4", cx);
-  view.setDroveProbeFixEffort("xhigh", cx);
-  view.launchAgentToFixDroveProbeErrors(cx);
+  view.setProbeFixAgent("codex", cx);
+  view.setProbeFixModel("gpt-5.4", cx);
+  view.setProbeFixEffort("xhigh", cx);
+  view.launchAgentToFixProbeErrors(cx);
   await task;
   expect(ran[0].cmd).toBe("tab.new");
   expect(ran[0].args.space).toBe("sp-wsl");
   expect(ran[0].args.argv).toEqual(["codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"]);
   expect(ran[0].args.model).toBe("gpt-5.4");
   expect(ran[0].args.effort).toBe("xhigh");
-  expect(view.droveProbeFixOpen).toBe(false);
+  expect(view.probeFixOpen).toBe(false);
   expect(closed).toBe(1);
   expect(toasts[0].title).toContain("Codex");
   expect(toasts[0].title).toContain("gpt-5.4");
 
   // Switching to claude-sonnet-4-5 clamps xhigh down to high.
-  view.setDroveProbeFixAgent("claude", cx);
-  view.setDroveProbeFixEffort("xhigh", cx);
-  expect(view.droveProbeFixEffort).toBe("xhigh");
-  view.setDroveProbeFixModel("claude-sonnet-4-5", cx);
-  expect(view.droveProbeFixEffort).toBe("high");
+  view.setProbeFixAgent("claude", cx);
+  view.setProbeFixEffort("xhigh", cx);
+  expect(view.probeFixEffort).toBe("xhigh");
+  view.setProbeFixModel("claude-sonnet-4-5", cx);
+  expect(view.probeFixEffort).toBe("high");
 
   // Embedded-effort agy model disables separate effort flag and omits effort from tab.new args.
-  view.setDroveProbeFixAgent("antigravity", cx);
-  expect(view.droveProbeFixAgent).toBe("agy");
-  view.setDroveProbeFixModel("gemini-4-carbon-high", cx);
-  expect(view.droveFixEffortDisabledReason("agy", "gemini-4-carbon-high")).toBeTruthy();
-  view.launchAgentToFixDroveProbeErrors(cx);
+  view.setProbeFixAgent("antigravity", cx);
+  expect(view.probeFixAgent).toBe("agy");
+  view.setProbeFixModel("gemini-4-carbon-high", cx);
+  expect(view.effortDisabledReason("agy", "gemini-4-carbon-high")).toBeTruthy();
+  view.launchAgentToFixProbeErrors(cx);
   await task;
   expect(ran[1].args.argv).toEqual(["agy", "--dangerously-skip-permissions"]);
   expect(ran[1].args.model).toBe("gemini-4-carbon-high");
   expect(ran[1].args.effort).toBeUndefined();
 
   // Cursor resolves base model + effort to a valid CLI slug (never bracket `[effort=...]`).
-  view.droveData.agents.agents[3].models = [
+  view.probeData.agents.agents[3].models = [
     "grok-4.7",
     "grok-4.7-low",
     "grok-4.7-medium",
@@ -1215,12 +1058,12 @@ test("drove probe fix panel lets user select agent type, model, and effort and l
     "gpt-5.3-codex-high",
     "composer-2.5",
   ];
-  view.setDroveProbeFixAgent("cursor", cx);
-  expect(view.droveFixEffortDisabledReason("cursor", null)).toBeTruthy();
-  view.setDroveProbeFixModel("grok-4.7", cx);
-  expect(view.droveFixEffortDisabledReason("cursor", "grok-4.7")).toBeNull();
-  view.setDroveProbeFixEffort("high", cx);
-  view.launchAgentToFixDroveProbeErrors(cx);
+  view.setProbeFixAgent("cursor", cx);
+  expect(view.effortDisabledReason("cursor", null)).toBeTruthy();
+  view.setProbeFixModel("grok-4.7", cx);
+  expect(view.effortDisabledReason("cursor", "grok-4.7")).toBeNull();
+  view.setProbeFixEffort("high", cx);
+  view.launchAgentToFixProbeErrors(cx);
   await task;
   expect(ran[2].args.argv).toEqual(["cursor-agent", "--yolo", "--trust"]);
   expect(ran[2].args.model).toBe("grok-4.7-high");
@@ -1234,21 +1077,21 @@ test("drove probe fix panel lets user select agent type, model, and effort and l
   expect(view.resolveCursorCliModelForLaunch("grok-4.7[effort=high]", null)).toEqual({ model: "grok-4.7-high", effort: null });
 
   // Grok launches with model and effort flags directly.
-  view.setDroveProbeFixAgent("grok", cx);
-  expect(view.droveFixEffortDisabledReason("grok", null)).toBeNull();
-  view.setDroveProbeFixModel("grok-4.7", cx);
-  expect(view.droveFixEffortDisabledReason("grok", "grok-4.7")).toBeNull();
-  view.setDroveProbeFixEffort("high", cx);
-  view.launchAgentToFixDroveProbeErrors(cx);
+  view.setProbeFixAgent("grok", cx);
+  expect(view.effortDisabledReason("grok", null)).toBeNull();
+  view.setProbeFixModel("grok-4.7", cx);
+  expect(view.effortDisabledReason("grok", "grok-4.7")).toBeNull();
+  view.setProbeFixEffort("high", cx);
+  view.launchAgentToFixProbeErrors(cx);
   await task;
   expect(ran[3].args.argv).toEqual(["grok", "--always-approve"]);
   expect(ran[3].args.model).toBe("grok-4.7");
   expect(ran[3].args.effort).toBe("high");
 });
 
-test("buildDroveProbeFixPrompt instructs agent to explain causes, propose a fix plan, and wait for confirmation before fixing", () => {
+test("buildProbeFixPrompt instructs agent to explain causes, propose a fix plan, and wait for confirmation before fixing", () => {
   const view = new Settings();
-  view.droveMachine = "ubuntu-wsl";
+  view.probeMachine = "ubuntu-wsl";
   const errored = [
     {
       id: "grok",
@@ -1259,7 +1102,7 @@ test("buildDroveProbeFixPrompt instructs agent to explain causes, propose a fix 
   ];
 
   view.person = { language: "zh-CN" };
-  const zhPrompt = view.buildDroveProbeFixPrompt(errored);
+  const zhPrompt = view.buildProbeFixPrompt(errored);
   expect(zhPrompt).toContain("ubuntu-wsl");
   expect(zhPrompt).toContain("grok");
   expect(zhPrompt).toContain("ACP probe timed out after 45s");
@@ -1270,7 +1113,7 @@ test("buildDroveProbeFixPrompt instructs agent to explain causes, propose a fix 
   expect(zhPrompt).not.toContain("直接协助处理");
 
   view.person = { language: "en" };
-  const enPrompt = view.buildDroveProbeFixPrompt(errored);
+  const enPrompt = view.buildProbeFixPrompt(errored);
   expect(enPrompt).toContain("ubuntu-wsl");
   expect(enPrompt).toContain("grok");
   expect(enPrompt).toContain("Do NOT start fixing directly");
@@ -1316,7 +1159,7 @@ test("AI update panel lets user choose local agent, model, and effort and guards
     },
     hc: async (args: string[]) => {
       hcCalls.push(args);
-      if (args[0] === "drove" && args[1] === "probe") {
+      if (args[0] === "probe") {
         return {
           code: 0,
           stdout: JSON.stringify({
@@ -1345,9 +1188,9 @@ test("AI update panel lets user choose local agent, model, and effort and guards
   const view = new CustomSettings();
   view.person = { language: "zh-CN" };
   view.close = () => { closed++; };
-  // Even if Drove tab is currently pointed at a remote machine, AI Update must inspect local agents/models only.
-  view.droveMachine = "ubuntu-wsl";
-  view.droveData = {
+  // Even if the active settings tab is pointed at a remote machine, AI Update must inspect local agents/models only.
+  view.probeMachine = "ubuntu-wsl";
+  view.probeData = {
     agents: {
       fullProbe: true,
       agents: [{ id: "codex", installed: true, models: ["remote-only-model"], error: null }],
@@ -1365,7 +1208,7 @@ test("AI update panel lets user choose local agent, model, and effort and guards
   expect(view.updateModal).toBeNull();
   expect(view.aiUpdateExtraError).toBe("TLS handshake failed");
   expect(knownCalls[0]).toEqual({});
-  expect(hcCalls[0]).toEqual(["drove", "probe", "--json"]);
+  expect(hcCalls[0]).toEqual(["probe", "--json"]);
   expect(hcCalls[0]).not.toContain("--on");
 
   const opts = view.aiUpdateAgentOptions();
@@ -1459,7 +1302,7 @@ test("Agents & ACP dedicated settings page merges CLI/ACP detection, manages ada
           stderr: "",
         };
       }
-      if (args[0] === "drove" && args[1] === "probe") {
+      if (args[0] === "probe") {
         return {
           code: 0,
           stdout: JSON.stringify({ fullProbe: true, agents: [{ id: "codex", installed: true, models: ["gpt-5.4"] }] }),
@@ -1480,15 +1323,15 @@ test("Agents & ACP dedicated settings page merges CLI/ACP detection, manages ada
   const view = new CustomSettings();
   let regVal = "";
   view.adapterRegistryUrlInput = { value: () => regVal, set_value: (v: string) => { regVal = v; } };
-  view.droveMachine = "gpu-box";
-  view.droveFixKnownAgents = {
+  view.probeMachine = "gpu-box";
+  view.knownAgentsByMachine = {
     "gpu-box": [
       { key: "claude", name: "Claude Code", installed: true, run: ["claude"] },
       { key: "antigravity", name: "Antigravity", installed: true, run: ["agy"] },
       { key: "qoder", name: "Qoder", installed: true, run: ["qodercli"] },
     ],
   };
-  view.droveData = {
+  view.probeData = {
     agents: {
       fullProbe: true,
       agents: [
@@ -1574,7 +1417,7 @@ test("Agents & ACP lists all supported agents, distinguishes npx fallback from i
     },
     hc: async (args: string[]) => {
       hcCalls.push(args);
-      if (args[0] === "drove" && args[1] === "probe") {
+      if (args[0] === "probe") {
         return {
           code: 0,
           stdout: JSON.stringify({
@@ -1617,17 +1460,17 @@ test("Agents & ACP lists all supported agents, distinguishes npx fallback from i
   const view = new CustomSettings();
   view.person = { language: "zh-CN" };
   view.close = () => { closed++; };
-  view.droveMachine = null;
-  view.droveData = { config: {}, agents: { fullProbe: false, agents: [] } };
+  view.probeMachine = null;
+  view.probeData = { config: {}, agents: { fullProbe: false, agents: [] } };
 
   const pending: Promise<void>[] = [];
   const cx = { notify() {}, spawn(fn: (c: any) => Promise<void>) { pending.push(fn(cx)); } };
 
-  // 1. One-click environment detection force-refreshes knownAgents + runs drove probe --refresh + adapter status.
+  // 1. One-click environment detection force-refreshes knownAgents + runs probe --refresh + adapter status.
   view.refreshAgentsDetection(cx);
   await Promise.all(pending.splice(0));
   expect(knownCalls[0]).toEqual({ refresh: true });
-  expect(hcCalls[0]).toEqual(["drove", "probe", "--refresh", "--json"]);
+  expect(hcCalls[0]).toEqual(["probe", "--refresh", "--json"]);
   expect(hcCalls[1]).toEqual(["adapter", "status", "--refresh", "--json"]);
 
   // 2. All supported agents are included by default, and codex with npx_fallback is NOT marked as installed ACP.
@@ -1645,9 +1488,9 @@ test("Agents & ACP lists all supported agents, distinguishes npx fallback from i
   expect(issues.find((it: any) => it.id === "pi")?.issueKind).toBe("adapter");
 
   view.openAgentAiFix(cx, "pi");
-  expect(view.droveProbeFixOpen).toBe(true);
-  expect(view.droveProbeFixFocusId).toBe("pi");
-  view.launchAgentToFixDroveProbeErrors(cx);
+  expect(view.probeFixOpen).toBe(true);
+  expect(view.probeFixFocusId).toBe("pi");
+  view.launchAgentToFixProbeErrors(cx);
   await Promise.all(pending.splice(0));
   expect(ran[0].cmd).toBe("tab.new");
   expect(ran[0].args.space).toBe("sp-local");
@@ -1657,7 +1500,7 @@ test("Agents & ACP lists all supported agents, distinguishes npx fallback from i
 
   // 4. One-click CLI install launches the official install command on the selected machine.
   const opencodeRow = rows.find((r: any) => r.id === "opencode");
-  view.droveMachine = "devbox";
+  view.probeMachine = "devbox";
   view.installAgentCli(opencodeRow, cx);
   expect(ran[1].cmd).toBe("tab.new");
   expect(ran[1].args.space).toBe("sp-remote");
@@ -1724,8 +1567,8 @@ test("Agents & ACP lists all supported agents, distinguishes npx fallback from i
   //    stripped of raw JSON/SDK echo, and supports one-click sign-in terminal launch.
   const rawWinPiAuthErr =
     'ACP session/new failed: Authentication required: Configure an API key or log in with an OAuth provider.: {"authMethods":[{"_meta":{"terminal-auth":{"command":"C:\\\\Program Files\\\\nodejs\\\\node.exe","label":"Launch pi"}},"description":"Start pi in an interactive terminal"}]} (code -32000)\nstderr:\nError handling request {\n  id: 2,\n  method: \'session/new\'\n}';
-  view.droveMachine = null;
-  view.droveData = {
+  view.probeMachine = null;
+  view.probeData = {
     config: {},
     agents: {
       fullProbe: true,
@@ -1769,7 +1612,7 @@ test("Agents & ACP lists all supported agents, distinguishes npx fallback from i
   expect(shortPiErr).not.toContain("authMethods");
   expect(shortPiErr).not.toContain("Error handling request");
 
-  const fixPrompt = view.buildDroveProbeFixPrompt(authIssues);
+  const fixPrompt = view.buildProbeFixPrompt(authIssues);
   expect(fixPrompt).toContain("kind: acp_auth_required");
   expect(fixPrompt).not.toContain("authMethods");
   expect(fixPrompt).not.toContain("Error handling request");
@@ -1779,101 +1622,6 @@ test("Agents & ACP lists all supported agents, distinguishes npx fallback from i
   expect(ran[4].args.space).toBe("sp-local");
   expect(ran[4].args.argv).toEqual(["pi"]);
   expect(closed).toBe(5);
-});
-
-test("Drove strength picker keeps trigger anchored before chips, opens below trigger with fixed body height, and coalesces rapid multi-select saves", async () => {
-  // 1. Structural invariants that prevent floating popup drift/jumps when toggling tasks:
-  //    - Popup anchors to top_left (below trigger) with a fixed-height scrollable body.
-  //    - Strength picker trigger sits before strengths.map(...) chips with a constant label.
-  expect(source).toContain('Popup.new(`st-dr-strpp-${id}`, trigger)\n      .anchor("top_left")');
-  expect(source).toContain('.id(`st-dr-str-body-${id}`)\n                .w_full()\n                .h(236)');
-  const rowIdx = source.indexOf("const strengthsRow = h_flex()");
-  expect(rowIdx).toBeGreaterThan(0);
-  const rowSlice = source.slice(rowIdx, rowIdx + 1600);
-  const pickerPos = rowSlice.indexOf("this.droveStrengthPicker(");
-  const chipsPos = rowSlice.indexOf("strengths.map(");
-  const notePos = rowSlice.indexOf("this.droveCandidateNotePicker(");
-  expect(pickerPos).toBeGreaterThan(0);
-  expect(chipsPos).toBeGreaterThan(pickerPos);
-  expect(notePos).toBeGreaterThan(chipsPos);
-
-  // 2. Rapid consecutive strength selections update optimistically and coalesce in-flight saves without dropping clicks.
-  let resolveFirst!: (val: any) => void;
-  const firstGate = new Promise<any>((r) => {
-    resolveFirst = r;
-  });
-  const savedPayloads: any[] = [];
-
-  const view = new Settings();
-  view.droveMachine = null;
-  view.droveData = {
-    config: {
-      roles: {
-        coder: {
-          label: "Coder",
-          access: "writable",
-          primary: { agent: "claude", model: "claude-opus-4-6", effort: "high", strengths: [] },
-          fallbacks: [],
-        },
-      },
-    },
-    agents: { fullProbe: true, agents: [{ id: "claude", installed: true, models: ["claude-opus-4-6"] }] },
-  };
-  view.droveCallWithJsonFile = async (args: string[], payload: any) => {
-    expect(args).toEqual(["drove", "settings-set"]);
-    savedPayloads.push(JSON.parse(JSON.stringify(payload)));
-    if (savedPayloads.length === 1) {
-      return await firstGate;
-    }
-    return {
-      config: { roles: payload.roles },
-      agents: view.droveData.agents,
-    };
-  };
-
-  const pending: Promise<void>[] = [];
-  const cx = {
-    notify() {},
-    spawn(fn: (c: any) => Promise<void>) {
-      pending.push(fn(cx));
-    },
-  };
-
-  const selectStrength = (tag: string) => {
-    const chain = view.roleChain(view.droveData.config.roles.coder);
-    const cur = chain[0].strengths ?? [];
-    const nextStrengths = view.normalizeStrengthList([...cur, tag]);
-    view.droveUpdateRole("coder", (r: any) => view.applyRoleChain(r, [{ ...chain[0], strengths: nextStrengths }]), cx);
-  };
-
-  selectStrength("复杂架构");
-  expect(view.droveData.config.roles.coder.primary.strengths).toEqual(["复杂架构"]);
-  selectStrength("多模块重构");
-  expect(view.droveData.config.roles.coder.primary.strengths).toEqual(["复杂架构", "多模块重构"]);
-  selectStrength("并发与状态机");
-  expect(view.droveData.config.roles.coder.primary.strengths).toEqual(["复杂架构", "多模块重构", "并发与状态机"]);
-
-  // Release first in-flight save returning stale 1-item snapshot; coalesced queue must preserve all 3 items and flush once more.
-  resolveFirst({
-    config: {
-      roles: {
-        coder: {
-          label: "Coder",
-          access: "writable",
-          primary: { agent: "claude", model: "claude-opus-4-6", effort: "high", strengths: ["复杂架构"] },
-          fallbacks: [],
-        },
-      },
-    },
-    agents: view.droveData.agents,
-  });
-  await Promise.all(pending);
-
-  expect(savedPayloads.length).toBe(2);
-  expect(savedPayloads[0].roles.coder.primary.strengths).toEqual(["复杂架构"]);
-  expect(savedPayloads[1].roles.coder.primary.strengths).toEqual(["复杂架构", "多模块重构", "并发与状态机"]);
-  expect(view.droveData.config.roles.coder.primary.strengths).toEqual(["复杂架构", "多模块重构", "并发与状态机"]);
-  expect(view.droveSaving).toBe(false);
 });
 
 test("IM Bots settings currently exposes Feishu only, saves via --file --consume, and manages allowlist", async () => {
@@ -2227,7 +1975,7 @@ test("IM Bots supports target machine catalog loading, Agent/Model/Effort defaul
     if (args[0] === "im" && args[1] === "status") {
       return { code: 0, stdout: JSON.stringify({ accounts: [feishuAccount], workspaces: [] }), stderr: "" };
     }
-    if (args[0] === "drove" && args[1] === "settings") {
+    if (args[0] === "probe") {
       const onIdx = args.indexOf("--on");
       const machine = onIdx >= 0 ? args[onIdx + 1] : null;
       const agents = machine === "ubuntu-wsl"
@@ -2236,7 +1984,7 @@ test("IM Bots supports target machine catalog loading, Agent/Model/Effort defaul
             { id: "codex", installed: true, models: ["gpt-5.4"] },
           ]
         : [{ id: "codex", installed: true, models: ["gpt-5.4-mini"] }];
-      return { code: 0, stdout: JSON.stringify({ agents: { agents } }), stderr: "" };
+      return { code: 0, stdout: JSON.stringify({ fullProbe: true, agents }), stderr: "" };
     }
     if (args[0] === "im" && args[1] === "update") {
       const patch = disk.raw ? JSON.parse(disk.raw) : {};
@@ -2272,7 +2020,7 @@ test("IM Bots supports target machine catalog loading, Agent/Model/Effort defaul
 
     // Load remote machine agent catalog via `--on ubuntu-wsl`
     const wslAgents = await view.loadImAgentCatalog("ubuntu-wsl");
-    expect(calls.some((c) => c[0] === "drove" && c[1] === "settings" && c[2] === "--on" && c[3] === "ubuntu-wsl")).toBe(true);
+    expect(calls.some((c) => c[0] === "probe" && c[1] === "--on" && c[2] === "ubuntu-wsl")).toBe(true);
     expect(wslAgents.map((a: any) => a.id)).toEqual(["claude", "codex"]);
     expect(view.probedModelsFromList(view.imProbedAgentsForMachine("ubuntu-wsl"), "claude").map((m: any) => m.id)).toEqual([
       "claude-opus-4-6",

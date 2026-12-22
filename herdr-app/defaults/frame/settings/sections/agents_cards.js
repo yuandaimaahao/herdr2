@@ -5,12 +5,12 @@ import { I, SUPPORTED_AGENTS_CATALOG, alpha } from "../catalog.js";
 
 export const agentsCardsMethods = {
   detectedAgentRows() {
-    const machineKey = this.droveMachine ?? "__local__";
-    const knownList = Array.isArray(this.droveFixKnownAgents?.[machineKey])
-      ? this.droveFixKnownAgents[machineKey]
+    const machineKey = this.probeMachine ?? "__local__";
+    const knownList = Array.isArray(this.knownAgentsByMachine?.[machineKey])
+      ? this.knownAgentsByMachine[machineKey]
       : [];
-    const probedList = Array.isArray(this.droveData?.agents?.agents)
-      ? this.droveData.agents.agents
+    const probedList = Array.isArray(this.probeData?.agents?.agents)
+      ? this.probeData.agents.agents
       : [];
     const adapterList = Array.isArray(this.adapterStatus?.adapters)
       ? this.adapterStatus.adapters
@@ -197,7 +197,7 @@ export const agentsCardsMethods = {
   },
 
   renderProbeErrorCard(t, cx, errorAgents) {
-    const focusId = this.droveProbeFixFocusId ? this.canonicalFixAgentId(this.droveProbeFixFocusId) : null;
+    const focusId = this.probeFixFocusId ? this.canonicalFixAgentId(this.probeFixFocusId) : null;
     const focusedTarget = focusId ? errorAgents.find((a) => this.canonicalFixAgentId(a.id) === focusId) : null;
     return v_flex()
       .id("st-dr-agent-errors")
@@ -257,7 +257,7 @@ export const agentsCardsMethods = {
                         .text_size(10.8)
                         .text_color(t.accent)
                         .on_click((_e, c) => {
-                          this.droveProbeFixFocusId = null;
+                          this.probeFixFocusId = null;
                           c.notify();
                         })
                         .child(this.tr("All", "全部")),
@@ -272,7 +272,7 @@ export const agentsCardsMethods = {
               .flex_wrap()
               .child(
                 (() => {
-                  const fixOpen = Boolean(this.droveProbeFixOpen);
+                  const fixOpen = Boolean(this.probeFixOpen);
                   return h_flex()
                     .id("st-dr-probe-agent-fix-btn")
                     .px(9)
@@ -286,13 +286,13 @@ export const agentsCardsMethods = {
                     .text_size(11.5)
                     .when(fixOpen, (b) => b.font_semibold())
                     .text_color(fixOpen ? t.accent_foreground : t.foreground)
-                    .when(this.droveProbeAgentLaunching, (b) => b.opacity(0.6))
-                    .when(!this.droveProbeAgentLaunching, (b) =>
+                    .when(this.agentLaunching, (b) => b.opacity(0.6))
+                    .when(!this.agentLaunching, (b) =>
                       b
                         .cursor_pointer()
                         .when(!fixOpen, (b2) => b2.hover((s) => s.bg(t.hover)))
                         .when(fixOpen, (b2) => b2.hover((s) => s.opacity(0.92)))
-                        .on_click((_e, cx) => this.toggleDroveProbeFixPanel(cx)),
+                        .on_click((_e, cx) => this.toggleProbeFixPanel(cx)),
                     )
                     .tooltip(
                       this.tr(
@@ -300,7 +300,7 @@ export const agentsCardsMethods = {
                         "选择要启动的 AI Agent、模型与思考强度，在工作区先解读错误原因并制定修复方案，待你确认后再开始修复",
                       ),
                     )
-                    .when(this.droveProbeAgentLaunching, (b) =>
+                    .when(this.agentLaunching, (b) =>
                       b.child(
                         svg("mods/workspace-chrome/spinner.svg")
                           .size(11)
@@ -308,7 +308,7 @@ export const agentsCardsMethods = {
                           .spin(900),
                       ),
                     )
-                    .when(!this.droveProbeAgentLaunching, (b) =>
+                    .when(!this.agentLaunching, (b) =>
                       b.child(
                         svg(I("sparkles"))
                           .size(11.5)
@@ -316,7 +316,7 @@ export const agentsCardsMethods = {
                       ),
                     )
                     .child(
-                      this.droveProbeAgentLaunching
+                      this.agentLaunching
                         ? this.tr("Launching…", "启动中…")
                         : this.tr("Fix with AI", "AI 处理异常"),
                     );
@@ -369,8 +369,8 @@ export const agentsCardsMethods = {
             .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(shortErr));
         }),
       )
-      .when(Boolean(this.droveProbeFixOpen), (box) => {
-        const sel = this.ensureDroveFixSelection();
+      .when(Boolean(this.probeFixOpen), (box) => {
+        const sel = this.ensureProbeFixSelection();
         const curAgent = sel.agent ?? "";
         const curOpt = sel.option;
         const curModel = sel.model;
@@ -414,7 +414,7 @@ export const agentsCardsMethods = {
         }
         const efforts = curAgent ? this.supportedEffortsFor(curAgent, curModel) : ["low", "medium", "high"];
         const effortChoices = [null, ...efforts];
-        const canLaunch = Boolean(curOpt && !this.droveProbeAgentLaunching);
+        const canLaunch = Boolean(curOpt && !this.agentLaunching);
         const footerHint = isZcode
           ? this.tr(
               "Note: ZCode ignores startup --model/--effort flags; select model inside its TUI.",
@@ -474,7 +474,7 @@ export const agentsCardsMethods = {
                     .text_size(12)
                     .text_color(t.dim)
                     .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                    .on_click((_e, cx) => this.toggleDroveProbeFixPanel(cx))
+                    .on_click((_e, cx) => this.toggleProbeFixPanel(cx))
                     .child("×"),
                 ),
             )
@@ -485,12 +485,12 @@ export const agentsCardsMethods = {
                 .items_center()
                 .flex_wrap()
                 .child(
-                  this.drovePicker(
+                  this.sectionPicker(
                     t,
                     "probe-fix-agent",
                     curOpt ? (curOpt.name || curOpt.id) : this.tr("Select agent…", "选择 Agent…"),
                     agentItems,
-                    (agent, cx) => this.setDroveProbeFixAgent(agent, cx),
+                    (agent, cx) => this.setProbeFixAgent(agent, cx),
                     {
                       width: 148,
                       popupWidth: 290,
@@ -503,12 +503,12 @@ export const agentsCardsMethods = {
                   ),
                 )
                 .child(
-                  this.drovePicker(
+                  this.sectionPicker(
                     t,
                     "probe-fix-model",
                     curModel || this.tr("Auto (default)", "自动（默认）"),
                     modelItems,
-                    (model, cx) => this.setDroveProbeFixModel(model, cx),
+                    (model, cx) => this.setProbeFixModel(model, cx),
                     {
                       flex1: true,
                       width: 150,
@@ -562,7 +562,7 @@ export const agentsCardsMethods = {
                             el
                               .cursor_pointer()
                               .when(!active, (el2) => el2.hover((s) => s.bg(t.hover).text_color(t.foreground)))
-                              .on_click((_e, cx) => this.setDroveProbeFixEffort(eff, cx)),
+                              .on_click((_e, cx) => this.setProbeFixEffort(eff, cx)),
                           )
                           .child(label);
                       }),
@@ -591,7 +591,7 @@ export const agentsCardsMethods = {
                     .items_center()
                     .child(
                       this.button(t, "st-dr-probe-fix-cancel", this.tr("Cancel", "取消"), (_e, cx) =>
-                        this.toggleDroveProbeFixPanel(cx),
+                        this.toggleProbeFixPanel(cx),
                       ),
                     )
                     .child(
@@ -613,9 +613,9 @@ export const agentsCardsMethods = {
                           b
                             .cursor_pointer()
                             .hover((s) => s.opacity(0.9))
-                            .on_click((_e, cx) => this.launchAgentToFixDroveProbeErrors(cx)),
+                            .on_click((_e, cx) => this.launchAgentToFixProbeErrors(cx)),
                         )
-                        .when(this.droveProbeAgentLaunching, (b) =>
+                        .when(this.agentLaunching, (b) =>
                           b.child(
                             svg("mods/workspace-chrome/spinner.svg")
                               .size(11)
@@ -624,7 +624,7 @@ export const agentsCardsMethods = {
                           ),
                         )
                         .child(
-                          this.droveProbeAgentLaunching
+                          this.agentLaunching
                             ? this.tr("Launching…", "启动中…")
                             : this.tr("Start Agent", "启动 Agent 处理"),
                         ),
@@ -681,7 +681,7 @@ export const agentsCardsMethods = {
     }
     const efforts = curAgent ? this.supportedEffortsFor(curAgent, curModel) : ["low", "medium", "high"];
     const effortChoices = [null, ...efforts];
-    const canLaunch = Boolean(curOpt && !this.droveProbeAgentLaunching);
+    const canLaunch = Boolean(curOpt && !this.agentLaunching);
     const footerHint = isZcode
       ? this.tr(
           "Note: ZCode ignores startup --model/--effort flags; select model inside its TUI.",
@@ -762,7 +762,7 @@ export const agentsCardsMethods = {
           .items_center()
           .flex_wrap()
           .child(
-            this.drovePicker(
+            this.sectionPicker(
               t,
               "agent-install-agent",
               curOpt ? (curOpt.name || curOpt.id) : this.tr("Select agent…", "选择 Agent…"),
@@ -780,7 +780,7 @@ export const agentsCardsMethods = {
             ),
           )
           .child(
-            this.drovePicker(
+            this.sectionPicker(
               t,
               "agent-install-model",
               curModel || this.tr("Auto (default)", "自动（默认）"),
@@ -892,7 +892,7 @@ export const agentsCardsMethods = {
                       .hover((s) => s.opacity(0.9))
                       .on_click((_e, c) => this.launchAgentToInstall(row, c)),
                   )
-                  .when(this.droveProbeAgentLaunching, (b) =>
+                  .when(this.agentLaunching, (b) =>
                     b.child(
                       svg("mods/workspace-chrome/spinner.svg")
                         .size(11)
@@ -901,7 +901,7 @@ export const agentsCardsMethods = {
                     ),
                   )
                   .child(
-                    this.droveProbeAgentLaunching
+                    this.agentLaunching
                       ? this.tr("Launching…", "启动中…")
                       : this.tr("Start AI Install", "启动 AI 安装"),
                   ),

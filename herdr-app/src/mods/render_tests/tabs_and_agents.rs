@@ -365,7 +365,7 @@ fn catchup_briefing_semantic_naming_and_ai_switch_render_cleanly(cx: &mut TestAp
         );
     }
 
-    // 2. Catch-up Briefing dialog renders clustered batch approvals, Drove downstream impact, and ready-to-review diff actions.
+    // 2. Catch-up Briefing dialog renders clustered batch approvals and ready-to-review diff actions.
     let mut brief_vals = fixture(
         true,
         json!({ "briefing": true, "awayMinutes": 15, "overlay": "ov-br" }),
@@ -382,13 +382,12 @@ fn catchup_briefing_semantic_naming_and_ai_switch_render_cleanly(cx: &mut TestAp
         &staged,
         "mods/agents",
         brief_vals,
-        Some("this.coreBriefing = { generatedMs: 2000, headline: '核心 schema 失败正阻塞 3 个下游任务；2 个测试审批可一键全批。', headlineFromAi: true, criticalBlockers: [{ id: 'drove_task:t1', kind: 'drove_blocker', title: 'schema: Update OpenRPC', summary: '正阻塞 3 个下游任务 · compile error', status: 'error', blockedDownstreamCount: 3, runId: 'run_1', taskKey: 'schema' }], permissionClusters: [], pendingDecisions: [], readyToReview: [], workingItems: [] };"),
+        Some("this.coreBriefing = { generatedMs: 2000, headline: '2 个测试审批可一键全批。', headlineFromAi: true, criticalBlockers: [], permissionClusters: [], pendingDecisions: [], readyToReview: [], workingItems: [] };"),
     ).unwrap();
     for expected in [
         "ag-briefing-dialog",
         "全局进展速览",
         "离开 15 分钟",
-        "阻塞 +3 下游",
         "一键全批 (2)",
         "检视 Diff",
         "重构缓存键",

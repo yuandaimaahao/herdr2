@@ -303,7 +303,7 @@ export default class PairDialog extends View {
     this.taskRead++;
     this.loading = true;
     this.error = null;
-    // Seed Grok/Cursor models from live ACP sessions immediately, before `drove probe` resolves.
+    // Seed Grok/Cursor models from live ACP sessions immediately, before `probe` resolves.
     this.catalog = mergeAgentCatalogs(this.catalog, extractLiveAcpCatalog(terminals(), this.machine, DEFAULT_ACP_ALIAS));
     cx?.notify?.();
     try {
@@ -333,7 +333,7 @@ export default class PairDialog extends View {
       const [cfgData, worktreesData, probeRes] = await Promise.all([
         this.callPair(["config"]).catch(() => ({})),
         this.callPair(["worktrees"]).catch(() => null),
-        h2(["drove", "probe", ...(this.machine ? ["--on", this.machine] : []), "--json"], { timeout: 15000 }).catch(() => null),
+        h2(["probe", ...(this.machine ? ["--on", this.machine] : []), "--json"], { timeout: 15000 }).catch(() => null),
       ]);
       this.worktreeReport = worktreesData;
       let shouldRefreshProbe = false;
@@ -354,7 +354,7 @@ export default class PairDialog extends View {
         cx.spawn(async (bgCx) => {
           try {
             const refresh = await h2(
-              ["drove", "probe", "--refresh", "--json", ...(this.machine ? ["--on", this.machine] : [])],
+              ["probe", "--refresh", "--json", ...(this.machine ? ["--on", this.machine] : [])],
               { timeout: 90000 },
             ).catch(() => null);
             if (refresh?.code === 0 && refresh.stdout) {

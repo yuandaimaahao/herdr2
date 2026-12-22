@@ -5,6 +5,19 @@ mod common;
 use common::*;
 use serde_json::json;
 
+fn system_h2_shadows_fake_remote() -> bool {
+    ["/usr/bin/h2", "/usr/bin/herdr2"].iter().any(|path| std::path::Path::new(path).exists())
+}
+
+fn skip_if_system_h2_shadows_fake_remote(test: &str) -> bool {
+    if system_h2_shadows_fake_remote() {
+        eprintln!("skipping {test}: host /usr/bin has h2/herdr2 shadowing the fake remote PATH");
+        true
+    } else {
+        false
+    }
+}
+
 fn executable(s: &Session, body: &str) -> String {
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
@@ -434,6 +447,9 @@ fn another_session_on_the_same_box_is_another_machine() {
 
 #[test]
 fn interactive_add_uses_the_same_ssh_target_for_login_and_install() {
+    if skip_if_system_h2_shadows_fake_remote("interactive_add_uses_the_same_ssh_target_for_login_and_install") {
+        return;
+    }
     let mut bare = Session::new();
     bare.bin = bare.root.join("bin/herdr2");
     let mut s = Session::new();
@@ -480,6 +496,9 @@ fn a_box_that_asks_for_a_code_is_added_from_a_pty() {
 
 #[test]
 fn a_box_without_h2_gets_this_one_when_you_say_yes() {
+    if skip_if_system_h2_shadows_fake_remote("a_box_without_h2_gets_this_one_when_you_say_yes") {
+        return;
+    }
     let mut bare = Session::new();
     bare.bin = bare.root.join("bin/herdr2"); // nothing there: no h2 on that box
     let mut s = Session::new();
@@ -503,6 +522,9 @@ fn a_box_without_h2_gets_this_one_when_you_say_yes() {
 
 #[test]
 fn a_machine_reached_through_any_command_works_like_one_over_ssh() {
+    if skip_if_system_h2_shadows_fake_remote("a_machine_reached_through_any_command_works_like_one_over_ssh") {
+        return;
+    }
     let rohan = Session::new();
     let mut bare = Session::new();
     bare.bin = bare.root.join("bin/herdr2"); // no h2 there
@@ -551,7 +573,9 @@ fn adding_says_what_went_wrong_and_saves_nothing() {
     s.json(&["machine", "add", "rohan"]);
     let kind = |args: &[&str]| s.err(&[&["--json", "machine"], args].concat()).1["error"]["kind"].clone();
 
-    assert_eq!(kind(&["add", "noh2"]), "h2_missing");
+    if !system_h2_shadows_fake_remote() {
+        assert_eq!(kind(&["add", "noh2"]), "h2_missing");
+    }
     let (_, down) = s.err(&["--json", "machine", "add", "down"]);
     assert_eq!(down["error"]["kind"], "unreachable");
     assert!(down["error"]["message"].as_str().unwrap().contains("Could not resolve"), "{down}");
@@ -571,6 +595,10 @@ fn adding_says_what_went_wrong_and_saves_nothing() {
 
 #[test]
 fn machine_add_install_auto_installs_skills_only_for_detected_remote_agents() {
+    if skip_if_system_h2_shadows_fake_remote("machine_add_install_auto_installs_skills_only_for_detected_remote_agents")
+    {
+        return;
+    }
     // Host 1 has `.claude` marker dir -> `machine add --install` auto-populates `.claude/skills`,
     // without creating fallback `.gemini/skills`.
     let mut with_claude = Session::new();
@@ -588,9 +616,7 @@ fn machine_add_install_auto_installs_skills_only_for_detected_remote_agents() {
     with_claude.bin = with_claude.root.join(".local/bin/herdr2");
     assert!(with_claude.bin.exists());
     assert!(with_claude.root.join(".claude/skills/herdr2/SKILL.md").exists());
-    assert!(with_claude.root.join(".claude/skills/drove/SKILL.md").exists());
-    assert!(with_claude.root.join(".claude/skills/drove-add/SKILL.md").exists());
-    assert!(with_claude.root.join(".claude/skills/drove-setup/SKILL.md").exists());
+    assert!(with_claude.root.join(".claude/skills/pair/SKILL.md").exists());
     assert!(!with_claude.root.join(".gemini/skills").exists());
 
     s.json(&["machine", "add", "cleanbox", "--install"]);
@@ -692,7 +718,7 @@ fn ai_config_stays_independent_across_connected_machines() {
     assert_eq!(gondor_after_connect["switches"]["ptyStatusArbitration"], true);
     assert_eq!(gondor_after_connect["switches"]["promptMode"], "shared_prefix");
 
-    // 3. Clearing API key, probing prompt mode, and calling drove.settings.set touching AI on hub
+    // 3. Clearing API key, probing prompt mode, and updating AI settings on hub
     //    do NOT affect connected remotes.
     let clear_file = write_patch(&hub, "ai-clear.json", json!({ "clearKey": true }));
     hub.json(&["ai", "settings-set", "--file", clear_file.to_str().unwrap(), "--consume"]);
@@ -707,19 +733,17 @@ fn ai_config_stays_independent_across_connected_machines() {
     assert_eq!(gondor.json(&["ai", "status"])["enabled"], true);
     assert_eq!(gondor.json(&["ai", "status"])["switches"]["promptMode"], "shared_prefix");
 
-    let drove_patch = write_patch(
+    let hub_ai_patch = write_patch(
         &hub,
-        "drove-ai.json",
+        "ai-hub-model.json",
         json!({
-            "ai": {
-                "model": "hub-drove-model",
-                "effort": "low",
-                "language": "zh-CN"
-            }
+            "model": "hub-ai-model",
+            "effort": "low",
+            "language": "zh-CN"
         }),
     );
-    hub.json(&["drove", "settings-set", "--file", drove_patch.to_str().unwrap(), "--consume"]);
-    assert_eq!(hub.json(&["ai", "status"])["model"], "hub-drove-model");
+    hub.json(&["ai", "settings-set", "--file", hub_ai_patch.to_str().unwrap(), "--consume"]);
+    assert_eq!(hub.json(&["ai", "status"])["model"], "hub-ai-model");
     assert_eq!(gondor.json(&["ai", "status"])["model"], "gondor-model");
     assert_eq!(gondor.json(&["ai", "status"])["language"], "en");
     assert_eq!(rohan.json(&["ai", "status"])["model"], "");
@@ -742,7 +766,7 @@ fn ai_config_stays_independent_across_connected_machines() {
         hub.json(&["ai", "settings-set", "--on", "gondor", "--file", explicit_patch.to_str().unwrap(), "--consume"]);
     assert_eq!(explicit_res["model"], "gondor-explicit-model");
     assert_eq!(gondor.json(&["ai", "status"])["model"], "gondor-explicit-model");
-    assert_eq!(hub.json(&["ai", "status"])["model"], "hub-drove-model");
+    assert_eq!(hub.json(&["ai", "status"])["model"], "hub-ai-model");
     assert_eq!(rohan.json(&["ai", "status"])["model"], "");
 }
 
@@ -815,6 +839,11 @@ exec {ssh} rohan "$2"
 
 #[test]
 fn desktop_app_herdr2_on_remote_does_not_shadow_core_and_install_preserves_it() {
+    if skip_if_system_h2_shadows_fake_remote(
+        "desktop_app_herdr2_on_remote_does_not_shadow_core_and_install_preserves_it",
+    ) {
+        return;
+    }
     let mut remote = Session::new();
     let fake_bin = remote.root.join(".local/bin");
     std::fs::create_dir_all(&fake_bin).unwrap();

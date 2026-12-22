@@ -227,18 +227,11 @@ pub(super) async fn pair_worker(core: Ctx<'_>, p: PairWorkerParams) -> Result<Pa
     let dispatch_id = p.dispatch_id.clone();
     let task_id = p.task_id.clone();
     let result = core.pair.worker_message(core.core, p).await?;
-    let kind = match action {
-        "ask" | "propose" => "waiting_reply",
-        "blocked" => "blocked",
-        "progress" => "progress",
-        "ack" => "acknowledged",
-        "task" => "task",
-        _ => "",
-    };
-    if !kind.is_empty() {
+    // Committed mailbox entries are projected with their structured payload by pair::mailbox.
+    if action == "task" {
         bridge_pair(
             core,
-            kind,
+            "task",
             &main,
             Some(&sub),
             Some(&dispatch_id),
@@ -258,20 +251,9 @@ pub(super) async fn pair_mailbox(core: Ctx<'_>, p: PairMailboxParams) -> Result<
     };
     let main = p.caller.clone();
     let dispatch_id = p.dispatch_id.clone();
-    let reply_to = p.reply_to.clone();
-    let text = p.text.clone();
     let result = core.pair.mailbox(core.core, p).await?;
-    if action == "reply" {
-        bridge_pair(
-            core,
-            "reply",
-            &main,
-            None,
-            Some(&dispatch_id),
-            Some(&result.task_id),
-            json!({"reply_to": reply_to, "text": text, "cursor": result.cursor, "status": result.status}),
-        );
-    } else {
+    // A newly committed decision is projected by pair::mailbox with its structured payload.
+    if action != "reply" {
         let waiting: Vec<&str> = result
             .messages
             .iter()
