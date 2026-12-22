@@ -62,7 +62,7 @@ cases:
     covers:
       rpc: []
       cli: ["herdr2 do", "herdr2 shot"]
-      app_commands: [mod.open, overlay.close]
+      app_commands: [mod.open, overlay.close, worktree.trust_provider]
       mods: [picker, worktree]
       frames: []
     preconditions:

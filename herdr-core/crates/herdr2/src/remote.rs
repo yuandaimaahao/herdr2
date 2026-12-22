@@ -1216,7 +1216,17 @@ fn deadline_for(core: &Core, method: &str, params: &Value) -> Duration {
         Some(secs) => secs,
         None => config.wait_timeout.unwrap_or(180.0),
     };
-    config.machine_timeout() + if waits { Duration::from_secs_f64(wait.clamp(0.0, 86_400.0)) } else { Duration::ZERO }
+    // A provider-backed session worktree checkout may run a slow remote provider
+    // script before the terminal/agent reply comes back.
+    let worktree_setup = matches!(method, "terminal.run" | "agent.run")
+        && params["worktree"].as_str().is_some_and(|mode| {
+            let mode = mode.trim();
+            !mode.is_empty() && !mode.eq_ignore_ascii_case("off")
+        });
+    let worktree_grace = if worktree_setup { Duration::from_secs(300) } else { Duration::ZERO };
+    config.machine_timeout()
+        + if waits { Duration::from_secs_f64(wait.clamp(0.0, 86_400.0)) } else { Duration::ZERO }
+        + worktree_grace
 }
 
 fn waits(method: &str, params: &Value) -> bool {

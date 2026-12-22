@@ -368,3 +368,43 @@ fn deadline_for_covers_pair_mailbox_wait_timeouts() {
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn deadline_for_covers_worktree_runs_but_not_off() {
+    let root = crate::test_tmp().join(format!(
+        "h2-worktree-deadline-{}-{}",
+        std::process::id(),
+        crate::platform::random_hex()
+    ));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let base = crate::config::load(&core.paths.config).unwrap_or_default().machine_timeout();
+    for method in ["terminal.run", "agent.run"] {
+        for mode in ["always", "auto", " ALWAYS "] {
+            let deadline = deadline_for(&core, method, &json!({"worktree": mode}));
+            assert_eq!(deadline, base + Duration::from_secs(300), "{method} {mode}");
+        }
+        for params in [
+            json!({"worktree": "off"}),
+            json!({"worktree": " OFF "}),
+            json!({"worktree": ""}),
+            json!({"worktree": null}),
+            json!({}),
+        ] {
+            assert_eq!(deadline_for(&core, method, &params), base, "{method} {params}");
+        }
+    }
+    let waited = deadline_for(&core, "terminal.run", &json!({"worktree": "always", "wait": true, "timeout": 10}));
+    assert_eq!(waited, base + Duration::from_secs(310));
+    let other = deadline_for(&core, "terminal.list", &json!({"worktree": "always"}));
+    assert_eq!(other, base, "only terminal.run/agent.run get the worktree grace");
+
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}

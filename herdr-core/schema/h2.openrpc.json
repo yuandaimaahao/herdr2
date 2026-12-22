@@ -11560,6 +11560,101 @@
         ],
         "type": "object"
       },
+      "ProvidersAddResult": {
+        "properties": {
+          "addedPath": {
+            "type": "string"
+          },
+          "alreadyPresent": {
+            "type": "boolean"
+          },
+          "configPath": {
+            "type": "string"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceProviderEntry"
+            },
+            "type": "array"
+          },
+          "hasHook": {
+            "type": "boolean"
+          },
+          "providers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "configPath",
+          "addedPath",
+          "alreadyPresent",
+          "hasHook",
+          "providers",
+          "entries"
+        ],
+        "type": "object"
+      },
+      "ProvidersListResult": {
+        "properties": {
+          "configPath": {
+            "type": "string"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceProviderEntry"
+            },
+            "type": "array"
+          },
+          "providers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "configPath",
+          "providers",
+          "entries"
+        ],
+        "type": "object"
+      },
+      "ProvidersRemoveResult": {
+        "properties": {
+          "configPath": {
+            "type": "string"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceProviderEntry"
+            },
+            "type": "array"
+          },
+          "providers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "removed": {
+            "type": "boolean"
+          },
+          "removedPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "configPath",
+          "removedPath",
+          "removed",
+          "providers",
+          "entries"
+        ],
+        "type": "object"
+      },
       "PublicPermission": {
         "properties": {
           "kind": {
@@ -13955,6 +14050,35 @@
             "type": "object"
           }
         ]
+      },
+      "WorkspaceProviderEntry": {
+        "properties": {
+          "canonicalPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exists": {
+            "type": "boolean"
+          },
+          "hasHook": {
+            "type": "boolean"
+          },
+          "isCanonical": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "exists",
+          "hasHook",
+          "isCanonical"
+        ],
+        "type": "object"
       },
       "WorkspaceReposResult": {
         "properties": {
@@ -31786,6 +31910,182 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/WorktreeMergeResult"
+        }
+      }
+    },
+    {
+      "description": "List authorized external workspace provider owners and their hook status.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "config"
+          },
+          "message": "config"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "worktree.providers.list",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Inspect another machine's allowlist.",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Inspect another machine's allowlist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProvidersListResult"
+        }
+      }
+    },
+    {
+      "description": "Authorize an existing workspace provider owner directory in workspace-providers.json.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "config"
+          },
+          "message": "config"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "worktree.providers.add",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Manage another machine's allowlist.",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Manage another machine's allowlist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Existing workspace owner directory to authorize.",
+          "name": "path",
+          "required": true,
+          "schema": {
+            "description": "Existing workspace owner directory to authorize.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProvidersAddResult"
+        }
+      }
+    },
+    {
+      "description": "Remove a workspace provider owner from workspace-providers.json.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "config"
+          },
+          "message": "config"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "worktree.providers.remove",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Manage another machine's allowlist.",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Manage another machine's allowlist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Owner path to remove from the allowlist.",
+          "name": "path",
+          "required": true,
+          "schema": {
+            "description": "Owner path to remove from the allowlist.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProvidersRemoveResult"
         }
       }
     },

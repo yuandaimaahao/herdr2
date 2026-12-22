@@ -70,11 +70,13 @@ mod checkpoint_multi;
 mod waiting;
 mod workspace;
 mod worktree;
+mod worktree_providers;
 pub(crate) use run::{agent_env, child_env, not_stopping, tail_address};
 use session::*;
 pub use types::*;
 use waiting::*;
 use workspace::{workspace_commit, workspace_repos, workspace_worktree_plan};
+use worktree_providers::{providers_add, providers_list, providers_remove, *};
 
 /// The whole API as an OpenRPC document, generated from the method table.
 pub fn openrpc() -> serde_json::Value {
@@ -632,6 +634,15 @@ methods! { 'a => Ctx<'a>;
     "worktree.merge" => worktree::worktree_merge, crate::api::worktree::WorktreeMergeParams => crate::api::worktree::WorktreeMergeResult,
         "Merge a session worktree back into its origin checkout: fast-forward or in-worktree auto-rebase, live-session conflict delegation, and safe cleanup that never deletes unmerged work.",
         errors ["not_found", "busy", "invalid_params", "internal", "machine_unknown", "unavailable"];
+    "worktree.providers.list" => providers_list, ProvidersListParams => ProvidersListResult,
+        "List authorized external workspace provider owners and their hook status.",
+        errors ["config", "machine_unknown", "unavailable"];
+    "worktree.providers.add" => providers_add, ProvidersAddParams => ProvidersAddResult,
+        "Authorize an existing workspace provider owner directory in workspace-providers.json.",
+        errors ["config", "invalid_params", "machine_unknown", "unavailable"];
+    "worktree.providers.remove" => providers_remove, ProvidersRemoveParams => ProvidersRemoveResult,
+        "Remove a workspace provider owner from workspace-providers.json.",
+        errors ["config", "invalid_params", "machine_unknown", "unavailable"];
     "pair.recovery.list" => pair_recovery_list, crate::pair::types::PairRecoveryListParams => crate::pair::types::PairRecoveryListResult,
         "List immutable Pair recovery snapshot refs (`refs/herdr2/recovery/*`) in a repository (read-only).",
         errors ["invalid_params", "machine_unknown", "unavailable"];

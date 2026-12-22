@@ -10,6 +10,7 @@ export const ALL_SECTIONS = [
   { id: "machines", title: "Machines", zh: "主机", icon: "server" },
   { id: "ai", title: "AI", zh: "AI 助手", icon: "sparkles" },
   { id: "agents", title: "Agents", zh: "CLI 智能体", icon: "bot" },
+  { id: "worktrees", title: "Worktrees", zh: "工作树", icon: "layers" },
   { id: "im", title: "IM Bots", zh: "IM 机器人", icon: "messages" },
   { id: "skills", title: "Skills", zh: "Skills", icon: "sparkles" },
   { id: "alerts", title: "Alerts", zh: "提醒", icon: "bell" },

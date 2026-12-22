@@ -75,6 +75,16 @@ export default class WorkspaceChrome extends View {
   render() {
     const t = theme();
     const collapsed = narrow();
+    const creating = shared("worktree.creating");
+    const creatingActive = creating?.active === true;
+    const creatingLabel = creatingActive
+      ? String(creating?.worktree_name || creating?.label || creating?.folder || "").trim()
+      : "";
+    const creatingDetail = creatingActive
+      ? [creating?.worktree_name, creating?.label, creating?.folder, creating?.machine]
+          .filter((v) => typeof v === "string" && v.trim())
+          .join(" · ")
+      : "";
     if (props()?.footer) {
       const row = (id, icon, label, dim, action, tip = "") => h_flex().id(id).h(28).px(8).gap(9).items_center().rounded(8)
         .when(collapsed, el => el.relative().w(32).px(0).justify_center().tooltip(tip || label))
@@ -90,6 +100,13 @@ export default class WorkspaceChrome extends View {
     return h_flex().size_full().bg(t.chrome).pl(collapsed ? 6 : 14).pr(10).gap(4).items_center().text_size(13.5)
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(76))
       .when(!collapsed, el => el.child(h_flex().flex_1().gap(8).items_center().child(image("frame/welcome/herdr.png").size(20).rounded(5)).child(div().font_semibold().text_color(t.foreground).child("Herdr2"))))
+      .when(!collapsed && creatingActive, el => el.child(
+        h_flex().id("worktree-creating").flex_none().gap(6).items_center().px(8).py(3).rounded(7).bg(t.raised).border_1().border_color(t.border).text_size(11.5).text_color(t.foreground)
+          .when(Boolean(creatingDetail), w => w.tooltip(creatingDetail))
+          .child(svg("mods/workspace-chrome/spinner.svg").size(13).spin(900))
+          .child(div().flex_none().child(tr("Creating worktree…", "正在创建 Worktree…")))
+          .when(Boolean(creatingLabel), w => w.child(div().max_w(140).truncate().text_color(t.dim).child(creatingLabel))),
+      ))
       .when(!collapsed, el => el.child(this.button("search", svg("mods/workspace-chrome/search.svg").size(15), () => run("mod.open", { name: "picker" }), withShortcut(tr("Quick switcher", "快速切换"), "mod.open:picker"))))
       // On the macOS rail the traffic lights fill the row; the agents list's » unfolds it.
       .when(!(collapsed && window()?.platform === "macos"), el => el.child(this.button("sidebar-toggle", svg("mods/workspace-chrome/sidebar.svg").size(15), toggleSidebar, withShortcut(collapsed ? tr("Expand sidebar", "展开侧边栏") : tr("Hide sidebar", "收起侧边栏"), "layout.toggle:sidebar"))));

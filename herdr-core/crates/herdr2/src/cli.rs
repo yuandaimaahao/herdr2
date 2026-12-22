@@ -334,7 +334,7 @@ enum Cmd {
     Gateway(gateway::GatewayCli),
     /// 1-to-1 Master/Sub-Agent pairing (`bind`, `unbind`, `status`, `ls`, `dispatch`, `steer`, `diff`, `rollback`, `reset`, `config`, `config-set`).
     Pair(pair::PairCli),
-    /// Preflight or merge a session worktree back into its origin checkout.
+    /// Preflight or merge a session worktree, or manage workspace provider authorization.
     Worktree(worktree::WorktreeCli),
     /// Swap this h2 for another build and restart core.
     Update {

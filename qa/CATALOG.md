@@ -24,13 +24,13 @@
 | `F08` | `herdr-core` | 隐藏 Git Ref 检查点、纯增量 Diff 与回滚二分 | L1-core-isolated | 3 | 6 / 0 / 0 / 0 |
 | `F09` | `herdr-core` | 文件、文档、命令执行与跨机 SSH 联邦 | L1-core-isolated | 8 | 21 / 0 / 0 / 0 |
 | `F12` | `herdr-core` | 共享 Core AI 运行时、KV-Cache 复用与提示词预测 | L1-core-isolated, L4-live-llm | 5 | 14 / 0 / 0 / 0 |
-| `F13` | `herdr-app` | 桌面工作区模型、布局引擎与 Core 文档同步 | L2-app-sandbox | 5 | 2 / 37 / 10 / 0 |
+| `F13` | `herdr-app` | 桌面工作区模型、布局引擎与 Core 文档同步 | L2-app-sandbox | 5 | 2 / 38 / 10 / 0 |
 | `F14` | `herdr-app` | Ghostty-sys GPU 终端渲染、输入选择与程序探测 | L2-app-sandbox | 4 | 4 / 21 / 3 / 0 |
 | `F15` | `herdr-app` | 双通道 Agents 侧栏、权限与中断直达、润色及上下文预测 | L2-app-sandbox, L4-live-llm | 6 | 11 / 23 / 7 / 0 |
 | `F16` | `herdr-app` | 29 个内置 JS Mods、3 个 Frame 屏幕、文件树管理与热重载沙盒 | L0-static, L2-app-sandbox | 8 | 4 / 16 / 29 / 3 |
 | `F17` | `herdr-app` | 桌面控制套接字、自检截图、设置与热更新链路 | L2-app-sandbox | 5 | 1 / 22 / 0 / 3 |
 | `F19` | `cross-cutting` | 跨仓协议契约、OpenRPC/App Commands/Defaults 一致性与双版本隔离 | L0-static | 3 | 3 / 0 / 0 / 0 |
-| `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode，CLI/ACP 主副会话） | L0-static, L1-core-isolated, L2-app-sandbox | 8 | 43 / 1 / 5 / 0 |
+| `F20` | `cross-cutting` | 主从双 Agent 协同（Pair Mode，CLI/ACP 主副会话） | L0-static, L1-core-isolated, L2-app-sandbox | 8 | 46 / 1 / 5 / 0 |
 | `F21` | `cross-cutting` | 原生 Cron 定时调度器、回收站生命周期与桌面 Cron 面板 | L0-static, L1-core-isolated, L2-app-sandbox | 4 | 18 / 3 / 1 / 0 |
 | `F22` | `herdr-core` | 多平台 IM 机器人桥接网关（飞书 / Telegram / 微信 / QQ） | L1-core-isolated, L2-app-sandbox | 2 | 16 / 0 / 0 / 0 |
 | `F23` | `herdr-core` | 远程 HTTP/WebSocket 移动网关与设备配对授权 | L1-core-isolated | 1 | 5 / 0 / 0 / 0 |
@@ -195,7 +195,7 @@ Desktop workspace tree (`space.*`, `tab.*`, `pane.*`) and layout engine (`layout
 | --- | --- | --- | --- | --- | --- | --- |
 | `TC-APP-001` | Space 工作空间生命周期与 herdr2-app Core 文档持久化 (space.new/close/rename/move/select/next/prev) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | rpc:2, app:8, mods:3 |
 | `TC-APP-002` | Tab 页签生命周期、合并与 Settle 状态切换 (tab.new/close/rename/move/merge/select/settle/unsettle/next/prev) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | app:10, mods:2 |
-| `TC-APP-003` | Picker 快速跳转与 Worktree 新建/切换/移除弹窗 (picker & worktree mods) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | app:2, mods:2 |
+| `TC-APP-003` | Picker 快速跳转与 Worktree 新建/切换/移除弹窗 (picker & worktree mods) | `L2-app-sandbox` | `hybrid` | `P1` | linux, macos, windows | app:3, mods:2 |
 | `TC-APP-004` | Pane 分屏、分离、缩放、焦点导航与交换 (pane.split/close/detach/zoom/focus/go/swap) | `L2-app-sandbox` | `scripted` | `P0` | linux, macos, windows | app:7, mods:2 |
 | `TC-APP-005` | 布局引擎切换、克隆、节点显隐/尺寸调整与逃生重置 (layout.* commands, win98 & app.reset) | `L2-app-sandbox` | `hybrid` | `P0` | linux, macos, windows | app:10, mods:1 |
 
@@ -278,7 +278,7 @@ Cross-repo static and contract invariants: `herdr-core/schema/h2.openrpc.json` i
 
 | ID | Title | Tier | Mode | Priority | Platforms | Covers |
 | --- | --- | --- | --- | --- | --- | --- |
-| `TC-PAIR-001` | CLI 主 Agent 绑定 ACP 副手（默认立即启动、启动状态与弃用 --lazy 兼容）、热复用、增量安全回滚与快照 GC | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:36, mods:1 |
+| `TC-PAIR-001` | CLI 主 Agent 绑定 ACP 副手（默认立即启动、启动状态与弃用 --lazy 兼容）、热复用、增量安全回滚与快照 GC | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:39, mods:1 |
 | `TC-PAIR-002` | ACP 主 Agent 经内置 MCP `h2_pair` 委托编码、Schema 隔离与防递归护栏 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:4 |
 | `TC-PAIR-003` | 跨端每轮无感协议注入（ACP 与 Claude/Codex/AGY/DSH 钩子）、/compact 重水合与 /clear 回收 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:4 |
 | `TC-PAIR-004` | 异常与质量护栏：异步派发收敛、超时自动中断、verify_failed、两轮熔断、越界审计与冲突回滚保护 | `L1-core-isolated` | `scripted` | `P0` | linux, macos, windows | rpc:7 |

@@ -88,19 +88,71 @@ impl AppWindow {
 
     pub(super) fn parse_worktree_blocked_error(err_text: &str) -> Option<Value> {
         let marker = "WORKTREE_BLOCKED:";
-        let idx = err_text.find(marker)?;
-        let rest = &err_text[idx + marker.len()..];
-        let mut de = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
-        match de.next() {
-            Some(Ok(v)) if v.is_object() => Some(v),
-            _ => None,
+        if let Some(idx) = err_text.find(marker) {
+            let rest = &err_text[idx + marker.len()..];
+            let mut de = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+            if let Some(Ok(v)) = de.next()
+                && v.is_object()
+            {
+                return Some(v);
+            }
         }
+        let session_owner = err_text.contains("untrusted session workspace provider owner");
+        if !session_owner && !err_text.contains("untrusted workspace provider") {
+            return None;
+        }
+        let (owner, config_path) = Self::parse_untrusted_provider_paths(err_text);
+        let mut info = json!({
+            "code": "untrusted_workspace_provider",
+            "session_owner": session_owner,
+        });
+        if let Some(owner) = owner {
+            info["owner"] = json!(owner);
+        }
+        if let Some(config_path) = config_path {
+            info["config_path"] = json!(config_path);
+        }
+        Some(info)
     }
 
+    fn parse_untrusted_provider_paths(text: &str) -> (Option<String>, Option<String>) {
+        let phrase = text
+            .find("untrusted session workspace provider owner")
+            .or_else(|| text.find("untrusted workspace provider"));
+        let Some(phrase) = phrase else { return (None, None) };
+        let tail = &text[phrase..];
+        let Some(add_idx) = tail.find("add ") else { return (None, None) };
+        let after_add = &tail[add_idx + 4..];
+        let Some((owner, rest)) = after_add.split_once(" to the JSON array in ") else {
+            return (None, None);
+        };
+        let owner = owner.trim();
+        let rest = rest.lines().next().unwrap_or(rest).trim();
+        let config = rest.split_once(" (review ").map_or(rest, |(config, _)| config.trim());
+        let config = config.trim_end_matches(')').trim();
+        (
+            (!owner.is_empty()).then(|| owner.to_owned()),
+            (!config.is_empty()).then(|| config.to_owned()),
+        )
+    }
+
+    #[allow(dead_code)]
     pub(super) fn open_worktree_blocked_dialog(
         &mut self,
         source: &str,
         info: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_worktree_blocked_dialog_with_retry(source, info, None, None, window, cx);
+    }
+
+    pub(super) fn open_worktree_blocked_dialog_with_retry(
+        &mut self,
+        source: &str,
+        info: &Value,
+        machine: Option<&str>,
+        retry: Option<&Value>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -142,7 +194,14 @@ impl AppWindow {
             other => other,
         };
 
-        let title = if zh {
+        let untrusted_provider = code == "untrusted_workspace_provider";
+        let title = if untrusted_provider {
+            if zh {
+                "Worktree 被阻止：Workspace Provider 未授权"
+            } else {
+                "Worktree blocked: workspace provider not authorized"
+            }
+        } else if zh {
             "无法创建 Worktree 分叉"
         } else {
             "Cannot Create Worktree Fork"
@@ -263,6 +322,28 @@ impl AppWindow {
                     None,
                 )
             }
+            "untrusted_workspace_provider" => {
+                let owner = info.get("owner").and_then(Value::as_str).unwrap_or("").trim();
+                let config_path = info.get("config_path").and_then(Value::as_str).unwrap_or("").trim();
+                let session_owner = info.get("session_owner").and_then(Value::as_bool).unwrap_or(false);
+                let owner_display = if owner.is_empty() { "?" } else { owner };
+                let config_display = if config_path.is_empty() { "?" } else { config_path };
+                let cwd_display = if cwd.is_empty() { "?" } else { cwd };
+                let detail = if zh {
+                    format!(
+                        "原因：当前工作区（{cwd_display}）的 `.herdr2/workspace-provider` {}宿主尚未加入 `workspace-providers.json` 白名单。\n配置路径：{config_display}\nOwner 路径：{owner_display}\n点击下方按钮可将该 Owner 路径一键加入白名单{}。",
+                        if session_owner { "会话工作区" } else { "" },
+                        if retry.is_some() { "并重试" } else { "" },
+                    )
+                } else {
+                    format!(
+                        "Reason: this workspace ({cwd_display}) has a `.herdr2/workspace-provider` {}owner missing from `workspace-providers.json`.\nConfig path: {config_display}\nOwner path: {owner_display}\nClick below to add this owner path to the allowlist{}.",
+                        if session_owner { "session-checkout " } else { "" },
+                        if retry.is_some() { " and retry" } else { "" },
+                    )
+                };
+                (detail, None)
+            }
             "external_workspace" => (
                 if zh {
                     format!(
@@ -301,7 +382,30 @@ impl AppWindow {
             "items": items,
             "cancelLabel": if zh { "关闭" } else { "Close" },
         });
-        if let Some(prompt_text) = fix_prompt {
+        let trust_owner = if untrusted_provider {
+            info.get("owner").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+        } else {
+            None
+        };
+        if let Some(owner) = trust_owner {
+            let machine = machine.map(str::trim).filter(|m| !m.is_empty());
+            let args = json!({
+                "path": owner,
+                "on": machine,
+                "retry": retry,
+            });
+            props["confirmLabel"] = json!(if retry.is_some() {
+                if zh { "一键添加配置并重试" } else { "Add to Allowlist & Retry" }
+            } else if zh {
+                "一键添加配置"
+            } else {
+                "Add to Allowlist"
+            });
+            props["command"] = json!({
+                "name": "worktree.trust_provider",
+                "args": args,
+            });
+        } else if let Some(prompt_text) = fix_prompt {
             props["confirmLabel"] = json!(if zh {
                 format!("发消息让 {source} 处理")
             } else {

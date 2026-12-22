@@ -27,6 +27,7 @@ mod term_retention;
 mod tests;
 mod titlebar;
 mod vscode;
+mod worktree_launch;
 mod worktrees;
 
 pub use shell_probe::shell;
@@ -5891,51 +5892,8 @@ impl AppWindow {
                 }
             }
             // ---- tabs
-            "tab.new" => {
-                let Some(focus) = Self::focus(a) else { return self.fail("tab.new focus is true or false") };
-                let worktree = match worktrees::parse_tab_worktree(a) {
-                    Ok(w) => w,
-                    Err(e) => return self.fail(e),
-                };
-                let name = Self::arg(a, "name").unwrap_or_default();
-                let acp = a.get("acp").and_then(Value::as_bool) == Some(true);
-                // New tabs always open in the terminal view; legacy `conversation` and
-                // `processing` values normalize to `terminal`, never setting `herdr.view`.
-                let requested_view = Self::arg(a, "view").map(|v| v.trim().to_ascii_lowercase());
-                match requested_view.as_deref() {
-                    None | Some("terminal" | "conversation" | "processing") => {}
-                    Some(_) => return self.fail("tab.new view is \"terminal\" or legacy \"conversation\"/\"processing\" (all open the terminal view)"),
-                }
-                let shell = Self::owned(a, "shell");
-                let model = Self::arg(a, "model");
-                let effort = Self::arg(a, "effort");
-                let images: Vec<String> = a
-                    .get("images")
-                    .and_then(Value::as_array)
-                    .map(|arr| arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect())
-                    .unwrap_or_default();
-                let inline_task = images.is_empty().then(|| Self::arg(a, "task")).flatten();
-                let r = match Self::owned(a, "mod") {
-                    Some(m) => self.new_mod_tab(Self::owned(a, "space"), name, m, a.get("props").cloned().unwrap_or(Value::Null), focus),
-                    None if acp => {
-                        let Some(agent) = Self::owned(a, "agent") else { return self.fail("tab.new acp needs agent") };
-                        self.new_acp_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), &agent, inline_task, model, effort, worktree, focus, window, cx)
-                    }
-                    // A person's new tab with no space open starts one, as space.new does.
-                    None if person && a.get("space").is_none() && self.model.active_space().is_none() => {
-                        let argv = Self::argv(a).map(|cmd| apply_cli_agent_flags(cmd, model, effort));
-                        self.new_space("", Self::owned(a, "folder"), Some(name), argv, inline_task, None, shell, worktree, focus, window)
-                    }
-                    None => {
-                        let argv = Self::argv(a).map(|cmd| apply_cli_agent_flags(cmd, model, effort));
-                        self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), argv, inline_task, shell, worktree, focus, window)
-                    }
-                };
-                if !images.is_empty() && let Ok(ref created) = r && let Some(addr) = created["terminal"].as_str() {
-                    Self::spawn_initial_send_with_images(addr.to_owned(), Self::owned(a, "task"), images);
-                }
-                self.answer(r);
-            }
+            "tab.new" => self.dispatch_tab_new(a, person, window, cx),
+            "worktree.trust_provider" => self.trust_provider_command(a, window, cx),
             "tab.close" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to close") };
                 if self.model.space_of(&id).is_none() { return self.fail(format!("no tab {id:?}")); }
@@ -6613,6 +6571,8 @@ impl AppWindow {
                     params["merge_worktree"] = json!(true);
                 }
 
+                let handoff_on = source.split_once('/').map(|(m, _)| m.to_owned());
+                let retry_command = json!({"name": "agent.handoff", "args": a});
                 let core = self.core.clone();
                 let generation = self.core_generation;
                 let source_for_ui = source.clone();
@@ -6931,7 +6891,14 @@ impl AppWindow {
                                 let err_msg = format!("{e:#}");
                                 tracing::warn!("agent.handoff failed: {err_msg}");
                                 if let Some(info) = Self::parse_worktree_blocked_error(&err_msg) {
-                                    this.open_worktree_blocked_dialog(&source_for_ui, &info, window, cx);
+                                    this.open_worktree_blocked_dialog_with_retry(
+                                        &source_for_ui,
+                                        &info,
+                                        handoff_on.as_deref(),
+                                        Some(&retry_command),
+                                        window,
+                                        cx,
+                                    );
                                 } else {
                                     this.command_error("agent.handoff", &err_msg, window, cx);
                                 }

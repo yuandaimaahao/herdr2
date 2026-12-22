@@ -95,6 +95,11 @@ pub const COMMANDS: &[Command] = &[
         "Make a tab in a space with a native CLI agent. New tabs always open in the terminal view: `view` accepts `terminal`, and legacy `conversation` and `processing` are accepted as aliases for `terminal`. Switch to the structured conversation view inside the terminal with `terminal.view`; both views share one session and Core queue. `worktree` (`\"auto\"`, `\"always\"` or `\"off\"`) isolates an agent session in a Core-owned Git worktree. With no space open, a person's new tab starts a space.",
     ),
     cmd(
+        "worktree.trust_provider",
+        &[req("path"), opt("on"), opt("retry")],
+        "Authorize a workspace provider owner path in that machine's `workspace-providers.json` (on defaults to this computer), then optionally run `retry` ({name, args}).",
+    ),
+    cmd(
         "tab.close",
         &[opt("id"), opt("confirmed")],
         "Close a tab and end its terminals.",

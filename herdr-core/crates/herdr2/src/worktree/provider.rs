@@ -55,6 +55,17 @@ fn declared(root: &Path) -> bool {
     root.join(HOOK).symlink_metadata().is_ok()
 }
 
+/// A regular, non-symlink `.herdr2/workspace-provider` file directly under `owner`.
+pub(super) fn has_regular_hook(owner: &Path) -> bool {
+    owner.join(HOOK).symlink_metadata().is_ok_and(|meta| meta.file_type().is_file())
+}
+
+fn has_canonical_hook(owner: &Path) -> bool {
+    let bin = owner.join(HOOK);
+    bin.is_file() && bin.canonicalize().ok().as_ref() == Some(&bin)
+}
+
+pub(crate) mod allowlist;
 mod legacy;
 
 const SESSION_PROVIDER: &str = "session_provider=v1";
@@ -155,30 +166,104 @@ pub(crate) fn external(cwd: &str) -> bool {
     let path = Path::new(cwd);
     bound(path) || record(path).is_file()
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UntrustedProvider {
+    pub owner: PathBuf,
+    pub config: PathBuf,
+    pub session_owner: bool,
+}
+
+fn untrusted_message(owner: &Path, config: &Path, session_owner: bool) -> String {
+    let kind =
+        if session_owner { "untrusted session workspace provider owner" } else { "untrusted workspace provider" };
+    format!("{kind}. After reviewing the hook, add {} to the JSON array in {}", owner.display(), config.display())
+}
+
+impl UntrustedProvider {
+    pub(crate) fn message(&self) -> String {
+        untrusted_message(&self.owner, &self.config, self.session_owner)
+    }
+
+    /// Human message plus the trailing single-line structured blocker consumed by
+    /// CLI callers and the desktop UI.
+    pub(crate) fn blocked_message(&self, cwd: &Path) -> String {
+        let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+        let payload = json!({
+            "code": "untrusted_workspace_provider",
+            "cwd": cwd.to_string_lossy(),
+            "owner": self.owner.to_string_lossy(),
+            "config_path": self.config.to_string_lossy(),
+            "session_owner": self.session_owner,
+        });
+        format!("{}\nWORKTREE_BLOCKED:{payload}", self.message())
+    }
+}
+
+fn session_owner_marker(root: &Path, state_root: &Path) -> Result<Option<(PathBuf, String)>, String> {
+    if !paired_session(root) {
+        return Ok(None);
+    }
+    if !["sessions", "forks"].iter().any(|kind| {
+        state_root.join("worktrees").join(kind).canonicalize().is_ok_and(|p| Some(p.as_path()) == root.parent())
+    }) {
+        return Ok(None);
+    }
+    let marker = super::ownership_marker_path(root)?;
+    if marker.is_symlink() {
+        return Err("invalid session ownership marker".into());
+    }
+    let contents = fs::read_to_string(marker).map_err(|e| format!("missing session ownership marker: {e}"))?;
+    let parent = PathBuf::from(
+        contents.lines().next().and_then(|s| s.strip_prefix("repo=")).ok_or("invalid session ownership marker")?,
+    );
+    Ok(Some((parent, contents)))
+}
+
+/// Detects a valid provider hook owned by `root` (or by a Core-owned
+/// session/fork checkout's recorded `repo=<parent>`) that is missing from
+/// `workspace-providers.json`.
+pub(crate) fn untrusted_provider(root: &Path) -> Option<UntrustedProvider> {
+    let paths = crate::paths::Paths::from_env().ok()?;
+    untrusted_provider_with_paths(root, &paths)
+}
+
+fn untrusted_provider_with_paths(root: &Path, paths: &crate::paths::Paths) -> Option<UntrustedProvider> {
+    let root = root.canonicalize().ok()?;
+    let config = allowlist::config_path(paths);
+    let allowed = allowlist::read_lenient(&config);
+    if let Ok(Some((parent, _))) = session_owner_marker(&root, &paths.state) {
+        let canonical_parent = parent.canonicalize().ok()?;
+        if !has_canonical_hook(&canonical_parent) {
+            return None;
+        }
+        let trusted = allowed.contains(&parent) && parent == canonical_parent;
+        if trusted {
+            return None;
+        }
+        return Some(UntrustedProvider { owner: canonical_parent, config, session_owner: true });
+    }
+    if !has_canonical_hook(&root) || allowed.contains(&root) {
+        return None;
+    }
+    Some(UntrustedProvider { owner: root, config, session_owner: false })
+}
+
 fn trusted_hook(root: &Path) -> Result<PathBuf, String> {
-    let root = root.canonicalize().map_err(|e| e.to_string())?;
     let paths = crate::paths::Paths::from_env().map_err(|e| e.message)?;
-    let config = paths.config.with_file_name("workspace-providers.json");
-    let allowed =
-        fs::read(&config).ok().and_then(|b| serde_json::from_slice::<Vec<PathBuf>>(&b).ok()).unwrap_or_default();
+    trusted_hook_with_paths(root, &paths)
+}
+
+fn trusted_hook_with_paths(root: &Path, paths: &crate::paths::Paths) -> Result<PathBuf, String> {
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let config = allowlist::config_path(paths);
+    let allowed = allowlist::read_lenient(&config);
     // Only Core-owned session checkouts may route through an authorized parent.
     // Never execute a hook or import Python modules from a derived checkout.
     let mut origin = root.clone();
-    if paired_session(&root)
-        && ["sessions", "forks"].iter().any(|kind| {
-            paths.state.join("worktrees").join(kind).canonicalize().is_ok_and(|p| Some(p.as_path()) == root.parent())
-        })
-    {
-        let marker = super::ownership_marker_path(&root)?;
-        if marker.is_symlink() {
-            return Err("invalid session ownership marker".into());
-        }
-        let contents = fs::read_to_string(marker).map_err(|e| format!("missing session ownership marker: {e}"))?;
-        let parent = PathBuf::from(
-            contents.lines().next().and_then(|s| s.strip_prefix("repo=")).ok_or("invalid session ownership marker")?,
-        );
+    if let Some((parent, contents)) = session_owner_marker(&root, &paths.state)? {
         if !allowed.contains(&parent) || parent.canonicalize().ok().as_ref() != Some(&parent) {
-            return Err("untrusted session workspace provider owner".into());
+            let owner = parent.canonicalize().unwrap_or(parent);
+            return Err(untrusted_message(&owner, &config, true));
         }
         if !(contents.lines().any(|l| l == SESSION_ROUTE)
             || legacy::session(&root) && legacy::retired_workspace(&parent))
@@ -196,11 +281,7 @@ fn trusted_hook(root: &Path) -> Result<PathBuf, String> {
         return Err("workspace provider must be a regular owner file without symlinks".into());
     }
     if !allowed.contains(&origin) {
-        return Err(format!(
-            "untrusted workspace provider. After reviewing the hook, add {} to the JSON array in {}",
-            root.display(),
-            config.display()
-        ));
+        return Err(untrusted_message(&origin, &config, false));
     }
     Ok(bin)
 }
@@ -920,5 +1001,118 @@ mod tests {
         .unwrap();
         assert!(!removed.removed);
         assert_eq!(removed.reason.as_deref(), Some("dirty aosp repo"));
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn temp_paths(tag: &str) -> (PathBuf, crate::paths::Paths) {
+        let root = crate::test_tmp().join(format!("h2-provider-trust-{tag}-{}", crate::platform::random_hex()));
+        let paths = crate::paths::Paths {
+            socket: root.join("core.sock"),
+            holder_socket: root.join("holder.sock"),
+            state: root.join("state"),
+            config: root.join("config/herdr2/config.toml"),
+        };
+        fs::create_dir_all(&paths.state).unwrap();
+        fs::create_dir_all(paths.config.parent().unwrap()).unwrap();
+        (root, paths)
+    }
+
+    fn owner_with_hook(root: &Path, name: &str) -> PathBuf {
+        let owner = root.join(name);
+        fs::create_dir_all(owner.join(".herdr2")).unwrap();
+        fs::write(owner.join(".herdr2/workspace-provider"), "#!/bin/sh\nexit 0\n").unwrap();
+        owner
+    }
+
+    #[test]
+    fn untrusted_provider_reports_direct_owner_and_turns_trusted_after_add() {
+        let (root, paths) = temp_paths("direct");
+        let owner = owner_with_hook(&root, "owner");
+        let canonical = owner.canonicalize().unwrap();
+        let config = allowlist::config_path(&paths);
+
+        let err = trusted_hook_with_paths(&owner, &paths).unwrap_err();
+        assert!(err.contains("untrusted workspace provider"), "{err}");
+        assert!(err.contains(&format!("add {}", canonical.display())), "{err}");
+        assert!(err.contains(&config.display().to_string()), "{err}");
+
+        let untrusted = untrusted_provider_with_paths(&owner, &paths).expect("untrusted");
+        assert_eq!(untrusted.owner, canonical);
+        assert_eq!(untrusted.config, config);
+        assert!(!untrusted.session_owner);
+        let blocked = untrusted.blocked_message(&owner);
+        let payload: Value = serde_json::from_str(blocked.split_once("WORKTREE_BLOCKED:").unwrap().1).unwrap();
+        assert_eq!(payload["code"], "untrusted_workspace_provider");
+        assert_eq!(payload["owner"], canonical.to_string_lossy().as_ref());
+        assert_eq!(payload["config_path"], config.to_string_lossy().as_ref());
+        assert_eq!(payload["session_owner"], false);
+        assert!(payload["cwd"].is_string(), "{payload}");
+
+        allowlist::add(&config, owner.to_str().unwrap()).unwrap();
+        assert!(trusted_hook_with_paths(&owner, &paths).is_ok());
+        assert!(untrusted_provider_with_paths(&owner, &paths).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn untrusted_provider_detects_session_checkout_owner() {
+        let (root, paths) = temp_paths("session");
+        let owner = owner_with_hook(&root, "owner");
+        git_in(&owner, &["init", "-b", "main"]);
+        git_in(&owner, &["config", "user.name", "Test"]);
+        git_in(&owner, &["config", "user.email", "test@example.com"]);
+        fs::write(owner.join("f.txt"), "base\n").unwrap();
+        git_in(&owner, &["add", "-A"]);
+        git_in(&owner, &["commit", "-m", "init"]);
+        let base = git_in(&owner, &["rev-parse", "HEAD"]);
+        let canonical_owner = owner.canonicalize().unwrap();
+
+        let sessions = paths.state.join("worktrees/sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let wt = sessions.join("checkout");
+        let owner_arg = canonical_owner.to_string_lossy().into_owned();
+        let wt_arg = wt.to_string_lossy().into_owned();
+        git_in(&owner, &["worktree", "add", "-b", "herdr2/session/test", &wt_arg, &base]);
+        let marker_dir = PathBuf::from(git_in(&wt, &["rev-parse", "--absolute-git-dir"]));
+        fs::write(
+            marker_dir.join(super::super::OWNERSHIP_MARKER),
+            format!(
+                "repo={}\nbase={base}\ncreated=test\n{}\n{SESSION_ROUTE}\n",
+                canonical_owner.display(),
+                SESSION_PROVIDER
+            ),
+        )
+        .unwrap();
+
+        let err = trusted_hook_with_paths(&wt, &paths).unwrap_err();
+        assert!(err.starts_with("untrusted session workspace provider owner"), "{err}");
+        assert!(err.contains(&format!("add {}", canonical_owner.display())), "{err}");
+        assert!(err.contains(&allowlist::config_path(&paths).display().to_string()), "{err}");
+
+        let untrusted = untrusted_provider_with_paths(&wt, &paths).expect("untrusted session");
+        assert_eq!(untrusted.owner, canonical_owner);
+        assert_eq!(untrusted.config, allowlist::config_path(&paths));
+        assert!(untrusted.session_owner);
+        let payload: Value =
+            serde_json::from_str(untrusted.blocked_message(&wt).split_once("WORKTREE_BLOCKED:").unwrap().1).unwrap();
+        assert_eq!(payload["session_owner"], true);
+
+        allowlist::add(&allowlist::config_path(&paths), &owner_arg).unwrap();
+        assert!(trusted_hook_with_paths(&wt, &paths).is_ok());
+        assert!(untrusted_provider_with_paths(&wt, &paths).is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 }

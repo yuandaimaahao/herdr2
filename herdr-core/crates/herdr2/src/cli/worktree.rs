@@ -1,4 +1,5 @@
-//! `h2 worktree`: preflight and merge-back of session worktrees (see `api/worktree.rs`).
+//! `h2 worktree`: preflight, merge-back, and workspace provider authorization
+//! for session worktrees (see `api/worktree.rs`, `api/worktree_providers.rs`).
 
 use super::Out;
 use crate::client;
@@ -43,6 +44,37 @@ pub enum WorktreeCmd {
         #[arg(long, value_name = "MACHINE")]
         on: Option<String>,
     },
+    /// Inspect or manage the external workspace provider allowlist (`workspace-providers.json`).
+    Providers {
+        #[command(subcommand)]
+        action: ProvidersCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ProvidersCmd {
+    /// List authorized workspace provider owner paths and hook status.
+    List {
+        /// Read another machine's allowlist.
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Authorize an existing workspace provider owner directory.
+    Add {
+        /// Existing owner directory to add.
+        path: String,
+        /// Update another machine's allowlist.
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
+    /// Remove a workspace provider owner from the allowlist.
+    Remove {
+        /// Owner path to remove.
+        path: String,
+        /// Update another machine's allowlist.
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
 }
 
 pub fn execute(paths: &Paths, cli: WorktreeCli) -> Result<Out, RpcError> {
@@ -65,6 +97,81 @@ pub fn execute(paths: &Paths, cli: WorktreeCli) -> Result<Out, RpcError> {
             let human = human_merge(&r);
             Ok(Out { json: r, human })
         }
+        WorktreeCmd::Providers { action } => match action {
+            ProvidersCmd::List { on } => {
+                let mut params = json!({});
+                if let Some(m) = on {
+                    params["on"] = json!(m);
+                }
+                let r = rpc_call(paths, "worktree.providers.list", params)?;
+                let human = human_providers_list(&r);
+                Ok(Out { json: r, human })
+            }
+            ProvidersCmd::Add { path, on } => {
+                let mut params = json!({ "path": path });
+                if let Some(m) = on {
+                    params["on"] = json!(m);
+                }
+                let r = rpc_call(paths, "worktree.providers.add", params)?;
+                let human = human_providers_add(&r);
+                Ok(Out { json: r, human })
+            }
+            ProvidersCmd::Remove { path, on } => {
+                let mut params = json!({ "path": path });
+                if let Some(m) = on {
+                    params["on"] = json!(m);
+                }
+                let r = rpc_call(paths, "worktree.providers.remove", params)?;
+                let human = human_providers_remove(&r);
+                Ok(Out { json: r, human })
+            }
+        },
+    }
+}
+
+fn human_providers_list(r: &Value) -> String {
+    let config = r["configPath"].as_str().unwrap_or("?");
+    let entries = r["entries"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let mut out = format!("Workspace provider allowlist: {config}");
+    if entries.is_empty() {
+        out.push_str("\n  (empty)");
+        return out;
+    }
+    for entry in entries {
+        let path = entry["path"].as_str().unwrap_or("?");
+        let mut tags = Vec::new();
+        tags.push(if entry["exists"].as_bool() == Some(true) { "exists" } else { "missing" });
+        tags.push(if entry["hasHook"].as_bool() == Some(true) { "has hook" } else { "no hook" });
+        tags.push(if entry["isCanonical"].as_bool() == Some(true) { "canonical" } else { "not canonical" });
+        out.push_str(&format!("\n  {path} [{}]", tags.join(", ")));
+        if let Some(canonical) = entry["canonicalPath"].as_str()
+            && canonical != path
+        {
+            out.push_str(&format!(" -> {canonical}"));
+        }
+    }
+    out
+}
+
+fn human_providers_add(r: &Value) -> String {
+    let config = r["configPath"].as_str().unwrap_or("?");
+    let path = r["addedPath"].as_str().unwrap_or("?");
+    let status = if r["alreadyPresent"].as_bool() == Some(true) { "Already authorized" } else { "Authorized" };
+    let hook = if r["hasHook"].as_bool() == Some(true) {
+        "has .herdr2/workspace-provider"
+    } else {
+        "no .herdr2/workspace-provider hook"
+    };
+    format!("{status}: {path} ({hook})\nAllowlist: {config}")
+}
+
+fn human_providers_remove(r: &Value) -> String {
+    let config = r["configPath"].as_str().unwrap_or("?");
+    let path = r["removedPath"].as_str().unwrap_or("?");
+    if r["removed"].as_bool() == Some(true) {
+        format!("Removed: {path}\nAllowlist: {config}")
+    } else {
+        format!("Not in allowlist: {path}\nAllowlist: {config}")
     }
 }
 
