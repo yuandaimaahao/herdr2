@@ -107,7 +107,12 @@ fn plain(state: &str) -> DetachedStatus {
 /// cached AI verdict, then the previous status — never a blind `"idle"`, and the
 /// caller must not clear `ai_terminal_states` while detached.
 pub(super) fn detached_unreported_status(raw_title: &str, rec: &Value, cached: Option<&AiTerminalVerdict>) -> DetachedStatus {
-    let inferred = crate::terminal::infer_pty_agent_state(raw_title, false, false, &[]);
+    // No view means no screen tail and no output clock: the title is the only cue left.
+    // Claude Code parks its idle title at `✳ <Session>`; without stripping that static
+    // glyph, `shown_title(raw) != raw` alone reads as a spinner and the session would
+    // flip to `working` forever just because the conversation view took its terminal away.
+    let title = crate::terminal::strip_claude_idle_title_prefix(raw_title);
+    let inferred = crate::terminal::infer_pty_agent_state(title.as_ref(), false, false, &[]);
     if inferred == "working" || inferred == "blocked" {
         if inferred == "blocked" && cached.is_some_and(|c| c.state == "blocked") {
             return verdict_fields(cached.unwrap());
@@ -252,6 +257,43 @@ mod tests {
         // Nothing known at all: defaults to idle.
         let (want, _, _, _, _) = detached_unreported_status("", &json!({}), None);
         assert_eq!(want, json!("idle"));
+    }
+
+    #[test]
+    fn detached_claude_idle_title_stays_idle() {
+        // Claude Code parks its idle OSC title at `✳ <Session>`; a detached view (e.g. the
+        // conversation view took the terminal away) must not read that static star as a
+        // spinner and report a permanent, unstoppable "working".
+        let idle = json!({"status": "idle"});
+        let (want, summary, kind, _, _) = detached_unreported_status("✳ herdr2-bug", &idle, None);
+        assert_eq!(want, json!("idle"), "static ✳ idle title must not infer working");
+        assert_eq!(summary, Value::Null);
+        assert_eq!(kind, Value::Null);
+        // A prior "done" survives the same way.
+        let done = json!({"status": "done"});
+        assert_eq!(detached_unreported_status("✳ herdr2-bug", &done, None).0, json!("done"));
+        // A cached non-blocked verdict is preserved instead of being overridden to working.
+        let working_verdict = verdict("working", "compiling", "progress");
+        assert_eq!(detached_unreported_status("✳ herdr2-bug", &idle, Some(&working_verdict)).0, json!("working"));
+        // A real prior working status is preserved (no false idle).
+        let prior_working = json!({"status": "working"});
+        assert_eq!(detached_unreported_status("✳ herdr2-bug", &prior_working, None).0, json!("working"));
+        // Nothing known at all: defaults to idle, not working.
+        assert_eq!(detached_unreported_status("✳ herdr2-bug", &json!({}), None).0, json!("idle"));
+    }
+
+    #[test]
+    fn detached_claude_blocked_and_spinner_titles_still_infer() {
+        // A `✳ [ ! ]` approval prompt must still read as blocked, keeping the cached verdict fields.
+        let idle = json!({"status": "idle"});
+        let c = verdict("blocked", "needs permission to run tests", "permission");
+        let (want, summary, kind, _, _) = detached_unreported_status("✳ [ ! ] Action required", &idle, Some(&c));
+        assert_eq!(want, json!("blocked"));
+        assert_eq!(summary, json!("needs permission to run tests"));
+        assert_eq!(kind, json!("permission"));
+        // Active spinners still infer working.
+        assert_eq!(detached_unreported_status("⠋ Building herdr2…", &idle, None).0, json!("working"));
+        assert_eq!(detached_unreported_status("⠂ Thinking...", &idle, None).0, json!("working"));
     }
 
     #[test]
