@@ -4040,13 +4040,14 @@ Options:
 ## h2 worktree
 
 ```text
-Preflight or merge a session worktree back into its origin checkout
+Preflight or merge a session worktree, or manage workspace provider authorization
 
 Usage: h2 worktree [OPTIONS] <COMMAND>
 
 Commands:
   preflight  Diagnose a session worktree merge-back: dirty files, origin ahead commits, trial-merge conflicts
   merge      Merge a session worktree back into its origin checkout (fast-forward or in-worktree auto-rebase; never deletes unmerged work)
+  providers  Inspect or manage the external workspace provider allowlist (`workspace-providers.json`)
   help       Print this message or the help of the given subcommand(s)
 
 Options:
@@ -4085,5 +4086,68 @@ Arguments:
 Options:
       --json          JSON output even in a terminal
       --on <MACHINE>  Diagnose a session on another machine
+  -h, --help          Print help
+```
+
+## h2 worktree providers
+
+```text
+Inspect or manage the external workspace provider allowlist (`workspace-providers.json`)
+
+Usage: h2 worktree providers [OPTIONS] <COMMAND>
+
+Commands:
+  list    List authorized workspace provider owner paths and hook status
+  add     Authorize an existing workspace provider owner directory
+  remove  Remove a workspace provider owner from the allowlist
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## h2 worktree providers add
+
+```text
+Authorize an existing workspace provider owner directory
+
+Usage: h2 worktree providers add [OPTIONS] <PATH>
+
+Arguments:
+  <PATH>  Existing owner directory to add
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  Update another machine's allowlist
+  -h, --help          Print help
+```
+
+## h2 worktree providers list
+
+```text
+List authorized workspace provider owner paths and hook status
+
+Usage: h2 worktree providers list [OPTIONS]
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  Read another machine's allowlist
+  -h, --help          Print help
+```
+
+## h2 worktree providers remove
+
+```text
+Remove a workspace provider owner from the allowlist
+
+Usage: h2 worktree providers remove [OPTIONS] <PATH>
+
+Arguments:
+  <PATH>  Owner path to remove
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  Update another machine's allowlist
   -h, --help          Print help
 ```

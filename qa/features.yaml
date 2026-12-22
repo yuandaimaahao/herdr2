@@ -754,6 +754,9 @@ features:
         - pair.rebase
         - worktree.preflight
         - worktree.merge
+        - worktree.providers.list
+        - worktree.providers.add
+        - worktree.providers.remove
         - pair.rollback
         - pair.rollback.preview
         - pair.rollback.confirmed

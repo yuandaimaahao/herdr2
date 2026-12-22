@@ -148,7 +148,9 @@ pub(super) fn prepare(state: &Path, b: &PairBinding, new_task: bool) -> Result<I
         })
     };
     let ctx = setup().map_err(|e| {
-        let hint = if e.contains("untrusted workspace provider") {
+        let hint = if e.contains("untrusted workspace provider")
+            || e.contains("untrusted session workspace provider owner")
+        {
             "review the workspace provider hook, then add the owner's canonical path to the JSON array in workspace-providers.json and retry"
         } else if e.contains("missing .herdr2/workspace-provider") {
             "upgrade the workspace to provider v1 and authorize its owner in workspace-providers.json before retrying"

@@ -79,6 +79,9 @@ fn resolve_policy(requested_cwd: &str, mode: SessionWorktreeMode) -> Result<Opti
     if super::provider::external(&norm.repo_root.to_string_lossy())
         && !super::provider::paired_supported(&norm.repo_root)
     {
+        if let Some(untrusted) = super::provider::untrusted_provider(&norm.repo_root) {
+            return refused(untrusted.blocked_message(Path::new(requested_cwd)));
+        }
         return refused(
             "external workspace providers manage their own isolation; session worktrees do not apply".into(),
         );
@@ -258,6 +261,9 @@ fn create_session_worktree(
     let caps = super::provider::paired_capabilities(&norm.repo_root);
     let paired = caps.is_some();
     if !paired && super::provider::bound(&norm.repo_root) {
+        if let Some(untrusted) = super::provider::untrusted_provider(&norm.repo_root) {
+            return Err(untrusted.blocked_message(&norm.repo_root));
+        }
         return Err("workspace provider unavailable; refusing plain Git fallback".into());
     }
     if paired {

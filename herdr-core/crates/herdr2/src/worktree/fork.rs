@@ -142,66 +142,83 @@ pub(crate) fn cleanup_fork_worktree(origin_cwd: &str, wt_dir: &Path, branch: Opt
 }
 
 /// Structured preflight blocker returned when a repository is not ready for a forked Git worktree.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub(crate) struct WorktreeBlocker {
     pub code: &'static str,
     pub cwd: String,
     pub op: Option<String>,
     pub files: Vec<String>,
     pub total_dirty: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_owner: Option<bool>,
 }
 
 impl WorktreeBlocker {
+    fn simple(code: &'static str, cwd: &str) -> Self {
+        Self {
+            code,
+            cwd: cwd.to_string(),
+            op: None,
+            files: Vec::new(),
+            total_dirty: 0,
+            owner: None,
+            config_path: None,
+            session_owner: None,
+        }
+    }
+
     pub(crate) fn wire_message(&self) -> String {
-        let payload = serde_json::json!({
-            "code": self.code,
-            "cwd": self.cwd,
-            "op": self.op,
-            "files": self.files,
-            "total_dirty": self.total_dirty,
-        });
+        let payload = serde_json::to_string(self).unwrap_or_else(|_| "{}".into());
         format!("WORKTREE_BLOCKED:{payload}")
     }
 }
 
+#[allow(clippy::result_large_err)]
 pub(crate) fn check_fork_worktree_ready(origin_cwd: &str) -> Result<String, WorktreeBlocker> {
-    if provider::external(origin_cwd) && !provider::paired_supported(Path::new(origin_cwd)) {
-        return Err(WorktreeBlocker {
-            code: "external_workspace",
-            cwd: origin_cwd.to_string(),
-            op: None,
-            files: Vec::new(),
-            total_dirty: 0,
-        });
+    let origin = Path::new(origin_cwd);
+    let repo_root = crate::worktree::normalize_owner(origin).ok().map(|n| n.repo_root);
+    let paired_root = if provider::paired_supported(origin) {
+        Some(origin.to_path_buf())
+    } else {
+        repo_root.as_deref().filter(|root| provider::paired_supported(root)).map(Path::to_path_buf)
+    };
+    let external = provider::external(origin_cwd)
+        || repo_root.as_deref().is_some_and(|root| provider::external(&root.to_string_lossy()));
+    if external && paired_root.is_none() {
+        let untrusted = provider::untrusted_provider(origin)
+            .or_else(|| repo_root.as_deref().filter(|root| *root != origin).and_then(provider::untrusted_provider));
+        if let Some(untrusted) = untrusted {
+            return Err(WorktreeBlocker {
+                code: "untrusted_workspace_provider",
+                cwd: origin_cwd.to_string(),
+                op: None,
+                files: Vec::new(),
+                total_dirty: 0,
+                owner: Some(untrusted.owner.to_string_lossy().into_owned()),
+                config_path: Some(untrusted.config.to_string_lossy().into_owned()),
+                session_owner: Some(untrusted.session_owner),
+            });
+        }
+        return Err(WorktreeBlocker::simple("external_workspace", origin_cwd));
     }
-    if provider::paired_supported(Path::new(origin_cwd))
-        && let Err(msg) = provider::preflight(Path::new(origin_cwd))
+    if let Some(root) = &paired_root
+        && let Err(msg) = provider::preflight(root)
     {
         return Err(WorktreeBlocker {
-            code: "workspace_provider",
-            cwd: origin_cwd.to_string(),
-            op: None,
             files: vec![msg],
             total_dirty: 1,
+            ..WorktreeBlocker::simple("workspace_provider", origin_cwd)
         });
     }
     if !is_git_repo(origin_cwd) {
-        return Err(WorktreeBlocker {
-            code: "not_git_repo",
-            cwd: origin_cwd.to_string(),
-            op: None,
-            files: Vec::new(),
-            total_dirty: 0,
-        });
+        return Err(WorktreeBlocker::simple("not_git_repo", origin_cwd));
     }
     let Ok(head_sha) = git_stdout_trimmed(origin_cwd, &["rev-parse", "--verify", "HEAD"], None) else {
-        return Err(WorktreeBlocker {
-            code: "no_commits",
-            cwd: origin_cwd.to_string(),
-            op: None,
-            files: Vec::new(),
-            total_dirty: 0,
-        });
+        return Err(WorktreeBlocker::simple("no_commits", origin_cwd));
     };
 
     let mut op = detect_in_progress_git_op(origin_cwd);
@@ -238,21 +255,18 @@ pub(crate) fn check_fork_worktree_ready(origin_cwd: &str) -> Result<String, Work
     if let Some(in_prog) = op {
         let total_dirty = dirty.len();
         return Err(WorktreeBlocker {
-            code: "in_progress_op",
-            cwd: origin_cwd.to_string(),
             op: Some(in_prog),
             files: dirty.into_iter().take(8).collect(),
             total_dirty,
+            ..WorktreeBlocker::simple("in_progress_op", origin_cwd)
         });
     }
     if !dirty.is_empty() {
         let total_dirty = dirty.len();
         return Err(WorktreeBlocker {
-            code: "dirty_worktree",
-            cwd: origin_cwd.to_string(),
-            op: None,
             files: dirty.into_iter().take(8).collect(),
             total_dirty,
+            ..WorktreeBlocker::simple("dirty_worktree", origin_cwd)
         });
     }
     Ok(head_sha)

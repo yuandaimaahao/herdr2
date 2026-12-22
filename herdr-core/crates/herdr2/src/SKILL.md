@@ -21,8 +21,10 @@ Common lifecycle commands are `ls`, `get`, `run`, `read`, `attach`, `keys`,
 `rm`, `label`, `keep`, `handoff`, `exec`, `file`, `server`, `machine`, `events`,
 `templates`, `skill`, `ai`, `probe`, `checkpoint`, `workspace`, `session`, `cron`,
 `im`, `gateway`, `pair`, `worktree`, `message`, `task` and `artifact`.
-Use `put` when a file must be staged beside a session and `templates` to list
-available command templates.
+Use `h2 worktree providers list|add|remove` to inspect or authorize external
+workspace provider owner paths (`workspace-providers.json`). Use `put` when a
+file must be staged beside a session and `templates` to list available command
+templates.
 
 ## Durable communication
 
