@@ -1801,7 +1801,7 @@ test("paired ACP sub-agent nests under main agent with dedicated agent ID badge 
     expect(textOf(idBadge).trim()).toBe("a15");
     const kindBadge = findById(subRow, "sub-kind-ubuntu-wsl/a15");
     expect(kindBadge).toBeTruthy();
-    expect(textOf(kindBadge).trim()).toBe("副手");
+    expect(textOf(kindBadge).trim()).toBe("Pair");
     expect(textOf(subRow)).toContain("codex · gpt-5.3-codex");
     expect(textOf(subRow)).toContain("CLI");
 

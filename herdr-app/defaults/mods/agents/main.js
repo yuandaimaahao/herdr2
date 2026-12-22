@@ -1807,7 +1807,7 @@ export default class Agents extends View {
     );
     const pairPendingTip = isPairReviewer
       ? tr("Independent CLI reviewer agent (click to launch and open live terminal)", "独立 CLI 审查员 Agent（点击立即启动并进入对话终端）")
-      : tr("Paired CLI sub-agent (click to launch and open live terminal)", "已绑定的 CLI 副手（点击立即启动并打开实时终端）");
+      : tr("Paired CLI Pair (click to launch and open live terminal)", "已绑定的 CLI Pair（点击立即启动并打开实时终端）");
     const pendingReason = isPairPending ? String(k.status_reason || "").trim() : "";
     const subHoverTip = isPairPending
       ? (pendingReason ? `${pairPendingTip}\n${pendingReason}` : pairPendingTip)
@@ -1964,7 +1964,7 @@ export default class Agents extends View {
             .text_color(t.dim)
             .cursor_pointer()
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .tooltip(isPairReviewer ? tr("Close & disable reviewer", "关闭并停用审查员") : (isPairSub ? tr("Close & unbind sub-agent", "关闭并解绑副手") : tr("Move to recycle bin", "移入回收站")))
+            .tooltip(isPairReviewer ? tr("Close & disable reviewer", "关闭并停用审查员") : (isPairSub ? tr("Close & unbind Pair", "关闭并解绑 Pair") : tr("Move to recycle bin", "移入回收站")))
             .on_click((_e, cx) => {
               cx.stop_propagation();
               this.hoveredSub = null;

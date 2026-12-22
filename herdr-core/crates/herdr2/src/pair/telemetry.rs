@@ -256,6 +256,11 @@ pub(crate) async fn wait_while_sub_working(ctx: &mut DispatchFinalizeCtx) -> Wai
     let mut last_progress_at = Instant::now();
 
     loop {
+        if ctx.core.pair.is_op_cancelled(&ctx.main_addr) {
+            ctx.core.pair.stage_set_steerable(&ctx.main_addr, &ctx.dispatch_id, &ctx.sub_target, false);
+            ctx.after_turn = current_after_turn;
+            return ctx.core.wait_result(ctx.sub_target, false, "cancelled", None);
+        }
         let (unreported_pty, explore_settle_poll) = match ctx.sub_target {
             TargetKey::Terminal(tid) => {
                 let st = ctx.core.lock();

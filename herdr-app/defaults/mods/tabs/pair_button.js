@@ -21,10 +21,10 @@ export function renderTopPairButton({
   const tip = pairUi.bound
     ? tr(
         `Paired sub-agent: ${pairUi.pairAgent} (${pairUi.pairPhase || "ready"}). Click to manage Pair Mode.`,
-        `当前已绑定副手：${pairUi.pairAgent}（${pairUi.pairPhase || "ready"}），点击管理 Pair 主从协同。`,
+        `当前已绑定 Pair：${pairUi.pairAgent}（${pairUi.pairPhase || "ready"}），点击管理 Pair 协同。`,
       )
     : pairUi.targetMain
-      ? tr("Bind a 1-to-1 sub-agent to the focused main agent (Pair Mode)", "为当前聚焦的主智能体绑定 1 对 1 副手（Pair 主从协同）")
+      ? tr("Bind a 1-to-1 Pair to the focused main agent (Pair Mode)", "为当前聚焦的主智能体绑定 1 对 1 Pair")
       : tr("Pair Mode: Start or focus a supported main agent first (click to pick an agent)", "Pair 主从协同：请先启动或聚焦受支持的主智能体（点击新建智能体）");
 
   return h_flex()

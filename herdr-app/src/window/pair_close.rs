@@ -444,7 +444,7 @@ impl AppWindow {
     ) {
         let is_zh = self.person.language == settings::Language::ZhCn;
         let note = json!({
-            "title": if is_zh { "解绑副手失败" } else { "Failed to unbind sub-agent" },
+            "title": if is_zh { "解绑 Pair 失败" } else { "Failed to unbind Pair" },
             "body": format!("{main}: {err}"),
             "level": "error",
         });

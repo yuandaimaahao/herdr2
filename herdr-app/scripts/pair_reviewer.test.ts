@@ -549,7 +549,7 @@ test("PairDialog waits for in-flight unbind when opened with awaitUnbind so re-a
   const tree = dialog.render(cx).node;
   expect(findById(tree, "pair-act-unbind")).toBeNull();
   expect(findById(tree, "pair-act-reset")).toBeNull();
-  expect(textOf(findById(tree, "pair-act-bind"))).toBe("绑定副手");
+  expect(textOf(findById(tree, "pair-act-bind"))).toBe("绑定 Pair");
 
   await dialog.doBind(cx, "bind");
   expect(closedOverlay).toBe("ov-readd");

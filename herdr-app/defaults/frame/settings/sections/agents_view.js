@@ -100,7 +100,7 @@ export const agentsViewMethods = {
       .child(card("st-agents-pair", [
         div().text_size(12).text_color(t.dim).child(this.tr(
           "Pair workers also use the CLI protocol. Open Pair from the agent toolbar to bind, dispatch, inspect, verify, and merge work.",
-          "Pair 副手同样使用 CLI 协议。请从智能体工具栏打开 Pair，完成绑定、派单、审查、验证与合入。",
+          "Pair 同样使用 CLI 协议。请从智能体工具栏打开 Pair，完成绑定、派单、审查、验证与合入。",
         )),
       ]))
       .child(this.migrationCard(t, cx));

@@ -121,7 +121,7 @@ function items(p, git) {
               ...(!isSideChat ? [[tr("Fork session…", "会话分叉…"), "agent.handoff", { source: term.address, kind: "fork" }]] : []),
               ...(!isSideChat ? [[tr("Side chat (right panel)…", "旁路讨论（右侧面板）…"), "agent.handoff", { source: term.address, kind: "side-chat" }]] : []),
               ...(supportsPairMain(term, paneInfo)
-                ? [[term?.labels?.["pair.agent"] ? tr(`Pair sub-agent (${term.labels["pair.agent"]})…`, `管理副 Agent（${term.labels["pair.agent"]}）…`) : tr("Pair CLI sub-agent…", "绑定 CLI 副手…"), "pair.dialog", { main: term.address }]]
+                ? [[term?.labels?.["pair.agent"] ? tr(`Pair (${term.labels["pair.agent"]})…`, `管理 Pair（${term.labels["pair.agent"]}）…`) : tr("Pair CLI…", "绑定 CLI Pair…"), "pair.dialog", { main: term.address }]]
                 : []),
               ...(lineageParent
                 ? [[tr(`Merge back into ${lineageParent}`, `合回 ${lineageParent}`), "agent.handoff", { source: term.address, into: lineageParent, kind: "merge-back" }]]
@@ -160,7 +160,7 @@ function items(p, git) {
               term?.labels?.["pair.role"] === "reviewer"
                 ? tr("Close & disable reviewer", "关闭并停用审查员")
                 : term?.labels?.["pair.role"] === "sub"
-                  ? tr("Close & unbind sub-agent", "关闭并解绑副手")
+                  ? tr("Close & unbind Pair", "关闭并解绑 Pair")
                   : tr("Move to recycle bin", "移入回收站"),
               "agent.trash",
               { terminal: term.address },
@@ -188,7 +188,7 @@ function items(p, git) {
               ...(!isSideChat ? [[tr("Fork session…", "会话分叉…"), "agent.handoff", { source: tg.terminal, kind: "fork" }]] : []),
               ...(!isSideChat ? [[tr("Side chat (right panel)…", "旁路讨论（右侧面板）…"), "agent.handoff", { source: tg.terminal, kind: "side-chat" }]] : []),
               ...(supportsPairMain(term, tg.pane ? panes().find((p) => p.pane === tg.pane) : null)
-                ? [[term?.labels?.["pair.agent"] ? tr(`Pair sub-agent (${term.labels["pair.agent"]})…`, `管理副 Agent（${term.labels["pair.agent"]}）…`) : tr("Pair CLI sub-agent…", "绑定 CLI 副手…"), "pair.dialog", { main: tg.terminal }]]
+                ? [[term?.labels?.["pair.agent"] ? tr(`Pair (${term.labels["pair.agent"]})…`, `管理 Pair（${term.labels["pair.agent"]}）…`) : tr("Pair CLI…", "绑定 CLI Pair…"), "pair.dialog", { main: tg.terminal }]]
                 : []),
               ...(lineageParent
                 ? [[tr(`Merge back into ${lineageParent}`, `合回 ${lineageParent}`), "agent.handoff", { source: tg.terminal, into: lineageParent, kind: "merge-back" }]]
@@ -212,7 +212,7 @@ function items(p, git) {
           term?.labels?.["pair.role"] === "reviewer"
             ? tr("Close & disable reviewer", "关闭并停用审查员")
             : term?.labels?.["pair.role"] === "sub"
-              ? tr("Close & unbind sub-agent", "关闭并解绑副手")
+              ? tr("Close & unbind Pair", "关闭并解绑 Pair")
               : tr("Move to recycle bin", "移入回收站"),
           "agent.trash",
           { terminal: tg.terminal },
@@ -245,7 +245,7 @@ function items(p, git) {
               const label = primaryRec?.labels?.["pair.role"] === "reviewer"
                 ? tr("Close & disable reviewer", "关闭并停用审查员")
                 : primaryRec?.labels?.["pair.role"] === "sub"
-                  ? tr("Close & unbind sub-agent", "关闭并解绑副手")
+                  ? tr("Close & unbind Pair", "关闭并解绑 Pair")
                   : tr("Move to recycle bin", "移入回收站");
               return [[label, "agent.trash", { terminal: primaryAgentPane.terminal }]];
             })()

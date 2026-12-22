@@ -69,9 +69,9 @@ export function tempWorktreeSubLabel(wt) {
 export function formatTempWorktreeTooltip(wt, tr = (en) => en) {
   if (!wt) return "";
   const title = tempWorktreeDisplayName(wt) || baseName(wt.path);
-  const lines = [tr(`Temp worktree: ${title}`, `副手临时工作树：${title}`)];
+  const lines = [tr(`Temp worktree: ${title}`, `Pair 临时工作树：${title}`)];
   if (wt.path) lines.push(tr(`Path: ${wt.path}`, `路径：${wt.path}`));
-  if (wt.subAgentName) lines.push(tr(`Sub-agent: ${wt.subAgentName}`, `副手：${wt.subAgentName}`));
+  if (wt.subAgentName) lines.push(tr(`Pair: ${wt.subAgentName}`, `Pair：${wt.subAgentName}`));
   const main = wt.mainAgentName || wt.mainSpaceName || "";
   if (main) lines.push(tr(`Main session: ${main}`, `主会话：${main}`));
   return lines.join("\n");
@@ -445,6 +445,6 @@ export function renderWorktreeCategoryRow(h_flex, div, { id, category, count, t,
   const isTempCat = category === "temp";
   return h_flex().id(id).h(22).pl(26).pr(8).flex_none().gap(5).items_center().text_size(10).font_medium()
     .text_color(isTempCat ? "#f59e0b" : t.dim)
-    .child(isTempCat ? tr("Sub-agent temp worktrees", "副手临时工作树") : tr("Formal worktrees", "正式工作树"))
+    .child(isTempCat ? tr("Pair temp worktrees", "Pair 临时工作树") : tr("Formal worktrees", "正式工作树"))
     .child(div().text_color(t.dim).child(String(count)));
 }

@@ -235,9 +235,12 @@ pub(crate) fn parse_codebuddy_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta
                 let role = v.get("role").and_then(Value::as_str).unwrap_or("");
                 match role {
                     "user" => {
-                        if let Some(text) = extract_codebuddy_user_text(&v) {
+                        let text = extract_codebuddy_user_text(&v).unwrap_or_default();
+                        let mut attachments = media::extract_content_images(v.get("content"));
+                        media::merge_dedup_attachments(&mut attachments, media::extract_inline_image_paths(&text));
+                        if !text.is_empty() || !attachments.is_empty() {
                             turn += 1;
-                            entries.push(Entry::User { turn, from: None, text, attachments: vec![], ts_ms });
+                            entries.push(Entry::User { turn, from: None, text, attachments, ts_ms });
                         }
                     }
                     "assistant" => {

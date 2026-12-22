@@ -321,7 +321,7 @@ export default class Worktree extends View {
     if (this.repo?.top && isManagedWorkerWorktreePath(this.repo.top)) {
       return tr(
         "Managed Pair worktrees cannot be removed directly from this dialog.",
-        "受守护进程托管的 Pair 工作树不能在此直接移除，请通过副手生命周期管理。",
+        "受守护进程托管的 Pair 工作树不能在此直接移除，请通过 Pair 生命周期管理。",
       );
     }
     const s = this.space();

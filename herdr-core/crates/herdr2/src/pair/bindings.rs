@@ -1,6 +1,31 @@
 //! Binding, unbinding and resetting paired workers.
 use super::*;
 
+pub(super) struct OpCancelGuard {
+    runtime: Arc<PairRuntime>,
+    main_addr: String,
+    flag: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl OpCancelGuard {
+    pub(super) fn flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.flag.clone()
+    }
+
+    pub(super) fn is_cancelled(&self) -> bool {
+        self.flag.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+impl Drop for OpCancelGuard {
+    fn drop(&mut self) {
+        let mut map = self.runtime.op_cancels.lock().unwrap_or_else(|p| p.into_inner());
+        if map.get(&self.main_addr).is_some_and(|cur| Arc::ptr_eq(cur, &self.flag)) {
+            map.remove(&self.main_addr);
+        }
+    }
+}
+
 fn is_reviewer_only_bind(p: &PairBindParams) -> bool {
     let touches_worker = p.agent.is_some()
         || p.kind.is_some()
@@ -68,9 +93,30 @@ impl PairRuntime {
         self.notify_change(core);
     }
 
-    /// Interrupts any active in-flight dispatch (worker AND reviewer) on `main_addr` and acquires
-    /// its per-main dispatch lock so lifecycle mutations (`bind`, `unbind`, `reset`) never race
-    /// with `finalize_dispatch` or hang behind a spawning/stuck reviewer (#6).
+    pub(super) fn begin_cancellable_op(self: &Arc<Self>, main_addr: &str) -> OpCancelGuard {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut map = self.op_cancels.lock().unwrap_or_else(|p| p.into_inner());
+        map.insert(main_addr.to_string(), flag.clone());
+        OpCancelGuard { runtime: self.clone(), main_addr: main_addr.to_string(), flag }
+    }
+
+    pub(super) fn cancel_active_op(&self, main_addr: &str) {
+        if let Some(flag) = self.op_cancels.lock().unwrap_or_else(|p| p.into_inner()).get(main_addr).cloned() {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub(crate) fn is_op_cancelled(&self, main_addr: &str) -> bool {
+        self.op_cancels
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(main_addr)
+            .is_some_and(|f| f.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// Interrupts any active in-flight dispatch or exploration (worker AND reviewer) on `main_addr`
+    /// and acquires its per-main dispatch lock so lifecycle mutations (`bind`, `unbind`, `reset`)
+    /// never race with `finalize_dispatch` or hang behind a stuck `explore` snapshot/wait (#6).
     pub(super) async fn interrupt_and_lock_main(
         &self,
         core: &Arc<Core>,
@@ -81,13 +127,13 @@ impl PairRuntime {
             if let Ok(guard) = lock.clone().try_lock_owned() {
                 return guard;
             }
+            self.cancel_active_op(main_addr);
             let active_targets: Vec<TargetKey> = {
                 let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
                 inner
                     .state
                     .bindings
                     .get(main_addr)
-                    .filter(|b| b.active_dispatch_id.is_some())
                     .map(|b| {
                         [b.sub_addr.as_deref(), b.reviewer_addr.as_deref()]
                             .into_iter()
@@ -816,5 +862,50 @@ impl PairRuntime {
                 ))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod lock_cancel_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn interrupt_and_lock_main_preempts_cancellable_op_without_active_dispatch() {
+        let root = crate::test_tmp().join(format!("h2-pair-cancel-{}", crate::platform::random_hex()));
+        let paths = crate::paths::Paths {
+            socket: root.join("core.sock"),
+            holder_socket: root.join("holder.sock"),
+            state: root.clone(),
+            config: root.join("config.toml"),
+        };
+        paths.create_dirs().unwrap();
+        let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+
+        let main_addr = "t99";
+        let lock = core.pair.dispatch_lock_for(main_addr);
+        let guard = lock.lock_owned().await;
+        let cancel = core.pair.begin_cancellable_op(main_addr);
+        let flag = cancel.flag();
+
+        // Simulate a background `explore` holding the per-main lock with `active_dispatch_id = None`.
+        let holder = tokio::spawn(async move {
+            let _guard = guard;
+            let _cancel = cancel;
+            while !flag.load(std::sync::atomic::Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+
+        let acquired = tokio::time::timeout(
+            Duration::from_secs(2),
+            core.pair.interrupt_and_lock_main(&core, main_addr),
+        )
+        .await;
+        assert!(acquired.is_ok(), "interrupt_and_lock_main must preempt cancellable lock holder");
+        drop(acquired);
+        holder.await.unwrap();
+        assert!(!core.pair.is_op_cancelled(main_addr));
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

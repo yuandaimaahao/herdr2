@@ -997,7 +997,7 @@ pub fn record_manual_merge(
     Ok(record)
 }
 
-mod revert;
+pub(crate) mod revert;
 pub use revert::revert_landed;
 pub(crate) use revert::{inspect_discard, inspect_discard_exclude_ignored, inspect_worktree_state, preview_revert};
 

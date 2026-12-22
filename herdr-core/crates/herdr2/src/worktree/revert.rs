@@ -1,6 +1,84 @@
 #![allow(dead_code)]
 use super::*;
 use std::collections::BTreeMap;
+use std::io::Read as _;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|c| c.load(Ordering::Acquire))
+}
+
+fn run_git_bytes_cancellable(
+    cwd: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<u8>, String> {
+    let Some(flag) = cancel else {
+        return crate::checkpoint::run_git_bytes(cwd, args, env, None);
+    };
+    if flag.load(Ordering::Acquire) {
+        return Err("cancelled".into());
+    }
+    let mut cmd = crate::platform::bg_command("git");
+    crate::checkpoint::apply_safe_git_flags(&mut cmd);
+    cmd.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("failed to spawn git {}: {e}", args.join(" ")))?;
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    std::thread::scope(|scope| {
+        let out_t = scope.spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(ref mut r) = stdout_pipe {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        });
+        let err_t = scope.spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(ref mut r) = stderr_pipe {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        });
+        let status = loop {
+            if flag.load(Ordering::Acquire) {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_t.join();
+                let _ = err_t.join();
+                return Err("cancelled".into());
+            }
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_t.join();
+                    let _ = err_t.join();
+                    return Err(format!("failed waiting for git {}: {e}", args.join(" ")));
+                }
+            }
+        };
+        let stdout = out_t.join().unwrap_or_default();
+        let stderr_bytes = err_t.join().unwrap_or_default();
+        if !status.success() {
+            let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+            return Err(if stderr.is_empty() {
+                format!("git {} failed with status {}", args.join(" "), status)
+            } else {
+                format!("git {} failed: {stderr}", args.join(" "))
+            });
+        }
+        Ok(stdout)
+    })
+}
 
 // Keep the guard alive across the checks and the actual revert.
 fn checked_revert(owner: &Path, record: &LandedRecord) -> Result<(PathBuf, RepoMergeGuard, Vec<String>), String> {
@@ -205,6 +283,7 @@ pub fn revert_landed(owner: &Path, record: &LandedRecord) -> Result<String, Stri
 
 /// The optional path states use the same raw bytes as the discard fingerprint.
 /// Only investigations need to keep them for comparison with a second scan.
+#[derive(Debug)]
 pub(crate) struct WorktreeState {
     pub fingerprint: String,
     pub head: String,
@@ -227,7 +306,18 @@ pub(crate) fn inspect_discard_exclude_ignored(dir: &Path, base: &str) -> Result<
 }
 
 pub(crate) fn inspect_worktree_state(dir: &Path, base: &str) -> Result<WorktreeState, String> {
-    scan_worktree(dir, base, true, false).map(|(state, _)| state)
+    scan_worktree_cancellable(dir, base, true, false, None).map(|(state, _)| state)
+}
+
+/// Read-only investigation variant: skips `.gitignore` build artifacts (e.g. `target/`,
+/// `node_modules/`) so drift checks never hash gigabytes of ignored files, and honors an
+/// optional cancellation flag so `reset`/`unbind`/`bind` can preempt an in-flight scan.
+pub(crate) fn inspect_worktree_state_exclude_ignored(
+    dir: &Path,
+    base: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<WorktreeState, String> {
+    scan_worktree_cancellable(dir, base, true, true, cancel).map(|(state, _)| state)
 }
 
 fn scan_worktree(
@@ -236,16 +326,29 @@ fn scan_worktree(
     collect_states: bool,
     exclude_ignored_others: bool,
 ) -> Result<(WorktreeState, Vec<String>), String> {
+    scan_worktree_cancellable(dir, base, collect_states, exclude_ignored_others, None)
+}
+
+fn scan_worktree_cancellable(
+    dir: &Path,
+    base: &str,
+    collect_states: bool,
+    exclude_ignored_others: bool,
+    cancel: Option<&AtomicBool>,
+) -> Result<(WorktreeState, Vec<String>), String> {
     require_hex_sha("base commit", base)?;
+    if is_cancelled(cancel) {
+        return Err("cancelled".into());
+    }
     refuse_in_progress(dir)?;
     let env = [("GIT_OPTIONAL_LOCKS", "0")];
     let head = git_head_of(dir)?;
     let mut input = format!("{base}\0{head}\0").into_bytes();
-    let cached_raw = crate::checkpoint::run_git_bytes(
+    let cached_raw = run_git_bytes_cancellable(
         dir,
         &["diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "-z", base, "--"],
         &env,
-        None,
+        cancel,
     )?;
     input.extend(&cached_raw);
     let mut paths = Vec::new();
@@ -259,7 +362,7 @@ fn scan_worktree(
         &["diff", "--cached", "--no-renames", "--name-only", "-z", base, "--"],
         others,
     ] {
-        let bytes = crate::checkpoint::run_git_bytes(dir, args, &env, None)?;
+        let bytes = run_git_bytes_cancellable(dir, args, &env, cancel)?;
         let names = std::str::from_utf8(&bytes).map_err(|_| "cannot safely preview non-UTF8 filenames")?;
         paths.extend(names.split_terminator('\0').map(String::from));
     }
@@ -268,6 +371,9 @@ fn scan_worktree(
     let mut files = Vec::new();
     let mut path_states = BTreeMap::new();
     for name in &paths {
+        if is_cancelled(cancel) {
+            return Err("cancelled".into());
+        }
         input.extend(name.as_bytes());
         input.push(0);
         let path = dir.join(name);
@@ -310,7 +416,7 @@ fn scan_worktree(
     for chunk in files.chunks(PATHSPEC_CHUNK) {
         let mut args = vec!["hash-object", "--no-filters", "--"];
         args.extend_from_slice(chunk);
-        let out = crate::checkpoint::run_git_bytes(dir, &args, &env, None)?;
+        let out = run_git_bytes_cancellable(dir, &args, &env, cancel)?;
         if collect_states {
             let mut hashes = out.split(|b| *b == b'\n').filter(|s| !s.is_empty());
             for &name in chunk {
@@ -714,4 +820,51 @@ pub(crate) fn pin_recovery_ref(worktree_dir: &Path, base_commit: &str, id: &str)
     let zero = "0".repeat(commit.len());
     git(worktree_dir, &["update-ref", &reference, &commit, &zero], &[])?;
     Ok(reference)
+}
+
+#[cfg(test)]
+mod explore_snapshot_tests {
+    use super::*;
+
+    fn init_repo(label: &str) -> (PathBuf, String) {
+        let dir = crate::test_tmp().join(format!("h2-wt-snap-{label}-{}", crate::platform::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-b", "main"], &[]).unwrap();
+        std::fs::write(dir.join(".gitignore"), "target/\n*.o\n").unwrap();
+        std::fs::write(dir.join("src.rs"), "fn main() {}\n").unwrap();
+        git(&dir, &["add", ".gitignore", "src.rs"], &[]).unwrap();
+        git(&dir, &["commit", "-m", "init"], &actor_env()).unwrap();
+        let base = git(&dir, &["rev-parse", "HEAD"], &[]).unwrap();
+        (dir, base)
+    }
+
+    #[test]
+    fn exclude_ignored_skips_build_artifacts_but_detects_real_drift() {
+        let (dir, base) = init_repo("skip-ignored");
+        let before = inspect_worktree_state_exclude_ignored(&dir, &base, None).unwrap();
+
+        // Writing ignored build artifacts must not change the explore snapshot or get hashed.
+        std::fs::create_dir_all(dir.join("target/debug")).unwrap();
+        std::fs::write(dir.join("target/debug/huge.o"), "build artifact\n").unwrap();
+        let after_ignored = inspect_worktree_state_exclude_ignored(&dir, &base, None).unwrap();
+        assert_eq!(before.fingerprint, after_ignored.fingerprint);
+        assert!(!after_ignored.path_states.contains_key("target/debug/huge.o"));
+
+        // Modifying a tracked file or adding a non-ignored file still trips drift detection.
+        std::fs::write(dir.join("untracked.rs"), "pub fn extra() {}\n").unwrap();
+        let after_real = inspect_worktree_state_exclude_ignored(&dir, &base, None).unwrap();
+        assert_ne!(before.fingerprint, after_real.fingerprint);
+        assert!(after_real.path_states.contains_key("untracked.rs"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn exclude_ignored_aborts_immediately_when_cancelled() {
+        let (dir, base) = init_repo("cancelled");
+        let cancel = AtomicBool::new(true);
+        let err = inspect_worktree_state_exclude_ignored(&dir, &base, Some(&cancel)).unwrap_err();
+        assert_eq!(err, "cancelled");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

@@ -220,7 +220,13 @@ struct WorktreeSnapshot {
     path_states: BTreeMap<String, Vec<u8>>,
 }
 
-fn capture_worktree(iso: &IsolationCtx) -> Result<WorktreeSnapshot, String> {
+fn capture_worktree(
+    iso: &IsolationCtx,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<WorktreeSnapshot, String> {
+    if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+        return Err("cancelled".into());
+    }
     if crate::worktree::provider::managed(&iso.worktree_dir) {
         let root = iso.repo_root.to_string_lossy().into_owned();
         let dir = iso.worktree_dir.to_string_lossy().into_owned();
@@ -242,20 +248,29 @@ fn capture_worktree(iso: &IsolationCtx) -> Result<WorktreeSnapshot, String> {
         }
         return Ok(WorktreeSnapshot { fingerprint: crate::crypto::sha256_hex(&payload), head: None, path_states });
     }
-    let state = crate::worktree::inspect_worktree_state(&iso.worktree_dir, &iso.base_commit)?;
+    let state =
+        crate::worktree::revert::inspect_worktree_state_exclude_ignored(&iso.worktree_dir, &iso.base_commit, cancel)?;
     Ok(WorktreeSnapshot { fingerprint: state.fingerprint, head: Some(state.head), path_states: state.path_states })
 }
 
-async fn snapshot(iso: IsolationCtx, phase: &str) -> Result<WorktreeSnapshot, RpcError> {
+async fn snapshot(
+    iso: IsolationCtx,
+    phase: &str,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+) -> Result<WorktreeSnapshot, RpcError> {
     let dir = iso.worktree_dir.to_string_lossy().into_owned();
     let phase = phase.to_string();
-    tokio::task::spawn_blocking(move || capture_worktree(&iso))
+    tokio::task::spawn_blocking(move || capture_worktree(&iso, Some(cancel.as_ref())))
         .await
         .map_err(|e| RpcError::internal(format!("investigation {phase} check failed in {dir}: {e}")))?
         .map_err(|e| {
-            RpcError::internal(format!(
-                "cannot verify isolated worktree {phase} at {dir}: {e}; inspect `git status --short` or `h2 pair diff --live` there"
-            ))
+            if e == "cancelled" {
+                RpcError::new("cancelled", "investigation was cancelled", "retry the investigation")
+            } else {
+                RpcError::internal(format!(
+                    "cannot verify isolated worktree {phase} at {dir}: {e}; inspect `git status --short` or `h2 pair diff --live` there"
+                ))
+            }
         })
 }
 
@@ -727,7 +742,8 @@ impl PairRuntime {
         // Keep the worker/checkout and drift check alive for cleanup even if the caller disconnects.
         tokio::spawn(async move {
             let _guard = guard;
-            run_worker(core, binding, p.task).await
+            let cancel = core.pair.begin_cancellable_op(&main_addr);
+            run_worker(core, binding, p.task, cancel).await
         })
         .await
         .map_err(|e| RpcError::internal(e.to_string()))?
@@ -841,11 +857,16 @@ fn sample(mode: PairExploreMode, start: Instant, result: &Result<PairExploreResu
     }
 }
 
-async fn run_worker(core: Arc<Core>, binding: PairBinding, question: String) -> Result<PairExploreResult, RpcError> {
+async fn run_worker(
+    core: Arc<Core>,
+    binding: PairBinding,
+    question: String,
+    cancel: super::bindings::OpCancelGuard,
+) -> Result<PairExploreResult, RpcError> {
     let main_addr = binding.main_addr.clone();
     let bound_ms = binding.bound_ms;
     let start = Instant::now();
-    let result = run_worker_inner(&core, binding, question).await;
+    let result = run_worker_inner(&core, binding, question, &cancel).await;
     // Refresh activity even on failure so the idle reaper cannot hibernate a worker just used
     // for an investigation while the binding still retains its context.
     core.pair.record_exploration(&core, &main_addr, bound_ms, sample(PairExploreMode::Worker, start, &result));
@@ -856,12 +877,19 @@ async fn run_worker_inner(
     core: &Arc<Core>,
     binding: PairBinding,
     question: String,
+    cancel: &super::bindings::OpCancelGuard,
 ) -> Result<PairExploreResult, RpcError> {
     let start = Instant::now();
     let main_addr = binding.main_addr.clone();
+    if cancel.is_cancelled() {
+        return Err(RpcError::new("cancelled", "investigation was cancelled", "retry the investigation"));
+    }
     let (binding, decision) = core.pair.prepare_explore_checkout(binding).await?;
     let iso = decision.ctx;
     let base = iso.base_commit.clone();
+    if cancel.is_cancelled() {
+        return Err(RpcError::new("cancelled", "investigation was cancelled", "retry the investigation"));
+    }
     let (sub_target, sub_addr, freshly_spawned, use_quiet) = core.pair.ensure_sub_agent(core, &binding).await?;
     if freshly_spawned && !super::is_main_open(core, &main_addr) {
         super::terminate_sub_targets(core, &[sub_target], true).await;
@@ -879,7 +907,10 @@ async fn run_worker_inner(
         });
     }
     let prompt = build_explore_prompt(&question, &base, true, decision.preserved);
-    let before = snapshot(iso.clone(), "before investigation").await?;
+    let before = snapshot(iso.clone(), "before investigation", cancel.flag()).await?;
+    if cancel.is_cancelled() {
+        return Err(RpcError::new("cancelled", "investigation was cancelled", "retry the investigation"));
+    }
     let turn = run_worker_turn(
         core,
         &binding,
@@ -893,7 +924,10 @@ async fn run_worker_inner(
         use_quiet,
     )
     .await;
-    let after = snapshot(iso.clone(), "after investigation").await?;
+    if cancel.is_cancelled() {
+        return Err(RpcError::new("cancelled", "investigation was cancelled", "retry the investigation"));
+    }
+    let after = snapshot(iso.clone(), "after investigation", cancel.flag()).await?;
     if after.fingerprint != before.fingerprint {
         return Err(drift_error(&iso, &before, &after));
     }

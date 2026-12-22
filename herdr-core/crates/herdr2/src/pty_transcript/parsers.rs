@@ -185,13 +185,15 @@ pub(super) fn parse_claude_jsonl_with_settings(path: &Path, settings: Option<&Va
                             continue;
                         }
                         let clean = strip_system_reminders(s);
-                        if !clean.is_empty() {
+                        let attachments = media::extract_inline_image_paths(&clean);
+                        if !clean.is_empty() || !attachments.is_empty() {
                             turn += 1;
-                            entries.push(Entry::User { turn, from: None, text: clean, attachments: vec![], ts_ms });
+                            entries.push(Entry::User { turn, from: None, text: clean, attachments, ts_ms });
                         }
                     }
                     Value::Array(blocks) => {
                         let mut text_parts = Vec::new();
+                        let mut attachments = Vec::new();
                         for block in blocks {
                             match block.get("type").and_then(Value::as_str) {
                                 Some("tool_result") => {
@@ -225,16 +227,22 @@ pub(super) fn parse_claude_jsonl_with_settings(path: &Path, settings: Option<&Va
                                         }
                                     }
                                 }
-                                _ => {}
+                                _ => {
+                                    if let Some(att) = media::extract_content_block_image(block) {
+                                        media::merge_dedup_attachments(&mut attachments, vec![att]);
+                                    }
+                                }
                             }
                         }
-                        if !text_parts.is_empty() {
+                        let joined = text_parts.join("\n\n");
+                        media::merge_dedup_attachments(&mut attachments, media::extract_inline_image_paths(&joined));
+                        if !joined.is_empty() || !attachments.is_empty() {
                             turn += 1;
                             entries.push(Entry::User {
                                 turn,
                                 from: None,
-                                text: text_parts.join("\n\n"),
-                                attachments: vec![],
+                                text: joined,
+                                attachments,
                                 ts_ms,
                             });
                         }
@@ -752,17 +760,17 @@ pub(crate) fn parse_codex_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
             }
             Some("event_msg") => {
                 let ev_type = v.pointer("/payload/type").and_then(Value::as_str);
-                if ev_type == Some("user_message")
-                    && let Some(msg) = v.pointer("/payload/message").and_then(Value::as_str)
-                {
-                    let clean = msg.trim();
-                    if !clean.is_empty() {
+                if ev_type == Some("user_message") {
+                    let clean = v.pointer("/payload/message").and_then(Value::as_str).map(str::trim).unwrap_or("");
+                    let mut attachments = v.get("payload").map(media::extract_codex_event_images).unwrap_or_default();
+                    media::merge_dedup_attachments(&mut attachments, media::extract_inline_image_paths(clean));
+                    if !clean.is_empty() || !attachments.is_empty() {
                         turn += 1;
                         entries.push(Entry::User {
                             turn,
                             from: None,
                             text: clean.to_string(),
-                            attachments: vec![],
+                            attachments,
                             ts_ms,
                         });
                     }
@@ -894,34 +902,46 @@ pub(crate) fn parse_codex_jsonl(path: &Path) -> (Vec<Entry>, ReadSessionMeta) {
                             if !text.is_empty() {
                                 entries.push(Entry::Assistant { turn, text, attachments: vec![], ts_ms });
                             }
-                        } else if role == Some("user") && !has_event_user_msg {
-                            let parts: Vec<String> = payload
-                                .get("content")
-                                .and_then(Value::as_array)
-                                .map(|arr| {
-                                    arr.iter()
-                                        .filter(|b| b.get("type").and_then(Value::as_str) == Some("input_text"))
-                                        .filter_map(|b| b.get("text").and_then(Value::as_str))
-                                        .map(str::trim)
-                                        .filter(|t| {
-                                            !t.is_empty()
-                                                && !t.starts_with("<environment_context>")
-                                                && !t.starts_with("<permissions instructions>")
-                                                && !t.starts_with("# AGENTS.md")
-                                        })
-                                        .map(str::to_string)
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            if !parts.is_empty() {
-                                turn += 1;
-                                entries.push(Entry::User {
-                                    turn,
-                                    from: None,
-                                    text: parts.join("\n\n"),
-                                    attachments: vec![],
-                                    ts_ms,
-                                });
+                        } else if role == Some("user") {
+                            let content_imgs = media::extract_content_images(payload.get("content"));
+                            if has_event_user_msg {
+                                if !content_imgs.is_empty()
+                                    && let Some(Entry::User { attachments, .. }) = entries.iter_mut().rev().find(|e| matches!(e, Entry::User { .. }))
+                                {
+                                    media::merge_dedup_attachments(attachments, content_imgs);
+                                }
+                            } else {
+                                let parts: Vec<String> = payload
+                                    .get("content")
+                                    .and_then(Value::as_array)
+                                    .map(|arr| {
+                                        arr.iter()
+                                            .filter(|b| b.get("type").and_then(Value::as_str) == Some("input_text"))
+                                            .filter_map(|b| b.get("text").and_then(Value::as_str))
+                                            .map(str::trim)
+                                            .filter(|t| {
+                                                !t.is_empty()
+                                                    && !t.starts_with("<environment_context>")
+                                                    && !t.starts_with("<permissions instructions>")
+                                                    && !t.starts_with("# AGENTS.md")
+                                            })
+                                            .map(str::to_string)
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                let joined = parts.join("\n\n");
+                                let mut attachments = content_imgs;
+                                media::merge_dedup_attachments(&mut attachments, media::extract_inline_image_paths(&joined));
+                                if !joined.is_empty() || !attachments.is_empty() {
+                                    turn += 1;
+                                    entries.push(Entry::User {
+                                        turn,
+                                        from: None,
+                                        text: joined,
+                                        attachments,
+                                        ts_ms,
+                                    });
+                                }
                             }
                         }
                     }

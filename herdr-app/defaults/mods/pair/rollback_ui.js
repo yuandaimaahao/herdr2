@@ -10,7 +10,7 @@ function heading(pv) {
   if (pv.mode === "v2-discard-preview") return tr("Discard checkout edits", "丢弃隔离目录中的改动");
   if (pv.mode === "v2-revert-preview") return tr("Create a revert commit", "生成撤销提交");
   if (pv.mode === "v2-worktree-revert-preview") return tr("Undo applied changes", "撤销应用到工作区的改动");
-  return pv.force ? tr("Overwrite the entire snapshot", "覆盖完整快照") : tr("Reverse the worker patch", "反转副手补丁");
+  return pv.force ? tr("Overwrite the entire snapshot", "覆盖完整快照") : tr("Reverse the Pair patch", "反转 Pair 补丁");
 }
 
 export function renderRollbackPreview(d, t) {
