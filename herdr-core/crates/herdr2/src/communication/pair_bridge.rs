@@ -44,7 +44,7 @@ impl CommunicationRuntime {
         let task_ref = task_id.or(dispatch_id);
         let event =
             self.append_event(&mut store, main_addr, "pair", &format!("pair.{kind}"), None, task_ref, None, payload);
-        self.save(&store)?;
+        self.save(&mut store)?;
         self.notify();
         Ok(event)
     }
@@ -114,7 +114,7 @@ impl CommunicationRuntime {
                 "summary": summary,
             }),
         );
-        self.save(&store)?;
+        self.save(&mut store)?;
         self.notify();
         Ok(event)
     }
@@ -148,7 +148,7 @@ impl CommunicationRuntime {
             None,
             json!({"status":status,"task_status":mapped,"detail":payload}),
         );
-        self.save(&store)?;
+        self.save(&mut store)?;
         self.notify();
         Ok(Some(event))
     }

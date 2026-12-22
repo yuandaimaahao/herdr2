@@ -82,7 +82,7 @@ impl CommunicationRuntime {
             report.tasks.push(task_id);
         }
         store.last_recovery = Some(report.clone());
-        self.save(&store)?;
+        self.save(&mut store)?;
         if !report.requeued.is_empty() || !report.recovery_required.is_empty() || !report.tasks.is_empty() {
             self.notify();
         }
@@ -115,7 +115,7 @@ impl CommunicationRuntime {
             None,
             json!({"session_id":session_id,"cwd":cwd}),
         );
-        self.save(&store)?;
+        self.save(&mut store)?;
         self.notify();
         Ok(event)
     }

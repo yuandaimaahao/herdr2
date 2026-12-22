@@ -5,11 +5,14 @@
 //! later events, so a disconnected view can reconstruct the same history from
 //! the Core state file.
 
+mod artifacts;
 pub(crate) mod delivery;
 mod messaging;
 mod pair_bridge;
 mod recovery;
+mod storage;
 mod store;
+mod tasks;
 mod types;
 
 pub use delivery::{DeliveryOutcome, drain_inbox, target_availability};
@@ -33,6 +36,8 @@ pub const MAX_ARTIFACT_BYTES: usize = 8 << 20;
 
 pub struct CommunicationRuntime {
     path: std::path::PathBuf,
+    events_path: std::path::PathBuf,
+    artifacts_dir: std::path::PathBuf,
     store: Mutex<Store>,
     changed: Notify,
     ids: AtomicU64,
@@ -42,15 +47,48 @@ pub struct CommunicationRuntime {
 impl CommunicationRuntime {
     pub fn open(paths: &Paths) -> io::Result<Arc<Self>> {
         let path = paths.state.join("communication.json");
+        let comm_dir = paths.state.join("communication");
+        let events_path = comm_dir.join("events.jsonl");
+        let artifacts_dir = comm_dir.join("artifacts");
+        crate::platform::private_dir(&comm_dir)?;
+        crate::platform::private_dir(&artifacts_dir)?;
         let mut store: Store = read_state(&path)?;
+        let had_inline_events = !store.events.is_empty();
+        let mut needs_state_save = false;
+        if events_path.exists() {
+            let (events, dirty) = storage::read_event_log(&events_path)?;
+            store.events = events;
+            if dirty {
+                storage::write_event_log_atomic(&events_path, &store.events)?;
+            }
+            if had_inline_events {
+                needs_state_save = true;
+            }
+        } else if had_inline_events {
+            storage::write_event_log_atomic(&events_path, &store.events)?;
+            needs_state_save = true;
+        }
         store.rebuild_indexes();
-        Ok(Arc::new(Self {
+        let runtime = Arc::new(Self {
             path,
+            events_path,
+            artifacts_dir,
             store: Mutex::new(store),
             changed: Notify::new(),
             ids: AtomicU64::new(now_ms()),
             drain_locks: Mutex::new(HashMap::new()),
-        }))
+        });
+        {
+            let mut store = runtime.lock();
+            if runtime.migrate_artifact_blobs(&mut store).map_err(|e| io::Error::other(e.message))? {
+                needs_state_save = true;
+            }
+            if needs_state_save {
+                runtime.save(&mut store).map_err(|e| io::Error::other(e.message))?;
+            }
+            runtime.expire_due_locked(&mut store, now_ms()).map_err(|e| io::Error::other(e.message))?;
+        }
+        Ok(runtime)
     }
 
     pub(crate) fn changed_handle(&self) -> &Notify {
@@ -63,7 +101,8 @@ impl CommunicationRuntime {
     }
 
     pub fn has_queued(&self, session_id: &str) -> bool {
-        let store = self.lock();
+        let mut store = self.lock();
+        let _ = self.expire_due_locked(&mut store, now_ms());
         store.inbox.get(session_id).is_some_and(|ids| {
             ids.iter().any(|id| {
                 matches!(store.message_status.get(id).map(String::as_str).unwrap_or("queued"), "queued" | "accepted")
@@ -72,7 +111,8 @@ impl CommunicationRuntime {
     }
 
     pub fn queued_recipients(&self) -> Vec<String> {
-        let store = self.lock();
+        let mut store = self.lock();
+        let _ = self.expire_due_locked(&mut store, now_ms());
         store
             .inbox
             .keys()
@@ -97,10 +137,17 @@ impl CommunicationRuntime {
         self.store.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn save(&self, store: &Store) -> Result<(), RpcError> {
-        let bytes =
-            serde_json::to_vec(store).map_err(|e| RpcError::internal(format!("serialize communication state: {e}")))?;
-        write_atomic(&self.path, &bytes).map_err(|e| RpcError::internal(format!("persist communication state: {e}")))
+    fn save(&self, store: &mut Store) -> Result<(), RpcError> {
+        if store.pending_event_from < store.events.len() {
+            storage::append_event_log(&self.events_path, &store.events[store.pending_event_from..])
+                .map_err(|e| RpcError::internal(format!("append communication events: {e}")))?;
+        }
+        let bytes = serde_json::to_vec(&*store)
+            .map_err(|e| RpcError::internal(format!("serialize communication state: {e}")))?;
+        write_atomic(&self.path, &bytes)
+            .map_err(|e| RpcError::internal(format!("persist communication state: {e}")))?;
+        store.pending_event_from = store.events.len();
+        Ok(())
     }
 
     fn notify(&self) {
@@ -133,7 +180,14 @@ impl CommunicationRuntime {
             payload,
             created_at: now_ms(),
         };
+        let index = store.events.len();
         store.events.push(event.clone());
+        store.events_by_session.entry(event.session_id.clone()).or_default().push(index);
+        if let (Some(key), Some(task_id)) =
+            (event.payload.get("idempotency_key").and_then(Value::as_str), event.task_id.as_deref())
+        {
+            store.task_by_idempotency.insert(key.to_string(), task_id.to_string());
+        }
         event
     }
 
@@ -241,7 +295,8 @@ impl CommunicationRuntime {
     }
 
     pub fn snapshot(&self) -> CommunicationSnapshot {
-        let store = self.lock();
+        let mut store = self.lock();
+        let _ = self.expire_due_locked(&mut store, now_ms());
         CommunicationSnapshot {
             messages: store.messages.values().cloned().collect(),
             events: store.events.clone(),
@@ -261,5 +316,7 @@ impl crate::runtime::Core {
     }
 }
 
+#[cfg(test)]
+mod storage_tests;
 #[cfg(test)]
 mod tests;
