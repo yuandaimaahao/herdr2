@@ -10,7 +10,7 @@ fn identity(r: &PairDispatchRecord) -> Result<PairReadReceipt, RpcError> {
         .iter()
         .map(|p| (&p.repo, p.batch, &p.source, &p.base, &p.sha256, &p.files, p.truncated))
         .collect();
-    let digest = crate::drove::crypto::sha256_hex(
+    let digest = crate::crypto::sha256_hex(
         &serde_json::to_vec(&(&r.external_repos, &r.external_files, evidence))
             .map_err(|e| RpcError::internal(e.to_string()))?,
     );

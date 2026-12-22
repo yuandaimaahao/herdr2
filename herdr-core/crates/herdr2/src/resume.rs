@@ -10,7 +10,7 @@
 //!    and for `detect = true` auto-resuming non-OSC-7577 programs (`ssh`, `nvim`,
 //!    `lazygit`, `htop`, etc.).
 
-use crate::drove::crypto::{secure_eq, sha256_hex};
+use crate::crypto::{secure_eq, sha256_hex};
 use crate::foreground::Foreground;
 use crate::rpc::RpcError;
 use crate::terminals::Terminal;

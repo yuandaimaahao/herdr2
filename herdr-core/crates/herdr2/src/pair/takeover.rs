@@ -238,7 +238,7 @@ impl PairRuntime {
             delivery: prev.delivery.clone(),
             verify_cmd: prev.verify_cmd.clone(),
             verification,
-            id: crate::drove::crypto::rand_id("dp"),
+            id: crate::crypto::rand_id("dp"),
             task_id: Some(takeover.task_id.clone()),
             by_main: true,
             external_repos: prev.external_repos.clone(),

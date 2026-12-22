@@ -77,7 +77,7 @@ fn is_multi_repo_checkout(path: &Path) -> bool {
 
 fn multi_repo_session_tag(main_addr: &str) -> String {
     let readable: String = crate::checkpoint::slug_segment(main_addr).chars().take(32).collect();
-    let digest = crate::drove::crypto::sha256_hex(main_addr.as_bytes());
+    let digest = crate::crypto::sha256_hex(main_addr.as_bytes());
     format!("{readable}-{}", &digest[..16])
 }
 

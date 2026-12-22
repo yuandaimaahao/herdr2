@@ -51,7 +51,7 @@ impl CommunicationRuntime {
                     "message body exceeds artifact limit {MAX_ARTIFACT_BYTES} bytes"
                 )));
             }
-            let sha = crate::drove::crypto::sha256_hex(&raw_body);
+            let sha = crate::crypto::sha256_hex(&raw_body);
             let artifact_id = self.id("artifact");
             let artifact = ArtifactRecord {
                 artifact_id: artifact_id.clone(),
@@ -682,9 +682,8 @@ impl CommunicationRuntime {
         if size > MAX_ARTIFACT_BYTES {
             return Err(RpcError::invalid_params(format!("artifact exceeds {MAX_ARTIFACT_BYTES} bytes")));
         }
-        let sha256 = p
-            .sha256
-            .or_else(|| p.content.as_deref().map(|content| crate::drove::crypto::sha256_hex(content.as_bytes())));
+        let sha256 =
+            p.sha256.or_else(|| p.content.as_deref().map(|content| crate::crypto::sha256_hex(content.as_bytes())));
         let artifact = ArtifactRecord {
             artifact_id: p.artifact_id.unwrap_or_else(|| self.id("artifact")),
             kind: p.kind,

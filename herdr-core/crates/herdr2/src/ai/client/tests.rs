@@ -235,3 +235,12 @@ fn kv_cache_auto_degrades_after_five_uncached_large_prefix_calls() {
     assert!(caps.prompt_cache_effective);
     assert_eq!(caps.prefix_probes_without_cache, 0);
 }
+
+#[test]
+fn all_model_ids_parses_openai_and_models_shapes() {
+    let openai = r#"{"object":"list","data":[{"id":"gpt-4o-mini"},{"id":"deepseek-chat"},{"id":"gpt-4o-mini"}]}"#;
+    assert_eq!(all_model_ids(openai), vec!["gpt-4o-mini", "deepseek-chat"]);
+
+    let alt = r#"{"models":[{"id":"m1"},"m2",{"id":""}]}"#;
+    assert_eq!(all_model_ids(alt), vec!["m1", "m2"]);
+}

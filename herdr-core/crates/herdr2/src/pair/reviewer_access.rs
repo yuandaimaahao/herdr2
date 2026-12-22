@@ -2,9 +2,9 @@
 //! Remote services must still grant read-only credentials independently.
 use super::types::*;
 use crate::{
-    drove::{sandbox, types::RoleAccessMode},
     rpc::RpcError,
     runtime::Core,
+    sandbox::{self, RoleAccessMode},
     worktree,
 };
 use std::path::Path;
@@ -30,7 +30,7 @@ pub(crate) fn wrap(
     owner: Option<&str>,
     explorer: bool,
 ) -> Result<Vec<String>, RpcError> {
-    let paths = &core.drove.paths;
+    let paths = &core.paths;
     let Some(owner) = owner else {
         return Ok(if enabled {
             sandbox::wrap_worker_argv(argv, paths, cwd, RoleAccessMode::Writable, true).0

@@ -545,7 +545,7 @@ pub(super) async fn finalize_dispatch(
     // Bind the sub-authored patch content hash now (after any requested re-export) so
     // rollback can refuse a `.patch` that was replaced or truncated after this dispatch.
     let sub_patch_hash =
-        sub_patch_raw.as_deref().filter(|_| pinned.is_none()).map(|p| crate::drove::crypto::sha256_hex(p.as_bytes()));
+        sub_patch_raw.as_deref().filter(|_| pinned.is_none()).map(|p| crate::crypto::sha256_hex(p.as_bytes()));
 
     let id = ctx.dispatch_id.clone();
     let checkout = ctx.isolation.as_ref().map(|i| i.worktree_dir.clone());

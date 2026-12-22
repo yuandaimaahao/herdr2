@@ -857,13 +857,7 @@ fn percent_encode_param(s: &str) -> String {
     out
 }
 
-pub(crate) fn bg_std_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
-    crate::platform::bg_command(program)
-}
-
-pub(crate) fn bg_tokio_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
-    crate::platform::bg_tokio_command(program)
-}
+pub(crate) use crate::exec::{bg_std_command, bg_tokio_command};
 
 fn launch_browser(url: &str) -> io::Result<()> {
     if !url.starts_with("http://127.0.0.1:") {

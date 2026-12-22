@@ -35,7 +35,7 @@ use self::{codebuddy::*, discovery::*, parsers::*, parsers_ext::*, question::*};
 #[allow(unused_imports)]
 use crate::acp::proto::AcpContextUsage;
 use crate::api::ReadSessionMeta;
-use crate::drove::crypto::sha256_hex;
+use crate::crypto::sha256_hex;
 use crate::terminals::Terminal;
 use crate::transcript::{Entry, cap_tool_detail};
 use serde_json::Value;

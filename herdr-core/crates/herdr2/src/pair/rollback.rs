@@ -286,7 +286,7 @@ fn run_patch(repo: &RepoInfo, req: &RollbackRequest) -> Result<RollbackOutcome, 
             "pass `--force` to restore the full pre-dispatch snapshot instead",
         ));
     };
-    let current_hash = crate::drove::crypto::sha256_hex(patch_body.as_bytes());
+    let current_hash = crate::crypto::sha256_hex(patch_body.as_bytes());
     if current_hash != bound_hash {
         return Err(unavailable(
             format!(
@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn legacy_rollback_refuses_missing_truncated_and_mixed_patches() {
         use std::fs;
-        let dir = std::env::temp_dir().join(format!("h2-legacy-{}", crate::drove::crypto::rand_id("rb")));
+        let dir = std::env::temp_dir().join(format!("h2-legacy-{}", crate::crypto::rand_id("rb")));
         fs::create_dir_all(&dir).unwrap();
         let run = |args: &[&str]| {
             let out = std::process::Command::new("git")
@@ -501,7 +501,7 @@ mod tests {
             pre_ref: "HEAD^".into(),
             post_ref: Some("HEAD".into()),
             patch_file: Some(slot.display().to_string()),
-            patch_hash: Some(crate::drove::crypto::sha256_hex(patch.as_bytes())),
+            patch_hash: Some(crate::crypto::sha256_hex(patch.as_bytes())),
             patch_truncated: false,
             external_files: vec![],
             external_repos: vec![],

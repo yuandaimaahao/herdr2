@@ -1,7 +1,7 @@
 //! A worker may report through the local RPC instead of printing a machine trailer.
 //! Only the worker stage can publish. Admission, persistence and replay use one lock.
 use super::*;
-use crate::drove::crypto::sha256_hex;
+use crate::crypto::sha256_hex;
 
 fn refused(msg: &str) -> RpcError {
     RpcError::new("invalid_state", msg, "Check the current dispatch and revision. Do not repeat the work.")

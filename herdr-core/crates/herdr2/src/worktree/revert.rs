@@ -331,7 +331,7 @@ fn scan_worktree(
             path_states.entry(name.to_owned()).or_default().extend_from_slice(meta);
         }
     }
-    let fingerprint = crate::drove::crypto::sha256_hex(&input);
+    let fingerprint = crate::crypto::sha256_hex(&input);
     Ok((WorktreeState { fingerprint, head, path_states }, paths))
 }
 
@@ -494,7 +494,7 @@ pub(crate) fn unmerged_index_paths(dir: &Path) -> Result<Vec<String>, String> {
 pub(crate) fn index_digest(dir: &Path) -> Result<String, String> {
     let raw =
         crate::checkpoint::run_git_bytes(dir, &["ls-files", "--stage", "-z"], &[("GIT_OPTIONAL_LOCKS", "0")], None)?;
-    Ok(crate::drove::crypto::sha256_hex(&raw))
+    Ok(crate::crypto::sha256_hex(&raw))
 }
 
 /// True when `path` is ignored and untracked (ignored paths cannot be reverted).

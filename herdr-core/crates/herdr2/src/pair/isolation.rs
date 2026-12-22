@@ -523,7 +523,7 @@ fn refresh_snapshot_worktree_for_branch(
         .and_then(|r| r.candidate.as_ref());
     let recovery_id = newest
         .map(|r| format!("pre_refresh_{}", r.id))
-        .unwrap_or_else(|| format!("pre_refresh_{}", crate::drove::crypto::rand_id("wt")));
+        .unwrap_or_else(|| format!("pre_refresh_{}", crate::crypto::rand_id("wt")));
     crate::worktree::refresh_owned_worktree_keep_ignored(
         repo_root,
         worktree_dir,
@@ -872,7 +872,7 @@ fn ensure_snapshot_isolation(
                 .and_then(|r| r.candidate.as_ref());
             let recovery_id = newest
                 .map(|r| format!("pre_refresh_{}", r.id))
-                .unwrap_or_else(|| format!("pre_refresh_{}", crate::drove::crypto::rand_id("wt")));
+                .unwrap_or_else(|| format!("pre_refresh_{}", crate::crypto::rand_id("wt")));
             // Non-destructive refresh: same checkout, no `git clean` — ignored artifacts and
             // user-protected files survive the switch; Git itself refuses blocked paths.
             let (notice, _) = crate::worktree::refresh_owned_worktree_keep_ignored(

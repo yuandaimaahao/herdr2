@@ -76,9 +76,9 @@ pub(super) async fn agent_handoff(core: Ctx<'_>, p: HandoffParams) -> Result<Han
     if p.into.is_none() && p.kind == LineageKind::Fork && p.worktree {
         let state_dir = core.paths.state.clone();
         let origin_bg = origin_cwd.clone();
-        let tag = crate::drove::crypto::rand_id("fk");
+        let tag = crate::crypto::rand_id("fk");
         let (wt_path, wt_branch) = blocking(move || {
-            crate::drove::integrate::create_fork_worktree(&state_dir, &origin_bg, &tag).map_err(|msg| {
+            crate::worktree::create_fork_worktree(&state_dir, &origin_bg, &tag).map_err(|msg| {
                 if msg.starts_with("WORKTREE_BLOCKED:") {
                     RpcError::new("worktree_blocked", msg, "")
                 } else {
@@ -229,7 +229,7 @@ pub(super) async fn agent_handoff(core: Ctx<'_>, p: HandoffParams) -> Result<Han
         && let Some((orig, wt, br)) = created_worktree
     {
         let _ = tokio::task::spawn_blocking(move || {
-            crate::drove::integrate::cleanup_fork_worktree(&orig, std::path::Path::new(&wt), Some(&br));
+            crate::worktree::cleanup_fork_worktree(&orig, std::path::Path::new(&wt), Some(&br));
         })
         .await;
     }
@@ -664,10 +664,9 @@ async fn handoff_into_existing(
         let origin_bg = origin_cwd.to_string();
         let wt_bg = wt_path.to_string();
         let branch_bg = src_lin.worktree_branch.clone();
-        let summary = blocking(move || {
-            Ok(crate::drove::integrate::inspect_fork_worktree(&origin_bg, &wt_bg, branch_bg.as_deref()))
-        })
-        .await?;
+        let summary =
+            blocking(move || Ok(crate::worktree::inspect_fork_worktree(&origin_bg, &wt_bg, branch_bg.as_deref())))
+                .await?;
 
         let branch_display = if summary.branch.is_empty() {
             src_lin.worktree_branch.clone().unwrap_or_else(|| "(unknown)".into())

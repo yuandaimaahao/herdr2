@@ -459,7 +459,7 @@ pub(super) fn discover_local_model_in_homes(agent_id: &str, homes: &[PathBuf]) -
                 if let Ok(text) = std::fs::read_to_string(home.join(".gemini/antigravity-cli/settings.json"))
                     && let Ok(val) = serde_json::from_str::<Value>(&text)
                     && let Some(raw_m) = val["model"].as_str().or_else(|| val["model"]["name"].as_str())
-                    && let Some(norm) = crate::drove::probe::normalize_agy_model_id(raw_m)
+                    && let Some(norm) = crate::probe::normalize_agy_model_id(raw_m)
                     && let Some(m) = normalize_model_value(&norm)
                 {
                     return Some(m);

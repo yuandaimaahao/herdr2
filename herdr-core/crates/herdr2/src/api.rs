@@ -344,7 +344,10 @@ methods! { 'a => Ctx<'a>;
     "drove.probe" => drove_probe, DroveProbeParams => crate::drove::types::ProbeSnapshot,
         "Probe installed ACP agents and discover their model and effort options.",
         errors ["machine_unknown", "unavailable"];
-    "drove.ai.test" => drove_ai_test, DroveAiTestParams => crate::drove::probe::AiTestResult,
+    "agents.probe" => agents_probe, crate::probe::AgentsProbeParams => crate::probe::ProbeSnapshot,
+        "Probe installed ACP agents and discover their model and effort options.",
+        errors ["machine_unknown", "unavailable"];
+    "drove.ai.test" => drove_ai_test, DroveAiTestParams => crate::ai::client::AiTestResult,
         "Test generic OpenAI-compatible AI endpoint URL and API key.",
         errors ["invalid_params", "machine_unknown", "unavailable"];
     "drove.roles.ai_configure" => drove_roles_ai_configure, crate::drove::types::DroveRolesAiConfigureParams => crate::drove::types::DroveRolesAiConfigureResult,
@@ -925,7 +928,7 @@ async fn agent_rm(core: Ctx<'_>, p: AgentParams) -> Result<RemoveResult, RpcErro
                             merged,
                         );
                     } else {
-                        crate::drove::integrate::cleanup_fork_worktree(
+                        crate::worktree::cleanup_fork_worktree(
                             &origin,
                             std::path::Path::new(&wt_path),
                             wt_branch.as_deref(),
@@ -1775,7 +1778,14 @@ async fn drove_probe(core: Ctx<'_>, p: DroveProbeParams) -> Result<crate::drove:
     core.drove.rpc_probe(p.refresh).await
 }
 
-async fn drove_ai_test(core: Ctx<'_>, p: DroveAiTestParams) -> Result<crate::drove::probe::AiTestResult, RpcError> {
+async fn agents_probe(
+    core: Ctx<'_>,
+    p: crate::probe::AgentsProbeParams,
+) -> Result<crate::probe::ProbeSnapshot, RpcError> {
+    Ok(crate::probe::probe_cached(core.core, p.refresh).await)
+}
+
+async fn drove_ai_test(core: Ctx<'_>, p: DroveAiTestParams) -> Result<crate::ai::client::AiTestResult, RpcError> {
     core.drove.rpc_ai_test(p.base_url, p.api_key, p.model).await
 }
 
@@ -2571,7 +2581,7 @@ async fn checkpoint_hook(core: Ctx<'_>, p: CheckpointHookParams) -> Result<Check
             .get(&id)
             .filter(|t| t.is_live() && t.holder.is_some())
             .and_then(|t| t.scope.as_deref())
-            .map(|s| crate::drove::crypto::sha256_hex(s.as_bytes()));
+            .map(|s| crate::crypto::sha256_hex(s.as_bytes()));
         if active.as_deref() != Some(&launch_id) {
             return Ok(CheckpointHookResult::default());
         }

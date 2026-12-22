@@ -22205,6 +22205,55 @@
       }
     },
     {
+      "description": "Probe installed ACP agents and discover their model and effort options.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "agents.probe",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Another machine; omitted for this core.",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Another machine; omitted for this core.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "refresh",
+          "required": false,
+          "schema": {
+            "default": false,
+            "type": "boolean"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProbeSnapshot"
+        }
+      }
+    },
+    {
       "description": "Test generic OpenAI-compatible AI endpoint URL and API key.",
       "errors": [
         {

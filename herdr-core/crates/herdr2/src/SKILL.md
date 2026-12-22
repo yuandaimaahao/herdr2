@@ -19,7 +19,7 @@ lost connection never decides whether a message was accepted.
 Common lifecycle commands are `ls`, `get`, `run`, `read`, `attach`, `keys`,
 `send`, `inbox`, `wait`, `interrupt`, `approve`, `deny`, `answer`, `config`, `kill`,
 `rm`, `label`, `keep`, `handoff`, `exec`, `file`, `server`, `machine`, `events`,
-`templates`, `skill`, `ai`, `checkpoint`, `workspace`, `session`, `cron`,
+`templates`, `skill`, `ai`, `probe`, `checkpoint`, `workspace`, `session`, `cron`,
 `im`, `gateway`, `pair`, `worktree`, `message`, `task` and `artifact`.
 Use `put` when a file must be staged beside a session and `templates` to list
 available command templates.

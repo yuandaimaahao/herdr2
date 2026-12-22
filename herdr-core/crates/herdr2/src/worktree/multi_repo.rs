@@ -547,7 +547,7 @@ pub(super) fn repository_head(root: &Path) -> Result<String, String> {
 }
 
 fn repo_session_branch(session_tag: &str, logical_name: &str) -> String {
-    let digest = crate::drove::crypto::sha256_hex(logical_name.as_bytes());
+    let digest = crate::crypto::sha256_hex(logical_name.as_bytes());
     let readable: String = crate::checkpoint::slug_segment(logical_name).chars().take(32).collect();
     format!("{SESSION_BRANCH_PREFIX}{session_tag}/{readable}-{}", &digest[..16])
 }

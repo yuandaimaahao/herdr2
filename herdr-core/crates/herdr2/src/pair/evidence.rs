@@ -1,6 +1,6 @@
 //! An export is a review attachment. Never feed it into a local Git candidate.
 use super::{patch_file::*, types::*, verify};
-use crate::{drove::crypto::sha256_hex, rpc::RpcError};
+use crate::{crypto::sha256_hex, rpc::RpcError};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,

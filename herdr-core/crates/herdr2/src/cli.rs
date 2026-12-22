@@ -302,6 +302,15 @@ enum Cmd {
     /// Manage multi-agent Drove orchestration (`drove status`, `drove web`, `drove settings`, ...).
     #[command(hide = true)]
     Drove(crate::drove::cli::DroveCli),
+    /// Probe installed ACP agents and discover their available models and efforts.
+    Probe {
+        /// Force a full ACP handshake probe instead of using the cached snapshot.
+        #[arg(long)]
+        refresh: bool,
+        /// Target remote machine (`h2 machine ls`).
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
+    },
     /// Detect coding agents and install/update bundled Herdr2 companion skills (`status`, `install`, `sync`, `ai-install`).
     Skill(skill::SkillCli),
     /// Inspect, install, or update managed ACP adapters (`status`, `install`, `update`).
@@ -387,8 +396,8 @@ pub fn main() -> i32 {
     client::remember_exe();
     if !daemon {
         let raw_args: Vec<_> = std::env::args_os().skip(1).collect();
-        if raw_args.first().and_then(|a| a.to_str()) == Some(crate::drove::sandbox::WINDOWS_SANDBOX_SUBCOMMAND) {
-            return crate::drove::sandbox::run_windows_sandbox_entry(&raw_args[1..]);
+        if raw_args.first().and_then(|a| a.to_str()) == Some(crate::sandbox::WINDOWS_SANDBOX_SUBCOMMAND) {
+            return crate::sandbox::run_windows_sandbox_entry(&raw_args[1..]);
         }
     }
     if !daemon
@@ -668,6 +677,17 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
         Cmd::Drove(p) => {
             let (json, human) = crate::drove::cli::execute(&paths, p)?;
             Out { json, human }
+        }
+        Cmd::Probe { refresh, on } => {
+            let mut params = json!({ "refresh": refresh });
+            if let Some(m) = on {
+                params["on"] = json!(m);
+            }
+            let r = call("agents.probe", params)?;
+            let agents = r["agents"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let installed = agents.iter().filter(|a| a["installed"].as_bool() == Some(true)).count();
+            let human = format!("{installed} installed of {} agents", agents.len());
+            Out { json: r, human }
         }
         Cmd::Skill(p) => skill::run(&paths, p)?,
         Cmd::Migration(p) => migration::execute(&paths, p.action)?,

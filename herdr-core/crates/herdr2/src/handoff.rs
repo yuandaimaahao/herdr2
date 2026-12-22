@@ -744,7 +744,7 @@ fn git_workspace_summary(cwd: &Path) -> Option<String> {
     if !cwd.exists() {
         return None;
     }
-    let inside = crate::drove::bg_std_command("git")
+    let inside = crate::exec::bg_std_command("git")
         .args(["rev-parse", "--is-inside-work-tree"])
         .current_dir(cwd)
         .output()
@@ -752,14 +752,14 @@ fn git_workspace_summary(cwd: &Path) -> Option<String> {
     if !inside.status.success() || String::from_utf8_lossy(&inside.stdout).trim() != "true" {
         return None;
     }
-    let branch_out = crate::drove::bg_std_command("git")
+    let branch_out = crate::exec::bg_std_command("git")
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
         .current_dir(cwd)
         .output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-    let status_out = crate::drove::bg_std_command("git")
+    let status_out = crate::exec::bg_std_command("git")
         .args(["status", "--short"])
         .current_dir(cwd)
         .output()

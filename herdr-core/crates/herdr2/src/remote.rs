@@ -1063,6 +1063,7 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
             | "drove.settings.get"
             | "drove.settings.set"
             | "drove.probe"
+            | "agents.probe"
             | "drove.ai.test"
             | "drove.roles.ai_configure"
             | "drove.magpie.test"
@@ -1247,7 +1248,7 @@ fn deadline_for(core: &Core, method: &str, params: &Value) -> Duration {
         // Refreshing the official ACP Registry index over curl allows up to 20s.
         return config.machine_timeout() + Duration::from_secs(30);
     }
-    if matches!(method, "drove.probe" | "drove.roles.ai_configure") {
+    if matches!(method, "agents.probe" | "drove.probe" | "drove.roles.ai_configure") {
         // Probing installed ACP agents spawns multiple cold-start handshakes (up to 60s each),
         // and AI role configuration may probe + run a reasoning completion.
         return config.machine_timeout() + Duration::from_secs(180);

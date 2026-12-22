@@ -243,7 +243,7 @@ cases:
     priority: P0
     platforms: [linux, macos, windows]
     covers:
-      rpc: [drove.settings.get, drove.settings.set, drove.probe, drove.ai.test, drove.magpie.test]
+      rpc: [agents.probe, drove.settings.get, drove.settings.set, drove.probe, drove.ai.test, drove.magpie.test]
       cli: ["h2 drove settings", "h2 drove settings-set --consume", "h2 drove probe", "h2 drove ai-test", "h2 drove magpie-test", "h2 drove roles", "h2 drove status"]
       app_commands: []
       mods: []
@@ -253,7 +253,7 @@ cases:
     steps:
       - "Write temporary JSON file with API key and apply via `drove.settings.set` / `h2 drove settings-set --file tmp.json --consume`."
       - "Inspect `drove.settings.get`, `drove.json`, and `secrets/ai.key` permissions."
-      - "Run `drove.probe`, `drove.ai.test`, and `drove.magpie.test`."
+      - "Run `agents.probe`, `drove.probe`, `drove.ai.test`, and `drove.magpie.test`."
     oracles:
       - "`--consume` deletes `tmp.json` immediately after reading."
       - "Raw API key never appears in `drove.json` or `drove.settings.get` response; `ai.key` has `0600` permissions."

@@ -159,7 +159,7 @@ impl super::PairRuntime {
                         effort: rev.effort.clone(),
                         permissions: PermissionMode::ApproveAll,
                         sandbox: binding.spec.sandbox,
-                        access: crate::drove::types::RoleAccessMode::Writable,
+                        access: crate::sandbox::RoleAccessMode::Writable,
                         resume: None,
                     },
                 )

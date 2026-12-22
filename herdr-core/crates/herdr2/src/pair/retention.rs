@@ -11,7 +11,7 @@ const BASE_RETRY_BACKOFF_MS: u64 = 30_000;
 const MAX_RETRY_BACKOFF_MS: u64 = 1_800_000;
 
 fn default_checkout_id() -> String {
-    crate::drove::crypto::rand_id("wt")
+    crate::crypto::rand_id("wt")
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
@@ -712,7 +712,7 @@ impl RetiredCheckout {
             provider_concluded: self.provider_concluded && self.kept.is_none(),
             force_discard: self.force_discard,
             recovery_id: if self.kept.is_some() {
-                format!("kept_{}", crate::drove::crypto::sha256_hex(self.marker.as_bytes()))
+                format!("kept_{}", crate::crypto::sha256_hex(self.marker.as_bytes()))
             } else {
                 format!("retired_{}", self.checkout_id)
             },

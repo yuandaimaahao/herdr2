@@ -57,7 +57,7 @@ pub(super) fn decide_worker_permission(
                     .unwrap_or_default();
                 if let Err(reason) = crate::drove::roles::check_pre_tool_paths(
                     &agent.cwd,
-                    crate::drove::types::RoleAccessMode::ScopedWrite,
+                    crate::sandbox::RoleAccessMode::ScopedWrite,
                     &allowed,
                     &target_paths,
                 ) {

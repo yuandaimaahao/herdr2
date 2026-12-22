@@ -59,6 +59,7 @@ Non-agent and files
   file read|write|edit <path> read or atomically edit a file
   machine add|ls|update|rm    manage remote machines over SSH
   ai status|test|briefing     inspect and use the shared Core AI assistant
+  probe [--refresh]           probe installed ACP agents and discover models
   cron ...                    schedule recurring or one-shot CLI work
   im ...                      manage native messaging bots
   gateway ...                 manage remote gateway devices
@@ -3407,6 +3408,20 @@ Usage: h2 pair worktrees [OPTIONS]
 
 Options:
       --json          JSON output even in a terminal
+      --on <MACHINE>  Target remote machine (`h2 machine ls`)
+  -h, --help          Print help
+```
+
+## h2 probe
+
+```text
+Probe installed ACP agents and discover their available models and efforts
+
+Usage: h2 probe [OPTIONS]
+
+Options:
+      --json          JSON output even in a terminal
+      --refresh       Force a full ACP handshake probe instead of using the cached snapshot
       --on <MACHINE>  Target remote machine (`h2 machine ls`)
   -h, --help          Print help
 ```

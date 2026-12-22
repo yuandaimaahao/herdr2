@@ -169,15 +169,7 @@ pub enum Isolation {
     Worktree,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[derive(Default)]
-pub enum RoleAccessMode {
-    Readonly,
-    ScopedWrite,
-    #[default]
-    Writable,
-}
+pub use crate::sandbox::RoleAccessMode;
 
 mod verify;
 pub use verify::*;
@@ -1388,40 +1380,7 @@ fn default_concurrency() -> u32 {
     4
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ProbedAgent {
-    pub id: String,
-    pub command: Vec<String>,
-    pub installed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_info: Option<String>,
-    #[serde(default)]
-    pub models: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_model: Option<String>,
-    #[serde(default)]
-    pub efforts: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_effort: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub model_contexts: BTreeMap<String, Vec<String>>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub model_efforts: BTreeMap<String, Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ProbeSnapshot {
-    pub probed_at: String,
-    #[serde(default)]
-    pub full_probe: bool,
-    pub agents: Vec<ProbedAgent>,
-}
+pub use crate::probe::{ProbeSnapshot, ProbedAgent};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

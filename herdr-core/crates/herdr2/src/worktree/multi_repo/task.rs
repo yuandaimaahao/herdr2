@@ -130,7 +130,7 @@ pub(super) fn repo_task_branch(task_id: &str, logical_name: &str) -> Result<Stri
     let task_id = validate_task_id(task_id)?;
     validate_relative_path(logical_name, "logical repository name")?;
     let base = wt::task_branch_name(task_id)?;
-    let digest = crate::drove::crypto::sha256_hex(logical_name.as_bytes());
+    let digest = crate::crypto::sha256_hex(logical_name.as_bytes());
     let readable: String = crate::checkpoint::slug_segment(logical_name).chars().take(32).collect();
     let branch = format!("{base}/{readable}-{}", &digest[..16]);
     wt::require_branch_name(&branch)?;

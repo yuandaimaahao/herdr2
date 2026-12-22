@@ -61,6 +61,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("machine rm", "machine.rm"),
     ("drove settings", "drove.settings.get"),
     ("drove settings-set", "drove.settings.set"),
+    ("probe", "agents.probe"),
     ("drove probe", "drove.probe"),
     ("drove ai-test", "drove.ai.test"),
     ("drove roles-ai-config", "drove.roles.ai_configure"),

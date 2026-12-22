@@ -457,7 +457,7 @@ impl PairRuntime {
         let needs_checkout_now =
             binding.active_worktree.is_none() && ((!skip_worker_lock && !p.lazy && !reviewer_only) || p.spawn_reviewer);
         let binding = if needs_checkout_now {
-            match self.prepare_bind_checkout(binding.clone(), &crate::drove::crypto::rand_id("bind")).await {
+            match self.prepare_bind_checkout(binding.clone(), &crate::crypto::rand_id("bind")).await {
                 Ok((updated, _)) => updated,
                 Err(err) => {
                     self.record_bind_failure(core, &main_addr, &err, true, skip_worker_lock);
@@ -727,8 +727,8 @@ impl PairRuntime {
         labels.insert("pair.display".into(), display_label.clone());
 
         let mut env = crate::worktree::reuse::cache_env(&exec_cwd);
-        let key = crate::drove::crypto::rand_secret();
-        let verifier = crate::drove::crypto::sha256_hex(key.as_bytes());
+        let key = crate::crypto::rand_secret();
+        let verifier = crate::crypto::sha256_hex(key.as_bytes());
         env.insert("H2_PAIR_RECEIPT_KEY".into(), key);
         env.insert("H2_PAIR_ROLE".into(), "sub".into());
         env.insert("H2_PAIR_MAIN".into(), binding.main_addr.clone());
@@ -792,7 +792,7 @@ impl PairRuntime {
                         effort: binding.spec.effort.clone(),
                         permissions: binding.spec.permissions,
                         sandbox: binding.spec.sandbox,
-                        access: crate::drove::types::RoleAccessMode::Writable,
+                        access: crate::sandbox::RoleAccessMode::Writable,
                         resume: plan.cli().cloned(),
                     },
                 )

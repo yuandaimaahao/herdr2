@@ -211,7 +211,7 @@ pub(crate) struct PairCliSpawnSpec {
     pub permissions: crate::permissions::PermissionMode,
     pub sandbox: bool,
     /// Workspace access mode (`Writable` for sub-agents, `Readonly` for reviewers).
-    pub access: crate::drove::types::RoleAccessMode,
+    pub access: crate::sandbox::RoleAccessMode,
     pub resume: Option<crate::pair::resume::CliSpawnResume>,
 }
 
@@ -251,7 +251,7 @@ pub(crate) async fn spawn_pair_cli_terminal(
         clean_agent,
         req.model.as_deref(),
         req.effort.as_deref(),
-        req.access == crate::drove::types::RoleAccessMode::Readonly,
+        req.access == crate::sandbox::RoleAccessMode::Readonly,
         resume_sid,
     );
     let cli_kind = crate::pty_adapters::PtyCliKind::detect(&argv);

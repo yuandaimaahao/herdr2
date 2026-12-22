@@ -322,7 +322,8 @@ fn pair_acp_main_calls_h2_pair_mcp_and_blocks_recursion() {
         let response = s.json(&["read", "--last", &main_a]);
         let text = response["text"].as_str().unwrap();
         assert!(
-            text.contains("dispatch the first small, independently verifiable slice") && text.contains("h2 pair dispatch"),
+            text.contains("dispatch the first small, independently verifiable slice")
+                && text.contains("h2 pair dispatch"),
             "{text}"
         );
         assert!(!s.json(&["pair", "status", "--main", &main_a])["binding"]["activeDispatchId"].is_string());

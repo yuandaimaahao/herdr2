@@ -144,7 +144,7 @@ impl PairRuntime {
         let preparing = Instant::now();
         // Generated before checkout preparation: the isolated task branch (commit-mode
         // delivery) is named from this dispatch's task id, which the preparation must agree on.
-        let dispatch_id = crate::drove::crypto::rand_id("dp");
+        let dispatch_id = crate::crypto::rand_id("dp");
         let (binding, iso) = self.prepare_checkout(binding, p.new_task, &dispatch_id, true, p.from_dirty).await?;
         if decisions.is_some() && !iso.continuing {
             return Err(RpcError::new(

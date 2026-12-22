@@ -189,7 +189,7 @@ async fn capture_multi_repo_target_checkpoint(
     multi.label = clean_label.clone();
     multi.label_source = label_source.clone();
     let serialized = serde_json::to_vec(&multi).map_err(|e| format!("serialize multi-repository checkpoint: {e}"))?;
-    let commit_oid = crate::drove::crypto::sha256_hex(&serialized);
+    let commit_oid = crate::crypto::sha256_hex(&serialized);
     let ref_name =
         format!("refs/herdr2/multi-checkpoints/{}/{}", crate::checkpoint::slug_segment(ref_owner), ckpt_turn);
     let mut files = Vec::new();
@@ -306,7 +306,7 @@ fn multi_repo_checkpoint_envelope(
     multi.label = label.clone();
     multi.label_source = label_source.clone();
     let serialized = serde_json::to_vec(&multi).map_err(|e| format!("serialize multi-repository checkpoint: {e}"))?;
-    let commit_oid = crate::drove::crypto::sha256_hex(&serialized);
+    let commit_oid = crate::crypto::sha256_hex(&serialized);
     let ref_name = crate::workspace_repos::multi_repo_checkpoint_ref(ref_owner, turn);
     let ts_ms = multi.ts_ms;
     Ok(CheckpointMeta {

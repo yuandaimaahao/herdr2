@@ -641,7 +641,7 @@ pub(crate) struct DroveSpawnSpec {
     pub context: Option<String>,
     pub effort: Option<String>,
     pub fast: Option<bool>,
-    pub access: crate::drove::types::RoleAccessMode,
+    pub access: crate::sandbox::RoleAccessMode,
     pub allowed_paths: Vec<String>,
     pub isolate_secrets: bool,
     pub resume_session_id: Option<String>,
@@ -711,9 +711,9 @@ pub(crate) async fn spawn_drove_agent(core: &Arc<Core>, req: DroveSpawnSpec) -> 
         // have sandboxed differently; the permission gate below still denies writes.
         crate::drove::reviewer_access::wrap_restricted(core, &resolved.argv, mounts)?
     } else {
-        crate::drove::sandbox::wrap_worker_argv(
+        crate::sandbox::wrap_worker_argv(
             &resolved.argv,
-            &core.drove.paths,
+            &core.paths,
             &req.cwd,
             launch_acc.sandbox_access,
             req.isolate_secrets,

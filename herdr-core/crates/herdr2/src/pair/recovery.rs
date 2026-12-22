@@ -255,7 +255,7 @@ impl PairRuntime {
             let tmp_index = std::env::temp_dir().join(format!(
                 "herdr2-recovery-idx-{}-{}",
                 std::process::id(),
-                crate::drove::crypto::rand_id("idx")
+                crate::crypto::rand_id("idx")
             ));
             let idx_str = tmp_index.to_string_lossy().into_owned();
             let idx_env = [("GIT_INDEX_FILE", idx_str.as_str()), ("GIT_OPTIONAL_LOCKS", "0")];

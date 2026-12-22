@@ -565,7 +565,7 @@ mod tests {
         super::super::provider::mark_session(&owner, &wt, &base, "test", Some(&[])).unwrap();
         assert!(super::merge_session_worktree(&owner, &wt, Some(&branch), "test", false).is_err());
         assert!(!super::cleanup_session_worktree_safe(owner.to_str().unwrap(), &wt, Some(&branch), true));
-        crate::drove::integrate::cleanup_fork_worktree(owner.to_str().unwrap(), &wt, Some(&branch));
+        crate::worktree::cleanup_fork_worktree(owner.to_str().unwrap(), &wt, Some(&branch));
         assert!(wt.is_dir());
         std::fs::remove_dir_all(wt.parent().unwrap()).unwrap();
         std::fs::remove_dir_all(owner).unwrap();

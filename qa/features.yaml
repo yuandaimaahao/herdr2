@@ -453,7 +453,7 @@ features:
       `ai.models`, `ai.test`, `ai.probe_prompt_mode`, `ai.complete`, `ai.classify_terminal_state`,
       `ai.handoff_recommend`, `ai.briefing`, `ai.summarize_agent`, `ai.commit_message`,
       `ai.polish_prompt`, `ai.predict_prompt`), and Drove config/probe RPCs (`drove.settings.get`/`set`,
-      `drove.probe`, `drove.ai.test`, `drove.roles.ai_configure`, `drove.magpie.test`) with `0600` secret storage.
+      `agents.probe`, `drove.probe`, `drove.ai.test`, `drove.roles.ai_configure`, `drove.magpie.test`) with `0600` secret storage.
     tiers: [L1-core-isolated, L4-live-llm]
     source_globs:
       - "herdr-core/crates/herdr2/src/ai/**"
@@ -463,6 +463,7 @@ features:
       - "herdr-core/crates/herdr2/src/drove/magpie.rs"
     covers:
       rpc:
+        - agents.probe
         - drove.settings.get
         - drove.settings.set
         - drove.probe

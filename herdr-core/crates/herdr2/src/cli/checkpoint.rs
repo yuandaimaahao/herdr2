@@ -388,8 +388,7 @@ pub fn execute(paths: &Paths, cli: CheckpointCli) -> Result<Out, RpcError> {
                 hook_paths.holder_socket = p.with_extension("holder.sock");
                 hook_paths.socket = p;
             }
-            let launch_id =
-                std::env::var(crate::sweep::VAR).ok().map(|v| crate::drove::crypto::sha256_hex(v.as_bytes()));
+            let launch_id = std::env::var(crate::sweep::VAR).ok().map(|v| crate::crypto::sha256_hex(v.as_bytes()));
             let failed = || {
                 if let Some(id) = &launch_id {
                     hook_paths.note_hook_failure(&terminal, id);

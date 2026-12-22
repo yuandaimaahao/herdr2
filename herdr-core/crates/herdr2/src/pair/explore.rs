@@ -240,11 +240,7 @@ fn capture_worktree(iso: &IsolationCtx) -> Result<WorktreeSnapshot, String> {
         for (path, hash) in &status.file_hashes {
             path_states.entry(path.clone()).or_insert_with(|| format!("h:{hash}").into_bytes());
         }
-        return Ok(WorktreeSnapshot {
-            fingerprint: crate::drove::crypto::sha256_hex(&payload),
-            head: None,
-            path_states,
-        });
+        return Ok(WorktreeSnapshot { fingerprint: crate::crypto::sha256_hex(&payload), head: None, path_states });
     }
     let state = crate::worktree::inspect_worktree_state(&iso.worktree_dir, &iso.base_commit)?;
     Ok(WorktreeSnapshot { fingerprint: state.fingerprint, head: Some(state.head), path_states: state.path_states })
@@ -446,7 +442,7 @@ async fn run_worker_turn(
 ) -> Result<(String, PairTokenUsage), RpcError> {
     let created_ms = now_ms();
     let started_at = Instant::now();
-    let investigation_id = crate::drove::crypto::rand_id("ex");
+    let investigation_id = crate::crypto::rand_id("ex");
     match sub_target {
         TargetKey::Agent(sub_id) => {
             let start_cursor = acp_transcript_cursor(core, sub_id);
@@ -641,7 +637,7 @@ impl PairRuntime {
         eligibility::check_worker_access(core, &binding.main_addr)?;
         if binding.spec.kind != PairSubKind::Acp
             || !binding.spec.sandbox
-            || crate::drove::sandbox::sandbox_backend() != "bwrap"
+            || crate::sandbox::sandbox_backend() != "bwrap"
         {
             return Err(RpcError::invalid_params(
                 "restricted exploration requires an ACP worker, --sandbox true and working Linux bwrap",

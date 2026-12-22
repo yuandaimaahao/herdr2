@@ -217,11 +217,7 @@ pub(super) async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<Remo
                     merged,
                 );
             } else {
-                crate::drove::integrate::cleanup_fork_worktree(
-                    &origin,
-                    std::path::Path::new(&wt_path),
-                    wt_branch.as_deref(),
-                );
+                crate::worktree::cleanup_fork_worktree(&origin, std::path::Path::new(&wt_path), wt_branch.as_deref());
             }
         })
         .await;
@@ -859,7 +855,7 @@ pub(crate) async fn spawn_pair_cli_pty(
     title: String,
     mut labels_map: BTreeMap<String, String>,
     extra_env: BTreeMap<String, String>,
-    sandbox_access: Option<crate::drove::types::RoleAccessMode>,
+    sandbox_access: Option<crate::sandbox::RoleAccessMode>,
     resume: Option<&crate::pair::resume::CliSpawnResume>,
 ) -> Result<(u32, String), RpcError> {
     not_stopping(&core.lock())?;
@@ -943,7 +939,7 @@ pub(crate) async fn spawn_pair_cli_pty(
         core.save_target_checkpoints(&mut st, tc);
 
         let spawn_argv = match sandbox_access {
-            Some(access) => crate::drove::sandbox::wrap_worker_argv(&argv, &core.drove.paths, &cwd, access, true).0,
+            Some(access) => crate::sandbox::wrap_worker_argv(&argv, &core.paths, &cwd, access, true).0,
             None => argv.clone(),
         };
         {

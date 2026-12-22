@@ -1,14 +1,14 @@
-//! Pair and Drove share isolated, daemon-owned Git worktrees. New tasks use the
-//! owner's working files or HEAD according to `herdr2.workspaceBase`. Candidates
-//! are immutable, single-parent commits, so live and pinned diffs have the same base.
-//! A repository-wide lock serializes integration. HEAD candidates fast-forward,
-//! snapshot deltas leave the branch and real index alone. Rework keeps its base.
-//! Only registered, marked worktrees may be recycled or removed.
+//! Daemon-owned isolated Git worktrees. Candidates are immutable single-parent
+//! commits, so live and pinned diffs share a base; only registered, marked
+//! worktrees may be recycled or removed.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod fork;
+#[allow(unused_imports)]
+pub(crate) use fork::*;
 pub mod multi_repo;
 pub(crate) mod provider;
 pub mod rebase;
