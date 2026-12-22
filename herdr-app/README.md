@@ -48,7 +48,7 @@ Read the [shell installer](distribution/install.sh) or [PowerShell installer](di
 
 - **Right-side workspace stack:** toggle per-space **Files** (tree, syntax-highlighted viewer/editor, external file jump), **Changes** (live working-tree Git diffs, commit history graph, line-level review comments via `agent.send_review`, AI commit messages), **Checkpoints** (zero-pollution `refs/herdr2/...` snapshots & dual rollback), **Sessions** (historical workspace CLI sessions & one-click resume), and **Tasks** (`h2 cron` scheduled and manual jobs), plus **Side-chat**.
 - **3 shipped layouts & 29 hot-reloadable JS Mods:** switch between **Herdr2** (`main`), **Terminals** (`terminals`), and **Herdr 98** (`win98`) with `Ctrl+Shift+L`. Every panel, menu, dialog, and toolbar is powered by 29 built-in JavaScript mods in `~/.config/herdr2-app` (`HERDR2_APP_HOME` overrides) that hot-reload on save without restarting terminals (`Ctrl+Alt+Shift+Esc` resets broken layout/key edits).
-- **10 Settings tabs:** **Look**, **Shortcuts**, **Machines**, **AI**, **Agents & ACP**, **Drove**, **IM Bots**, **Skills**, and **Alerts**, plus **Updates**.
+- **Settings tabs:** **Look**, **Shortcuts**, **Machines**, **AI**, **CLI Agents**, **IM Bots**, **Skills**, **Alerts**, and **Updates**.
 
 [Layouts and mods](docs/mods.md) · [Shared labels](docs/labels.md) · [Commands](docs/commands.md)
 

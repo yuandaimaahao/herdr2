@@ -371,16 +371,14 @@ test("Spaces hides dedicated ACP and remote CLI Pair workspaces but keeps shared
   expect(visible()).toEqual(["main", "sub", "mixed"]);
 });
 
-test("Spaces hides dedicated Pair reviewer, explorer and Drove worker workspaces", () => {
-  const h = orderedHarness(["main", "review", "explore", "worker", "run", "mixed"]);
+test("Spaces hides dedicated Pair reviewer and explorer workspaces", () => {
+  const h = orderedHarness(["main", "review", "explore", "mixed"]);
   for (const s of h.snapshot) s.tabs = [{ id: s.id, panes: 1 }];
-  h.snapshot[5].tabs!.push({ id: "shell", panes: 1 });
+  h.snapshot[3].tabs!.push({ id: "shell", panes: 1 });
   h.env.panes = [
     { tab: "main", terminal: "t1" },
     { tab: "review", terminal: "a1" },
     { tab: "explore", terminal: "a2" },
-    { tab: "worker", terminal: "a3" },
-    { tab: "run", terminal: "a4" },
     { tab: "mixed", terminal: "a5" },
     { tab: "shell", terminal: "t2" },
   ];
@@ -388,37 +386,16 @@ test("Spaces hides dedicated Pair reviewer, explorer and Drove worker workspaces
     { address: "t1", labels: {} },
     { address: "a1", labels: { "pair.role": "reviewer", "pair.main": "t1" } },
     { address: "a2", labels: { "pair.role": "explorer", "pair.main": "t1" } },
-    { address: "a3", labels: { "drove.worker": "w-7", "drove.run": "r-1" } },
-    { address: "a4", labels: { "drove.run": "r-2" } },
-    { address: "a5", labels: { "drove.worker": "w-8" } },
+    { address: "a5", labels: {} },
     { address: "t2", labels: {} },
   ];
   const visible = () => h.rows().map((r: any) => r.w.id);
   expect(visible()).toEqual(["main", "mixed"]);
-  // A pane whose terminal is missing from the snapshot keeps its space visible.
-  h.env.panes[3].terminal = null;
-  expect(visible()).toEqual(["main", "worker", "mixed"]);
-  h.env.panes[3].terminal = "a3";
-  // Cleared or whitespace-only labels (a kept sub after unbind, an ended Drove run) show the space again.
+  h.env.panes[1].terminal = null;
+  expect(visible()).toEqual(["main", "review", "mixed"]);
+  h.env.panes[1].terminal = "a1";
   h.env.terminals[1].labels = {};
-  h.env.terminals[4].labels = { "drove.run": "   " };
-  expect(visible()).toEqual(["main", "review", "run", "mixed"]);
-});
-
-test("Drove worktrees do not participate in nesting or shift the move index of a visible checkout", () => {
-  const h = orderedHarness(["drove", "topic", "main"]);
-  h.snapshot[0].tabs = [{ id: "worker", panes: 1 }];
-  h.env.panes.push({ tab: "worker", terminal: "a1" });
-  h.env.terminals.push({ address: "a1", labels: { "drove.worker": "w-1", "drove.run": "r-9" } });
-  h.git("main", "repo", false);
-  h.git("topic", "repo", true);
-  h.git("drove", "repo", true);
-  expect(h.rows().map((r: any) => [r.w.id, r.tree])).toEqual([["main", null], ["topic", "└─"]]);
-  expect(h.moves).toEqual([{ id: "main", index: 2 }]);
-  h.flush();
-  h.rows();
-  expect(h.order()).toEqual(["drove", "main", "topic"]);
-  expect(h.moves).toEqual([]);
+  expect(visible()).toEqual(["main", "review", "mixed"]);
 });
 
 test("Pair worktrees do not participate in nesting or shift the move index of a visible checkout", () => {
@@ -437,9 +414,8 @@ test("Pair worktrees do not participate in nesting or shift the move index of a 
   expect(h.moves).toEqual([]);
 });
 
-test("Spaces unconditionally hides daemon-owned Pair/Drove worktrees regardless of labels, tabs, or shells, while keeping user worktrees and main spaces", () => {
+test("Spaces unconditionally hides daemon-owned Pair worktrees regardless of labels, tabs, or shells, while keeping user worktrees and main spaces", () => {
   const pairWt = "/home/u/.local/state/herdr2/default/pair/pair/worktrees/herdr2-wt-2293009-6649325d";
-  const droveRunWt = "/home/u/.local/state/herdr2/default/drove/worktrees/run_abc/herdr2-wt-99-xyz";
   const winPairWt = "C:\\Users\\u\\AppData\\Local\\herdr2\\default\\pair\\worktrees\\herdr2-wt-42-abcd";
   const providerWt = "/home/u/.local/state/herdr2/default/pair/worktrees/herdr2-wt-provider-xyz";
   const forkWt = "/home/u/.local/state/herdr2/worktrees/forks/repo-fk1";
@@ -448,7 +424,6 @@ test("Spaces unconditionally hides daemon-owned Pair/Drove worktrees regardless 
   const snapshot = [
     { id: "main", folder: "/home/u/repo", tabs: [{ id: "tb-main", panes: 1, active: false }, { id: "tb-sub-tab", panes: 1, active: true }] },
     { id: "pair-wt", folder: pairWt, tabs: [{ id: "tb-shell", panes: 1 }] },
-    { id: "drove-run-wt", folder: droveRunWt, tabs: [{ id: "tb-drove-run", panes: 1 }] },
     { id: "win-wt", folder: winPairWt, tabs: [] },
     { id: "prov-wt", folder: providerWt, tabs: [{ id: "tb-prov", panes: 1 }] },
     { id: "unnamed-wt", folder: "", tabs: [{ id: "tb-unnamed", panes: 1, active: true }] },
@@ -680,11 +655,11 @@ test.each([100, 240])("the %ipx sidebar skips Pair spaces when revealing the act
   expect(h.view.scroll.calls).toEqual([1]);
 });
 
-test("the sidebar skips Drove spaces when revealing the active row", () => {
+test("the sidebar skips Pair worker spaces when revealing the active row", () => {
   const h = withHandle(scrollHarness(spaceList(["main", "worker", "other"], "worker")));
   h.snapshot[1].tabs = [{ id: "child", panes: 1 }];
   h.env.panes.push({ tab: "child", terminal: "a1" });
-  h.env.terminals.push({ address: "a1", labels: { "drove.worker": "w-1", "drove.run": "r-3" } });
+  h.env.terminals.push({ address: "a1", labels: { "pair.role": "explorer", "pair.main": "t1" } });
   h.view.render();
   expect(h.view.scroll.calls).toEqual([]);
   h.snapshot[1].active = false;

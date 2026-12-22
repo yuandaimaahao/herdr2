@@ -1,9 +1,0 @@
-/* Drove — styles entrypoint. Cascade order is significant:
-   files are imported in numeric order and must not be reordered. */
-@import "./styles/01-tokens.css";
-@import "./styles/02-shell.css";
-@import "./styles/03-dag-nodes.css";
-@import "./styles/04-inspector-messages.css";
-@import "./styles/05-agents-overview.css";
-@import "./styles/06-workbench.css";
-@import "./styles/07-dag-zones.css";

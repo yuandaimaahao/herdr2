@@ -5,24 +5,20 @@ fn settings_renders_cli_agents_migration_card_and_ai_controls(cx: &mut TestAppCo
     cx.update(gpui_shell::init);
     let staged = Staged::new();
 
-    // The Drove settings section was removed in 2.1.0; an old "drove" request falls back to Look.
+    // Unknown sections fall back to Look.
     let default_tree = describe(
         cx,
         &staged,
         "frame/settings",
         true,
-        json!({ "section": "drove" }),
+        json!({ "section": "unknown" }),
         updates("current", "current"),
         None,
     )
     .unwrap();
     assert!(
-        !default_tree.contains("st-s-drove"),
-        "Drove settings nav should stay removed in 2.1.0: {default_tree}"
-    );
-    assert!(
         default_tree.contains("st-body-look"),
-        "Unknown drove section should fall back to Look: {default_tree}"
+        "Unknown section should fall back to Look: {default_tree}"
     );
 
     // CLI Agents page renders detected CLIs, bundled Skills, and the migration card.
@@ -33,7 +29,7 @@ fn settings_renders_cli_agents_migration_card_and_ai_controls(cx: &mut TestAppCo
         true,
         json!({ "section": "agents" }),
         updates("current", "current"),
-        Some("this.droveData = { config: { roles: {} }, ai: { enabled: true }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'codex', installed: true, models: ['gpt-6.1-sol'] }] } }; this.migrationStatus = { acp_sessions: [], session_summary: { total: 0, archived: 0, read_only: 0, transcript_entries: 0 }, legacy_config_keys: [], inject_mcp_configured: false, mcp_candidates: [], third_party_mcp_count: 0, dismissed: false, notice: null, state_path: '/fixture/migration.json' };"),
+        Some("this.probeData = { config: { roles: {} }, ai: { enabled: true }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'codex', installed: true, models: ['gpt-6.1-sol'] }] } }; this.migrationStatus = { acp_sessions: [], session_summary: { total: 0, archived: 0, read_only: 0, transcript_entries: 0 }, legacy_config_keys: [], inject_mcp_configured: false, mcp_candidates: [], third_party_mcp_count: 0, dismissed: false, notice: null, state_path: '/fixture/migration.json' };"),
     )
     .unwrap();
     for expected in [
@@ -115,7 +111,7 @@ fn settings_renders_cli_agents_migration_card_and_ai_controls(cx: &mut TestAppCo
         &staged,
         "frame/settings",
         zh_values,
-        Some("this.droveData = { config: { roles: {} }, ai: { enabled: true }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'codex', installed: true, models: ['gpt-6.1-sol'] }] } }; this.migrationStatus = { acp_sessions: [], session_summary: { total: 0, archived: 0, read_only: 0, transcript_entries: 0 }, legacy_config_keys: [], inject_mcp_configured: false, mcp_candidates: [], third_party_mcp_count: 0, dismissed: false, notice: null, state_path: '/fixture/migration.json' };"),
+        Some("this.probeData = { config: { roles: {} }, ai: { enabled: true }, aiStatus: { switches: {} }, agents: { fullProbe: true, agents: [{ id: 'codex', installed: true, models: ['gpt-6.1-sol'] }] } }; this.migrationStatus = { acp_sessions: [], session_summary: { total: 0, archived: 0, read_only: 0, transcript_entries: 0 }, legacy_config_keys: [], inject_mcp_configured: false, mcp_candidates: [], third_party_mcp_count: 0, dismissed: false, notice: null, state_path: '/fixture/migration.json' };"),
     )
     .unwrap();
     for expected in [
@@ -133,7 +129,7 @@ fn settings_renders_cli_agents_migration_card_and_ai_controls(cx: &mut TestAppCo
     }
     assert!(
         !zh_tree.contains("编队"),
-        "Settings should not render removed Drove labels: {zh_tree}"
+        "Settings should not render removed labels: {zh_tree}"
     );
     assert!(
         !zh_tree.contains("发送反馈"),
@@ -732,11 +728,11 @@ export default class SettingsScrollProbe extends Real {
         opMetrics: {
           pty_status: { calls: 6, localCacheHits: 4, failures: 0, parseErrors: 0, lowConfidenceRejects: 1, totalLatencyMs: 2400 },
           notes_digest: { calls: 4, localCacheHits: 1, failures: 0, parseErrors: 0, lowConfidenceRejects: 0, totalLatencyMs: 1100 },
-          drove_review: { calls: 2, localCacheHits: 0, failures: 0, parseErrors: 0, lowConfidenceRejects: 0, totalLatencyMs: 900 },
+          pair_review: { calls: 2, localCacheHits: 0, failures: 0, parseErrors: 0, lowConfidenceRejects: 0, totalLatencyMs: 900 },
         },
       },
     };
-    this.droveData = {
+    this.probeData = {
       config: { roles: {}, ai: { enabled: true } },
       aiStatus: this.aiStatus,
       agents: {

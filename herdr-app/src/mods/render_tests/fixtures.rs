@@ -545,8 +545,10 @@ pub(super) fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Call
                         "stderr": ""
                     }))
                 }
-                "hc" | "h2" if first.as_array().is_some_and(|arr| arr.first().and_then(Value::as_str) == Some("drove") && matches!(arr.get(1).and_then(Value::as_str), Some("settings" | "probe"))) => {
-                    let is_probe = first.as_array().and_then(|arr| arr.get(1)).and_then(Value::as_str) == Some("probe");
+                "hc" | "h2" if first.as_array().is_some_and(|arr| arr.first().and_then(Value::as_str) == Some("workspace") && arr.get(1).and_then(Value::as_str) == Some("repos")) => {
+                    Some(json!({"code": 0, "stdout": "{\"repositories\":[]}", "stderr": ""}))
+                }
+                "hc" | "h2" if first.as_array().is_some_and(|arr| arr.first().and_then(Value::as_str) == Some("probe")) => {
                     let agents_list = json!([
                         {
                             "id": "claude",
@@ -588,11 +590,7 @@ pub(super) fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Call
                             }
                         }
                     ]);
-                    let body = if is_probe {
-                        json!({ "fullProbe": true, "agents": agents_list })
-                    } else {
-                        json!({ "agents": { "agents": agents_list } })
-                    };
+                    let body = json!({ "fullProbe": true, "agents": agents_list });
                     Some(json!({
                         "code": 0,
                         "stdout": serde_json::to_string(&body).unwrap(),

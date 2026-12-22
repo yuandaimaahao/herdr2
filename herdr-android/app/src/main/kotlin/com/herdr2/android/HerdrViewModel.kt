@@ -14,9 +14,6 @@ import com.herdr2.network.TerminalAttachment
 import com.herdr2.network.TransportRoute
 import com.herdr2.proto.CheckpointDiffModel
 import com.herdr2.proto.CheckpointMetaModel
-import com.herdr2.proto.DroveRunSnapshotModel
-import com.herdr2.proto.DroveRunSummaryModel
-import com.herdr2.proto.DroveWorkerItemModel
 import com.herdr2.proto.FileReadModel
 import com.herdr2.proto.FsListModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -368,25 +365,6 @@ class HerdrViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun rollbackCheckpoint(target: String, toTurn: Long): Result<Unit> =
         repo.rollbackCheckpoint(target, toTurn = toTurn).map {}
-
-    // --- M5 Drove Suspend Facades -------------------------------------------
-
-    suspend fun listDroveRuns(): Result<List<DroveRunSummaryModel>> = repo.listDroveRuns()
-
-    suspend fun getDroveRunSnapshot(runId: String): Result<DroveRunSnapshotModel> = repo.getDroveRunSnapshot(runId)
-
-    suspend fun listDroveWorkerItems(workerId: String): Result<List<DroveWorkerItemModel>> =
-        repo.listDroveWorkerItems(workerId)
-
-    suspend fun replyDroveMessage(messageId: String, body: String): Result<Unit> =
-        repo.replyDroveMessage(messageId, body).map {}
-
-    suspend fun controlDroveRun(runId: String, action: String): Result<Unit> =
-        repo.controlDroveRun(runId, action).map {}
-
-    suspend fun subscribeDroveEvents(onEvent: () -> Unit): Result<Int> = repo.subscribeDroveEvents(onEvent)
-
-    fun unsubscribeChannel(channel: Int) = repo.unsubscribeChannel(channel)
 
     fun signOut() {
         viewModelScope.launch {

@@ -1,7 +1,7 @@
 // Shared agent model-catalog helpers for Handoff (Side Chat / Fork / Handoff) and
-// Pair Mode: normalize `drove settings` / `drove probe` snapshots, harvest live
+// Pair Mode: normalize `probe` snapshots, harvest live
 // ACP session `config_options` models per machine, merge both, and decide when a
-// full `drove probe --refresh` is worth firing.
+// full `probe --refresh` is worth firing.
 
 /** Default raw-session provider key -> preset-key aliases (extendable per mod). */
 export const DEFAULT_ACP_ALIAS = {
@@ -67,7 +67,7 @@ function effortOptionId(id) {
 }
 
 /**
- * Normalizes a `drove settings` / `drove probe` `agents` array into
+ * Normalizes a `probe` snapshot `agents` array into
  * `{ [id]: { installed, rawModels, models, defaultModel, efforts, defaultEffort, modelEfforts, error } }`,
  * filtering noise model IDs and lowercasing `modelEfforts` keys (original keys kept too).
  */

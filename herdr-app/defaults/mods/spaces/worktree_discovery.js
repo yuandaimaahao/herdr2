@@ -16,7 +16,7 @@ export function samePath(a, b) {
 }
 
 // Parses `git worktree list --porcelain` for one repository into its linked
-// worktrees, leaving out the main checkout and classifying Pair/Drove temp
+// worktrees, leaving out the main checkout and classifying Pair temp
 // worktrees (`category: "temp"`, `isTempWorktree: true`) vs formal worktrees.
 export function parseWorktreeListPorcelain(stdout, { mainFolder = "", repo = "", machine = null } = {}) {
   const main = normPath(mainFolder);

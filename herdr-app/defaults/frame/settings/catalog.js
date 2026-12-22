@@ -22,75 +22,9 @@ export const SECTIONS = () => ALL_SECTIONS;
 // stay implemented in herdr-core and can be re-enabled here once verified.
 export const IM_ENABLED_PLATFORMS = ["feishu"];
 
-export const DROVE_BUILTIN_ROLES = ["coder", "tester", "writer", "illustrator", "reviewer", "researcher"];
-export const DROVE_DEFAULT_ROLE_SUMMARIES_EN = {
-  "核心功能实现、模块重构与 Bug 修复": "Core feature implementation, module refactoring, and bug fixes",
-  "单元/集成测试编写、故障复现与回归验证": "Unit/integration tests, bug reproduction, and regression verification",
-  "技术文档、架构说明与图表撰写": "Technical docs, architecture specs, and diagram writing",
-  "架构图、流程图、时序图、SVG 矢量图与可视化配图绘制": "Architecture, flow & sequence diagrams, SVG vectors, and visual illustrations",
-  "只读异构代码审查、并发安全与架构审计": "Read-only cross-model code review, concurrency safety, and architecture audits",
-  "跨仓源码检索、架构摸底与日志分析": "Cross-repo code search, architecture discovery, and log analysis",
-};
-export const DROVE_FALLBACK_AGENTS = ["claude", "codex", "agy", "cursor", "grok", "opencode", "qoder", "qodercn", "codebuddy", "kimi", "dsh"];
-export const DROVE_EFFORTS = ["low", "medium", "high", "xhigh"];
-export const DROVE_ROLE_STRENGTH_PRESETS = {
-  coder: [
-    ["Backend Architecture", "后端架构"],
-    ["Frontend UI", "前端UI"],
-    ["Complex Refactor", "复杂重构"],
-    ["Bugfix & Debug", "疑难排障"],
-    ["Quick Fix", "快速修复"],
-    ["Algorithm & Perf", "算法性能"],
-    ["System & Native", "底层驱动"],
-    ["Scripts & Tooling", "脚本工具"],
-  ],
-  tester: [
-    ["Unit Tests", "单元测试"],
-    ["Integration Tests", "集成测试"],
-    ["E2E & UI Tests", "端到端测试"],
-    ["Bug Repro", "故障复现"],
-    ["Regression Check", "回归验证"],
-    ["Benchmark & Perf", "性能压测"],
-  ],
-  writer: [
-    ["Tech Docs", "技术文档"],
-    ["Architecture Diagrams", "架构图解"],
-    ["API Reference", "API说明"],
-    ["Blog & Tutorials", "博客教程"],
-    ["Changelog", "变更日志"],
-  ],
-  illustrator: [
-    ["Architecture Diagrams", "架构图"],
-    ["Flow & Sequence", "流程时序图"],
-    ["SVG & Vector", "SVG矢量图"],
-    ["Mermaid & D2", "Mermaid/D2"],
-    ["UI & Wireframes", "原型线框图"],
-    ["Data Charts", "数据图表"],
-  ],
-  reviewer: [
-    ["Security Audit", "安全审计"],
-    ["Concurrency & Locks", "并发安全"],
-    ["Architecture Review", "架构把关"],
-    ["Performance Review", "性能审查"],
-    ["Edge Cases", "边界检查"],
-  ],
-  researcher: [
-    ["Codebase Survey", "源码调研"],
-    ["Long Context", "长上下文"],
-    ["Log Analysis", "日志分析"],
-    ["Tech Comparison", "方案对比"],
-    ["Dependency Trace", "依赖排查"],
-  ],
-  default: [
-    ["Complex Architecture", "复杂架构"],
-    ["Frontend UI", "前端UI"],
-    ["Backend API", "后端接口"],
-    ["Bugfix & Debug", "疑难排障"],
-    ["Quick Routine", "快速日常"],
-    ["Long Context", "长上下文"],
-  ],
-};
-export const DROVE_AGENT_ICONS = {
+export const FALLBACK_AGENTS = ["claude", "codex", "agy", "cursor", "grok", "opencode", "qoder", "qodercn", "codebuddy", "kimi", "dsh"];
+export const AGENT_EFFORTS = ["low", "medium", "high", "xhigh"];
+export const AGENT_ICONS = {
   agy: { path: "icons/antigravity.svg", tint: false },
   antigravity: { path: "icons/antigravity.svg", tint: false },
   claude: { path: "icons/claude.svg", tint: false },

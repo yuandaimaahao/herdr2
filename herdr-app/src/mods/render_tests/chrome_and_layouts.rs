@@ -738,7 +738,7 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
     cx.update(gpui_shell::init);
     let staged = Staged::new();
     for section in [
-        "look", "keyboard", "machines", "ai", "drove", "alerts", "updates",
+        "look", "keyboard", "machines", "ai", "agents", "alerts", "updates",
     ] {
         let mut p = props();
         p["section"] = json!(section);

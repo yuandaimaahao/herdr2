@@ -275,7 +275,7 @@ fn agent_space_ownership_never_leaks_across_spaces(cx: &mut gpui::TestAppContext
 }
 
 #[test]
-fn drove_probe_warm_check_only_refreshes_when_cache_is_missing_or_empty() {
+fn agent_probe_warm_check_only_refreshes_when_cache_is_missing_or_empty() {
     assert!(crate::window::AppWindow::probe_snapshot_needs_full_refresh(&serde_json::json!({
         "fullProbe": false,
         "agents": [{ "id": "claude", "installed": true, "models": [] }]

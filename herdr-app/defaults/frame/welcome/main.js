@@ -25,7 +25,6 @@ import {
   checking,
   knownAgents,
 } from "herdr";
-import { UI_FEATURES } from "@herdr/shared/ui_features.js";
 import {
   PAGES,
   AI_PAGE,
@@ -172,7 +171,7 @@ export default class Welcome extends View {
     const [knownRes, adapterRes, probeRes] = await Promise.all([
       typeof knownAgents === "function" ? knownAgents({}).catch(() => null) : Promise.resolve(null),
       callCore(["adapter", "status", "--json"]),
-      callCore(["drove", "probe", "--json"]),
+      callCore(["probe", "--json"]),
     ]);
     if (Array.isArray(knownRes)) {
       this.knownAgentsList = knownRes;
@@ -194,7 +193,7 @@ export default class Welcome extends View {
     try {
       const [knownRes, probeRes] = await Promise.all([
         typeof knownAgents === "function" ? knownAgents({}).catch(() => null) : Promise.resolve(null),
-        callCore(["drove", "probe", "--refresh", "--json"]),
+        callCore(["probe", "--refresh", "--json"]),
       ]);
       if (Array.isArray(knownRes)) {
         this.knownAgentsList = knownRes;
@@ -265,7 +264,7 @@ export default class Welcome extends View {
         }
         const [adapterRes, probeRes] = await Promise.all([
           callCore(["adapter", "status", "--json"]),
-          callCore(["drove", "probe", "--refresh", "--json"]),
+          callCore(["probe", "--refresh", "--json"]),
         ]);
         if (adapterRes?.code === 0 && adapterRes.stdout) {
           this.adapterStatus = normalizeAdapterStatus(adapterRes.stdout) ?? this.adapterStatus;

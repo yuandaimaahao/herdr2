@@ -128,8 +128,7 @@ export function resolveTempWorktreeContext({
     for (const t of Array.isArray(terminalsList) ? terminalsList : []) {
       if (!t?.address || t?.labels?.["herdr.trashed"]) continue;
       const role = t.labels?.["pair.role"];
-      const isWorker = role === "sub" || role === "reviewer" || role === "explorer"
-        || Boolean(t.labels?.["drove.worker"] || t.labels?.["drove.run"]);
+      const isWorker = role === "sub" || role === "reviewer" || role === "explorer";
       if (!isWorker) continue;
       const pRec = paneByAddr.get(t.address) ?? null;
       const cwd = normalizePath(t.foreground?.cwd || pRec?.cwd || t.cwd || "");
@@ -280,7 +279,7 @@ export function collectTempSubAgents(subAgents, propSubAgentAddr) {
 }
 
 /**
- * Safely removes a leftover managed Pair/Drove temp worktree directory on local or remote OS.
+ * Safely removes a leftover managed Pair temp worktree directory on local or remote OS.
  * Refuses any path that does not pass `isManagedFn`, contains `..`, equals `fallbackMain`,
  * or is a symlink / reparse point.
  */

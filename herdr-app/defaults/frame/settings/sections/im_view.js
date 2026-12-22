@@ -1,7 +1,7 @@
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { notify } from "herdr";
-import { IM_ENABLED_PLATFORMS, DROVE_EFFORTS } from "../catalog.js";
+import { IM_ENABLED_PLATFORMS, AGENT_EFFORTS } from "../catalog.js";
 
 export const imViewMethods = {
   im(t, cx) {
@@ -616,7 +616,7 @@ export const imViewMethods = {
       const disableEffort = Boolean(effortDisabledReason);
       const effortChoices = curPreset
         ? this.supportedEffortsFor(curPreset, curModel, probedForMachine)
-        : DROVE_EFFORTS;
+        : AGENT_EFFORTS;
       const effortChips = [
         { value: "", label: this.tr("Default", "默认") },
         ...effortChoices.map((e) => ({ value: e, label: this.effortLabel(e) })),
@@ -715,7 +715,7 @@ export const imViewMethods = {
                   .w_full()
                   .min_w(0)
                   .child(
-                    this.drovePicker(
+                    this.sectionPicker(
                       t,
                       "im-agent",
                       agentTriggerLabel,
@@ -747,7 +747,7 @@ export const imViewMethods = {
                   .w_full()
                   .min_w(0)
                   .child(
-                    this.drovePicker(
+                    this.sectionPicker(
                       t,
                       "im-model",
                       modelTriggerLabel,

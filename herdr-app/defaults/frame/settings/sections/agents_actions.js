@@ -1,9 +1,9 @@
 import { run, spaces, home, notify, window, checking, knownAgents } from "herdr";
-import { I, DROVE_FALLBACK_AGENTS } from "../catalog.js";
+import { I, FALLBACK_AGENTS } from "../catalog.js";
 
-export const droveFixAiMethods = {
+export const agentsActionsMethods = {
   buildAgentInstallPrompt(row) {
-    const machineLabel = this.droveMachine || this.tr("this computer (local)", "本机（local）");
+    const machineLabel = this.probeMachine || this.tr("this computer (local)", "本机（local）");
     const needSeparateAcp = Boolean(row.cliInstalled && row.acpMode === "separate" && !row.acpInstalled);
     if (this.lang() === "zh-CN") {
       return [
@@ -14,7 +14,7 @@ export const droveFixAiMethods = {
         "请按以下步骤处理：",
         "1. 先检查当前操作系统、包管理器（npm / uv / brew / curl / winget 等）与 PATH/代理环境。",
         "2. 给出最适合本机环境的官方安装方案并说明将执行的命令；在我确认后执行安装。",
-        "3. 如需登录或配置 API Key，请给出清晰指引；安装完成后运行 `h2 drove probe --refresh` 验证。",
+        "3. 如需登录或配置 API Key，请给出清晰指引；安装完成后运行 `h2 probe --refresh` 验证。",
       ].join("\n");
     }
     return [
@@ -25,7 +25,7 @@ export const droveFixAiMethods = {
       "Please follow these steps:",
       "1. Check the OS, available package managers (npm / uv / brew / curl / winget), PATH, and proxy environment first.",
       "2. Propose the cleanest official installation command for this machine and run it once I confirm.",
-      "3. Guide me through any required login or API key setup, then verify with `h2 drove probe --refresh`.",
+      "3. Guide me through any required login or API key setup, then verify with `h2 probe --refresh`.",
     ].join("\n");
   },
 
@@ -112,7 +112,7 @@ export const droveFixAiMethods = {
     if (!row || (typeof checking === "function" && checking())) return;
     const spec = this.agentLoginSpec(row.id, row);
     if (!spec?.argv?.length) return;
-    const targetMachine = this.droveMachine ?? null;
+    const targetMachine = this.probeMachine ?? null;
     const tabName = this.tr(`${row.name} Sign In`, `${row.name} 登录`);
     const targetSpace = this.targetHomeSpaceForMachine(targetMachine);
     const baseLaunchArgs = {
@@ -140,7 +140,7 @@ export const droveFixAiMethods = {
 
   installAgentCli(row, cx) {
     if (!row?.install || (typeof checking === "function" && checking())) return;
-    const targetMachine = this.droveMachine ?? null;
+    const targetMachine = this.probeMachine ?? null;
     const isLocalWindows = targetMachine === null && typeof window === "function" && String(window()?.platform ?? "").toLowerCase() === "windows";
     const argv = isLocalWindows && Array.isArray(row.install.winArgv) && row.install.winArgv.length > 0
       ? [...row.install.winArgv]
@@ -171,7 +171,7 @@ export const droveFixAiMethods = {
   },
 
   ensureAgentAiInstallSelection(targetRowId = null) {
-    const options = this.droveFixAgentOptions();
+    const options = this.probeFixAgentOptions();
     const excludeId = this.canonicalFixAgentId(targetRowId ?? this.agentAiInstallTargetId);
     const curId = this.canonicalFixAgentId(this.agentAiInstallAgent);
     let chosen = curId ? options.find((o) => o.id === curId) : null;
@@ -189,7 +189,7 @@ export const droveFixAiMethods = {
     }
     const agent = chosen?.id ?? null;
     const model = String(this.agentAiInstallModel ?? "").trim() || null;
-    const disabledReason = agent ? this.droveFixEffortDisabledReason(agent, model) : null;
+    const disabledReason = agent ? this.effortDisabledReason(agent, model) : null;
     if (agent && this.agentAiInstallEffort && !disabledReason) {
       this.agentAiInstallEffort = this.clampEffortFor(agent, model, this.agentAiInstallEffort);
     }
@@ -208,7 +208,7 @@ export const droveFixAiMethods = {
     if (!next) return;
     this.agentAiInstallAgent = next;
     this.agentAiInstallModel = null;
-    if (this.agentAiInstallEffort && !this.droveFixEffortDisabledReason(next, null)) {
+    if (this.agentAiInstallEffort && !this.effortDisabledReason(next, null)) {
       this.agentAiInstallEffort = this.clampEffortFor(next, null, this.agentAiInstallEffort);
     }
     cx?.notify?.();
@@ -218,7 +218,7 @@ export const droveFixAiMethods = {
     const next = String(modelId ?? "").trim() || null;
     this.agentAiInstallModel = next;
     const agent = this.canonicalFixAgentId(this.agentAiInstallAgent);
-    if (agent && this.agentAiInstallEffort && !this.droveFixEffortDisabledReason(agent, next)) {
+    if (agent && this.agentAiInstallEffort && !this.effortDisabledReason(agent, next)) {
       this.agentAiInstallEffort = this.clampEffortFor(agent, next, this.agentAiInstallEffort);
     }
     cx?.notify?.();
@@ -243,25 +243,25 @@ export const droveFixAiMethods = {
     if (
       this.agentAiInstallTargetId !== targetId &&
       typeof this.picking === "string" &&
-      this.picking.startsWith("drove:agent-install-")
+      this.picking.startsWith("pick:agent-install-")
     ) {
       this.picking = null;
-      this.droveModelSubmit = null;
+      this.pickerSubmit = null;
     }
     this.agentAiInstallTargetId = targetId;
     this.ensureAgentAiInstallSelection(targetId);
-    const machineKey = this.droveMachine ?? "__local__";
-    if (!Array.isArray(this.droveFixKnownAgents?.[machineKey])) {
-      this.loadDroveFixKnownAgents(cx);
+    const machineKey = this.probeMachine ?? "__local__";
+    if (!Array.isArray(this.knownAgentsByMachine?.[machineKey])) {
+      this.loadKnownAgents(cx);
     }
     cx?.notify?.();
   },
 
   closeAgentAiInstall(cx) {
     this.agentAiInstallTargetId = null;
-    if (typeof this.picking === "string" && this.picking.startsWith("drove:agent-install-")) {
+    if (typeof this.picking === "string" && this.picking.startsWith("pick:agent-install-")) {
       this.picking = null;
-      this.droveModelSubmit = null;
+      this.pickerSubmit = null;
     }
     cx?.notify?.();
   },
@@ -277,14 +277,14 @@ export const droveFixAiMethods = {
   },
 
   launchAgentToInstall(row, cx, override = null) {
-    if (!row || this.droveProbeAgentLaunching || (typeof checking === "function" && checking())) return;
-    const targetMachine = this.droveMachine ?? null;
-    const summary = this.droveProbeSummary();
+    if (!row || this.agentLaunching || (typeof checking === "function" && checking())) return;
+    const targetMachine = this.probeMachine ?? null;
+    const summary = this.probeSummary();
     const selectedAgent = override?.agent !== undefined ? override.agent : this.agentAiInstallAgent;
     const selectedModel = override?.model !== undefined ? override.model : this.agentAiInstallModel;
     const selectedEffort = override?.effort !== undefined ? override.effort : this.agentAiInstallEffort;
     const needSeparateAcp = Boolean(row.cliInstalled && row.acpMode === "separate" && !row.acpInstalled);
-    this.droveProbeAgentLaunching = true;
+    this.agentLaunching = true;
     cx?.notify?.();
     cx.spawn(async (cx) => {
       try {
@@ -302,7 +302,7 @@ export const droveFixAiMethods = {
         }
         const pickedId = this.canonicalFixAgentId(picked.id || selectedAgent || picked.name);
         let cleanModel = pickedId === "zcode" ? null : (String(selectedModel ?? "").trim() || null);
-        const effortDisabled = Boolean(this.droveFixEffortDisabledReason(pickedId, cleanModel));
+        const effortDisabled = Boolean(this.effortDisabledReason(pickedId, cleanModel));
         let cleanEffort = !effortDisabled && selectedEffort
           ? this.clampEffortFor(pickedId, cleanModel, selectedEffort)
           : null;
@@ -331,9 +331,9 @@ export const droveFixAiMethods = {
           run("space.new", args);
         }
         this.agentAiInstallTargetId = null;
-        if (typeof this.picking === "string" && this.picking.startsWith("drove:agent-install-")) {
+        if (typeof this.picking === "string" && this.picking.startsWith("pick:agent-install-")) {
           this.picking = null;
-          this.droveModelSubmit = null;
+          this.pickerSubmit = null;
         }
         this.close();
         const metaParts = [cleanModel, cleanEffort ? this.effortLabel(cleanEffort) : null].filter(Boolean);
@@ -357,7 +357,7 @@ export const droveFixAiMethods = {
           level: "error",
         });
       } finally {
-        this.droveProbeAgentLaunching = false;
+        this.agentLaunching = false;
         cx.notify();
       }
     });
@@ -392,10 +392,6 @@ export const droveFixAiMethods = {
     const activeHome = all.find((s) => s.active && this.isHomeSpace(s, wantMachine));
     if (activeHome) return activeHome;
     return all.find((s) => this.isHomeSpace(s, wantMachine)) ?? null;
-  },
-
-  targetSpaceForDroveMachine() {
-    return this.targetHomeSpaceForMachine(this.droveMachine ?? null);
   },
 
   defaultHomeFolderForMachine(targetMachine = null) {
@@ -530,8 +526,8 @@ export const droveFixAiMethods = {
       "codebuddy",
       "dsh",
     ];
-    const knownList = Array.isArray(this.droveFixKnownAgents?.[machineKey])
-      ? this.droveFixKnownAgents[machineKey]
+    const knownList = Array.isArray(this.knownAgentsByMachine?.[machineKey])
+      ? this.knownAgentsByMachine[machineKey]
       : [];
     const byId = new Map();
 
@@ -604,8 +600,8 @@ export const droveFixAiMethods = {
       });
   },
 
-  droveFixAgentOptions() {
-    const machineKey = this.droveMachine ?? "__local__";
+  probeFixAgentOptions() {
+    const machineKey = this.probeMachine ?? "__local__";
     return this.agentOptionsFrom(this.probedAgents(), machineKey);
   },
 
@@ -613,17 +609,17 @@ export const droveFixAiMethods = {
     if (Array.isArray(this.aiUpdateLocalProbed) && this.aiUpdateLocalProbed.length > 0) {
       return this.aiUpdateLocalProbed;
     }
-    if ((this.droveMachine ?? null) === null && Array.isArray(this.droveData?.agents?.agents) && this.droveData.agents.agents.length > 0) {
-      return this.droveData.agents.agents;
+    if ((this.probeMachine ?? null) === null && Array.isArray(this.probeData?.agents?.agents) && this.probeData.agents.agents.length > 0) {
+      return this.probeData.agents.agents;
     }
-    return DROVE_FALLBACK_AGENTS.map((id) => ({ id, name: id, installed: false, models: [], efforts: [] }));
+    return FALLBACK_AGENTS.map((id) => ({ id, name: id, installed: false, models: [], efforts: [] }));
   },
 
   aiUpdateAgentOptions() {
     return this.agentOptionsFrom(this.localProbedAgents(), "__local__");
   },
 
-  droveFixEffortDisabledReason(agentId, modelId) {
+  effortDisabledReason(agentId, modelId) {
     const id = this.canonicalFixAgentId(agentId);
     const cleanModel = String(modelId ?? "").trim();
     if (id === "zcode") {
@@ -647,73 +643,73 @@ export const droveFixAiMethods = {
     return null;
   },
 
-  ensureDroveFixSelection() {
-    const options = this.droveFixAgentOptions();
-    const curId = this.canonicalFixAgentId(this.droveProbeFixAgent);
+  ensureProbeFixSelection() {
+    const options = this.probeFixAgentOptions();
+    const curId = this.canonicalFixAgentId(this.probeFixAgent);
     let chosen = curId ? options.find((o) => o.id === curId) : null;
     if (!chosen) {
       chosen = options.find((o) => o.ready) ?? options.find((o) => o.installed) ?? options[0] ?? null;
-      this.droveProbeFixAgent = chosen?.id ?? null;
-      this.droveProbeFixModel = null;
-    } else if (this.droveProbeFixAgent !== chosen.id) {
-      this.droveProbeFixAgent = chosen.id;
+      this.probeFixAgent = chosen?.id ?? null;
+      this.probeFixModel = null;
+    } else if (this.probeFixAgent !== chosen.id) {
+      this.probeFixAgent = chosen.id;
     }
     const agent = chosen?.id ?? null;
-    const model = String(this.droveProbeFixModel ?? "").trim() || null;
-    const disabledReason = agent ? this.droveFixEffortDisabledReason(agent, model) : null;
-    if (agent && this.droveProbeFixEffort && !disabledReason) {
-      this.droveProbeFixEffort = this.clampEffortFor(agent, model, this.droveProbeFixEffort);
+    const model = String(this.probeFixModel ?? "").trim() || null;
+    const disabledReason = agent ? this.effortDisabledReason(agent, model) : null;
+    if (agent && this.probeFixEffort && !disabledReason) {
+      this.probeFixEffort = this.clampEffortFor(agent, model, this.probeFixEffort);
     }
     return {
       agent,
       model,
-      effort: this.droveProbeFixEffort ?? null,
+      effort: this.probeFixEffort ?? null,
       disabledReason,
       option: chosen,
       options,
     };
   },
 
-  setDroveProbeFixAgent(agentId, cx) {
+  setProbeFixAgent(agentId, cx) {
     const next = this.canonicalFixAgentId(agentId);
     if (!next) return;
-    this.droveProbeFixAgent = next;
-    this.droveProbeFixModel = null;
-    if (this.droveProbeFixEffort && !this.droveFixEffortDisabledReason(next, null)) {
-      this.droveProbeFixEffort = this.clampEffortFor(next, null, this.droveProbeFixEffort);
+    this.probeFixAgent = next;
+    this.probeFixModel = null;
+    if (this.probeFixEffort && !this.effortDisabledReason(next, null)) {
+      this.probeFixEffort = this.clampEffortFor(next, null, this.probeFixEffort);
     }
     cx?.notify?.();
   },
 
-  setDroveProbeFixModel(modelId, cx) {
+  setProbeFixModel(modelId, cx) {
     const next = String(modelId ?? "").trim() || null;
-    this.droveProbeFixModel = next;
-    const agent = this.canonicalFixAgentId(this.droveProbeFixAgent);
-    if (agent && this.droveProbeFixEffort && !this.droveFixEffortDisabledReason(agent, next)) {
-      this.droveProbeFixEffort = this.clampEffortFor(agent, next, this.droveProbeFixEffort);
+    this.probeFixModel = next;
+    const agent = this.canonicalFixAgentId(this.probeFixAgent);
+    if (agent && this.probeFixEffort && !this.effortDisabledReason(agent, next)) {
+      this.probeFixEffort = this.clampEffortFor(agent, next, this.probeFixEffort);
     }
     cx?.notify?.();
   },
 
-  setDroveProbeFixEffort(effort, cx) {
+  setProbeFixEffort(effort, cx) {
     const raw = String(effort ?? "").trim().toLowerCase();
     if (!raw || raw === "auto" || raw === "default") {
-      this.droveProbeFixEffort = null;
+      this.probeFixEffort = null;
     } else {
-      const agent = this.canonicalFixAgentId(this.droveProbeFixAgent);
-      this.droveProbeFixEffort = agent
-        ? this.clampEffortFor(agent, this.droveProbeFixModel, raw)
+      const agent = this.canonicalFixAgentId(this.probeFixAgent);
+      this.probeFixEffort = agent
+        ? this.clampEffortFor(agent, this.probeFixModel, raw)
         : raw;
     }
     cx?.notify?.();
   },
 
-  loadDroveFixKnownAgents(cx, forceRefresh = false) {
+  loadKnownAgents(cx, forceRefresh = false) {
     if (typeof knownAgents !== "function" || (typeof checking === "function" && checking())) return;
-    const targetMachine = this.droveMachine ?? null;
+    const targetMachine = this.probeMachine ?? null;
     const machineKey = targetMachine ?? "__local__";
-    if (this.droveFixKnownLoading && !forceRefresh) return;
-    this.droveFixKnownLoading = true;
+    if (this.knownAgentsLoading && !forceRefresh) return;
+    this.knownAgentsLoading = true;
     cx?.notify?.();
     cx.spawn(async (spawnCx) => {
       try {
@@ -722,9 +718,9 @@ export const droveFixAiMethods = {
         if (forceRefresh) opts.refresh = true;
         const list = await knownAgents(opts);
         if (Array.isArray(list)) {
-          this.droveFixKnownAgents = { ...(this.droveFixKnownAgents ?? {}), [machineKey]: list };
-          if ((this.droveMachine ?? null) === targetMachine) {
-            this.ensureDroveFixSelection();
+          this.knownAgentsByMachine = { ...(this.knownAgentsByMachine ?? {}), [machineKey]: list };
+          if ((this.probeMachine ?? null) === targetMachine) {
+            this.ensureProbeFixSelection();
             if (this.agentAiInstallTargetId) {
               this.ensureAgentAiInstallSelection(this.agentAiInstallTargetId);
             }
@@ -732,38 +728,38 @@ export const droveFixAiMethods = {
         }
       } catch {}
       finally {
-        this.droveFixKnownLoading = false;
+        this.knownAgentsLoading = false;
         spawnCx?.notify?.();
       }
     });
   },
 
-  toggleDroveProbeFixPanel(cx) {
-    this.droveProbeFixOpen = !this.droveProbeFixOpen;
-    if (this.droveProbeFixOpen) {
-      this.droveProbeFixFocusId = null;
-      this.ensureDroveFixSelection();
-      const machineKey = this.droveMachine ?? "__local__";
-      if (!Array.isArray(this.droveFixKnownAgents?.[machineKey])) {
-        this.loadDroveFixKnownAgents(cx);
+  toggleProbeFixPanel(cx) {
+    this.probeFixOpen = !this.probeFixOpen;
+    if (this.probeFixOpen) {
+      this.probeFixFocusId = null;
+      this.ensureProbeFixSelection();
+      const machineKey = this.probeMachine ?? "__local__";
+      if (!Array.isArray(this.knownAgentsByMachine?.[machineKey])) {
+        this.loadKnownAgents(cx);
       }
     } else {
-      this.droveProbeFixFocusId = null;
-      if (typeof this.picking === "string" && this.picking.startsWith("drove:probe-fix-")) {
+      this.probeFixFocusId = null;
+      if (typeof this.picking === "string" && this.picking.startsWith("pick:probe-fix-")) {
         this.picking = null;
-        this.droveModelSubmit = null;
+        this.pickerSubmit = null;
       }
     }
     cx?.notify?.();
   },
 
   openAgentAiFix(cx, agentId = null) {
-    this.droveProbeFixFocusId = agentId ? this.canonicalFixAgentId(agentId) : null;
-    this.droveProbeFixOpen = true;
-    this.ensureDroveFixSelection();
-    const machineKey = this.droveMachine ?? "__local__";
-    if (!Array.isArray(this.droveFixKnownAgents?.[machineKey])) {
-      this.loadDroveFixKnownAgents(cx);
+    this.probeFixFocusId = agentId ? this.canonicalFixAgentId(agentId) : null;
+    this.probeFixOpen = true;
+    this.ensureProbeFixSelection();
+    const machineKey = this.probeMachine ?? "__local__";
+    if (!Array.isArray(this.knownAgentsByMachine?.[machineKey])) {
+      this.loadKnownAgents(cx);
     }
     cx?.notify?.();
   },
@@ -779,13 +775,13 @@ export const droveFixAiMethods = {
         const list = await knownAgents(targetMachine ? { on: targetMachine } : {});
         if (Array.isArray(list)) {
           knownList = list;
-          this.droveFixKnownAgents = { ...(this.droveFixKnownAgents ?? {}), [machineKey]: list };
+          this.knownAgentsByMachine = { ...(this.knownAgentsByMachine ?? {}), [machineKey]: list };
         }
       } catch {}
     }
 
     if (want) {
-      const opts = targetMachine === null ? this.aiUpdateAgentOptions() : this.droveFixAgentOptions();
+      const opts = targetMachine === null ? this.aiUpdateAgentOptions() : this.probeFixAgentOptions();
       if (Array.isArray(knownList)) {
         const matched = knownList.find(
           (p) => this.canonicalFixAgentId(p?.key) === want && Array.isArray(p?.run) && p.run.length > 0,
@@ -827,7 +823,7 @@ export const droveFixAiMethods = {
 
     const candidates = [
       ...(readyAgents ?? []).map((a) => this.canonicalFixAgentId(a?.id)),
-      ...this.droveProbeSummary().installed.map((a) => this.canonicalFixAgentId(a?.id)),
+      ...this.probeSummary().installed.map((a) => this.canonicalFixAgentId(a?.id)),
     ].filter(Boolean);
     for (const id of prefOrder) {
       const argv = this.fixAgentFallbackArgv(id);
@@ -864,12 +860,12 @@ export const droveFixAiMethods = {
         seen.add(r.id);
       }
     }
-    const topErr = String(this.adapterError || this.droveError || "").trim();
+    const topErr = String(this.adapterError || this.probeError || "").trim();
     if (topErr && !out.some((it) => String(it.error ?? "").includes(topErr))) {
       out.push({
         id: "environment",
         name: this.tr("Environment / Agent", "环境与智能体检测"),
-        command: ["h2", "drove", "probe", "--refresh"],
+        command: ["h2", "probe", "--refresh"],
         path: null,
         error: topErr,
         issueKind: "env",
@@ -887,21 +883,21 @@ export const droveFixAiMethods = {
     return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   },
 
-  launchAgentToFixDroveProbeErrors(cx, override = null) {
-    if (this.droveProbeAgentLaunching) return;
-    const summary = this.droveProbeSummary();
+  launchAgentToFixProbeErrors(cx, override = null) {
+    if (this.agentLaunching) return;
+    const summary = this.probeSummary();
     const allIssues = this.agentIssues();
-    const focusId = this.droveProbeFixFocusId ? this.canonicalFixAgentId(this.droveProbeFixFocusId) : null;
+    const focusId = this.probeFixFocusId ? this.canonicalFixAgentId(this.probeFixFocusId) : null;
     const targetIssues = focusId
       ? allIssues.filter((it) => this.canonicalFixAgentId(it.id) === focusId)
       : allIssues;
     const effectiveIssues = targetIssues.length > 0 ? targetIssues : summary.errored;
     if (effectiveIssues.length === 0) return;
-    const targetMachine = this.droveMachine ?? null;
-    const selectedAgent = override?.agent !== undefined ? override.agent : this.droveProbeFixAgent;
-    const selectedModel = override?.model !== undefined ? override.model : this.droveProbeFixModel;
-    const selectedEffort = override?.effort !== undefined ? override.effort : this.droveProbeFixEffort;
-    this.droveProbeAgentLaunching = true;
+    const targetMachine = this.probeMachine ?? null;
+    const selectedAgent = override?.agent !== undefined ? override.agent : this.probeFixAgent;
+    const selectedModel = override?.model !== undefined ? override.model : this.probeFixModel;
+    const selectedEffort = override?.effort !== undefined ? override.effort : this.probeFixEffort;
+    this.agentLaunching = true;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
@@ -919,7 +915,7 @@ export const droveFixAiMethods = {
         }
         const pickedId = this.canonicalFixAgentId(picked.id || selectedAgent || picked.name);
         let cleanModel = pickedId === "zcode" ? null : (String(selectedModel ?? "").trim() || null);
-        const effortDisabled = Boolean(this.droveFixEffortDisabledReason(pickedId, cleanModel));
+        const effortDisabled = Boolean(this.effortDisabledReason(pickedId, cleanModel));
         let cleanEffort = !effortDisabled && selectedEffort
           ? this.clampEffortFor(pickedId, cleanModel, selectedEffort)
           : null;
@@ -928,7 +924,7 @@ export const droveFixAiMethods = {
           cleanModel = resolvedCursor.model;
           cleanEffort = resolvedCursor.effort;
         }
-        const prompt = this.buildDroveProbeFixPrompt(effectiveIssues);
+        const prompt = this.buildProbeFixPrompt(effectiveIssues);
         const tabName = this.tr("Fix Agent Issues", "AI 排查智能体异常");
         const targetSpace = this.targetHomeSpaceForMachine(targetMachine);
         const baseLaunchArgs = {
@@ -945,8 +941,8 @@ export const droveFixAiMethods = {
           if (targetMachine) args.machine = targetMachine;
           run("space.new", args);
         }
-        this.droveProbeFixOpen = false;
-        this.droveProbeFixFocusId = null;
+        this.probeFixOpen = false;
+        this.probeFixFocusId = null;
         this.close();
         const metaParts = [cleanModel, cleanEffort ? this.effortLabel(cleanEffort) : null].filter(Boolean);
         const metaEn = metaParts.length > 0 ? ` (${metaParts.join(" · ")})` : "";
@@ -965,7 +961,7 @@ export const droveFixAiMethods = {
           level: "error",
         });
       } finally {
-        this.droveProbeAgentLaunching = false;
+        this.agentLaunching = false;
         cx.notify();
       }
     });

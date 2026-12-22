@@ -408,11 +408,11 @@ export default class CronPanel extends View {
     const machine = targetMachine !== undefined ? normalizeMachineName(targetMachine) : normalizeMachineName(this.formMachine);
     const work = async (acx) => {
       try {
-        const args = ["drove", "settings", "--json", ...(machine ? ["--on", machine] : [])];
+        const args = ["probe", "--json", ...(machine ? ["--on", machine] : [])];
         const res = await h2(args, { timeout: 5000 });
         if (res?.code === 0 && res.stdout) {
           const parsed = JSON.parse(res.stdout);
-          const catalog = normalizeAgentCatalog(parsed?.agents?.agents);
+          const catalog = normalizeAgentCatalog(parsed?.agents);
           if (Object.keys(catalog).length > 0) {
             this.agentCatalogsByMachine[deviceKeyOf(machine)] = catalog;
             if (normalizeMachineName(this.formMachine) === machine) {

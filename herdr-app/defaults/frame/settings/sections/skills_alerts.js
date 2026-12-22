@@ -1,7 +1,6 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { hc, settings, playSound, notify, checking } from "herdr";
-import { UI_FEATURES, isDroveSkillId } from "@herdr/shared/ui_features.js";
 import { SUPPORTED_AGENTS_CATALOG, alpha } from "../catalog.js";
 
 export const skillsAlertsMethods = {
@@ -136,16 +135,11 @@ export const skillsAlertsMethods = {
     const rawBundled = Array.isArray(data.bundledSkills) ? data.bundledSkills : [
       { id: "herdr2", summaryEn: "Core h2 CLI orchestration & CLI sub-agents", summaryZh: "核心 h2 CLI 编排与 CLI 副手" },
       { id: "pair", summaryEn: "1-to-1 Master/Sub-Agent Pair Mode coordination", summaryZh: "1 对 1 主从协同（Pair Mode）" },
-      { id: "drove", summaryEn: "Multi-agent DAG orchestration", summaryZh: "Drove 多智能体 DAG 编排" },
-      { id: "drove-add", summaryEn: "Append tasks to active Drove Runs", summaryZh: "向 Drove Run 追加新任务" },
-      { id: "drove-setup", summaryEn: "Configure Drove roles & AI", summaryZh: "配置 Drove 角色与 AI" },
     ];
-    const bundled = UI_FEATURES?.drove
-      ? rawBundled
-      : rawBundled.filter((sk) => !isDroveSkillId(sk?.id ?? sk?.name));
+    const bundled = rawBundled;
     const rawAgents = Array.isArray(data.agents) ? data.agents : [];
     // Cross-reference CLI agent detection when targeting the same machine so detected agents stay aligned.
-    const sameMachine = (this.skillMachine ?? null) === (this.droveMachine ?? null);
+    const sameMachine = (this.skillMachine ?? null) === (this.probeMachine ?? null);
     const acpRowsById = new Map();
     if (sameMachine) {
       for (const r of this.detectedAgentRows()) {
@@ -298,15 +292,10 @@ export const skillsAlertsMethods = {
                       .text_size(12.2)
                       .text_color(t.dim)
                       .child(
-                        UI_FEATURES?.drove
-                          ? this.tr(
-                              "Install `herdr2` + `drove` skills for `h2` & Drove DAGs.",
-                              "安装 herdr2 与 drove 技能，让智能体协作编排。",
-                            )
-                          : this.tr(
-                              "Install `herdr2` & `pair` skills so agents collaborate.",
-                              "安装 herdr2 与 pair 技能，让智能体协同工作。",
-                            ),
+                        this.tr(
+                          "Install `herdr2` & `pair` skills so agents collaborate.",
+                          "安装 herdr2 与 pair 技能，让智能体协同工作。",
+                        ),
                       ),
                   ),
               )

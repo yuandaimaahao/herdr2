@@ -128,12 +128,6 @@ impl AppWindow {
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
             });
-        let drove_display = rec
-            .pointer("/labels/drove.display")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
         let model = rec
             .get("model")
             .and_then(Value::as_str)
@@ -199,7 +193,6 @@ impl AppWindow {
             "lineage": lineage,
             "name": name,
             "custom_name": custom_name,
-            "drove_display": drove_display,
             "semantic_title": semantic_title,
             "micro_summary": micro_summary,
             "title": title,
@@ -301,15 +294,6 @@ impl AppWindow {
                         })
                 {
                     obj.insert("micro_summary".into(), json!(ms));
-                }
-                if is_missing_str(obj, "drove_display")
-                    && let Some(dd) = live_rec
-                        .and_then(|r| r.pointer("/labels/drove.display"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                {
-                    obj.insert("drove_display".into(), json!(dd));
                 }
                 if is_missing_str(obj, "custom_name")
                     && let Some(cn) = live_rec
@@ -488,7 +472,6 @@ impl AppWindow {
         if person
             && !confirmed
             && !is_side_chat
-            && !is_drove_worker_record(&rec)
             && let Some(ref sp_id) = owner_space
             && !self.space_has_active_workspace_agent(sp_id, &exclude)
             && let Some(spec) = self.resolve_linked_worktree_close_spec(sp_id, Some(addr), Some(&rec))
@@ -546,7 +529,6 @@ impl AppWindow {
             && !was_already_trashed
             && !is_side_chat
             && !is_pair_child
-            && !rec_before.as_ref().is_some_and(is_drove_worker_record)
             && let Some(ref sp_id) = owner_space
             && !self.space_has_active_workspace_agent(sp_id, &exclude)
             && let Some(spec) = self.resolve_linked_worktree_close_spec(sp_id, Some(t), rec_before.as_ref())

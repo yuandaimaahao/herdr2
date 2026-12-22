@@ -9,15 +9,14 @@ import { lookMethods } from "./sections/look.js";
 import { keyboardMachinesMethods } from "./sections/keyboard_machines.js";
 import { imActionsMethods } from "./sections/im_actions.js";
 import { imViewMethods } from "./sections/im_view.js";
-import { droveActionsMethods } from "./sections/drove_actions.js";
-import { droveFixAiMethods } from "./sections/drove_fix_ai.js";
-import { droveModelsMethods } from "./sections/drove_models.js";
-import { droveStrengthsMethods } from "./sections/drove_strengths.js";
-import { droveRoleCardMethods } from "./sections/drove_role_card.js";
+import { aiActionsMethods } from "./sections/ai_actions.js";
+import { probeActionsMethods } from "./sections/probe_actions.js";
+import { agentsActionsMethods } from "./sections/agents_actions.js";
+import { agentsModelsMethods } from "./sections/agents_models.js";
+import { sectionWidgetsMethods } from "./sections/section_widgets.js";
 import { aiViewMethods } from "./sections/ai_view.js";
 import { agentsCardsMethods } from "./sections/agents_cards.js";
 import { agentsViewMethods } from "./sections/agents_view.js";
-import { droveViewMethods } from "./sections/drove_view.js";
 import { skillsAlertsMethods } from "./sections/skills_alerts.js";
 import { updatesActionsMethods } from "./sections/updates_actions.js";
 import { updatesViewMethods } from "./sections/updates_view.js";
@@ -67,7 +66,7 @@ export default class Settings extends View {
     this.machineEdit = null;
     this.machineNotice = null;
     const activeSpaceMachine = typeof spaces === "function" ? (spaces()?.find((s) => s.active)?.machine ?? null) : null;
-    this.droveMachine = activeSpaceMachine || null;
+    this.probeMachine = activeSpaceMachine || null;
     this.aiStatus = null;
     this.aiLoading = false;
     this.aiSaving = false;
@@ -78,13 +77,12 @@ export default class Settings extends View {
     this.aiModelsResult = null;
     this.aiProbingPromptMode = false;
     this.aiPromptProbeResult = null;
-    this.droveData = null;
-    this.droveLoading = false;
-    this.droveSaving = false;
-    this.drovePendingPatch = null;
-    this.drovePendingSyncInputs = false;
-    this.droveProbing = false;
-    this.droveProbePromise = null;
+    this.probeData = null;
+    this.probeLoading = false;
+    this.probeRunning = false;
+    this.probePromise = null;
+    this.probeError = null;
+    this.autoProbed = {};
     this.adapterStatus = null;
     this.adapterBusy = false;
     this.adapterConfigSaving = false;
@@ -94,104 +92,39 @@ export default class Settings extends View {
     this.adapterRegistryUrlInput = InputState.new({
       placeholder: "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     });
-    this.droveAutoProbed = {};
-    this.droveProbeAgentLaunching = false;
-    this.droveProbeFixOpen = false;
-    this.droveProbeFixFocusId = null;
-    this.droveProbeFixAgent = null;
-    this.droveProbeFixModel = null;
-    this.droveProbeFixEffort = null;
+    this.agentLaunching = false;
+    this.probeFixOpen = false;
+    this.probeFixFocusId = null;
+    this.probeFixAgent = null;
+    this.probeFixModel = null;
+    this.probeFixEffort = null;
     this.agentAiInstallTargetId = null;
     this.agentAiInstallAgent = null;
     this.agentAiInstallModel = null;
     this.agentAiInstallEffort = null;
-    this.droveFixKnownAgents = {};
-    this.droveFixKnownLoading = false;
-    this.droveAiTesting = false;
-    this.droveMagpieTesting = false;
-    this.droveError = null;
-    this.droveTestResult = null;
-    this.droveMagpieResult = null;
-    this.droveKeyDirty = false;
-    this.droveShowAddRole = false;
-    this.droveAiConfigMode = null; // null | "all" | "models" | "strengths" | "notes"
-    this.droveAiConfiguring = false;
-    this.droveAiRunningMode = null; // null | "all" | "models" | "strengths" | "notes"
-    this.droveAiStage = null; // null | "probing" | "generating"
-    this.droveNoteAiTarget = null; // null | "candidate:<roleId>:<idx>"
-    this.droveStrengthAiTarget = null; // null | "candidate:<roleId>:<idx>"
-    this.droveAiConfigResult = null;
-    this.droveRolesBackup = null;
-    this.droveAiPromptFocused = false;
-    this.droveModelFilter = "";
-    this.droveModelSubmit = null;
-    this.droveModelInput = InputState.new({ placeholder: this.tr("Search or enter custom value…", "搜索或输入自定义值…") });
-    this.droveModelInput.on("change", (_e, cx) => {
-      this.droveModelFilter = this.droveModelInput.value();
+    this.knownAgentsByMachine = {};
+    this.knownAgentsLoading = false;
+    this.pickerFilter = "";
+    this.pickerSubmit = null;
+    this.pickerInput = InputState.new({ placeholder: this.tr("Search or enter custom value…", "搜索或输入自定义值…") });
+    this.pickerInput.on("change", (_e, cx) => {
+      this.pickerFilter = this.pickerInput.value();
       cx.notify();
     });
-    this.droveModelInput.on("submit", (_e, cx) => {
-      const custom = this.droveModelInput.value().trim();
-      if (custom && this.droveModelSubmit) {
-        const cb = this.droveModelSubmit;
+    this.pickerInput.on("submit", (_e, cx) => {
+      const custom = this.pickerInput.value().trim();
+      if (custom && this.pickerSubmit) {
+        const cb = this.pickerSubmit;
         this.picking = null;
-        this.droveModelSubmit = null;
+        this.pickerSubmit = null;
         this.handle.focus();
         cb(custom, cx);
       }
     });
-    this.droveStrengthFilter = "";
-    this.droveStrengthSubmit = null;
-    this.droveStrengthInput = InputState.new({ placeholder: this.tr("Add work type (comma-separated)…", "输入任务类型，回车或点击添加（支持逗号分隔）…") });
-    this.droveStrengthInput.on("change", (_e, cx) => {
-      this.droveStrengthFilter = this.droveStrengthInput.value();
-      cx.notify();
-    });
-    this.droveStrengthInput.on("submit", (_e, cx) => {
-      const raw = this.droveStrengthInput.value().trim();
-      if (raw && this.droveStrengthSubmit) {
-        this.droveStrengthSubmit(raw, cx);
-        this.droveStrengthFilter = "";
-        this.droveStrengthInput.set_value("");
-        cx.notify();
-      }
-    });
-    this.droveAiRolePromptInput = TextareaState.new({
-      value: "",
-      placeholder: "",
-    });
-    this.droveAiRolePromptInput.set_auto_grow(3, 8);
-    this.droveAiRolePromptInput.on("focus", (_e, cx) => { this.droveAiPromptFocused = true; cx.notify(); });
-    this.droveAiRolePromptInput.on("blur", (_e, cx) => { this.droveAiPromptFocused = false; cx.notify(); });
-    this.droveAiRolePromptInput.on("change", (_e, cx) => { cx.notify(); });
-    this.droveAiRolePromptInput.on("submit", (e, cx) => {
-      if ((e?.ctrl || e?.meta) && !this.droveAiConfiguring && this.droveAiConfigMode) {
-        this.aiConfigureDroveRoles(this.droveAiConfigMode, cx);
-      }
-    });
-    this.droveCandNoteSubmit = null;
-    this.droveCandNoteInput = TextareaState.new({
-      value: "",
-      placeholder: "",
-    });
-    this.droveCandNoteInput.set_auto_grow(2, 4);
-    this.droveCandNoteInput.on("change", (_e, cx) => { cx.notify(); });
-    this.droveCandNoteInput.on("submit", (e, cx) => {
-      if ((e?.ctrl || e?.meta) && this.droveCandNoteSubmit) {
-        const cb = this.droveCandNoteSubmit;
-        const val = this.droveCandNoteInput.value().trim();
-        this.picking = null;
-        this.droveCandNoteSubmit = null;
-        this.handle.focus();
-        cb(val || null, cx);
-      }
-    });
-    this.droveUrlInput = InputState.new({ placeholder: "https://api.example.com/v1" });
-    this.droveKeyInput = InputState.new({ placeholder: this.tr("API key (stored in 0600 ai.key)", "API Key（保存在 0600 ai.key）") });
-    this.droveKeyInput.set_masked?.(true);
-    this.droveKeyInput.on("change", () => { this.droveKeyDirty = true; });
-    this.droveMagpieUrlInput = InputState.new({ placeholder: "http://127.0.0.1:3425" });
-    this.droveNewRoleInput = InputState.new({ placeholder: this.tr("New role id (e.g. architect)", "新角色 ID（如 architect）") });
+    this.aiUrlInput = InputState.new({ placeholder: "https://api.example.com/v1" });
+    this.aiKeyInput = InputState.new({ placeholder: this.tr("API key (stored in 0600 ai.key)", "API Key（保存在 0600 ai.key）") });
+    this.aiKeyInput.set_masked?.(true);
+    this.aiKeyInput.on("change", () => { this.aiKeyDirty = true; });
     this.keysDoc = null;
     this.keysRaw = null;
     this.keysLoaded = false;
@@ -270,9 +203,9 @@ export default class Settings extends View {
           await Promise.all([this.loadMachines(), this.loadAi()]);
         }
         if (this.section === "agents") {
-          await Promise.all([this.loadMachines(), this.loadDrove(), this.loadMigrationStatus()]);
-          this.loadDroveFixKnownAgents(cx);
-          this.maybeAutoProbeDrove(cx);
+          await Promise.all([this.loadMachines(), this.loadProbe(), this.loadMigrationStatus()]);
+          this.loadKnownAgents(cx);
+          this.maybeAutoProbe(cx);
         }
         if (this.section === "im") {
           await Promise.all([this.loadMachines(), this.loadIm()]);
@@ -280,7 +213,7 @@ export default class Settings extends View {
           await this.loadImAgentCatalog(m);
         }
         if (this.section === "skills") {
-          await Promise.all([this.loadMachines(), this.loadSkills(), this.loadAi(), this.droveData ? Promise.resolve() : this.loadDrove()]);
+          await Promise.all([this.loadMachines(), this.loadSkills(), this.loadAi()]);
         }
       }
       cx.notify();
@@ -475,9 +408,9 @@ export default class Settings extends View {
               });
               if (s.id === "agents") cx.spawn(async (cx) => {
                 if (this.machineList === null) await this.loadMachines();
-                await Promise.all([this.loadDrove(), this.loadMigrationStatus()]);
-                this.loadDroveFixKnownAgents(cx);
-                this.maybeAutoProbeDrove(cx);
+                await Promise.all([this.loadProbe(), this.loadMigrationStatus()]);
+                this.loadKnownAgents(cx);
+                this.maybeAutoProbe(cx);
                 cx.notify();
               });
               if (s.id === "im") cx.spawn(async (cx) => {
@@ -489,7 +422,7 @@ export default class Settings extends View {
               });
               if (s.id === "skills") cx.spawn(async (cx) => {
                 if (this.machineList === null) await this.loadMachines();
-                await Promise.all([this.loadSkills(), this.loadAi(), this.droveData ? Promise.resolve() : this.loadDrove()]);
+                await Promise.all([this.loadSkills(), this.loadAi()]);
                 cx.notify();
               });
               cx.notify();
@@ -597,15 +530,14 @@ Object.assign(
   keyboardMachinesMethods,
   imActionsMethods,
   imViewMethods,
-  droveActionsMethods,
-  droveFixAiMethods,
-  droveModelsMethods,
-  droveStrengthsMethods,
-  droveRoleCardMethods,
+  aiActionsMethods,
+  probeActionsMethods,
+  agentsActionsMethods,
+  agentsModelsMethods,
+  sectionWidgetsMethods,
   aiViewMethods,
   agentsCardsMethods,
   agentsViewMethods,
-  droveViewMethods,
   skillsAlertsMethods,
   updatesActionsMethods,
   updatesViewMethods,

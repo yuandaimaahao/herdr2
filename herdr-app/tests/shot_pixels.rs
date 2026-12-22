@@ -340,7 +340,7 @@ fn markdown_selection_pixels(cx: &mut HeadlessAppContext) {
     }).unwrap();
 }
 
-/// Regression test for Settings → Drove scrolling: an `overflow_hidden` card
+/// Regression test for Settings scrolling: an `overflow_hidden` card
 /// scrolled below an `overflow_y_scroll` dialog at a fractional device-pixel y
 /// coordinate must not leak a 1px horizontal line below the dialog.
 #[cfg(not(windows))]
@@ -352,7 +352,7 @@ fn nested_overflow_hidden_clipped_below_scroll_viewport_pixels(cx: &mut Headless
     impl Render for DialogScrollScene {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             // Black backdrop surrounding a centered dialog (y = 20..120), with
-            // tall `overflow_hidden` cards (matching droveRoleCard) extending
+            // tall `overflow_hidden` cards (matching cardRow) extending
             // below the dialog into y = 120..240.
             div()
                 .size_full()

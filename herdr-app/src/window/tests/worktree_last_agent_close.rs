@@ -240,7 +240,7 @@ fn last_agent_removal_in_linked_worktree_opens_close_dialog_impl(cx: &mut gpui::
         assert!(this.overlays.is_empty(), "plain workspace must close directly without worktree dialog");
         assert!(this.model.space("sp-plain").is_none());
 
-        // ---- 8. Daemon-managed Pair/Drove temp worktrees are excluded from linked worktree dialog.
+        // ---- 8. Daemon-managed Pair temp worktrees are excluded from linked worktree dialog.
         let managed_path = "/state/herdr2/default/pair/worktrees/herdr2-wt-managed";
         this.model.add_space_unshown("sp-managed", "Managed", managed_path, crate::window::Tab::with_pane("tb-mg", "Amg", crate::window::AppWindow::acp_pane_node("p-mg", "a23")));
         this.live.insert(
@@ -272,7 +272,7 @@ fn last_agent_removal_in_linked_worktree_opens_close_dialog_impl(cx: &mut gpui::
         );
         let out = this.run_as("agent.trash", json!({ "terminal": "a23" }), true, window, cx);
         assert!(out.get("error").is_none(), "{out}");
-        assert!(this.overlays.is_empty(), "managed Pair/Drove temp worktree must not open formal linked worktree close dialog");
+        assert!(this.overlays.is_empty(), "managed Pair temp worktree must not open formal linked worktree close dialog");
         assert!(this.model.space("sp-managed").is_none());
     });
 }

@@ -1,6 +1,6 @@
 use super::*;
 
-/// Extracts the managed Pair/Drove isolated worktree root directory from `path` (even when
+/// Extracts the managed Pair isolated worktree root directory from `path` (even when
 /// `path` points to a subdirectory inside it). User-created worktrees return `None`.
 pub(super) fn managed_worker_worktree_root(path: &str) -> Option<String> {
     let norm = path.trim().replace('\\', "/");
@@ -16,16 +16,12 @@ pub(super) fn managed_worker_worktree_root(path: &str) -> Option<String> {
     };
     let segs: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
     for (i, seg) in segs.iter().enumerate() {
-        let is_root = if seg.starts_with("herdr2-wt-") {
-            seg.starts_with("herdr2-wt-provider-")
+        let is_root = seg.starts_with("herdr2-wt-")
+            && (seg.starts_with("herdr2-wt-provider-")
                 || seg.starts_with("herdr2-wt-harness-")
                 || (i >= 1
                     && matches!(segs[i - 1], "worktrees" | "explore" | "verify")
-                    && segs[..i - 1].iter().any(|p| matches!(*p, "pair" | "drove") || p.contains("herdr2")))
-                || (i >= 2 && segs[i - 2] == "worktrees" && segs[..i - 2].contains(&"drove"))
-        } else {
-            seg.starts_with("drove-") && i >= 1 && segs[i - 1].ends_with(".worktrees")
-        };
+                    && segs[..i - 1].iter().any(|p| matches!(*p, "pair") || p.contains("herdr2"))));
         if is_root {
             return Some(format!("{prefix}{}", segs[..=i].join("/")));
         }
@@ -33,7 +29,7 @@ pub(super) fn managed_worker_worktree_root(path: &str) -> Option<String> {
     None
 }
 
-/// Returns `true` for daemon-owned Pair/Drove isolated worktree directories (or paths inside
+/// Returns `true` for daemon-owned Pair isolated worktree directories (or paths inside
 /// them) so they never become standalone workspaces or hijack a real workspace's folder.
 /// User-created worktrees (`~/.herdr/worktrees/...`, `.../worktrees/forks/...`) return `false`.
 pub(super) fn is_managed_worker_worktree_path(path: &str) -> bool {
@@ -455,7 +451,6 @@ impl AppWindow {
             || is_trashed_record(rec)
             || is_side_chat_record(rec)
             || is_pair_child_record(rec)
-            || is_drove_worker_record(rec)
             || rec.pointer("/labels/herdr.parked").and_then(Value::as_str) == Some("1")
         {
             return false;
@@ -591,7 +586,6 @@ impl AppWindow {
                     let active = if let Some(rec) = self.live.get(addr) {
                         self.is_live_active_agent(addr, rec)
                             && !is_pair_child_record(rec)
-                            && !is_drove_worker_record(rec)
                     } else {
                         n.acp_terminal().is_some() && !self.closing_terminals.contains_key(addr)
                     };
@@ -604,8 +598,7 @@ impl AppWindow {
         for (addr, rec) in &self.live {
             if !self.is_live_active_agent(addr, rec)
                 || is_pair_child_record(rec)
-                || is_drove_worker_record(rec)
-                || self.model.any_pane_of(addr).is_some()
+                    || self.model.any_pane_of(addr).is_some()
             {
                 continue;
             }
@@ -813,8 +806,7 @@ impl AppWindow {
                 if !self.is_live_active_agent(&addr, rec)
                     || is_side_chat_record(rec)
                     || is_pair_child_record(rec)
-                    || is_drove_worker_record(rec)
-                {
+                        {
                     return None;
                 }
                 if !self.documents.get(machine.as_deref().unwrap_or("")).is_some_and(|s| s.available) {

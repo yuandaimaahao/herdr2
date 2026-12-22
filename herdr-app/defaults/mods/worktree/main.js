@@ -89,7 +89,7 @@ const ago = (s) => {
 
 // Every checkout of a repo (`git worktree list`), the main one first, then
 // the most recently committed: { path, branch, main, at }.
-// Daemon-owned Pair/Drove isolated worktrees are excluded so they are never opened as user spaces.
+// Daemon-owned Pair isolated worktrees are excluded so they are never opened as user spaces.
 async function checkouts(repo, on) {
   const list = await git(repo.main, ["worktree", "list", "--porcelain"], on);
   if (!list.ok) return [];
@@ -320,8 +320,8 @@ export default class Worktree extends View {
   async remove() {
     if (this.repo?.top && isManagedWorkerWorktreePath(this.repo.top)) {
       return tr(
-        "Managed Pair/Drove worktrees cannot be removed directly from this dialog.",
-        "受守护进程托管的 Pair/Drove 工作树不能在此直接移除，请通过副手或 Drove 生命周期管理。",
+        "Managed Pair worktrees cannot be removed directly from this dialog.",
+        "受守护进程托管的 Pair 工作树不能在此直接移除，请通过副手生命周期管理。",
       );
     }
     const s = this.space();
@@ -558,8 +558,8 @@ export default class Worktree extends View {
             )
           : managed
             ? tr(
-                "This is a daemon-managed Pair/Drove isolated worktree and cannot be removed directly here.",
-                "这是由守护进程托管的 Pair/Drove 隔离工作树，不能在此直接移除。",
+                "This is a daemon-managed Pair isolated worktree and cannot be removed directly here.",
+                "这是由守护进程托管的 Pair 隔离工作树，不能在此直接移除。",
               )
           : !r.linked
             ? tr("This is the repository's main checkout, not a worktree.", "这是仓库的主检出目录，不是工作树。")

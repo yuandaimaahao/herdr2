@@ -29,7 +29,7 @@ function supportsPairMain(term, paneInfo = null) {
   if (!term && !paneInfo) return false;
   const lineageKind = String(term?.lineage?.kind || "").toLowerCase().replace("_", "-");
   if (lineageKind === "side-chat") return false;
-  if (term?.labels?.["pair.role"] === "sub" || term?.labels?.["pair.role"] === "reviewer" || term?.labels?.["drove.worker"]) return false;
+  if (term?.labels?.["pair.role"] === "sub" || term?.labels?.["pair.role"] === "reviewer") return false;
   if (String(term?.labels?.["pair.agent"] || "").trim()) return true;
   const addr = String(term?.address || paneInfo?.terminal || "").trim();
   const localAddr = addr.includes("/") ? addr.slice(addr.lastIndexOf("/") + 1) : addr;

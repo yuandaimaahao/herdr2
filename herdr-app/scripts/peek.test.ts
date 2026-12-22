@@ -1306,12 +1306,11 @@ describe("composer command and mention completions", () => {
       { name: "plan", description: "Turn plan mode on." },
       { name: "compact", description: "Summarize conversation", input_hint: "[instructions]" },
       { name: "$pair", description: "Paired sub-agent helper" },
-      { name: "$drove", description: "Multi-agent DAG orchestration" },
       { name: "mcp:herdr2:ls", description: "List running agents" },
     ]);
     const files = ["README.md", "src/main.rs", "src/acp/proto.rs"];
 
-    // Slash lists commands first, then skills (drove* filtered by default), then mcp
+    // Slash lists commands first, then skills, then mcp
     const slashAll = buildCompletionItems(detectComposerTrigger("/"), { commands, files, isCodex: true });
     expect(slashAll.map((i) => i.label)).toEqual(["/plan", "/compact", "$pair", "/mcp:herdr2:ls"]);
 
@@ -1320,15 +1319,14 @@ describe("composer command and mention completions", () => {
     expect(slashPair[0].label).toBe("$pair");
     expect(slashPair[0].insertText).toBe("$pair ");
 
-    // $ lists non-drove skills only
+    // $ lists skills
     const dollarItems = buildCompletionItems(detectComposerTrigger("$"), { commands, files, isCodex: true });
     expect(dollarItems.map((i) => i.label)).toEqual(["$pair"]);
 
-    // Codex @ at prompt start surfaces commands, non-drove skills, and workspace files
+    // Codex @ at prompt start surfaces commands, skills, and workspace files
     const codexAtStart = buildCompletionItems(detectComposerTrigger("@"), { commands, files, isCodex: true });
     expect(codexAtStart.some((i) => i.label === "/plan")).toBe(true);
     expect(codexAtStart.some((i) => i.label === "$pair")).toBe(true);
-    expect(codexAtStart.some((i) => i.label === "$drove")).toBe(false);
     expect(codexAtStart.some((i) => i.label === "@README.md")).toBe(true);
 
     // Non-Codex @ surfaces workspace files ranked by basename match
@@ -1871,11 +1869,10 @@ describe("peek composer task (#) completion and /task orchestration command", ()
   });
 
   test("supportsPairMain allows ACP mains and Hook-capable CLIs while hiding unsupported CLIs and shells", () => {
-    // ACP main sessions are always supported (unless sub-agent / drove worker / side-chat).
+    // ACP main sessions are always supported (unless sub-agent / side-chat).
     expect(supportsPairMain({ address: "a1", acp: true })).toBe(true);
     expect(supportsPairMain({ address: "remote/a7", acp: true, program: { key: "opencode" } })).toBe(true);
     expect(supportsPairMain({ address: "a2", acp: true, labels: { "pair.role": "sub" } })).toBe(false);
-    expect(supportsPairMain({ address: "a3", acp: true, labels: { "drove.worker": "w1" } })).toBe(false);
     expect(supportsPairMain({ address: "a4", acp: true, lineage: { kind: "side-chat" } })).toBe(false);
 
     // Supported CLI agents in PTY terminals (t*).

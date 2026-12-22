@@ -192,8 +192,7 @@ export function enrichDiscoveredWorktrees(entries, {
     for (const t of Array.isArray(terminalsList) ? terminalsList : []) {
       if (!t?.address || t?.labels?.["herdr.trashed"]) continue;
       const role = t.labels?.["pair.role"];
-      const isWorker = role === "sub" || role === "reviewer" || role === "explorer"
-        || Boolean(t.labels?.["drove.worker"] || t.labels?.["drove.run"]);
+      const isWorker = role === "sub" || role === "reviewer" || role === "explorer";
       if (!isWorker) continue;
       const pRec = paneByAddr.get(t.address) ?? null;
       const cwd = normPath(t.foreground?.cwd || pRec?.cwd || t.cwd || "");

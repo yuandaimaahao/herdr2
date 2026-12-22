@@ -147,13 +147,12 @@ test("parsePairWorktreesJson discards bulky uncovered arrays and enriches temp w
   expect(runs).toEqual([["agent.focus", { terminal: "a_sub" }]]);
 });
 
-test("parseWorktreeListPorcelain classifies formal worktrees and Pair/Drove temp worktrees separately", () => {
+test("parseWorktreeListPorcelain classifies formal worktrees and Pair temp worktrees separately", () => {
   const porcelain = [
     "worktree /work/herdr2\nHEAD aaa\nbranch refs/heads/main",
     "worktree /state/herdr2/default/pair/worktrees/herdr2-wt-123-abc\nHEAD bbb\nbranch refs/heads/herdr2/task/dp_1",
     "worktree /state/herdr2/default/pair/explore/herdr2-wt-456-def\nHEAD bbb\ndetached",
-    "worktree /state/herdr2/default/drove/worktrees/run1/herdr2-wt-789\nHEAD bbb\nbranch refs/heads/drove/1",
-    "worktree /tmp/repo.worktrees/drove-worker-2\nHEAD bbb\nbranch refs/heads/drove/2",
+    "worktree /state/herdr2/default/pair/worktrees/herdr2-wt-789\nHEAD bbb\nbranch refs/heads/pair/1",
     "worktree /state/herdr2/default/worktrees/sessions/herdr2-bug-repair\nHEAD ccc\nbranch refs/heads/bug-repair",
     "worktree /state/herdr2/default/worktrees/sessions/herdr2-pair\nHEAD ddd\nbranch refs/heads/pair",
     "worktree /wt/detached-exp\nHEAD eee\ndetached",
@@ -169,8 +168,7 @@ test("parseWorktreeListPorcelain classifies formal worktrees and Pair/Drove temp
   expect(entries.map((e) => ({ name: e.name, branch: e.branch, detached: e.detached, category: e.category, isTempWorktree: e.isTempWorktree }))).toEqual([
     { name: "herdr2-wt-123-abc", branch: "herdr2/task/dp_1", detached: false, category: "temp", isTempWorktree: true },
     { name: "herdr2-wt-456-def", branch: "(detached)", detached: true, category: "temp", isTempWorktree: true },
-    { name: "herdr2-wt-789", branch: "drove/1", detached: false, category: "temp", isTempWorktree: true },
-    { name: "drove-worker-2", branch: "drove/2", detached: false, category: "temp", isTempWorktree: true },
+    { name: "herdr2-wt-789", branch: "pair/1", detached: false, category: "temp", isTempWorktree: true },
     { name: "herdr2-bug-repair", branch: "bug-repair", detached: false, category: "formal", isTempWorktree: false },
     { name: "herdr2-pair", branch: "pair", detached: false, category: "formal", isTempWorktree: false },
     { name: "detached-exp", branch: "(detached)", detached: true, category: "formal", isTempWorktree: false },

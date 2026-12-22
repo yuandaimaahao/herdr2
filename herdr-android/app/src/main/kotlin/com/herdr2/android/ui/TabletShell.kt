@@ -19,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.ViewSidebar
-import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -62,7 +61,6 @@ import com.herdr2.android.model.SessionItem
 import com.herdr2.android.ui.agent.AgentConversationPane
 import com.herdr2.android.ui.agent.PermissionRequestCard
 import com.herdr2.android.ui.agent.QuestionPromptCard
-import com.herdr2.android.ui.drove.DroveDashboardPane
 import com.herdr2.android.ui.terminal.TerminalPane
 import com.herdr2.android.ui.workspace.CheckpointPane
 import com.herdr2.android.ui.workspace.FileExplorerPane
@@ -70,7 +68,7 @@ import com.herdr2.android.ui.workspace.LiveGitDiffPane
 
 /**
  * Medium / Expanded (>= 600dp) Tablet Workstation UI:
- * - NavigationRail: Workbench / Drove (DAG) / Workspace (Side-by-Side Diff + Files + Checkpoints) / Servers / Notifications
+ * - NavigationRail: Workbench / Workspace (Side-by-Side Diff + Files + Checkpoints) / Servers / Notifications
  * - Left filterable session sidebar
  * - Main workstation with 50/50 split-pane ACP + PTY Terminal
  * - Toggleable Right Inspector with tabs for Pending Approvals / Live Git Diff / Checkpoints
@@ -81,7 +79,7 @@ fun TabletShell(
     vm: HerdrViewModel,
     showInspectorByDefault: Boolean,
 ) {
-    var section by remember { mutableIntStateOf(0) } // 0=Workbench, 1=Drove, 2=Files/Diff
+    var section by remember { mutableIntStateOf(0) } // 0=Workbench, 1=Files/Diff
     var workspaceTab by remember { mutableIntStateOf(0) } // 0=Git Diff, 1=Files, 2=Checkpoints
     var inspectorTab by remember { mutableIntStateOf(0) } // 0=Approvals, 1=Diff, 2=Checkpoints
     var filterMode by remember { mutableIntStateOf(0) } // 0=all, 1=attention, 2=working
@@ -126,12 +124,6 @@ fun TabletShell(
                 NavigationRailItem(
                     selected = section == 1,
                     onClick = { section = 1 },
-                    icon = { Icon(Icons.Default.AccountTree, contentDescription = "Drove") },
-                    label = { Text("Drove") },
-                )
-                NavigationRailItem(
-                    selected = section == 2,
-                    onClick = { section = 2 },
                     icon = { Icon(Icons.Default.FolderOpen, contentDescription = "代码") },
                     label = { Text("代码") },
                 )
@@ -167,24 +159,8 @@ fun TabletShell(
 
             VerticalDivider()
 
-            // Full-width Drove DAG Dashboard
-            if (section == 1) {
-                DroveDashboardPane(
-                    compactMode = false,
-                    onListRuns = vm::listDroveRuns,
-                    onGetSnapshot = vm::getDroveRunSnapshot,
-                    onListWorkerItems = vm::listDroveWorkerItems,
-                    onReplyMessage = vm::replyDroveMessage,
-                    onControlRun = vm::controlDroveRun,
-                    onSubscribeEvents = vm::subscribeDroveEvents,
-                    onUnsubscribeEvents = vm::unsubscribeChannel,
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                )
-                return@Row
-            }
-
             // Full-width Workspace Files + Side-by-Side Diff + Checkpoints
-            if (section == 2) {
+            if (section == 1) {
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),

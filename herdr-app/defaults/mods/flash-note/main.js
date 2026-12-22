@@ -547,11 +547,11 @@ export default class FlashNote extends View {
     });
     cx.spawn(async (taskCx) => {
       try {
-        const args = ["drove", "settings", "--json", ...(machine ? ["--on", machine] : [])];
+        const args = ["probe", "--json", ...(machine ? ["--on", machine] : [])];
         const res = await h2(args, { timeout: 6000 });
         if (res?.code === 0 && res.stdout) {
           const parsed = JSON.parse(res.stdout);
-          const catalog = normalizeAgentCatalog(parsed?.agents?.agents);
+          const catalog = normalizeAgentCatalog(parsed?.agents);
           if (Object.keys(catalog).length > 0) {
             this.agentCatalog = catalog;
             setShared(AGENT_CATALOG_KEY, catalog);

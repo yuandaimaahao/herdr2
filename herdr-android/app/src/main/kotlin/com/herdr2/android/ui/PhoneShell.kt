@@ -20,7 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Difference
@@ -66,7 +65,6 @@ import com.herdr2.android.model.SessionItem
 import com.herdr2.android.ui.agent.AgentConversationPane
 import com.herdr2.android.ui.agent.PermissionRequestCard
 import com.herdr2.android.ui.agent.QuestionPromptCard
-import com.herdr2.android.ui.drove.DroveDashboardPane
 import com.herdr2.android.ui.terminal.TerminalPane
 import com.herdr2.android.ui.workspace.CheckpointPane
 import com.herdr2.android.ui.workspace.FileExplorerPane
@@ -76,7 +74,7 @@ import com.herdr2.network.TransportRoute
 
 /**
  * Compact (< 600dp) Phone-first UI:
- * - Bottom 4-Tab thumb-zone navigation (Inbox / Sessions / Drove / Workspace)
+ * - Bottom 3-Tab thumb-zone navigation (Inbox / Sessions / Workspace)
  * - Action-inbox first with rich ACP option buttons & inline question replies
  * - Immersive full-screen Agent conversation with BottomSheet Git Diff & Checkpoints (no context loss)
  * - Workspace tab with quick chips for Terminal / Diff / Files / Checkpoints
@@ -263,7 +261,7 @@ fun PhoneShell(
                 tab == 1 -> FloatingActionButton(onClick = vm::openNewAgentDialog) {
                     Icon(Icons.Default.Add, contentDescription = "新建 Agent")
                 }
-                tab == 3 && workspaceSubTab == 0 -> FloatingActionButton(onClick = vm::openNewTerminalDialog) {
+                tab == 2 && workspaceSubTab == 0 -> FloatingActionButton(onClick = vm::openNewTerminalDialog) {
                     Icon(Icons.Default.Terminal, contentDescription = "新建终端")
                 }
             }
@@ -293,12 +291,6 @@ fun PhoneShell(
                 NavigationBarItem(
                     selected = tab == 2,
                     onClick = { tab = 2 },
-                    icon = { Icon(Icons.Default.AccountTree, contentDescription = "编排") },
-                    label = { Text("Drove") },
-                )
-                NavigationBarItem(
-                    selected = tab == 3,
-                    onClick = { tab = 3 },
                     icon = { Icon(Icons.Default.FolderOpen, contentDescription = "工作区") },
                     label = { Text("工作区") },
                 )
@@ -347,17 +339,6 @@ fun PhoneShell(
                     }
                 }
             }
-            2 -> DroveDashboardPane(
-                compactMode = true,
-                onListRuns = vm::listDroveRuns,
-                onGetSnapshot = vm::getDroveRunSnapshot,
-                onListWorkerItems = vm::listDroveWorkerItems,
-                onReplyMessage = vm::replyDroveMessage,
-                onControlRun = vm::controlDroveRun,
-                onSubscribeEvents = vm::subscribeDroveEvents,
-                onUnsubscribeEvents = vm::unsubscribeChannel,
-                modifier = Modifier.padding(padding),
-            )
             else -> Column(modifier = Modifier.fillMaxSize().padding(padding)) {
                 Row(
                     modifier = Modifier

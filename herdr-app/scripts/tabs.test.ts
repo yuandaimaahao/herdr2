@@ -1106,14 +1106,9 @@ test("top-pair-btn shows brand Pair label in zh-CN, resolves focused main/child 
   shellBtn.calls.on_click[0]({}, { stop_propagation() {} });
   expect(overlays.pop()).toEqual({ mod: "new-menu", kind: "popup", width: 250, height: 544, props: { pairGuide: true } });
 
-  // 3. Focused explorer / drove run is excluded too
   currentTerminals.push(
     { address: "a3", acp: true, state: "live", labels: { "pair.role": "explorer", "pair.main": "a2" } },
-    { address: "t4", state: "live", labels: { "drove.run": "run_1" }, program: { key: "claude" } },
   );
-  currentFocused = { terminal: "t4", shown: "t4" };
-  findById(view.render(), "top-pair-btn").calls.on_click[0]({}, { stop_propagation() {} });
-  expect(overlays.pop()?.mod).toBe("new-menu");
 
   // 4. Focused bound main or its sub/explorer resolves to "Pair · codex" and opens Pair dialog for main
   currentFocused = { terminal: "a3", shown: "a3" };
