@@ -31,6 +31,16 @@ pub(crate) fn shown_title(title: &str) -> Cow<'_, str> {
     }
 }
 
+/// Claude Code parks its idle OSC title at `\u{2733} <Session Name>`; the leading
+/// star is a static status icon there, not a spinner frame. [`shown_title`] strips
+/// it, so treating the raw title as "shown != raw" (a spinner cue) would report a
+/// quiet, idle session as `working`. Strip the prefix through [`shown_title`] so
+/// quiet title inference sees the plain session name; titles without the leading
+/// star (other agents, active `⠋` spinners, `[ ! ]` prompts) pass through unchanged.
+pub(crate) fn strip_claude_idle_title_prefix(raw_title: &str) -> Cow<'_, str> {
+    if raw_title.trim_start().starts_with('\u{2733}') { shown_title(raw_title) } else { Cow::Borrowed(raw_title) }
+}
+
 /// True when `line` contains an isolated braille spinner glyph (e.g. `⠋ Generating...`,
 /// `⠦ esc to interrupt`), while ignoring multi-character braille ASCII art logos
 /// (such as Grok Build's welcome/sign-in emblem `⠀⠀⠀⠀⢀⣠⣴⣦⣄⡀⠀⠀⠀⠀`).
@@ -828,6 +838,25 @@ pub(crate) fn tail_needs_user_confirmation(tail_lines: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_idle_title_prefix_is_stripped_but_spinners_and_prompts_survive() {
+        // Claude Code's parked idle title: the leading star is a static icon, so it is stripped
+        // and quiet inference sees the plain session name instead of a spinner cue.
+        assert_eq!(strip_claude_idle_title_prefix("✳ Fix the tests").as_ref(), "Fix the tests");
+        assert_eq!(strip_claude_idle_title_prefix("  ✳ herdr2-bug").as_ref(), "herdr2-bug");
+        assert_eq!(infer_pty_agent_state(strip_claude_idle_title_prefix("✳ herdr2-bug").as_ref(), false, false, &[]), "idle");
+        // A blocked prompt keeps its cue, so it still infers blocked after stripping.
+        let blocked = strip_claude_idle_title_prefix("✳ [ ! ] Action required");
+        assert_eq!(blocked.as_ref(), "[ ! ] Action required");
+        assert_eq!(infer_pty_agent_state(blocked.as_ref(), false, false, &[]), "blocked");
+        // Active braille spinners have no leading star: untouched, and still working.
+        assert_eq!(strip_claude_idle_title_prefix("⠋ Building herdr2…").as_ref(), "⠋ Building herdr2…");
+        assert_eq!(infer_pty_agent_state("⠋ Building herdr2…", false, false, &[]), "working");
+        // Titles without the star pass through unchanged.
+        assert_eq!(strip_claude_idle_title_prefix("claude — herdr2").as_ref(), "claude — herdr2");
+        assert_eq!(strip_claude_idle_title_prefix("grok").as_ref(), "grok");
+    }
 
     #[test]
     fn cursor_agent_welcome_idle_and_working_detection() {

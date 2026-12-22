@@ -9,7 +9,8 @@ mod status_infer;
 
 pub(crate) use status_infer::{
     QuietBlockConfidence, classify_interactive_prompt_decision_key, classify_quiet_tail_confirmation,
-    infer_pty_agent_state, is_ctrl_c_interrupt_bytes, shown_title, tail_has_active_working_cue,
+    infer_pty_agent_state, is_ctrl_c_interrupt_bytes, shown_title, strip_claude_idle_title_prefix,
+    tail_has_active_working_cue,
 };
 
 use crate::hc::{Core, Stream};
@@ -1553,8 +1554,8 @@ impl TerminalView {
             && self.last_output_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(1000));
         let title_spinning = self.last_title_change_at.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(3000));
         // Claude Code parks its idle OSC title at `✳ <Session Name>`; strip the static glyph when quiet so it returns to idle.
-        let effective_title = if !active_output && !recent_submit && !title_spinning && raw_title.trim_start().starts_with('\u{2733}') {
-            shown_title(raw_title)
+        let effective_title = if !active_output && !recent_submit && !title_spinning {
+            strip_claude_idle_title_prefix(raw_title)
         } else {
             std::borrow::Cow::Borrowed(raw_title)
         };
