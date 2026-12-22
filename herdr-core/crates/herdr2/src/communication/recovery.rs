@@ -21,13 +21,11 @@ impl CommunicationRuntime {
                 "queued" | "accepted" => {
                     store.message_status.insert(message_id.clone(), "queued".into());
                     store.enqueue(&message.recipient, &message_id);
-                    self.append_event(
+                    self.append_message_event(
                         &mut store,
-                        &message.session_id,
+                        &message,
                         "core",
                         "message.queued",
-                        Some(&message_id),
-                        message.task_id.as_deref(),
                         message.turn_id.as_deref(),
                         json!({"status":"queued","requeued":true,"recovery":"requeued","recipient":message.recipient}),
                     );
@@ -36,13 +34,11 @@ impl CommunicationRuntime {
                 "delivered" | "started" | "unknown" => {
                     store.message_status.insert(message_id.clone(), "recovery_required".into());
                     store.dequeue(&message.recipient, &message_id);
-                    self.append_event(
+                    self.append_message_event(
                         &mut store,
-                        &message.session_id,
+                        &message,
                         "core",
                         "message.recovery_required",
-                        Some(&message_id),
-                        message.task_id.as_deref(),
                         message.turn_id.as_deref(),
                         json!({
                             "status":"recovery_required",
@@ -70,14 +66,12 @@ impl CommunicationRuntime {
                 stored.updated_at = now;
             }
             Self::ensure_session(&mut store, &task.owner, now);
-            self.append_event(
+            self.append_task_event(
                 &mut store,
                 &task.owner,
                 "core",
                 "task.recovery_required",
-                None,
-                Some(&task_id),
-                None,
+                &task,
                 json!({
                     "status":"recovery_required",
                     "previous_status":previous,

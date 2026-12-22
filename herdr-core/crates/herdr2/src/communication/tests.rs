@@ -337,6 +337,181 @@ fn recovery_scan_requeues_queued_and_marks_delivered_recovery_required() {
             .iter()
             .any(|e| e.kind == "message.recovered")
     );
+    let t2 = reopened
+        .read(MessageReadParams { session_id: "t2".into(), after: None, message_id: None, limit: None })
+        .unwrap();
+    assert!(t2.events.iter().any(|e| e.kind == "message.recovery_required"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn default_idempotency_keys_are_unique_and_explicit_keys_deduplicate() {
+    let (runtime, dir) = runtime();
+    let mut first_params = send_params("t1", "t2", "", json!({"text":"msg 1"}));
+    first_params.idempotency_key = None;
+    let mut second_params = send_params("t1", "t2", "", json!({"text":"msg 2"}));
+    second_params.idempotency_key = None;
+    let first = runtime.send(first_params).unwrap();
+    let second = runtime.send(second_params).unwrap();
+    assert!(!first.duplicate);
+    assert!(!second.duplicate);
+    assert_ne!(first.message.message_id, second.message.message_id);
+    assert_ne!(first.message.idempotency_key, second.message.idempotency_key);
+    assert!(first.message.idempotency_key.starts_with("idem_"), "{}", first.message.idempotency_key);
+    assert!(second.message.idempotency_key.starts_with("idem_"), "{}", second.message.idempotency_key);
+
+    let explicit = send_params("t1", "t2", "retry-key", json!({"text":"explicit"}));
+    let original = runtime.send(explicit.clone()).unwrap();
+    let retry = runtime.send(explicit).unwrap();
+    assert!(!original.duplicate);
+    assert!(retry.duplicate);
+    assert_eq!(original.message.message_id, retry.message.message_id);
+    assert_eq!(original.message.idempotency_key, "retry-key");
+
+    let mut blank_params = send_params("t1", "t2", "", json!({"text":"blank one"}));
+    blank_params.idempotency_key = Some("   ".into());
+    let blank = runtime.send(blank_params).unwrap();
+    let mut other_blank = send_params("t1", "t2", "", json!({"text":"blank two"}));
+    other_blank.idempotency_key = Some("".into());
+    let other = runtime.send(other_blank).unwrap();
+    assert!(!blank.duplicate);
+    assert!(!other.duplicate);
+    assert_ne!(blank.message.idempotency_key, other.message.idempotency_key);
+    assert_ne!(blank.message.message_id, other.message.message_id);
+
+    let dispatch = TaskDispatchParams {
+        session_id: "t1".into(),
+        owner: "t1".into(),
+        worker: "t2".into(),
+        objective: "dispatch fallback".into(),
+        acceptance: Vec::new(),
+        constraints: Vec::new(),
+        files: Vec::new(),
+        verify: Vec::new(),
+        task_id: Some("task-fallback".into()),
+        idempotency_key: None,
+        allow_queue: true,
+    };
+    let (_, first_dispatch) = runtime.dispatch(dispatch.clone()).unwrap();
+    assert!(!first_dispatch.duplicate);
+    assert!(first_dispatch.message.idempotency_key.starts_with("idem_"));
+    let (_, second_dispatch) = runtime.dispatch(dispatch.clone()).unwrap();
+    assert!(!second_dispatch.duplicate);
+    assert_eq!(second_dispatch.message.idempotency_key, "dispatch:task-fallback:v0");
+    let (_, retried_dispatch) = runtime.dispatch(dispatch).unwrap();
+    assert!(retried_dispatch.duplicate);
+    assert_eq!(second_dispatch.message.message_id, retried_dispatch.message.message_id);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn message_and_task_events_mirror_to_counterparty_sessions() {
+    let (runtime, dir) = runtime();
+    let sent = runtime.send(send_params("t1", "t2", "mirror-1", json!({"text":"hello"}))).unwrap();
+    let id = sent.message.message_id.clone();
+    assert!(sent.events.iter().all(|event| event.session_id == "t1"));
+    let t2 = runtime
+        .read(MessageReadParams { session_id: "t2".into(), after: None, message_id: None, limit: None })
+        .unwrap();
+    assert_eq!(t2.events.iter().map(|event| event.kind.as_str()).collect::<Vec<_>>(), vec!["message.queued"]);
+    assert_eq!(t2.events[0].seq, 1);
+    assert_eq!(t2.events[0].message_id.as_deref(), Some(id.as_str()));
+
+    let delivery = runtime.mark_delivery(&id, "core", 1, true).unwrap();
+    assert!(delivery.events.iter().all(|event| event.session_id == "t1"));
+    let t2 = runtime
+        .read(MessageReadParams { session_id: "t2".into(), after: Some(1), message_id: None, limit: None })
+        .unwrap();
+    assert_eq!(
+        t2.events.iter().map(|event| event.kind.as_str()).collect::<Vec<_>>(),
+        vec!["message.delivered", "turn.started"]
+    );
+    assert_eq!(t2.events.iter().map(|event| event.seq).collect::<Vec<_>>(), vec![2, 3]);
+
+    let completed = runtime.acknowledge("t1", &id, "completed", "t2").unwrap();
+    assert!(completed.events.iter().all(|event| event.session_id == "t1"));
+    let t2 = runtime
+        .read(MessageReadParams { session_id: "t2".into(), after: Some(3), message_id: None, limit: None })
+        .unwrap();
+    assert_eq!(t2.events.last().unwrap().kind, "message.completed");
+    assert_eq!(t2.events.last().unwrap().seq, 4);
+
+    let (task, _) = runtime
+        .dispatch(TaskDispatchParams {
+            session_id: "t1".into(),
+            owner: "t1".into(),
+            worker: "t2".into(),
+            objective: "mirror task".into(),
+            acceptance: Vec::new(),
+            constraints: Vec::new(),
+            files: Vec::new(),
+            verify: Vec::new(),
+            task_id: Some("task-mirror".into()),
+            idempotency_key: Some("dispatch-mirror".into()),
+            allow_queue: true,
+        })
+        .unwrap();
+    runtime
+        .update_task(TaskUpdateParams {
+            session_id: "t1".into(),
+            task_id: task.task_id.clone(),
+            task_version: 0,
+            actor: "t2".into(),
+            status: "progress".into(),
+            payload: json!({"done": 1}),
+            idempotency_key: None,
+        })
+        .unwrap();
+    let t2 = runtime
+        .read(MessageReadParams { session_id: "t2".into(), after: None, message_id: None, limit: None })
+        .unwrap();
+    assert!(
+        t2.events.iter().any(|event| event.kind == "task.progress" && event.task_id.as_deref() == Some("task-mirror"))
+    );
+
+    runtime
+        .update_task(TaskUpdateParams {
+            session_id: "t2".into(),
+            task_id: task.task_id.clone(),
+            task_version: 0,
+            actor: "t2".into(),
+            status: "completed".into(),
+            payload: json!({"done": 2}),
+            idempotency_key: None,
+        })
+        .unwrap();
+    let t1 = runtime
+        .read(MessageReadParams { session_id: "t1".into(), after: None, message_id: None, limit: None })
+        .unwrap();
+    assert!(
+        t1.events.iter().any(|event| event.kind == "task.completed" && event.task_id.as_deref() == Some("task-mirror"))
+    );
+
+    runtime
+        .steer_task(TaskSteerParams {
+            session_id: "t1".into(),
+            task_id: task.task_id,
+            task_version: 0,
+            actor: "t1".into(),
+            objective: Some("revised".into()),
+            acceptance: Vec::new(),
+            constraints: Vec::new(),
+            files: Vec::new(),
+            verify: Vec::new(),
+            idempotency_key: Some("steer-mirror".into()),
+        })
+        .unwrap();
+    let t2 = runtime
+        .read(MessageReadParams { session_id: "t2".into(), after: None, message_id: None, limit: None })
+        .unwrap();
+    assert!(
+        t2.events.iter().any(|event| event.kind == "task.steered" && event.task_id.as_deref() == Some("task-mirror"))
+    );
+
+    let t1_seqs: Vec<u64> = t1.events.iter().map(|event| event.seq).collect();
+    assert!(t1_seqs.windows(2).all(|pair| pair[0] < pair[1]));
+    let t2_seqs: Vec<u64> = t2.events.iter().map(|event| event.seq).collect();
+    assert!(t2_seqs.windows(2).all(|pair| pair[0] < pair[1]));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

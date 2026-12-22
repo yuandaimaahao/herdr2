@@ -1477,6 +1477,7 @@ async fn resolve_perm(core: Ctx<'_>, p: ApproveParams, approve: bool) -> Result<
         }
         let key_tok = sent?;
         core.pty_saw(p.caller.as_deref(), tid);
+        core.maybe_queue_communication_drain(&addr);
         core.flush_saved().await?;
         let outcome = if approve { "approved" } else { "denied" }.into();
         return Ok(ApproveResult { agent: addr, request_id: req_id, option_id: Some(key_tok), outcome });
@@ -1534,6 +1535,7 @@ async fn agent_answer(core: Ctx<'_>, p: AnswerParams) -> Result<AnswerResult, Rp
             "answered".into()
         };
         core.pty_saw(p.caller.as_deref(), tid);
+        core.maybe_queue_communication_drain(&addr);
         core.flush_saved().await?;
         return Ok(AnswerResult { agent: addr, request_id: req_id, outcome });
     }

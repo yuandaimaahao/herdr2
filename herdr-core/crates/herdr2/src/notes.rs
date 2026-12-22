@@ -27,6 +27,8 @@ pub enum Job {
     PtyResumeCheckpoints { id: u32 },
     /// PTY terminal exited its interactive CLI back to the root shell: clean up any bound Pair sub-agent.
     PtyCliExitedToShell { addr: String },
+    /// Drain queued durable communication messages for an available or newly registered PTY session.
+    DrainCommunicationInbox(String),
 }
 
 fn parent_key(parent: Option<&str>) -> Option<TargetKey> {
@@ -641,6 +643,12 @@ impl Core {
                 }
                 Job::PtyCliExitedToShell { addr } => {
                     self.pair.on_session_closed(&self, &addr);
+                }
+                Job::DrainCommunicationInbox(addr) => {
+                    let core = self.clone();
+                    tokio::spawn(async move {
+                        let _ = crate::communication::drain_inbox(&core, &addr).await;
+                    });
                 }
             }
         }

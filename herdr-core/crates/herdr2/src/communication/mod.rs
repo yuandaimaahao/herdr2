@@ -19,6 +19,7 @@ use crate::paths::{Paths, read_state, write_atomic};
 use crate::rpc::RpcError;
 use crate::runtime::now_ms;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,6 +36,7 @@ pub struct CommunicationRuntime {
     store: Mutex<Store>,
     changed: Notify,
     ids: AtomicU64,
+    drain_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl CommunicationRuntime {
@@ -42,7 +44,48 @@ impl CommunicationRuntime {
         let path = paths.state.join("communication.json");
         let mut store: Store = read_state(&path)?;
         store.rebuild_indexes();
-        Ok(Arc::new(Self { path, store: Mutex::new(store), changed: Notify::new(), ids: AtomicU64::new(now_ms()) }))
+        Ok(Arc::new(Self {
+            path,
+            store: Mutex::new(store),
+            changed: Notify::new(),
+            ids: AtomicU64::new(now_ms()),
+            drain_locks: Mutex::new(HashMap::new()),
+        }))
+    }
+
+    pub(crate) fn changed_handle(&self) -> &Notify {
+        &self.changed
+    }
+
+    pub(crate) fn drain_lock(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.drain_locks.lock().unwrap_or_else(|p| p.into_inner());
+        locks.entry(session_id.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+    }
+
+    pub fn has_queued(&self, session_id: &str) -> bool {
+        let store = self.lock();
+        store.inbox.get(session_id).is_some_and(|ids| {
+            ids.iter().any(|id| {
+                matches!(store.message_status.get(id).map(String::as_str).unwrap_or("queued"), "queued" | "accepted")
+            })
+        })
+    }
+
+    pub fn queued_recipients(&self) -> Vec<String> {
+        let store = self.lock();
+        store
+            .inbox
+            .keys()
+            .filter(|recipient| {
+                store.inbox[*recipient].iter().any(|id| {
+                    matches!(
+                        store.message_status.get(id).map(String::as_str).unwrap_or("queued"),
+                        "queued" | "accepted"
+                    )
+                })
+            })
+            .cloned()
+            .collect()
     }
 
     fn id(&self, prefix: &str) -> String {
@@ -94,6 +137,87 @@ impl CommunicationRuntime {
         event
     }
 
+    fn is_local_mirror_session(session_id: &str) -> bool {
+        !session_id.is_empty() && !session_id.contains('/')
+    }
+
+    fn should_mirror_message(message: &MessageEnvelope, kind: &str) -> bool {
+        matches!(
+            kind,
+            "message.queued"
+                | "message.delivered"
+                | "turn.started"
+                | "message.completed"
+                | "message.failed"
+                | "message.cancelled"
+                | "message.unknown"
+                | "message.recovery_required"
+        ) && message.recipient != message.session_id
+            && Self::is_local_mirror_session(&message.session_id)
+            && Self::is_local_mirror_session(&message.recipient)
+    }
+
+    pub(crate) fn append_message_event(
+        &self,
+        store: &mut Store,
+        message: &MessageEnvelope,
+        source: &str,
+        kind: &str,
+        turn_id: Option<&str>,
+        payload: Value,
+    ) -> EventRecord {
+        let primary = self.append_event(
+            store,
+            &message.session_id,
+            source,
+            kind,
+            Some(&message.message_id),
+            message.task_id.as_deref(),
+            turn_id,
+            payload.clone(),
+        );
+        if Self::should_mirror_message(message, kind) {
+            self.append_event(
+                store,
+                &message.recipient,
+                source,
+                kind,
+                Some(&message.message_id),
+                message.task_id.as_deref(),
+                turn_id,
+                payload,
+            );
+        }
+        primary
+    }
+
+    pub(crate) fn append_task_event(
+        &self,
+        store: &mut Store,
+        session_id: &str,
+        source: &str,
+        kind: &str,
+        task: &TaskRecord,
+        payload: Value,
+    ) -> EventRecord {
+        let primary =
+            self.append_event(store, session_id, source, kind, None, Some(&task.task_id), None, payload.clone());
+        if kind.starts_with("task.") && Self::is_local_mirror_session(session_id) {
+            let mut peers: Vec<&str> = Vec::new();
+            for peer in [task.owner.as_str(), task.worker.as_str()] {
+                if peer != session_id && Self::is_local_mirror_session(peer) && !peers.contains(&peer) {
+                    peers.push(peer);
+                }
+            }
+            for peer in peers {
+                let now = now_ms();
+                Self::ensure_session(store, peer, now);
+                self.append_event(store, peer, source, kind, None, Some(&task.task_id), None, payload.clone());
+            }
+        }
+        primary
+    }
+
     pub(crate) fn ensure_session(store: &mut Store, session_id: &str, now: u64) {
         store
             .sessions
@@ -124,6 +248,15 @@ impl CommunicationRuntime {
             tasks: store.tasks.values().cloned().collect(),
             artifacts: store.artifacts.values().cloned().collect(),
             sessions: store.sessions.values().cloned().collect(),
+        }
+    }
+}
+
+impl crate::runtime::Core {
+    pub(crate) fn maybe_queue_communication_drain(&self, session_id: &str) {
+        if self.communication.has_queued(session_id) {
+            let _ = self.jobs.send(crate::notes::Job::DrainCommunicationInbox(session_id.to_string()));
+            self.changed.notify_waiters();
         }
     }
 }

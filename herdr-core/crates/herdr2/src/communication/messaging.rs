@@ -26,14 +26,19 @@ impl CommunicationRuntime {
         let raw_body = Self::validate_body(&p.body)?;
         let key = p
             .idempotency_key
-            .clone()
-            .unwrap_or_else(|| format!("{}:{}:{}", p.kind, p.task_id.as_deref().unwrap_or("-"), p.recipient));
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.id("idem"));
         let mut store = self.lock();
         if let Some(existing) = store.messages.values().find(|m| m.idempotency_key == key).cloned() {
             let events = store
                 .events
                 .iter()
-                .filter(|e| e.message_id.as_deref() == Some(&existing.message_id))
+                .filter(|e| {
+                    e.session_id == existing.session_id && e.message_id.as_deref() == Some(&existing.message_id)
+                })
                 .cloned()
                 .collect();
             let status = store.message_status.get(&existing.message_id).cloned().unwrap_or_else(|| "accepted".into());
@@ -100,13 +105,11 @@ impl CommunicationRuntime {
             message.turn_id.as_deref(),
             json!({"status":"accepted"}),
         );
-        let queued = self.append_event(
+        let queued = self.append_message_event(
             &mut store,
-            &message.session_id,
+            &message,
             &message.sender,
             "message.queued",
-            Some(&message.message_id),
-            message.task_id.as_deref(),
             message.turn_id.as_deref(),
             json!({"recipient":message.recipient}),
         );
@@ -145,7 +148,12 @@ impl CommunicationRuntime {
             RpcError::new("not_found", format!("message {message_id:?} not found"), "use `h2 message read --id`")
         })?;
         let status = store.message_status.get(message_id).cloned().unwrap_or_else(|| "accepted".into());
-        let events = store.events.iter().filter(|e| e.message_id.as_deref() == Some(message_id)).cloned().collect();
+        let events = store
+            .events
+            .iter()
+            .filter(|e| e.session_id == message.session_id && e.message_id.as_deref() == Some(message_id))
+            .cloned()
+            .collect();
         Ok(MessageResult::new(message, status, false, events))
     }
 
@@ -190,21 +198,17 @@ impl CommunicationRuntime {
             let events = store
                 .events
                 .iter()
-                .filter(|e| e.message_id.as_deref() == Some(message_id) && e.kind == event_kind)
+                .filter(|e| {
+                    e.session_id == message.session_id
+                        && e.message_id.as_deref() == Some(message_id)
+                        && e.kind == event_kind
+                })
                 .cloned()
                 .collect();
             return Ok(MessageResult::new(message, final_status.into(), true, events));
         }
-        let event = self.append_event(
-            &mut store,
-            &message.session_id,
-            source,
-            event_kind,
-            Some(message_id),
-            message.task_id.as_deref(),
-            message.turn_id.as_deref(),
-            payload,
-        );
+        let event =
+            self.append_message_event(&mut store, &message, source, event_kind, message.turn_id.as_deref(), payload);
         store.message_status.insert(message_id.to_string(), final_status.to_string());
         if final_status == "queued" {
             store.enqueue(&message.recipient, message_id);
@@ -239,25 +243,21 @@ impl CommunicationRuntime {
             stored.turn_id = Some(turn_id.clone());
         }
         let mut events = Vec::new();
-        let delivered = self.append_event(
+        let delivered = self.append_message_event(
             &mut store,
-            &message.session_id,
+            &message,
             source,
             "message.delivered",
-            Some(message_id),
-            message.task_id.as_deref(),
             Some(&turn_id),
             json!({"status":"delivered","turn":turn,"turn_id":turn_id}),
         );
         events.push(delivered);
         let final_status = if started {
-            let started_event = self.append_event(
+            let started_event = self.append_message_event(
                 &mut store,
-                &message.session_id,
+                &message,
                 source,
                 "turn.started",
-                Some(message_id),
-                message.task_id.as_deref(),
                 Some(&turn_id),
                 json!({"status":"started","turn":turn,"turn_id":turn_id}),
             );
@@ -285,6 +285,18 @@ impl CommunicationRuntime {
 
     pub fn inbox_messages(&self, session_id: &str) -> Vec<MessageEnvelope> {
         self.lock().queued_for(session_id)
+    }
+
+    pub(crate) fn abandon_queued(&self, message_id: &str) -> Result<(), RpcError> {
+        let mut store = self.lock();
+        let Some(message) = store.messages.get(message_id).cloned() else {
+            return Ok(());
+        };
+        store.message_status.insert(message_id.to_string(), "failed".into());
+        store.dequeue(&message.recipient, message_id);
+        self.save(&store)?;
+        self.notify();
+        Ok(())
     }
 
     pub fn prepare_command(
@@ -340,8 +352,12 @@ impl CommunicationRuntime {
         let message = store.messages.get(&command.message_id).cloned().ok_or_else(|| {
             RpcError::new("not_found", format!("message {:?} not found", command.message_id), "use `h2 message read`")
         })?;
-        let events =
-            store.events.iter().filter(|e| e.message_id.as_deref() == Some(&command.message_id)).cloned().collect();
+        let events = store
+            .events
+            .iter()
+            .filter(|e| e.session_id == message.session_id && e.message_id.as_deref() == Some(&command.message_id))
+            .cloned()
+            .collect();
         Ok(MessageResult {
             message,
             status: command.status.clone(),
@@ -386,16 +402,7 @@ impl CommunicationRuntime {
                 obj.insert(key.clone(), value.clone());
             }
         }
-        let event = self.append_event(
-            &mut store,
-            &command.session_id,
-            &source,
-            event_kind,
-            Some(&command.message_id),
-            message.task_id.as_deref(),
-            turn_id.as_deref(),
-            payload,
-        );
+        let event = self.append_message_event(&mut store, &message, &source, event_kind, turn_id.as_deref(), payload);
         store.message_status.insert(command.message_id.clone(), new_status.to_string());
         if new_status == "queued" {
             store.enqueue(&message.recipient, &command.message_id);
@@ -407,8 +414,12 @@ impl CommunicationRuntime {
             session.updated_at = now_ms();
         }
         store.commands.insert(command.command_id.clone(), command.clone());
-        let events =
-            store.events.iter().filter(|e| e.message_id.as_deref() == Some(&command.message_id)).cloned().collect();
+        let events = store
+            .events
+            .iter()
+            .filter(|e| e.session_id == message.session_id && e.message_id.as_deref() == Some(&command.message_id))
+            .cloned()
+            .collect();
         self.save(&store)?;
         self.notify();
         Ok(MessageResult {
@@ -459,6 +470,9 @@ impl CommunicationRuntime {
         let timeout = p.timeout.unwrap_or(30.0).clamp(0.0, 300.0);
         let deadline = Instant::now() + Duration::from_secs_f64(timeout);
         loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
             let result = self.read(MessageReadParams {
                 session_id: p.session_id.clone(),
                 after: p.after,
@@ -480,7 +494,7 @@ impl CommunicationRuntime {
                 return Ok(result);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let _ = tokio::time::timeout(remaining, self.changed.notified()).await;
+            let _ = tokio::time::timeout(remaining, changed).await;
         }
     }
 
@@ -488,6 +502,7 @@ impl CommunicationRuntime {
         if p.objective.trim().is_empty() {
             return Err(RpcError::invalid_params("objective is required"));
         }
+        let caller_key = p.idempotency_key.as_deref().map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned);
         let id = p.task_id.unwrap_or_else(|| self.id("task"));
         let now = now_ms();
         let task = TaskRecord {
@@ -516,8 +531,7 @@ impl CommunicationRuntime {
                 task_version: Some(existing.task_version),
                 turn_id: None,
                 reply_to: None,
-                idempotency_key: p
-                    .idempotency_key
+                idempotency_key: caller_key
                     .or_else(|| Some(format!("dispatch:{}:v{}", existing.task_id, existing.task_version))),
                 body: serde_json::to_value(&existing).unwrap_or_default(),
                 artifact_refs: Vec::new(),
@@ -537,7 +551,7 @@ impl CommunicationRuntime {
             task_version: Some(0),
             turn_id: None,
             reply_to: None,
-            idempotency_key: p.idempotency_key,
+            idempotency_key: caller_key,
             body: serde_json::to_value(&task).unwrap_or_default(),
             artifact_refs: Vec::new(),
             expires_at: None,
@@ -592,16 +606,7 @@ impl CommunicationRuntime {
         {
             obj.insert("idempotency_key".into(), Value::String(key.into()));
         }
-        self.append_event(
-            &mut store,
-            &p.session_id,
-            &p.actor,
-            &format!("task.{}", p.status),
-            None,
-            Some(&p.task_id),
-            None,
-            payload,
-        );
+        self.append_task_event(&mut store, &p.session_id, &p.actor, &format!("task.{}", p.status), &task_copy, payload);
         self.save(&store)?;
         self.notify();
         Ok(task_copy)
@@ -650,7 +655,7 @@ impl CommunicationRuntime {
         {
             obj.insert("idempotency_key".into(), Value::String(key));
         }
-        self.append_event(&mut store, &p.session_id, &p.actor, "task.steered", None, Some(&p.task_id), None, payload);
+        self.append_task_event(&mut store, &p.session_id, &p.actor, "task.steered", &copy, payload);
         self.save(&store)?;
         self.notify();
         Ok(copy)

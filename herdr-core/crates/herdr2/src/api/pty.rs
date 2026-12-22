@@ -54,7 +54,9 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: TerminalRunParams) -> Res
     let afar = from_afar(core);
     let started = start_pty(core, p, template, afar).await?;
     let id = started.id();
-    let _ = core.communication.session_registered(&crate::terminals::address(id), Some(&started.cwd));
+    let addr = crate::terminals::address(id);
+    let _ = core.communication.session_registered(&addr, Some(&started.cwd));
+    core.maybe_queue_communication_drain(&addr);
     let first_message = match first.filter(|text| !text.is_empty()) {
         Some(text) => Some(core.pty_first_message(id, quiet_ready, &text, caller.as_deref()).await),
         None => None,

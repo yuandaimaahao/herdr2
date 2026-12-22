@@ -362,6 +362,7 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
         }
     }
     core.changed.notify_waiters();
+    crate::communication::delivery::enqueue_remote_drains(core, m);
     tokio::spawn(reattach(core.clone(), m.clone(), line.clone()));
     let refresh = refresh_status(core, m, &line);
     tokio::pin!(refresh);

@@ -5,6 +5,19 @@ mod common;
 use common::*;
 use serde_json::json;
 
+fn system_h2_shadows_fake_remote() -> bool {
+    ["/usr/bin/h2", "/usr/bin/herdr2"].iter().any(|path| std::path::Path::new(path).exists())
+}
+
+fn skip_if_system_h2_shadows_fake_remote(test: &str) -> bool {
+    if system_h2_shadows_fake_remote() {
+        eprintln!("skipping {test}: host /usr/bin has h2/herdr2 shadowing the fake remote PATH");
+        true
+    } else {
+        false
+    }
+}
+
 fn executable(s: &Session, body: &str) -> String {
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
@@ -434,6 +447,9 @@ fn another_session_on_the_same_box_is_another_machine() {
 
 #[test]
 fn interactive_add_uses_the_same_ssh_target_for_login_and_install() {
+    if skip_if_system_h2_shadows_fake_remote("interactive_add_uses_the_same_ssh_target_for_login_and_install") {
+        return;
+    }
     let mut bare = Session::new();
     bare.bin = bare.root.join("bin/herdr2");
     let mut s = Session::new();
@@ -480,6 +496,9 @@ fn a_box_that_asks_for_a_code_is_added_from_a_pty() {
 
 #[test]
 fn a_box_without_h2_gets_this_one_when_you_say_yes() {
+    if skip_if_system_h2_shadows_fake_remote("a_box_without_h2_gets_this_one_when_you_say_yes") {
+        return;
+    }
     let mut bare = Session::new();
     bare.bin = bare.root.join("bin/herdr2"); // nothing there: no h2 on that box
     let mut s = Session::new();
@@ -503,6 +522,9 @@ fn a_box_without_h2_gets_this_one_when_you_say_yes() {
 
 #[test]
 fn a_machine_reached_through_any_command_works_like_one_over_ssh() {
+    if skip_if_system_h2_shadows_fake_remote("a_machine_reached_through_any_command_works_like_one_over_ssh") {
+        return;
+    }
     let rohan = Session::new();
     let mut bare = Session::new();
     bare.bin = bare.root.join("bin/herdr2"); // no h2 there
@@ -551,7 +573,9 @@ fn adding_says_what_went_wrong_and_saves_nothing() {
     s.json(&["machine", "add", "rohan"]);
     let kind = |args: &[&str]| s.err(&[&["--json", "machine"], args].concat()).1["error"]["kind"].clone();
 
-    assert_eq!(kind(&["add", "noh2"]), "h2_missing");
+    if !system_h2_shadows_fake_remote() {
+        assert_eq!(kind(&["add", "noh2"]), "h2_missing");
+    }
     let (_, down) = s.err(&["--json", "machine", "add", "down"]);
     assert_eq!(down["error"]["kind"], "unreachable");
     assert!(down["error"]["message"].as_str().unwrap().contains("Could not resolve"), "{down}");
@@ -571,6 +595,10 @@ fn adding_says_what_went_wrong_and_saves_nothing() {
 
 #[test]
 fn machine_add_install_auto_installs_skills_only_for_detected_remote_agents() {
+    if skip_if_system_h2_shadows_fake_remote("machine_add_install_auto_installs_skills_only_for_detected_remote_agents")
+    {
+        return;
+    }
     // Host 1 has `.claude` marker dir -> `machine add --install` auto-populates `.claude/skills`,
     // without creating fallback `.gemini/skills`.
     let mut with_claude = Session::new();
@@ -811,6 +839,11 @@ exec {ssh} rohan "$2"
 
 #[test]
 fn desktop_app_herdr2_on_remote_does_not_shadow_core_and_install_preserves_it() {
+    if skip_if_system_h2_shadows_fake_remote(
+        "desktop_app_herdr2_on_remote_does_not_shadow_core_and_install_preserves_it",
+    ) {
+        return;
+    }
     let mut remote = Session::new();
     let fake_bin = remote.root.join(".local/bin");
     std::fs::create_dir_all(&fake_bin).unwrap();
