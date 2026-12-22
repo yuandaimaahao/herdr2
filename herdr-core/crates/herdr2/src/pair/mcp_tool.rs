@@ -97,7 +97,6 @@ pub(crate) fn route_with_role(
         ("files_hint", "filesHint"),
         ("check_cmd", "checkCmd"),
         ("verify_cmd", "verifyCmd"),
-        ("verify_mode", "verifyMode"),
         ("sync_context", "syncContext"),
         ("wake_main", "wakeMain"),
         ("strict_files", "strictFiles"),
@@ -261,7 +260,7 @@ pub(crate) fn pair_tool_definition() -> Value {
         "acceptance": { "type": "string" },
         "constraints": { "type": "string" },
         "check_cmd": { "type": "string", "description": "Optional fast syntax/type check command" },
-        "verify_cmd": { "type": "string", "description": "Optional check command. The worker runs and reports it by default; Core executes it in independent/both mode." },
+        "verify_cmd": { "type": "string", "description": "Optional verification expectations or suggested checks injected into the worker prompt. Core never executes it; the worker adapts verification dynamically and reports workerCheck, with Main as the final backstop." },
         "sync_context": { "type": "boolean" },
         "wait": { "type": "boolean" },
         "timeout": { "type": "number" },
@@ -278,11 +277,6 @@ pub(crate) fn pair_tool_definition() -> Value {
     props["out_of_scope"] = json!({
         "type": "string",
         "description": "Explicit boundaries this slice must NOT touch."
-    });
-    props["verify_mode"] = json!({
-        "type": "string",
-        "enum": ["worker", "independent", "both"],
-        "description": "Verification policy: worker (default; worker reports only), independent (Core executes verify_cmd), both (workerCheck must pass and Core executes verify_cmd)."
     });
     props["slice"] = json!({
         "type": "object",

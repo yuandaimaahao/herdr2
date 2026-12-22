@@ -5,7 +5,7 @@ use super::Out;
 use super::pair_fmt::{format_config, format_dispatch, format_list, format_rebase, format_status, spec_display};
 use crate::client;
 use crate::pair::report;
-use crate::pair::types::{PairExploreMode, PairReviewMode, PairSubKind, PairSubSpec, PairVerifyMode};
+use crate::pair::types::{PairExploreMode, PairReviewMode, PairSubKind, PairSubSpec};
 use crate::paths::Paths;
 use crate::permissions::PermissionMode;
 use crate::rpc::RpcError;
@@ -632,7 +632,6 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 allow_large,
                 check,
                 verify,
-                verify_mode,
                 sync_context,
                 strict_files,
                 no_wait,
@@ -708,9 +707,6 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
             }
             if let Some(v) = verify {
                 params["verifyCmd"] = json!(v);
-            }
-            if let Some(vm) = verify_mode {
-                params["verifyMode"] = json!(vm.as_str());
             }
             if let Some(sc) = sync_context {
                 params["syncContext"] = json!(sc);

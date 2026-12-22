@@ -400,7 +400,6 @@ fn investigation_ctx(
         task: question.to_string(),
         files_hint: Vec::new(),
         verify_cmd: None,
-        verify_mode: PairVerifyMode::Worker,
         verification: None,
         strict_files: false,
         acceptance: None,

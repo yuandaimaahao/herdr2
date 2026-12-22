@@ -12,8 +12,6 @@ pub struct Pause {
     files_hint: Vec<String>,
     strict_files: bool,
     review_mode: PairReviewMode,
-    #[serde(default)]
-    verify_mode: PairVerifyMode,
     acceptance: Option<String>,
     constraints: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,7 +41,6 @@ pub(super) fn pause(ctx: &DispatchFinalizeCtx, reported: bool) -> Option<Pause> 
         files_hint: ctx.files_hint.clone(),
         strict_files: ctx.strict_files,
         review_mode: ctx.review_mode,
-        verify_mode: ctx.verify_mode,
         acceptance: ctx.acceptance.clone(),
         constraints: ctx.constraints.clone(),
         verification: ctx.verification.clone(),
@@ -140,7 +137,6 @@ pub(super) fn continuation(
             verify_cmd: r.verify_cmd.clone(),
             verification: pause.verification.clone().or_else(|| r.verification.clone()),
             review_mode: pause.review_mode,
-            verify_mode: pause.verify_mode,
             wait: false,
             sync_context: Some(false),
             ..Default::default()

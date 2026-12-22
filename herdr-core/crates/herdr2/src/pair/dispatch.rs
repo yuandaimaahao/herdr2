@@ -104,12 +104,6 @@ impl PairRuntime {
         };
         let is_rework = resume.is_some()
             || (!p.new_task && binding.history.last().is_some_and(|r| isolation::repairable_status(&r.status)));
-        if p.verify_mode != PairVerifyMode::Worker && p.verify_cmd.as_deref().map(str::trim).unwrap_or("").is_empty() {
-            return Err(RpcError::invalid_params(format!(
-                "--verify-mode {} requires a non-empty --verify command",
-                p.verify_mode.as_str()
-            )));
-        }
         let split_advisory = sizing::evaluate_dispatch(self.config_get().split_guard_mode, &p, &binding, is_rework)?;
         // A persisted reviewer policy must still be enforceable after a restart.
         reviewer_access::validate(&binding.spec)?;
@@ -180,18 +174,6 @@ impl PairRuntime {
         // A new task uses its first dispatch ID. Old records without taskId can
         // anchor a repair by their last known dispatch without guessing earlier history.
         let task_id = isolation::effective_task_id(&binding, &iso_dir, iso.continuing, &dispatch_id);
-        let verify_mode = if p.verify_mode != PairVerifyMode::Worker {
-            p.verify_mode
-        } else if iso.continuing {
-            binding
-                .history
-                .iter()
-                .rev()
-                .find(|r| r.task_id.as_deref() == Some(task_id.as_str()))
-                .map_or(PairVerifyMode::Worker, |r| r.verify_mode)
-        } else {
-            PairVerifyMode::Worker
-        };
         let effective_verification = if iso.continuing {
             requested_verification.clone().or_else(|| {
                 binding.tasks.get(&task_id).and_then(|t| t.verification.clone()).or_else(|| {
@@ -215,7 +197,6 @@ impl PairRuntime {
                 Some("snapshots".into())
             },
             verify_cmd: p.verify_cmd.clone(),
-            verify_mode,
             verification: effective_verification.clone(),
             verification_result: None,
             id: dispatch_id.clone(),
@@ -652,7 +633,6 @@ impl PairRuntime {
             task: p.task.clone(),
             files_hint: p.files_hint.clone(),
             verify_cmd: p.verify_cmd.clone(),
-            verify_mode,
             verification: effective_verification,
             strict_files: p.strict_files,
             acceptance: p.acceptance.clone(),

@@ -433,14 +433,6 @@ pub fn shell_line(line: &str) -> Vec<String> {
     vec!["sh".into(), "-c".into(), line.into()]
 }
 
-/// A tokio command that runs `line` through the machine's shell. Callers configure cwd/env
-/// and process containment before spawning.
-pub fn shell_command(line: &str) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new("sh");
-    cmd.args(["-c", line]);
-    cmd
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

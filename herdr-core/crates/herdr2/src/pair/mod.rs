@@ -39,7 +39,6 @@ mod evidence;
 mod explore;
 mod explore_env;
 mod finalize;
-mod independent_verify;
 pub(crate) mod insights;
 pub(crate) mod live_status;
 pub mod mailbox;
@@ -991,8 +990,6 @@ pub(crate) struct DispatchFinalizeCtx {
     main_turn: u64,
     /// Per-dispatch review policy (`--review auto|force|skip`).
     review_mode: PairReviewMode,
-    /// Per-dispatch verification policy (`--verify-mode worker|independent|both`).
-    verify_mode: PairVerifyMode,
     /// v2 Git isolation context: the sub-agent executed in this detached worktree and all
     /// pinning happens there (None only for legacy in-flight dispatches).
     isolation: Option<isolation::IsolationCtx>,

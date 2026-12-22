@@ -812,12 +812,9 @@ pub struct PairDispatchArgs {
     /// Optional lightweight syntax/type-check command the sub-agent may run before final `--verify`.
     #[arg(long)]
     pub check: Option<String>,
-    /// Check command: worker runs and reports it by default; Core executes it in `independent`/`both` mode.
+    /// Optional verification expectations or check hints passed to the worker prompt (never executed by Core; worker chooses verification dynamically, Main acts as final backstop).
     #[arg(long)]
     pub verify: Option<String>,
-    /// Verification policy: `worker` (default), `independent` (Core executes --verify) or `both`.
-    #[arg(long, value_enum, value_name = "worker|independent|both")]
-    pub verify_mode: Option<PairVerifyMode>,
     /// Force or skip first-turn main->sub context sync.
     #[arg(long)]
     pub sync_context: Option<bool>,

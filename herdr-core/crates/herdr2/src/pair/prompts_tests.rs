@@ -29,6 +29,7 @@ fn dispatch_prompt_is_minimal_contract_without_process_micromanagement() {
     assert!(provider.contains("[Workspace] Deliver by git commit"));
     assert!(provider.contains("each isolated repository"));
     assert!(!provider.contains("Do not commit") && !provider.contains("Core records Git commits"));
+    assert!(!provider.contains("Verification guidance"), "{provider}");
     // Commit-mode (task-branch) shape: commit delivery + head receipt, still no patch protocol.
     let branch_prompt = build_dispatch_prompt(
         "dp_1",
@@ -53,7 +54,15 @@ fn dispatch_prompt_is_minimal_contract_without_process_micromanagement() {
     let prompt =
         build_dispatch_prompt("dp_1", "", &params, None, InferredHints::default(), WorkspaceMode::Legacy, None);
     assert!(prompt.contains("Reference check: `npx tsc --noEmit`"));
-    assert!(prompt.contains("Requested worker check: `npm test`"));
+    assert!(prompt.contains("Verification guidance (prompt expectation"), "{prompt}");
+    assert!(
+        prompt.contains(
+            "\n\nVerification guidance (prompt expectation — adapt verification dynamically to your changes; Core never executes this as a fixed command):\nnpm test"
+        ),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Requested worker check"), "{prompt}");
+    assert!(!prompt.contains("Independent verification"), "{prompt}");
     assert!(prompt.contains("Suggested starting points:"), "{prompt}");
     assert!(!prompt.contains("Read ONLY"));
     assert!(!prompt.contains("Batch-edit"));
@@ -98,6 +107,7 @@ fn dispatch_prompt_is_minimal_contract_without_process_micromanagement() {
     let full_ctx = build_full_pair_context(&binding, true, None);
     let micro_ctx = build_micro_pair_anchor(&binding, false, None, 0);
     assert!(full_ctx.contains("independently verifiable slice") && !full_ctx.contains("1-3 cohesive files"));
+    assert!(full_ctx.contains("final verification backstop"), "{full_ctx}");
     assert!(micro_ctx.contains("1 small, bounded, verifiable slice") && !micro_ctx.contains("1-3 cohesive files"));
     assert!(full_ctx.contains("--compact") && full_ctx.contains("cumulative diff"), "{full_ctx}");
     assert!(micro_ctx.contains("--compact") && micro_ctx.contains("prior decisions"), "{micro_ctx}");
@@ -368,4 +378,38 @@ fn rpc_receipt_dispatch_prompt_forbids_prose_trailer_and_uses_pair_receipt_only(
     assert!(protocol.contains("Use identity {"), "{protocol}");
     assert!(protocol.contains("ONLY") && protocol.contains("--json pair receipt"), "{protocol}");
     assert!(protocol.contains("Never print a standalone tagged or JSON receipt trailer"), "{protocol}");
+}
+
+#[test]
+fn verify_cmd_renders_as_prompt_guidance_for_natural_language_expectations() {
+    let guidance = "动态检查受影响模块的边界条件并运行必要单测；\n确认 CLI 帮助与文档已同步";
+    let params = PairDispatchParams {
+        task: "Refactor pair dispatch".into(),
+        verify_cmd: Some(guidance.into()),
+        ..Default::default()
+    };
+    let prompt = build_dispatch_prompt("dp_1", "", &params, None, InferredHints::default(), WorkspaceMode::Git, None);
+    assert!(prompt.contains("Verification guidance (prompt expectation"), "{prompt}");
+    assert!(prompt.contains(guidance), "{prompt}");
+    assert!(prompt.contains("adapt verification dynamically to your changes"), "{prompt}");
+    assert!(prompt.contains("Core never executes this as a fixed command"), "{prompt}");
+    assert!(prompt.contains("Core will not rerun checks"), "{prompt}");
+    assert!(prompt.contains("workerCheck"), "{prompt}");
+    assert!(!prompt.contains("Requested worker check"), "{prompt}");
+    assert!(!prompt.contains("Independent verification"), "{prompt}");
+
+    let provider = build_dispatch_prompt(
+        "dp_2",
+        "",
+        &PairDispatchParams {
+            task: "provider task".into(),
+            verify_cmd: Some("provider:check".into()),
+            ..Default::default()
+        },
+        None,
+        InferredHints::default(),
+        WorkspaceMode::Provider,
+        None,
+    );
+    assert!(!provider.contains("Verification guidance"), "{provider}");
 }

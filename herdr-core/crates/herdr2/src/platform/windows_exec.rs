@@ -143,16 +143,6 @@ pub fn shell_line(line: &str) -> Vec<String> {
     vec![cmd, "/d".into(), "/s".into(), "/c".into(), line.into()]
 }
 
-/// A tokio command that runs `line` through `cmd.exe`. Callers configure cwd/env and
-/// process containment before spawning.
-pub fn shell_command(line: &str) -> tokio::process::Command {
-    use std::os::windows::process::CommandExt;
-    let cmd_exe = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
-    let mut cmd = super::bg_tokio_command(cmd_exe);
-    cmd.args(["/d", "/s", "/c"]).raw_arg(format!("\"{line}\""));
-    cmd
-}
-
 /// Whether `argv` is a `shell_line`: cmd itself, which never reads the
 /// usual argument quoting, so its line must go raw.
 pub fn is_shell_line(argv: &[String]) -> bool {

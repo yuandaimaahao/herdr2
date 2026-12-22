@@ -321,13 +321,32 @@ pub(super) async fn finalize_dispatch(
     .to_string();
 
     let pinned = &scoped.candidate;
-    // Task-branch delivery: a code delivery requires a complete, matching reported head SHA.
-    let head_receipt_failed = independent_verify::head_receipt_failure(
-        ctx.isolation.as_ref(),
-        pinned.as_ref(),
-        pause.is_some() || is_blocked || is_timeout || is_cancelled || is_error,
-        sub_receipt.as_ref().and_then(|r| r.head.as_deref()),
-    );
+    // Task-branch delivery: a code delivery is acceptable ONLY with a complete, MATCHING
+    // reported head SHA from the unified receipts (text trailer + RPC channel, combined above).
+    // A missing, degenerate or mismatching report blocks approval — Core never merges on trust.
+    let head_receipt_failed: Option<String> = match (&ctx.isolation, pinned) {
+        (Some(iso), Some(cand))
+            if pause.is_none()
+                && iso.task_branch.is_some()
+                && !is_blocked
+                && !is_timeout
+                && !is_cancelled
+                && !is_error =>
+        {
+            match sub_receipt.as_ref().and_then(|r| r.head.as_deref()) {
+                Some(reported) if reported == cand.commit => None,
+                Some(reported) => Some(format!(
+                    "reported head SHA {reported} does not match the verified task-branch HEAD {}",
+                    cand.commit
+                )),
+                None => Some(format!(
+                    "completion receipt lacks the task-branch head SHA (expected {}); the worker must resend the <pair-result> line with a matching \"head\"",
+                    cand.commit
+                )),
+            }
+        }
+        _ => None,
+    };
     let patch_slot = patch_file::dispatch_patch_path(&ctx.dispatch_id);
     // A candidate is already retained by Git. Only legacy exports use a file slot.
     let preview = if let (Some(iso), Some(cand)) = (&ctx.isolation, pinned) {
@@ -571,22 +590,7 @@ pub(super) async fn finalize_dispatch(
     }
     let review_skipped_reason =
         if !evidence.issues.is_empty() { Some("incomplete external evidence".into()) } else { review_skipped_reason };
-    let settled_clean = pause.is_none()
-        && drift.is_none()
-        && !is_blocked
-        && !is_timeout
-        && !is_cancelled
-        && !is_error
-        && evidence.issues.is_empty();
-    let gate = independent_verify::gate(&ctx, pinned.as_ref(), settled_clean, worker_check.as_ref()).await;
-    if let Some(reason) = gate.drift.clone() {
-        drift = Some(reason);
-    }
-    let independent_failed = gate.failed;
-    let independent_summary = gate.summary;
-    let verify_result = gate.verify;
-    let review_eligible =
-        review_applicable && review_skipped_reason.is_none() && !independent_failed && drift.is_none();
+    let review_eligible = review_applicable && review_skipped_reason.is_none();
     let mut review: Option<PairReviewResult> = None;
     let mut review_base_ref: Option<String> = None;
     let mut reviewer_drift: Option<String> = None;
@@ -682,7 +686,7 @@ pub(super) async fn finalize_dispatch(
         "workspace_changed"
     } else if pause.is_some() {
         "changes_requested"
-    } else if check_failed || head_receipt_failed.is_some() || verification_failed || independent_failed {
+    } else if check_failed || head_receipt_failed.is_some() || verification_failed {
         "verify_failed"
     } else if !evidence.issues.is_empty() || review.as_ref().is_some_and(|r| r.verdict != "approved") {
         "changes_requested"
@@ -895,9 +899,6 @@ pub(super) async fn finalize_dispatch(
             final_summary =
                 format!("{}\nverify_failed (head receipt): {reason}. The candidate stays pinned for rework; ask the worker to resend a matching receipt.", final_summary);
         }
-        if let Some(note) = &independent_summary {
-            final_summary.push_str(&format!("\n{note}"));
-        }
         if !external_repos.is_empty() {
             final_summary.push_str(&format!(
                 " Local integration and rollback cover only the managed checkout. Inspect externally: {}.",
@@ -926,7 +927,6 @@ pub(super) async fn finalize_dispatch(
             inspection: None,
             by_main: false,
             verify_cmd: ctx.verify_cmd.clone(),
-            verify_mode: ctx.verify_mode,
             verification: ctx.verification.clone(),
             verification_result: verification_result.clone(),
             id: ctx.dispatch_id.clone(),
@@ -951,7 +951,7 @@ pub(super) async fn finalize_dispatch(
             evidence_issues: evidence.issues.clone(),
             unhinted_files: unhinted_files.clone(),
             reverted_unhinted_files: reverted_unhinted_files.clone(),
-            verify: verify_result.clone(),
+            verify: None,
             worker_check: worker_check.clone(),
             receipt_state: Some(receipt_state.clone()),
             review: review.clone(),
@@ -1011,7 +1011,7 @@ pub(super) async fn finalize_dispatch(
         reverted_unhinted_files,
         diff_excerpt,
         diff_truncated,
-        verify: verify_result,
+        verify: None,
         worker_check,
         receipt_state: Some(receipt_state),
         review,

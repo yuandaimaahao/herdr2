@@ -237,7 +237,6 @@ impl PairRuntime {
         let record = PairDispatchRecord {
             delivery: prev.delivery.clone(),
             verify_cmd: prev.verify_cmd.clone(),
-            verify_mode: prev.verify_mode,
             verification,
             id: crate::crypto::rand_id("dp"),
             task_id: Some(takeover.task_id.clone()),
