@@ -707,6 +707,40 @@ impl Inline {
         true
     }
 
+    /// HERDR: whether selection state needs this inline's paint-phase
+    /// bookkeeping even while it is offscreen — an active window or view
+    /// selection (including select-all, multi-click and table-preserved
+    /// selections), or a stale local selection that has to clear. Without
+    /// activity, an offscreen inline skips its whole paint.
+    fn selection_activity(&self, cx: &App) -> bool {
+        let stale_local_selection = || {
+            self.state
+                .lock()
+                .map(|state| state.selection.is_some())
+                .unwrap_or(false)
+                || self
+                    .selection_source
+                    .as_ref()
+                    .and_then(|(source, _)| {
+                        source.lock().ok().and_then(|state| state.selection)
+                    })
+                    .is_some()
+        };
+        let Some(text_view_state) = GlobalState::global(cx).text_view_state() else {
+            return stale_local_selection();
+        };
+        let text_view_state = text_view_state.read(cx);
+        if !text_view_state.is_selectable() {
+            return stale_local_selection();
+        }
+        text_view_state.is_all_selected()
+            || text_view_state.preserve_inline_selection
+            || text_view_state.multi_click_selection().is_some()
+            || text_view_state.selection_points(cx).is_some()
+            || GlobalState::global(cx).cell_selection().is_some()
+            || stale_local_selection()
+    }
+
     pub(super) fn new(
         state: Arc<Mutex<InlineState>>,
         links: Vec<(Range<usize>, LinkMark)>,
@@ -1383,6 +1417,21 @@ impl Element for Inline {
         let bounds = Bounds::new(self.paint_origin.unwrap_or(bounds.origin), bounds.size);
         let current_view = window.current_view();
         let hitbox = prepaint;
+
+        // HERDR: an offscreen inline paints nothing visible and cannot be
+        // hovered or clicked, yet a long conversation re-paints every inline of
+        // every message each scroll frame. Skip painting and listener
+        // registration while it is outside the content mask — except when
+        // selection activity needs this paint phase: layout_selections must
+        // still run so copied text keeps scrolled-out-but-selected glyphs (see
+        // its HERDR note), and a stale local selection has to clear. The
+        // retained StyledText handed over at prepaint stays in the table on the
+        // plain offscreen path, so scrolling back into view reclaims it without
+        // reshaping (see `RetainedLayout`).
+        let offscreen = !bounds.intersects(&window.content_mask().bounds);
+        if offscreen && !self.selection_activity(cx) {
+            return;
+        }
         if !self.reclaim_styled_text() {
             // Cannot happen (only this element takes what it handed over,
             // and a live state is never swept); skip the frame rather than
@@ -1390,6 +1439,50 @@ impl Element for Inline {
             return;
         }
         let text_layout = self.styled_text.layout().clone();
+
+        if offscreen {
+            // HERDR: selection-active offscreen inline. Keep selection state
+            // and the window-selection registrations accurate, but paint
+            // nothing: no highlights, no cursor, no selection quads, no text,
+            // and no mouse listeners (clipped elements cannot be hovered).
+            let (is_selectable, _, selection) =
+                self.layout_selections(&text_layout, &bounds, window, cx);
+            if let Ok(mut state) = self.state.lock() {
+                state.selection = selection;
+            }
+            if let Some((source, range)) = &self.selection_source
+                && let Some(selection) = selection
+                && let Ok(mut source) = source.lock()
+            {
+                let start = range.start + selection.start;
+                let end = range.start + selection.end;
+                source.selection = Some(match source.selection {
+                    Some(previous) => {
+                        Selection::new(previous.start.min(start), previous.end.max(end))
+                    }
+                    None => Selection::new(start, end),
+                });
+            }
+            if is_selectable
+                && let Some(text_view_state) = GlobalState::global(cx).text_view_state()
+            {
+                let text_bounds = Self::text_line_bounds(
+                    &text_layout,
+                    text_layout.line_height(),
+                    window.content_mask().bounds,
+                );
+                let adapter = &text_view_state.read(cx).selection_adapter;
+                adapter.register_inline(text_bounds);
+                adapter.register_text_run(crate::TextSelectionRun::new(
+                    self.text.clone(),
+                    text_layout.clone(),
+                    hitbox.bounds,
+                ));
+            }
+            self.retain_styled_text();
+            return;
+        }
+
         if !self.range_backgrounds.is_empty() {
             self.paint_range_highlights(&text_layout, window);
         }

@@ -835,20 +835,51 @@ impl Element for TextView {
             state.read(cx).selection_adapter.begin_frame();
         }
 
-        GlobalState::global(cx).push_text_view_state(state.clone());
-        if let Some(clip_bottom) = prepaint.clip_bottom {
-            // Snap the `max_lines` clip to the last whole line that fits, so a
-            // line of glyphs is never cut in half.
-            let mask = ContentMask {
-                bounds: Bounds::from_corners(bounds.origin, point(bounds.right(), clip_bottom)),
-            };
-            window.with_content_mask(Some(mask), |window| {
-                request_layout.element.paint(window, cx);
-            });
-        } else {
-            request_layout.element.paint(window, cx);
+        // HERDR: a TextView wholly outside the window content mask paints
+        // nothing visible, yet a long conversation materializes dozens of them
+        // per scroll frame. Skip the document paint entirely unless selection
+        // or reveal activity needs it: cross-view selection (an active window
+        // or view selection, a drag in progress, or a retained selection
+        // snapshot), and a pending reveal that still has to progress. `Ctrl+A`
+        // and copy keep working because `is_all_selected` counts as view
+        // selection activity; selection adapters still register below so
+        // endpoints stay resolvable.
+        let offscreen = !bounds.intersects(&window.content_mask().bounds);
+        let mut skip_paint = false;
+        if offscreen {
+            skip_paint = !TextSelection::has_selection(window, cx)
+                && !state.read(cx).has_view_selection()
+                && !state.read(cx).is_selecting
+                && !state
+                    .read(cx)
+                    .selection_adapter
+                    .is_part_of_window_selection(cx)
+                && !state
+                    .read(cx)
+                    .selection_adapter
+                    .has_selection_snapshot(cx)
+                && state.read(cx).pending_reveal.is_none();
         }
-        GlobalState::global(cx).pop_text_view_state();
+
+        if !skip_paint {
+            GlobalState::global(cx).push_text_view_state(state.clone());
+            if let Some(clip_bottom) = prepaint.clip_bottom {
+                // Snap the `max_lines` clip to the last whole line that fits, so a
+                // line of glyphs is never cut in half.
+                let mask = ContentMask {
+                    bounds: Bounds::from_corners(
+                        bounds.origin,
+                        point(bounds.right(), clip_bottom),
+                    ),
+                };
+                window.with_content_mask(Some(mask), |window| {
+                    request_layout.element.paint(window, cx);
+                });
+            } else {
+                request_layout.element.paint(window, cx);
+            }
+            GlobalState::global(cx).pop_text_view_state();
+        }
 
         // Every list has scrolled by now, so the line of a reveal is where
         // it ends up this frame.
@@ -3538,6 +3569,203 @@ mod tests {
             "list content total jittered while scrolling: min={min} max={max} totals={totals:?}"
         );
     }
+
+    /// HERDR: how many times a math plugin's inline canvas painted. Culling
+    /// tests assert this stays at zero while the text view is offscreen.
+    fn counting_math_plugin(
+        counter: Arc<AtomicUsize>,
+    ) -> crate::text::markdown_ext::TestInlinePlugin {
+        crate::text::markdown_ext::TestInlinePlugin::new("math")
+            .parse_with(|node, _| {
+                let markdown::mdast::Node::InlineMath(math) = node else {
+                    return None;
+                };
+                Some(
+                    crate::text::MarkdownNode::new("math", ()).text(math.value.clone()),
+                )
+            })
+            .render_with(move |_, _, _window, _cx| {
+                let paints = counter.clone();
+                Some(crate::text::InlineElement::new(
+                    gpui::canvas(
+                        |_, _, _| {},
+                        move |_, _, _, _| {
+                            paints.fetch_add(1, Ordering::Relaxed);
+                        },
+                    )
+                    .w(px(24.))
+                    .h(px(24.)),
+                ))
+            })
+    }
+
+    fn counting_math_view(
+        cx: &mut gpui::App,
+        source: &str,
+    ) -> Entity<TextViewState> {
+        cx.new(|cx| {
+            let mut view = TextViewState::markdown(source, cx);
+            view.set_selectable(true, cx);
+            view
+        })
+    }
+
+    struct OffscreenCullRoot {
+        visible: Entity<TextViewState>,
+        offscreen: Entity<TextViewState>,
+        visible_paints: Arc<AtomicUsize>,
+        offscreen_paints: Arc<AtomicUsize>,
+    }
+
+    impl Render for OffscreenCullRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(crate::TextSelectionLayer)
+                .child(
+                    TextView::new(&self.visible)
+                        .selection_format(crate::text::SelectionFormat::Plain)
+                        .plugin(counting_math_plugin(self.visible_paints.clone())),
+                )
+                .child(
+                    TextView::new(&self.offscreen)
+                        .selection_format(crate::text::SelectionFormat::Plain)
+                        .plugin(counting_math_plugin(self.offscreen_paints.clone()))
+                        .ml(px(2500.)),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn offscreen_text_view_skips_paint_until_selection_activity(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let visible_paints = Arc::new(AtomicUsize::new(0));
+        let offscreen_paints = Arc::new(AtomicUsize::new(0));
+        let visible_view = cx.update(|cx| counting_math_view(cx, "$visible$ marker"));
+        let offscreen_view = cx.update(|cx| counting_math_view(cx, "$offscreen$ marker"));
+        let (root, cx) = cx.add_window_view(|_, _| OffscreenCullRoot {
+            visible: visible_view.clone(),
+            offscreen: offscreen_view.clone(),
+            visible_paints: visible_paints.clone(),
+            offscreen_paints: offscreen_paints.clone(),
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let visible = visible_paints.load(Ordering::Relaxed);
+        assert!(visible > 0, "the visible text view must paint");
+        assert_eq!(
+            offscreen_paints.load(Ordering::Relaxed),
+            0,
+            "a text view wholly outside the content mask must not paint"
+        );
+
+        // Select-all is selection activity: the offscreen text view keeps
+        // painting so its selection and copy stay complete.
+        offscreen_view.update(cx, |view, cx| view.select_all(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            offscreen_paints.load(Ordering::Relaxed) > 0,
+            "select-all must keep an offscreen text view painting"
+        );
+        assert_eq!(
+            offscreen_view
+                .read_with(cx, |view, _| view.selected_text())
+                .trim(),
+            "offscreen marker",
+            "select-all copy must cover an offscreen text view"
+        );
+        let _ = root;
+    }
+
+    struct ClippedCullRoot {
+        view: Entity<TextViewState>,
+        paints: Arc<AtomicUsize>,
+        height: Pixels,
+    }
+
+    impl Render for ClippedCullRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(300.))
+                .child(crate::TextSelectionLayer)
+                .child(
+                    div().overflow_hidden().h(self.height).child(
+                        TextView::new(&self.view)
+                            .selection_format(crate::text::SelectionFormat::Plain)
+                            .plugin(counting_math_plugin(self.paints.clone())),
+                    ),
+                )
+        }
+    }
+
+    fn clipped_cull_source() -> String {
+        let mut paragraphs = (1..=12)
+            .map(|index| format!("alpha paragraph {index}"))
+            .collect::<Vec<_>>();
+        paragraphs.push("tail paragraph $tail$".to_string());
+        paragraphs.join("\n\n")
+    }
+
+    #[gpui::test]
+    fn below_fold_content_keeps_select_all_copy_complete(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let paints = Arc::new(AtomicUsize::new(0));
+        let view = cx.update(|cx| counting_math_view(cx, &clipped_cull_source()));
+        let (root, cx) = cx.add_window_view(|_, _| ClippedCullRoot {
+            view: view.clone(),
+            paints: paints.clone(),
+            height: px(60.),
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert_eq!(
+            paints.load(Ordering::Relaxed),
+            0,
+            "the canvas below the fold must be culled"
+        );
+
+        // Ctrl+A selects everything, including the clipped tail; the copy
+        // must keep the below-fold glyphs.
+        view.update(cx, |view, cx| view.select_all(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            paints.load(Ordering::Relaxed) > 0,
+            "select-all must keep below-fold content painting"
+        );
+        let selected = view.read_with(cx, |view, _| view.selected_text());
+        assert!(
+            selected.contains("alpha paragraph 1") && selected.contains("tail paragraph"),
+            "select-all copy must cover content below the fold: {selected:?}"
+        );
+
+        // Growing the clip brings the retained tail back into view; it must
+        // paint again from the retained layout, without reshaping.
+        paints.store(0, Ordering::Relaxed);
+        view.update(cx, |view, cx| {
+            view.select_all(cx);
+            cx.notify();
+        });
+        root.update(cx, |root, cx| {
+            root.height = px(600.);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            paints.load(Ordering::Relaxed) > 0,
+            "content scrolled back into view must paint again"
+        );
+        let selected = view.read_with(cx, |view, _| view.selected_text());
+        assert!(
+            selected.contains("tail paragraph"),
+            "selection must survive the offscreen-to-visible cycle: {selected:?}"
+        );
+    }
+
 }
 
 // HERDR: HTML paragraphs carry no source spans; two inline flows in one HTML
