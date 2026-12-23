@@ -5316,18 +5316,24 @@ export default class Peek extends View {
         if (isMathLang(block.lang)) {
           return this.renderMathBlock(t, key, block, mono, mdOpts);
         }
-        const fence = fenceFor(block.code);
-        const fenced = `${fence}\n${block.code}\n${fence}`;
+        // HERDR: build only the representation this block renders.
         const wrapped = Boolean(this.wrappedCodes?.[key]);
-        const codeLines = String(block.code ?? "").replace(/\r\n/g, "\n").split("\n");
-        const wrappedChunks = [];
-        for (let i = 0; i < codeLines.length; i += CODE_WRAP_CHUNK_LINES) {
-          wrappedChunks.push(
-            codeLines
-              .slice(i, i + CODE_WRAP_CHUNK_LINES)
-              .map((line) => preserveIndentForWrap(line))
-              .join("\n"),
-          );
+        let fenced = null;
+        let wrappedChunks = null;
+        if (wrapped) {
+          const codeLines = String(block.code ?? "").replace(/\r\n/g, "\n").split("\n");
+          wrappedChunks = [];
+          for (let i = 0; i < codeLines.length; i += CODE_WRAP_CHUNK_LINES) {
+            wrappedChunks.push(
+              codeLines
+                .slice(i, i + CODE_WRAP_CHUNK_LINES)
+                .map((line) => preserveIndentForWrap(line))
+                .join("\n"),
+            );
+          }
+        } else {
+          const fence = fenceFor(block.code);
+          fenced = `${fence}\n${block.code}\n${fence}`;
         }
         return v_flex()
           .id(`acp-codecard-${key}`)
