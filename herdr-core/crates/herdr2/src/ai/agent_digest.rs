@@ -611,9 +611,9 @@ pub fn build_deterministic_acp_digest(
     let mut task_hint =
         if !latest_substantive_user.is_empty() { latest_substantive_user.clone() } else { initial_task_hint.clone() };
     if task_hint.is_empty()
-        && let Some(et) = existing_title.map(str::trim).filter(|s| !s.is_empty())
+        && let Some(et) = existing_title.and_then(|s| sanitize_semantic_title(Some(s), None))
     {
-        task_hint = et.to_string();
+        task_hint = et;
     }
 
     let recent_substantive_slice: Vec<&str> =
@@ -628,7 +628,7 @@ pub fn build_deterministic_acp_digest(
     let semantic_title =
         clean_bounded((!latest_substantive_user.is_empty()).then_some(latest_substantive_user.as_str()), 22)
             .and_then(|s| sanitize_semantic_title(Some(&s), None))
-            .or_else(|| existing_title.and_then(|s| clean_bounded(Some(s), 24)))
+            .or_else(|| existing_title.and_then(|s| sanitize_semantic_title(Some(s), None)))
             .or_else(|| {
                 clean_bounded((!task_hint.is_empty()).then_some(task_hint.as_str()), 22)
                     .and_then(|s| sanitize_semantic_title(Some(&s), None))
@@ -805,18 +805,27 @@ fn is_auto_program_label(lower: &str) -> bool {
             | "claude-code"
             | "codex"
             | "antigravity"
+            | "antigravity cli"
+            | "antigravity-cli"
             | "agy"
             | "agy.real"
             | "opencode"
             | "cursor"
             | "cursor-agent"
             | "pi"
+            | "pig"
             | "omp"
             | "oh-my-pi"
             | "kimi"
+            | "kimi code"
             | "kimi-code"
+            | "kimi-cli"
             | "qwen"
+            | "qwen code"
             | "qwen-code"
+            | "gemini"
+            | "gemini cli"
+            | "gemini-cli"
             | "kiro"
             | "kiro-cli"
             | "qoder"
@@ -827,6 +836,7 @@ fn is_auto_program_label(lower: &str) -> bool {
             | "qoder-cli-cn"
             | "qoder cn"
             | "copilot"
+            | "github copilot"
             | "github-copilot"
             | "amp"
             | "grok"
@@ -835,19 +845,65 @@ fn is_auto_program_label(lower: &str) -> bool {
             | "crush"
             | "dsh"
             | "dsh-tui"
+            | "deepseek"
+            | "deepseek harness"
             | "zcode"
             | "zcode-cli"
             | "trae"
+            | "trae cli"
             | "traecli"
             | "traex"
             | "trae-cli"
+            | "mastra code"
+            | "mastracode"
+            | "command code"
+            | "command-code"
+            | "prime"
+            | "prime-agent"
+            | "empryo"
+            | "muse"
+            | "ollama"
+            | "codebuddy"
+            | "codebuddy-code"
+            | "codebuddy-cli"
+            | "cbc"
             | "glm"
             | "agent"
     )
 }
 
+fn is_startup_session_boilerplate(lower: &str) -> bool {
+    let trimmed = lower.trim().trim_end_matches(['.', '…', ':', '!', '?', ' ', '。', '！', '？']);
+    if matches!(
+        trimmed,
+        "会话启动"
+            | "启动会话"
+            | "会话已启动"
+            | "session start"
+            | "session started"
+            | "starting session"
+            | "starting new session"
+            | "session starting"
+    ) {
+        return true;
+    }
+    for suffix in ["会话启动", "启动会话", "会话已启动", "session start", "session started", "starting session"]
+    {
+        if let Some(prefix) = trimmed.strip_suffix(suffix) {
+            let prefix = prefix.trim().trim_end_matches(['·', '-', ':', '|', '—', '–', ' ', ',', '，']);
+            if prefix.is_empty() || is_auto_program_label(prefix) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn is_transient_status_or_tool_label(lower: &str) -> bool {
     let trimmed = lower.trim().trim_end_matches(['.', '…', ':', ' ']);
+    if is_startup_session_boilerplate(trimmed) {
+        return true;
+    }
     matches!(
         trimmed,
         "thinking"
@@ -955,8 +1011,8 @@ fn is_launch_command_title(lower: &str, program: Option<&str>) -> bool {
 /// Filters out generic program names, status words, bare slash commands, or empty placeholders
 /// so neither deterministic fallbacks nor small Nano models can emit meaningless agent titles.
 pub(crate) fn sanitize_semantic_title(raw: Option<&str>, program: Option<&str>) -> Option<String> {
-    let cleaned = clean_bounded(raw, 24)?;
-    let lower = cleaned.to_ascii_lowercase();
+    let full = clean_bounded(raw, 512)?;
+    let lower = full.to_ascii_lowercase();
     if is_auto_program_label(&lower) || is_transient_status_or_tool_label(&lower) {
         return None;
     }
@@ -968,15 +1024,15 @@ pub(crate) fn sanitize_semantic_title(raw: Option<&str>, program: Option<&str>) 
     if is_launch_command_title(&lower, program) {
         return None;
     }
-    if let Some((cmd, rest)) = split_leading_slash_command(&cleaned)
+    if let Some((cmd, rest)) = split_leading_slash_command(&full)
         && (rest.is_empty() || is_meta_slash_command(cmd))
     {
         return None;
     }
-    if is_followup_meta_prompt(&cleaned) {
+    if is_followup_meta_prompt(&full) {
         return None;
     }
-    Some(cleaned)
+    clean_bounded(Some(&full), 24)
 }
 
 pub(crate) fn clean_telling_osc_title(raw: Option<&str>, program: Option<&str>) -> Option<String> {
@@ -995,12 +1051,41 @@ pub(crate) fn clean_telling_osc_title(raw: Option<&str>, program: Option<&str>) 
     {
         return None;
     }
-    let cleaned = stripped_glyphs
+    let raw_cleaned = stripped_glyphs
         .strip_prefix("[ ! ] ")
         .or_else(|| stripped_glyphs.strip_prefix("[ . ] "))
         .unwrap_or(stripped_glyphs)
         .trim();
+    if raw_cleaned.is_empty() || raw_cleaned.contains('@') {
+        return None;
+    }
+    // Strip a leading "<AutoProgram> · " / "<AutoProgram> - " prefix so task text isn't
+    // truncated by an 18-char program label and the real task title survives the 24-char cap.
+    let mut cleaned = raw_cleaned.to_string();
+    for sep in [" · ", " - "] {
+        if let Some((prefix, rest)) = raw_cleaned.split_once(sep) {
+            let prefix_lower = prefix.trim().to_ascii_lowercase();
+            let program_lower = program.map(str::trim).map(str::to_ascii_lowercase).filter(|s| !s.is_empty());
+            if !rest.trim().is_empty()
+                && (is_auto_program_label(&prefix_lower)
+                    || program_lower.as_deref() == Some(prefix_lower.as_str())
+                    || crate::providers::canonical_agent_key(&prefix_lower).is_some())
+            {
+                cleaned = rest.trim().to_string();
+                break;
+            }
+        }
+    }
     if cleaned.is_empty() || cleaned.contains('@') {
+        return None;
+    }
+    if cleaned.starts_with("~/")
+        || cleaned.starts_with('/')
+        || (cleaned.len() >= 3
+            && cleaned.as_bytes()[0].is_ascii_alphabetic()
+            && cleaned.as_bytes()[1] == b':'
+            && cleaned.as_bytes()[2] == b'\\')
+    {
         return None;
     }
     let lower = cleaned.to_ascii_lowercase();
@@ -1015,7 +1100,7 @@ pub(crate) fn clean_telling_osc_title(raw: Option<&str>, program: Option<&str>) 
     {
         return None;
     }
-    clean_bounded(Some(cleaned), 24)
+    clean_bounded(Some(&cleaned), 24)
 }
 
 /// Fallback deterministic digest from raw terminal screen text when a CLI agent has no structured
@@ -1033,16 +1118,35 @@ pub fn build_deterministic_screen_digest_with_title(
     live_title: Option<&str>,
     program: Option<&str>,
 ) -> DeterministicDigest {
+    build_deterministic_screen_digest_with_signals(screen_text, existing_title, live_title, None, program, 0)
+}
+
+/// Extended screen fallback: also considers OSC 7501 `status_title` (preferred after tell
+/// `live_title`) and the terminal `turn` so CLIs without structured transcripts unlock title
+/// re-evaluation after each completed turn while same-turn scrolling stays stable.
+pub fn build_deterministic_screen_digest_with_signals(
+    screen_text: &str,
+    existing_title: Option<&str>,
+    live_title: Option<&str>,
+    status_title: Option<&str>,
+    program: Option<&str>,
+    turn: u64,
+) -> DeterministicDigest {
     let cleaned = strip_and_dedup_lines(screen_text, 16, 120, 1100);
     let recent_steps: Vec<String> =
         cleaned.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| format!("screen: {l}")).collect();
     let telling_live = clean_telling_osc_title(live_title, program);
-    let semantic_title = telling_live.clone().or_else(|| existing_title.and_then(|s| clean_bounded(Some(s), 24)));
-    let task_hint = telling_live.clone().unwrap_or_else(|| existing_title.unwrap_or("").trim().to_string());
-    // Anchor on the telling OSC title when present; otherwise use a single stable `"screen:init"`
-    // anchor so subsequent log/diff scrolling never churns an already-synthesized title.
+    let telling_status = if telling_live.is_none() { clean_telling_osc_title(status_title, program) } else { None };
+    let telling = telling_live.clone().or(telling_status.clone());
+    let existing_clean = existing_title.and_then(|s| sanitize_semantic_title(Some(s), program));
+    let semantic_title = telling.clone().or_else(|| existing_clean.clone());
+    let task_hint = telling.or(existing_clean).unwrap_or_default();
     let title_intent_fp = if let Some(ref osc) = telling_live {
         format!("osc:{}", fingerprint_hex(&[&osc.to_ascii_lowercase()]))
+    } else if let Some(ref status) = telling_status {
+        format!("status:{}", fingerprint_hex(&[&status.to_ascii_lowercase()]))
+    } else if turn > 0 {
+        format!("screen:turn:{turn}")
     } else if !recent_steps.is_empty() {
         "screen:init".to_string()
     } else {
@@ -1058,6 +1162,20 @@ pub fn build_deterministic_screen_digest_with_title(
         title_intent_fp,
         from_transcript: false,
     }
+}
+
+/// True when the deterministic digest carries a title authority derived from a transcript or a
+/// telling OSC/status title (not an inherited raw screen guess).
+pub(crate) fn deterministic_title_is_authoritative(det: &DeterministicDigest) -> bool {
+    det.semantic_title.is_some()
+        && (det.from_transcript
+            || det.title_intent_fp.starts_with("osc:")
+            || det.title_intent_fp.starts_with("status:"))
+}
+
+/// True when `raw` survives semantic-title sanitization (filters boilerplate/program/status words).
+pub(crate) fn title_is_valid(raw: &str) -> bool {
+    sanitize_semantic_title(Some(raw), None).is_some()
 }
 
 /// Refines a deterministic agent digest using the shared Core AI runtime (`op = "agent_digest"`).
@@ -1086,15 +1204,12 @@ pub async fn refine_agent_digest_with_lock(
     language: Option<&str>,
     lock_title: bool,
 ) -> AgentDigestResult {
-    let existing = existing_title.map(str::trim).filter(|s| !s.is_empty());
+    let existing = existing_title
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && sanitize_semantic_title(Some(s), Some(program)).is_some());
     let locked_existing = (lock_title).then_some(existing).flatten().map(str::to_string);
-    let fallback_title = locked_existing.clone().or_else(|| {
-        if existing.is_some() && !det.from_transcript {
-            existing.map(str::to_string)
-        } else {
-            det.semantic_title.clone()
-        }
-    });
+    let fallback_title =
+        locked_existing.clone().or_else(|| det.semantic_title.clone().or_else(|| existing.map(str::to_string)));
     let fallback = AgentDigestResult {
         address: address.to_string(),
         semantic_title: fallback_title,
@@ -1115,7 +1230,10 @@ pub async fn refine_agent_digest_with_lock(
     let lang = resolve_digest_lang(ai, language, existing, det);
     let numbered_user_turns: Vec<String> =
         det.recent_user_turns.iter().enumerate().map(|(i, u)| format!("{}. {u}", i + 1)).collect();
-    let initial_task = (!det.initial_task_hint.is_empty()
+    let substantive_turns = det.recent_user_turns.iter().filter(|t| !is_followup_meta_prompt(t)).count();
+    let include_initial_task = lock_title || substantive_turns <= 1;
+    let initial_task = (include_initial_task
+        && !det.initial_task_hint.is_empty()
         && det.recent_user_turns.first().map(String::as_str) != Some(det.initial_task_hint.as_str()))
     .then(|| strip_and_dedup_lines(&det.initial_task_hint, 1, 140, 140))
     .filter(|s| !s.is_empty());
@@ -1181,8 +1299,8 @@ pub async fn refine_agent_digest_with_lock(
         Some(locked)
     } else {
         sanitize_semantic_title(parsed["semantic_title"].as_str(), Some(program))
+            .or_else(|| fallback.semantic_title.clone())
             .or_else(|| existing.map(str::to_string))
-            .or(fallback.semantic_title)
     };
     let micro_summary = clean_bounded(parsed["micro_summary"].as_str(), 92).or(fallback.micro_summary);
     AgentDigestResult {
@@ -1217,142 +1335,5 @@ fn resolve_digest_lang(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn entries_prefer_zh_does_not_flip_on_many_english_tool_calls() {
-        let mut entries = vec![Entry::User {
-            turn: 1,
-            from: None,
-            text: "帮我修复智能体清单名字总是变的问题".into(),
-            attachments: vec![],
-            ts_ms: 10,
-        }];
-        for i in 0..20 {
-            entries.push(Entry::ToolCall {
-                turn: 1,
-                id: format!("tc-{i}"),
-                title: format!("read_file src/module_{i}.rs"),
-                tool_kind: Some("read".into()),
-                status: "completed".into(),
-                detail: None,
-                attachments: vec![],
-                ts_ms: 20 + i as u64,
-            });
-        }
-        assert!(entries_prefer_zh(&entries), "20 English tool calls must not flip Chinese session to English");
-    }
-
-    #[test]
-    fn slash_commands_and_short_followups_are_treated_as_meta_prompts() {
-        for meta in [
-            "/compact",
-            "/clear",
-            "/status",
-            "/model sonnet",
-            "1",
-            "2",
-            "方案一",
-            "选A",
-            "好的，继续",
-            "还是报错",
-            "再跑一下单测",
-            "提交并推送",
-            "fix it",
-            "still failing",
-            "option 2",
-        ] {
-            assert!(is_followup_meta_prompt(meta), "expected meta prompt: {meta}");
-        }
-        assert!(!is_followup_meta_prompt("修复智能体清单命名频繁变动"));
-        assert!(!is_followup_meta_prompt("/plan 修复侧边栏命名抖动"));
-        assert_eq!(first_meaningful_line("/plan 修复侧边栏命名抖动").as_deref(), Some("修复侧边栏命名抖动"));
-    }
-
-    #[test]
-    fn title_intent_fp_stays_stable_across_tool_calls_status_and_meta_followups() {
-        let base = vec![Entry::User {
-            turn: 1,
-            from: None,
-            text: "修复登录接口超时重试逻辑".into(),
-            attachments: vec![],
-            ts_ms: 10,
-        }];
-        let d1 = build_deterministic_acp_digest("working", 1, None, &base, None, true);
-        assert!(d1.from_transcript);
-        assert!(!d1.title_intent_fp.is_empty());
-
-        let mut with_tools_and_meta = base;
-        with_tools_and_meta.push(Entry::ToolCall {
-            turn: 1,
-            id: "tc1".into(),
-            title: "cargo test --locked".into(),
-            tool_kind: Some("execute".into()),
-            status: "completed".into(),
-            detail: None,
-            attachments: vec![],
-            ts_ms: 20,
-        });
-        with_tools_and_meta.push(Entry::Assistant {
-            turn: 1,
-            text: "已修改重试超时并跑过测试".into(),
-            attachments: vec![],
-            ts_ms: 30,
-        });
-        with_tools_and_meta.push(Entry::User {
-            turn: 2,
-            from: None,
-            text: "编译安装最新版".into(),
-            attachments: vec![],
-            ts_ms: 40,
-        });
-        with_tools_and_meta.push(Entry::User {
-            turn: 3,
-            from: None,
-            text: "/compact".into(),
-            attachments: vec![],
-            ts_ms: 50,
-        });
-        let d2 = build_deterministic_acp_digest("idle", 3, None, &with_tools_and_meta, Some("修复登录超时"), true);
-        assert_eq!(d1.title_intent_fp, d2.title_intent_fp, "tools/status/meta followups must not change intent fp");
-
-        let mut new_topic = with_tools_and_meta;
-        new_topic.push(Entry::User {
-            turn: 4,
-            from: None,
-            text: "重构右侧文件树搜索高亮".into(),
-            attachments: vec![],
-            ts_ms: 60,
-        });
-        let d3 = build_deterministic_acp_digest("working", 4, None, &new_topic, Some("修复登录超时"), true);
-        assert_ne!(d1.title_intent_fp, d3.title_intent_fp, "new substantive user turn must advance intent fp");
-    }
-
-    #[test]
-    fn sanitize_and_osc_title_filter_transient_status_and_tool_names() {
-        for bad in ["Thinking...", "Working", "空闲中", "等待输入", "Claude Code", "/compact", "cargo", "node"] {
-            assert_eq!(sanitize_semantic_title(Some(bad), Some("claude")), None, "must reject noisy title: {bad}");
-            assert_eq!(clean_telling_osc_title(Some(bad), Some("claude")), None, "must reject noisy osc: {bad}");
-        }
-        assert_eq!(sanitize_semantic_title(Some("修复侧边栏命名"), Some("claude")).as_deref(), Some("修复侧边栏命名"));
-        assert_eq!(
-            clean_telling_osc_title(Some("✳ 修复左侧名称同步"), Some("claude")).as_deref(),
-            Some("修复左侧名称同步")
-        );
-    }
-
-    #[test]
-    fn strips_handoff_envelope_from_user_prompt_before_extracting_title() {
-        let entries = vec![Entry::User {
-            turn: 1,
-            from: None,
-            text: "<herdr2-handoff kind=\"handoff\" from=\"a1\">\nmeta block\n</herdr2-handoff>\n\n排查智能体名字不准的问题"
-                .into(),
-            attachments: vec![],
-            ts_ms: 10,
-        }];
-        let d = build_deterministic_acp_digest("working", 1, None, &entries, None, true);
-        assert_eq!(d.semantic_title.as_deref(), Some("排查智能体名字不准的问题"));
-    }
-}
+#[path = "agent_digest_tests.rs"]
+mod tests;

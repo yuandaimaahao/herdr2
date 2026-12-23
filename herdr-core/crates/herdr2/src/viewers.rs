@@ -290,6 +290,7 @@ impl Core {
     }
 
     pub fn pty_status_changed(&self, st: &mut State, id: u32, change: crate::status::Change) {
+        let status_title_changed = change.status_title_changed;
         let t = st.pty_reg.terminals.get_mut(&id).expect("reported terminal");
         let first_task_finished = t.first_task_turn.is_some_and(|turn| {
             t.turn > turn
@@ -337,7 +338,7 @@ impl Core {
             st.pty_reg.terminals.get(&id).is_some_and(|t| t.turn > 0 && t.semantic_title.is_none());
         let is_working =
             st.pty_reg.terminals.get(&id).and_then(|t| t.status.as_ref()).is_some_and(|s| s.state == "working");
-        if is_live && (change.turn_ended || change.stuck || first_task_finished) {
+        if is_live && (change.turn_ended || change.stuck || first_task_finished || status_title_changed) {
             self.spawn_pty_digest_ai_locked(st, id, std::time::Duration::from_secs(4), None);
         } else if is_live && change.status && (needs_initial_title || is_working) {
             self.spawn_pty_digest_ai_locked(st, id, std::time::Duration::from_secs(5), None);

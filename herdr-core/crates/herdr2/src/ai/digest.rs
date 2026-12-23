@@ -3,10 +3,14 @@
 
 pub use super::agent_digest::{
     AgentDigestResult, DeterministicDigest, SummarizeAgentParams, build_deterministic_acp_digest,
-    build_deterministic_screen_digest, build_deterministic_screen_digest_with_title, entries_prefer_zh, has_cjk,
-    refine_agent_digest, refine_agent_digest_with_lock, strip_h2_envelope,
+    build_deterministic_screen_digest, build_deterministic_screen_digest_with_signals,
+    build_deterministic_screen_digest_with_title, entries_prefer_zh, has_cjk, refine_agent_digest,
+    refine_agent_digest_with_lock, strip_h2_envelope,
 };
-pub(crate) use super::agent_digest::{DIGEST_TIMEOUT, clean_bounded, is_followup_meta_prompt};
+pub(crate) use super::agent_digest::{
+    DIGEST_TIMEOUT, clean_bounded, deterministic_title_is_authoritative, is_followup_meta_prompt,
+    sanitize_semantic_title, title_is_valid,
+};
 
 use super::client::extract_json_object;
 use super::compact::{fingerprint_hex, strip_and_dedup_lines};

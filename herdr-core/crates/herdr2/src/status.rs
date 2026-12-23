@@ -193,6 +193,8 @@ pub struct Change {
     pub turn_ended: bool,
     /// It just got stuck: blocked on the user or errored (wasn't that before).
     pub stuck: bool,
+    /// The root OSC 7501 status title changed to a new non-empty value.
+    pub status_title_changed: bool,
 }
 
 fn working<T: StatusTarget>(a: &T) -> bool {
@@ -241,6 +243,7 @@ fn stamp<T: StatusTarget>(a: &mut T, was: Option<String>) {
 fn apply_target<T: StatusTarget>(a: &mut T, r: &StatusReport) -> Change {
     let (was_working, was_word) = (working(a), word(a));
     let was = stuck(a).map(String::from);
+    let was_title = a.status().map(|s| s.title.clone()).unwrap_or_default();
     a.set_reported();
     if r.state == "clear" {
         if r.id.is_empty() {
@@ -262,11 +265,13 @@ fn apply_target<T: StatusTarget>(a: &mut T, r: &StatusReport) -> Change {
         a.records_mut().insert(r.id.clone(), Status::from(r));
     }
     stamp(a, was_word);
+    let now_title = a.status().map(|s| s.title.clone()).unwrap_or_default();
     Change {
         status: true,
         root_report: r.id.is_empty(),
         turn_ended: end_turn(a, was_working),
         stuck: stuck(a).is_some() && stuck(a) != was.as_deref(),
+        status_title_changed: !now_title.trim().is_empty() && now_title != was_title,
     }
 }
 
@@ -1147,5 +1152,30 @@ mod tests {
             .unwrap();
         let cur_t = reg.terminals.get_mut(&cur_id).unwrap();
         assert_eq!(normalize_terminal_reported_app(cur_t, "grok"), "cursor");
+    }
+
+    #[test]
+    fn status_title_change_is_reported_only_for_new_non_empty_title() {
+        let mut reg = crate::terminals::Registry::default();
+        let id = reg
+            .create(
+                crate::terminals::NewTerminal { argv: vec!["agy".into()], cwd: "/".into(), ..Default::default() },
+                0,
+            )
+            .unwrap();
+        let t = reg.terminals.get_mut(&id).unwrap();
+        let report = |state: &'static str, title: &str| ghostty_vt::StatusReport {
+            state,
+            kind: None,
+            progress: None,
+            id: String::new(),
+            app: "agy".into(),
+            title: title.into(),
+            message: String::new(),
+        };
+        assert!(apply_terminal(t, &report("working", "任务一")).status_title_changed);
+        assert!(!apply_terminal(t, &report("working", "任务一")).status_title_changed);
+        assert!(apply_terminal(t, &report("working", "任务二")).status_title_changed);
+        assert!(!apply_terminal(t, &report("idle", "")).status_title_changed);
     }
 }
