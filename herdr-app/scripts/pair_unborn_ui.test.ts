@@ -167,6 +167,34 @@ async function mountDialog(kind: "no_commits" | "not_git_repo", language = "en")
   return { dialog, cx, node, notices, overlays, runs, h2Calls };
 }
 
+describe("bindFailureState unsupported-Core detection", () => {
+  const en = (s: string) => s;
+
+  test("clap flag rejection becomes the unsupported-Core message", async () => {
+    const { bindFailureState } = await loadErrorCard();
+    const failure = bindFailureState(
+      { message: "error: unexpected argument '--init-empty-commit' found" },
+      { initEmptyCommit: true, tr: en },
+    );
+    expect(failure.issue).toBeNull();
+    expect(failure.message).toContain("does not support --init-empty-commit yet");
+  });
+
+  test("a real empty-initial-commit failure whose hint mentions the flag keeps its own error", async () => {
+    const { bindFailureState } = await loadErrorCard();
+    const failure = bindFailureState(
+      {
+        message: "Pair requires an isolated Git worktree, but the bound cwd /repo cannot be isolated: failed creating an empty initial commit: git commit failed: MERGE_HEAD exists",
+        hint: "make an initial commit in the bound repository, or re-run `h2 pair bind --init-empty-commit` to create an empty root commit, then retry",
+      },
+      { initEmptyCommit: true, tr: en },
+    );
+    expect(failure.issue).toBeNull();
+    expect(failure.message).not.toContain("does not support");
+    expect(failure.message).toContain("MERGE_HEAD");
+  });
+});
+
 describe("Pair dialog isolation recovery card", () => {
   test("no_commits shows both buttons and empty-init binds with --init-empty-commit --on", async () => {
     const { dialog, cx, node, h2Calls, notices } = await mountDialog("no_commits", "zh-CN");

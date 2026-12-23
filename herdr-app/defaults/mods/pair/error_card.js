@@ -13,7 +13,10 @@ export function bindIsolationGuidance(issue, d, tr = localTr) {
   return pairIsolationGuidance(issue, { cwd: d?.mainCwd, mainLabel: d?.mainFull, tr: pickTr(tr) });
 }
 
-const UNKNOWN_FLAG_RE = /init-empty-commit|unexpected argument|unknown (argument|flag)/i;
+// Only an actual CLI/RPC flag rejection counts (e.g. clap's "unexpected argument '--init-empty-commit'
+// found"). A real `empty_initial_commit` failure *mentions* the flag in its Core hint
+// ("re-run `h2 pair bind --init-empty-commit`"), so match the wording against `msg` alone.
+const UNKNOWN_FLAG_RE = /unexpected argument|unknown (argument|flag|option)|unrecognized (option|argument|flag)/i;
 
 /**
  * Turns a thrown `callPair` error (or a bind result's `lastError`) into the dialog's error
@@ -25,7 +28,7 @@ export function bindFailureState(e, opts = {}) {
   const msg = String(e?.message || e || "");
   const hint = String(e?.hint || "").trim();
   const issue = classifyPairIsolationError(`${msg} ${hint}`);
-  if (opts.initEmptyCommit && !issue && UNKNOWN_FLAG_RE.test(`${msg} ${hint}`)) {
+  if (opts.initEmptyCommit && !issue && UNKNOWN_FLAG_RE.test(msg)) {
     return {
       issue: null,
       message: tr(
