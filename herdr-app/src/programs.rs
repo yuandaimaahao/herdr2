@@ -515,12 +515,38 @@ fn find_agent_in_path<'a>(t: &'a Table, path: &str) -> Option<(&'a str, &'a Entr
     None
 }
 
+fn unwrap_bwrap_argv(argv: &[String]) -> Option<Vec<String>> {
+    let start = argv.iter().position(|a| base(a).eq_ignore_ascii_case("bwrap"))?;
+    let rest = &argv[start + 1..];
+    let sep = rest.iter().position(|a| a == "--")?;
+    let mut i = sep + 1;
+    while i < rest.len() {
+        let token = rest[i].as_str();
+        if token.is_empty() || token.starts_with('-') || token.contains('=') {
+            i += 1;
+            continue;
+        }
+        if base(token).eq_ignore_ascii_case("env") {
+            i += 1;
+            while i < rest.len() && (rest[i].contains('=') || rest[i].starts_with('-')) {
+                i += 1;
+            }
+            continue;
+        }
+        break;
+    }
+    (i < rest.len()).then(|| rest[i..].to_vec())
+}
+
 fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
     if let Some(app) = app.filter(|a| !a.is_empty()) {
         return match find_with_real(t, app) {
             Some((key, e)) => shown(key, e, None, false, true),
             None => shown("agent", t.programs.get("agent").unwrap_or(&Entry::default()), Some(app), false, true),
         };
+    }
+    if let Some(inner) = unwrap_bwrap_argv(argv) {
+        return resolve(t, None, &inner);
     }
     // The app starts commands in the person's shell: `zsh -ic '"$@"; exec "$0" -i' zsh <cmd>...`,
     // or fish's `command $argv[2..]; exec $argv[1] -i`; on macOS both as login shells (`-lic`, `-li`).

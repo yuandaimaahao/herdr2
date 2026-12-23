@@ -12,6 +12,7 @@ mod pair_temp_worktree_close;
 mod panes_and_models;
 mod space_auto_close;
 mod spaces_and_pair;
+mod status_digests;
 mod vm_recovery;
 mod window_misc;
 mod worktree_last_agent_close;
