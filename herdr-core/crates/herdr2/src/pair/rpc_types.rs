@@ -89,6 +89,11 @@ pub struct PairBindParams {
     /// Also spawn the configured reviewer session immediately on bind (default false: reviewer spawns lazily on first review or when opened from UI).
     #[serde(default)]
     pub spawn_reviewer: bool,
+    /// Explicit opt-in: create an empty root commit in a verified unborn repository (fresh
+    /// `git init`, zero commits) so the isolated checkout can be prepared. Never runs
+    /// `git init`, never stages or commits existing files, and is a no-op once HEAD exists.
+    #[serde(default)]
+    pub init_empty_commit: bool,
     /// Enable an independent reviewer agent alongside the sub-agent (`--reviewer <AGENT>` shorthand).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer_enabled: Option<bool>,

@@ -1202,6 +1202,8 @@ mod cli;
 mod harness;
 #[path = "pair/integration.rs"]
 mod integration;
+#[path = "pair/unborn.rs"]
+mod unborn;
 
 #[path = "pair/lifecycle.rs"]
 mod lifecycle;

@@ -4,7 +4,20 @@
 // Props: { overlay, main }.
 
 import { taskUi } from "./task_ui.js";
-import { manualPairHint, isPairMainCapable, resolvePairUiState } from "@herdr/shared/pair.js";
+import { manualPairHint, isPairMainCapable, resolvePairUiState, classifyPairIsolationError } from "@herdr/shared/pair.js";
+import { renderPairIsolationCard, bindFailureState } from "./error_card.js";
+
+// `typeof` keeps these resolvable even when a test harness strips imports and injects no stub:
+// the dialog then falls back to the plain error banner instead of throwing on render.
+const classifyIssue = typeof classifyPairIsolationError === "function" ? classifyPairIsolationError : () => null;
+const renderIsolationCard = typeof renderPairIsolationCard === "function" ? renderPairIsolationCard : () => null;
+const bindFailure = typeof bindFailureState === "function"
+  ? bindFailureState
+  : (e) => {
+    const msg = String(e?.message || e || "");
+    const hint = String(e?.hint || "").trim();
+    return { issue: null, message: hint && !msg.includes(hint) ? `${msg}\n${hint}` : msg, toast: null };
+  };
 import { renderRollbackPreview } from "./rollback_ui.js";
 import { buildSubBindArgs, renderSubConfigFields } from "./form_ui.js";
 import { renderWorktreeAlerts } from "./worktrees_ui.js";
@@ -89,6 +102,7 @@ export default class PairDialog extends View {
     this._userEdited = false;
     this.busy = null;
     this.error = null;
+    this.isolationIssue = null;
     this.notice = null;
     this.bound = false;
     this.manualCliMain = false;
@@ -482,12 +496,13 @@ export default class PairDialog extends View {
     }
   }
 
-  async doBind(cx, saveMode = "bind") {
+  async doBind(cx, saveMode = "bind", opts = {}) {
     if (this.busy || this.manualCliMain || taskUi.unavailable(this.binding)) return;
     if ((saveMode === "bind" || !saveMode) && !this.mainLocal) return;
     if (this.loading && !this._statusPromise) return;
     this.busy = saveMode;
     this.error = null;
+    this.isolationIssue = null;
     this.notice = null;
     cx.notify();
     try {
@@ -519,9 +534,20 @@ export default class PairDialog extends View {
       } else {
         const bindArgs = ["bind", "--main", this.mainLocal, ...common];
         if (this.mainCwd) bindArgs.push("--cwd", this.mainCwd);
+        if (opts?.initEmptyCommit) bindArgs.push("--init-empty-commit");
         const res = await this.callPair(bindArgs, 60000);
         if (!res?.subAddr) {
-          this.error = String(res?.lastError || "").trim() || tr(
+          const lastError = String(res?.lastError || "").trim();
+          const failure = bindFailure({ message: lastError }, { cwd: this.mainCwd, mainLabel: this.mainFull, tr });
+          if (failure.issue) {
+            this.isolationIssue = failure.issue;
+            this.error = failure.message;
+            if (typeof notify === "function") {
+              notify({ title: tr("Pair Sub-Agent Not Started", "副手未能启动"), body: failure.toast || failure.message, level: "error" });
+            }
+            return;
+          }
+          this.error = lastError || tr(
             "Binding saved, but the sub-agent could not start because the isolated workspace is not ready.",
             "绑定已保存，但隔离工作区尚未就绪，Pair 未能启动。",
           );
@@ -562,10 +588,15 @@ export default class PairDialog extends View {
       }
       await this.refresh(cx);
     } catch (e) {
-      const msg = String(e?.message || e);
-      const hint = String(e?.hint || "").trim();
-      this.error = hint && !msg.includes(hint) ? `${msg}\n${hint}` : msg;
-      notify?.({ title: tr("Pair Bind Failed", "绑定 Pair 失败"), body: this.error, level: "error" });
+      const failure = bindFailure(e, {
+        initEmptyCommit: Boolean(opts?.initEmptyCommit),
+        cwd: this.mainCwd,
+        mainLabel: this.mainFull,
+        tr,
+      });
+      this.isolationIssue = failure.issue;
+      this.error = failure.message;
+      notify?.({ title: tr("Pair Bind Failed", "绑定 Pair 失败"), body: failure.toast || failure.message, level: "error" });
     } finally {
       this.busy = null;
       cx.notify();
@@ -873,6 +904,8 @@ export default class PairDialog extends View {
       || ((this.binding?.status === "error" || !this.binding?.subAddr)
         ? String(this.binding?.lastError || "").trim()
         : "");
+    const isolationIssue = this.isolationIssue || classifyIssue(errorBanner);
+    const plainErrorBanner = isolationIssue ? "" : errorBanner;
     const chromeH = 170 + (errorBanner ? 42 : 0) + (this.notice ? 42 : 0);
     const maxBodyH = Math.max(220, Math.floor(winH * 0.85) - chromeH);
     const blocked = this.manualCliMain || taskUi.unavailable(this.binding);
@@ -959,7 +992,11 @@ export default class PairDialog extends View {
                 ),
               ),
           )
-          .when(Boolean(errorBanner), (el) =>
+          .when(Boolean(isolationIssue), (el) => {
+            const card = renderIsolationCard(this, t, isolationIssue, tr);
+            return card ? el.child(card) : el;
+          })
+          .when(Boolean(plainErrorBanner), (el) =>
             el.child(
               div()
                 .px(10)
@@ -970,7 +1007,7 @@ export default class PairDialog extends View {
                 .border_color("#ef444466")
                 .text_size(12)
                 .text_color("#ef4444")
-                .child(errorBanner),
+                .child(plainErrorBanner),
             ),
           )
           .when(Boolean(this.notice), (el) =>

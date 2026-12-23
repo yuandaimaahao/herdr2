@@ -111,6 +111,8 @@ The Pair task card lists provider repositories with their location, backend, opt
 
 Adding a Pair worker starts it immediately: Core prepares the isolated checkout (for a non-Git multi-repository workspace root, a verified preflight aggregate checkout with one worktree and task branch per repository, reused by the first formal commit dispatch and released by clean unbind) and starts the CLI worker. The worker status distinguishes starting, awaiting your action in the worker terminal (for example a CLI folder-trust or login prompt), ready, and failure (including CLI handshake, authentication, or initialization errors). Retry and open-worker actions stay available; dirty or unverified checkouts are not removed automatically.
 
+When binding fails because the workspace has no commits yet (a fresh `git init`) or is not a Git repository, the Pair dialog replaces the raw error with a localized recovery card. For a repository with no commits it offers **Create Empty Initial Commit & Bind** (runs `h2 pair bind --init-empty-commit`, which adds an empty root commit without touching your staged or untracked files) and **Ask Main Agent to Make Initial Commit** (sends a prepared message to the main agent). For a non-Git directory it offers only **Ask Main Agent to Init & Commit**. Both actions work on remote/WSL mains through `--on <machine>` and `agent.send`.
+
 The Pair task card displays elapsed time, receipt state, worker-reported checks
 and independent Core checks separately. Model labels show the current request
 and a matching live worker's CLI status bar or CLI configuration. Neither

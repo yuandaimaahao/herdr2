@@ -414,6 +414,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 review_rounds,
                 cwd,
                 lazy,
+                init_empty_commit,
                 spawn_reviewer,
                 on,
             } = *args;
@@ -431,6 +432,9 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
                 max_rounds: review_rounds,
             };
             let mut params = json!({ "lazy": lazy });
+            if init_empty_commit {
+                params["initEmptyCommit"] = json!(true);
+            }
             if spawn_reviewer {
                 params["spawnReviewer"] = json!(true);
             }

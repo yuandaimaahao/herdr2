@@ -27614,6 +27614,16 @@
           }
         },
         {
+          "description": "Explicit opt-in: create an empty root commit in a verified unborn repository (fresh\n`git init`, zero commits) so the isolated checkout can be prepared. Never runs\n`git init`, never stages or commits existing files, and is a no-op once HEAD exists.",
+          "name": "initEmptyCommit",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Explicit opt-in: create an empty root commit in a verified unborn repository (fresh\n`git init`, zero commits) so the isolated checkout can be prepared. Never runs\n`git init`, never stages or commits existing files, and is a no-op once HEAD exists.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "Sub-agent execution plane: `acp` (default, headless ACP `a*`) or `cli` (background PTY CLI `t*`).",
           "name": "kind",
           "required": false,
@@ -28158,6 +28168,16 @@
               "integer",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Explicit opt-in: create an empty root commit in a verified unborn repository (fresh\n`git init`, zero commits) so the isolated checkout can be prepared. Never runs\n`git init`, never stages or commits existing files, and is a no-op once HEAD exists.",
+          "name": "initEmptyCommit",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Explicit opt-in: create an empty root commit in a verified unborn repository (fresh\n`git init`, zero commits) so the isolated checkout can be prepared. Never runs\n`git init`, never stages or commits existing files, and is a no-op once HEAD exists.",
+            "type": "boolean"
           }
         },
         {
