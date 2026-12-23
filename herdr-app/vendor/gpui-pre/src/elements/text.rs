@@ -831,7 +831,25 @@ impl TextLayout {
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
         let text_style = window.text_style();
+        // HERDR: skip the whole layout when it lies entirely outside the current
+        // content mask, so offscreen text does no paint work at all. `intersects`
+        // keeps zero-extent layouts whose origin sits inside the clip.
+        let clip = window.content_mask().bounds;
+        if !bounds.intersects(&clip) {
+            return Ok(());
+        }
         for line in &element_state.lines {
+            let line_h = line.size(line_height).height;
+            // HERDR: skip lines entirely above the visible clip, still advancing
+            // the origin so hit-test offsets stay unchanged.
+            if line_origin.y + line_h <= clip.top() {
+                line_origin.y += line_h;
+                continue;
+            }
+            // HERDR: stop once the remaining lines are entirely below the clip.
+            if line_origin.y >= clip.bottom() {
+                break;
+            }
             if matches!(pass, TextPaintPass::All | TextPaintPass::Background) {
                 line.paint_background(
                     line_origin,
@@ -854,7 +872,7 @@ impl TextLayout {
                 )
                 .log_err();
             }
-            line_origin.y += line.size(line_height).height;
+            line_origin.y += line_h;
         }
         Ok(())
     }
@@ -1316,6 +1334,11 @@ impl IntoElement for InteractiveText {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        AppContext as _, Background, ContentMask, Context, Hsla, PaddedBool32, Render,
+        ScaledPixels, Scene, Styled, TestAppContext, black, canvas, font, hsla, point, px, size,
+    };
+    use std::rc::Rc;
 
     #[test]
     fn test_into_element_for() {
@@ -1345,5 +1368,249 @@ mod tests {
             make_text_unstable_id(false).id,
             make_text_unstable_id(true).id
         );
+    }
+
+    /// A view that paints through a closure during the paint phase, so
+    /// content-mask culling tests can paint directly and inspect the scene.
+    struct TextCullTestView(Rc<dyn Fn(&mut Window, &mut App)>);
+
+    impl Render for TextCullTestView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let paint = self.0.clone();
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, cx| paint(window, cx),
+            )
+            .size_full()
+        }
+    }
+
+    /// Geometry and color of everything a text paint puts in the scene,
+    /// normalized to logical pixels (the scene records scaled bounds) and
+    /// ignoring the recorded content mask and layer draw order, which
+    /// legitimately differ between equally visible paints. Bounds are
+    /// `[x, y, width, height]`.
+    #[derive(Clone, Debug, PartialEq)]
+    struct TextLinesSnapshot {
+        quads: Vec<([f32; 4], Background)>,
+        underlines: Vec<([f32; 4], Hsla, f32, PaddedBool32)>,
+        sprite_bounds: Vec<[f32; 4]>,
+    }
+
+    fn logical_bounds(b: Bounds<ScaledPixels>, scale: f32) -> [f32; 4] {
+        [
+            b.origin.x.0 / scale,
+            b.origin.y.0 / scale,
+            b.size.width.0 / scale,
+            b.size.height.0 / scale,
+        ]
+    }
+
+    fn text_lines_snapshot(scene: &Scene, scale: f32) -> TextLinesSnapshot {
+        TextLinesSnapshot {
+            quads: scene
+                .quads
+                .iter()
+                .map(|q| (logical_bounds(q.bounds, scale), q.background))
+                .collect(),
+            underlines: scene
+                .underlines
+                .iter()
+                .map(|u| {
+                    (
+                        logical_bounds(u.bounds, scale),
+                        u.color,
+                        u.thickness.0 / scale,
+                        u.wavy,
+                    )
+                })
+                .collect(),
+            sprite_bounds: scene
+                .monochrome_sprites
+                .iter()
+                .map(|s| logical_bounds(s.bounds, scale))
+                .chain(
+                    scene
+                        .subpixel_sprites
+                        .iter()
+                        .map(|s| logical_bounds(s.bounds, scale)),
+                )
+                .collect(),
+        }
+    }
+
+    fn snapshot_lines_within(
+        snapshot: &TextLinesSnapshot,
+        top: Pixels,
+        bottom: Pixels,
+    ) -> TextLinesSnapshot {
+        // A primitive belongs to the row its top edge falls in, so strokes
+        // that bleed a padding past the row's bottom edge stay attributed.
+        let within = |b: &[f32; 4]| b[1] >= top.0 && b[1] < bottom.0;
+        TextLinesSnapshot {
+            quads: snapshot
+                .quads
+                .iter()
+                .filter(|(b, _)| within(b))
+                .cloned()
+                .collect(),
+            underlines: snapshot
+                .underlines
+                .iter()
+                .filter(|(b, ..)| within(b))
+                .cloned()
+                .collect(),
+            sprite_bounds: snapshot
+                .sprite_bounds
+                .iter()
+                .filter(|b| within(b))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    #[gpui::test]
+    fn test_text_layout_paint_lines_culls_outside_clip(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| {
+            TextCullTestView(Rc::new(|window, cx| {
+                let text = SharedString::from("one\ntwo\nthree");
+                let font_size = px(16.);
+                let line_height = px(20.);
+                let underline = crate::UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(black()),
+                    wavy: false,
+                };
+                let background = hsla(0.25, 0.7, 0.5, 1.);
+                let runs = vec![
+                    TextRun {
+                        len: 3,
+                        font: font(".ZedMono"),
+                        color: black(),
+                        background_color: Some(background),
+                        underline: Some(underline),
+                        strikethrough: None,
+                    },
+                    TextRun {
+                        len: 1,
+                        font: font(".ZedMono"),
+                        color: black(),
+                        ..TextRun::default()
+                    },
+                    TextRun {
+                        len: 3,
+                        font: font(".ZedMono"),
+                        color: black(),
+                        background_color: Some(background),
+                        underline: Some(underline),
+                        strikethrough: None,
+                    },
+                    TextRun {
+                        len: 1,
+                        font: font(".ZedMono"),
+                        color: black(),
+                        ..TextRun::default()
+                    },
+                    TextRun {
+                        len: 5,
+                        font: font(".ZedMono"),
+                        color: black(),
+                        background_color: Some(background),
+                        underline: Some(underline),
+                        strikethrough: None,
+                    },
+                ];
+                let lines = window
+                    .text_system()
+                    .shape_text(text.clone(), font_size, &runs, None, None)
+                    .unwrap();
+                assert_eq!(lines.len(), 3, "three explicit lines expected");
+                let mut height = px(0.);
+                let mut width = px(0.);
+                for line in &lines {
+                    let line_size = line.size(line_height);
+                    height += line_size.height;
+                    width = width.max(line_size.width);
+                }
+
+                let layout = TextLayout::default();
+                *layout.0.borrow_mut() = Some(TextLayoutInner {
+                    len: text.len(),
+                    lines,
+                    line_height,
+                    wrap_width: None,
+                    truncate_width: None,
+                    size: Some(size(width, height)),
+                    bounds: None,
+                });
+                let bounds = Bounds::new(point(px(40.), px(30.)), size(width, height));
+                layout.prepaint(bounds, &text);
+
+                let line_top = |row: usize| bounds.origin.y + line_height * row as f32;
+                let clip_all = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(160.)));
+                let clip_middle = Bounds::new(point(px(0.), line_top(1)), size(px(200.), line_height));
+
+                let mut paint = |window: &mut Window, clip: Bounds<Pixels>| {
+                    let scale = window.scale_factor();
+                    window.next_frame.scene.clear();
+                    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                        layout.paint_lines(TextPaintPass::All, window, cx).unwrap();
+                    });
+                    text_lines_snapshot(&window.next_frame.scene, scale)
+                };
+
+                let full = paint(window, clip_all);
+                assert_eq!(full.underlines.len(), 3, "one stroke per styled line");
+                assert_eq!(full.quads.len(), 3, "one background per styled line");
+                let middle_of_full = snapshot_lines_within(&full, line_top(1), line_top(2));
+
+                // A clip covering only the middle line paints that line
+                // identically to the full paint and nothing else.
+                let middle = paint(window, clip_middle);
+                assert_eq!(middle, middle_of_full);
+                assert!(
+                    !middle.underlines.is_empty() && !middle.quads.is_empty(),
+                    "the middle line's strokes and background must be painted: {middle:?}"
+                );
+
+                // Lines fully above or below the clip paint nothing.
+                let empty = TextLinesSnapshot {
+                    quads: Vec::new(),
+                    underlines: Vec::new(),
+                    sprite_bounds: Vec::new(),
+                };
+                let clip_above = Bounds::new(point(px(0.), px(-100.)), size(px(200.), px(20.)));
+                assert_eq!(paint(window, clip_above), empty);
+                let clip_below = Bounds::new(
+                    point(px(0.), line_top(3) + px(10.)),
+                    size(px(200.), px(20.)),
+                );
+                assert_eq!(paint(window, clip_below), empty);
+
+                // Background/foreground passes cull consistently.
+                let scale = window.scale_factor();
+                window.next_frame.scene.clear();
+                window.with_content_mask(Some(ContentMask { bounds: clip_middle }), |window| {
+                    layout.paint_background(window, cx).unwrap();
+                });
+                let bg = text_lines_snapshot(&window.next_frame.scene, scale);
+                assert_eq!(bg.quads, middle_of_full.quads);
+                assert!(
+                    bg.sprite_bounds.is_empty(),
+                    "background pass paints no glyphs"
+                );
+                window.next_frame.scene.clear();
+                window.with_content_mask(Some(ContentMask { bounds: clip_middle }), |window| {
+                    layout.paint_foreground(window, cx).unwrap();
+                });
+                let fg = text_lines_snapshot(&window.next_frame.scene, scale);
+                assert_eq!(fg.sprite_bounds, middle_of_full.sprite_bounds);
+                assert_eq!(fg.underlines, middle_of_full.underlines);
+                assert!(fg.quads.is_empty(), "foreground pass paints no backgrounds");
+            }))
+        });
+        cx.simulate_window_scale_factor_change(window.into(), 1.);
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
     }
 }
