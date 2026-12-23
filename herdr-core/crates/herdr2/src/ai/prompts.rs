@@ -118,7 +118,7 @@ Purpose: Inspect candidate turn incremental `patch` diffs to pinpoint which sing
 Output JSON: {"suspect_turn":4,"confidence":0.0,"reason":"evidence-backed explanation","evidence_files":["path"],"alternatives":[{"turn":5,"confidence":0.0,"reason":"..."}]}
 
 [OP: agent_digest]
-From `program`, `status`, optional `initial_task`, `recent_user_turns` (oldest->newest), optional `task_hint`, `recent_steps`, `existing_title`, and optional `keep_existing_title`, synthesize `semantic_title` (<=12 zh/<=24 en chars: overall user goal, never raw snippets/CLI flags/tool names/status words/meta-commands like "continue" or "/compact") and `micro_summary` (<=42 zh/<=90 en chars: factual current stage/result/blocker). STABILITY: if `existing_title` is non-null, keep it VERBATIM when `keep_existing_title` is true OR when recent turns continue/debug/verify/build/refine the same task; change `semantic_title` ONLY on a clear switch to an unrelated new task. Return `null` for `semantic_title` if no real task exists yet (welcome/history/idle).
+From `program`, `status`, optional `initial_task`, `recent_user_turns` (oldest->newest), optional `task_hint`, `recent_steps`, `existing_title`, and optional `keep_existing_title`, synthesize `semantic_title` (<=12 zh/<=24 en chars: current active task goal, never raw snippets/CLI flags/tool names/status words/meta-commands like "continue" or "/compact") and `micro_summary` (<=42 zh/<=90 en chars: factual current stage/result/blocker). STABILITY: when `keep_existing_title` is true, preserve `existing_title` VERBATIM. Otherwise synthesize `semantic_title` for the current active task from the latest substantive turns in `recent_user_turns`: update when the user starts a new task, feature, bug, question, or distinct phase even in the same repo (for example moving from merging/debugging work to release prep or cost analysis); keep `existing_title` only when the latest turn still refines, debugs, verifies, or builds the exact same task. Treat `initial_task` as optional background, not a fixed anchor. Return `null` for `semantic_title` if no real task exists yet (welcome/history/idle).
 JSON: {"semantic_title":"...","micro_summary":"..."}
 
 [OP: catchup_briefing]
@@ -239,7 +239,7 @@ pub fn compact_system_for_op(op: &str) -> &'static str {
             "Pure text JSON analyzer (no tools). Identify which candidate turn patch introduced the bug: {\"suspect_turn\":4,\"confidence\":0.0,\"reason\":\"...\",\"evidence_files\":[],\"alternatives\":[]}. Reply JSON only."
         }
         "agent_digest" => {
-            "Pure text JSON summarizer (no tools). Return {\"semantic_title\":\"<=12 zh / <=24 en chars\",\"micro_summary\":\"<=42 zh / <=90 en chars\"}. Keep `existing_title` verbatim unless `keep_existing_title` is absent/false and the user clearly switched to an unrelated new task; never rename for sub-steps, tests, or follow-ups. Reply JSON only."
+            "Pure text JSON summarizer (no tools). Return {\"semantic_title\":\"<=12 zh / <=24 en chars\",\"micro_summary\":\"<=42 zh / <=90 en chars\"}. When `keep_existing_title` is true, preserve `existing_title` verbatim. Otherwise title the current task from the latest substantive `recent_user_turns`: update when the user starts a new task, feature, bug, question, or distinct phase even in the same repo; keep `existing_title` only when the latest turn still refines/debugs/verifies the exact same task. Reply JSON only."
         }
         "catchup_briefing" => {
             "Pure text JSON briefer (no tools). Write a 1-2 sentence priority catch-up headline: {\"headline\":\"...\"}. Reply JSON only."
@@ -348,6 +348,16 @@ mod tests {
         ] {
             assert!(HERDR2_CONTROL_PLANE_SYSTEM.contains(&format!("[OP: {op}]")), "missing {op}");
         }
+    }
+
+    #[test]
+    fn agent_digest_prompts_allow_adaptive_titles_unless_locked() {
+        assert!(HERDR2_CONTROL_PLANE_SYSTEM.contains("preserve `existing_title` VERBATIM"));
+        assert!(HERDR2_CONTROL_PLANE_SYSTEM.contains("new task, feature, bug, question, or distinct phase"));
+        let compact = compact_system_for_op("agent_digest");
+        assert!(compact.contains("keep_existing_title"));
+        assert!(compact.contains("latest substantive"));
+        assert!(compact.contains("distinct phase"));
     }
 
     #[test]

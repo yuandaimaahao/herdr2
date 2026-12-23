@@ -64,6 +64,7 @@ pub(super) struct DigestWatermark {
     pub(super) transcript_seq: u64,
     pub(super) status: Option<String>,
     pub(super) title: String,
+    pub(super) status_title: String,
     pub(super) output_at: Option<Instant>,
     pub(super) typed_at: Option<Instant>,
     pub(super) attempted_at: Instant,

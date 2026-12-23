@@ -1,172 +1,70 @@
 // Pure state/model helpers for Catch-up Briefing, adaptive semantic naming,
 // and zero-click hover micro-summaries. Kept free of GPUI imports for unit testing.
 
-const cleanTitle = (s) =>
-  String(s ?? "")
-    .replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "")
-    .replace(/^\[ [!.] \] /, "")
-    .trim();
+import {
+  cleanTitle,
+  isAutoCustomName,
+  isAutoSubAgentName,
+  isAutoTabName,
+  isStartupBoilerplate,
+  isTellingTitle,
+  sanitizeDisplayTitle,
+} from "@herdr/shared/agent_naming.js";
 
-function isPathLike(raw) {
-  return /^[~/]|^[A-Za-z]:\\/.test(String(raw ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-}
-
-const AUTO_TAB_NAMES = new Set([
-  "terminal", "终端", "shell", "zsh", "bash", "sh", "fish", "nu", "nushell", "dash",
-  "pwsh", "powershell", "powershell 7", "windows powershell", "cmd", "command prompt", "git bash", "wsl", "dos prompt", "headless",
-  "claude", "claude code", "claude-code", "codex", "antigravity", "agy", "agy.real",
-  "opencode", "cursor", "cursor-agent", "pi", "pig", "qwen", "kimi", "kimi-code",
-  "kiro", "kiro-cli", "qoder", "qodercli", "qodercn", "qoder-cn", "qoderclicn", "qoder-cli-cn", "qoder cn", "copilot", "github-copilot", "amp", "grok",
-  "hermes", "goose", "crush", "omp", "oh-my-pi", "dsh", "dsh-tui", "deepseek", "deepseek harness",
-  "mastra code", "mastracode", "command code", "command-code", "prime", "prime-agent",
-  "empryo", "muse", "ollama", "zcode", "zcode-cli", "trae", "traecli", "traex", "trae-cli", "trae cli", "codebuddy", "codebuddy-code", "cbc", "codebuddy-cli", "glm", "agent",
-]);
-
-function shortAddress(address) {
-  const s = String(address ?? "").trim();
-  const idx = s.lastIndexOf("/");
-  return idx >= 0 ? s.slice(idx + 1) : s;
-}
-
-export function isAutoTabName(tab, { address, programName, programKey } = {}) {
-  if (!tab?.named) return true;
-  const name = String(tab.name ?? "").trim();
-  if (!name) return true;
-  const lower = name.toLowerCase();
-  if (programName && lower === String(programName).trim().toLowerCase()) return true;
-  if (programKey && lower === String(programKey).trim().toLowerCase()) return true;
-  if (address) {
-    const addr = String(address).trim().toLowerCase();
-    const shortAddr = shortAddress(address).toLowerCase();
-    if (lower === addr || (shortAddr && lower === shortAddr)) return true;
-  }
-  return AUTO_TAB_NAMES.has(lower);
-}
-
-function isAutoSubAgentName(rawName, { address, programName, programKey } = {}) {
-  const name = String(rawName ?? "").trim();
-  if (!name) return true;
-  const lower = name.toLowerCase();
-  if (programName && lower === String(programName).trim().toLowerCase()) return true;
-  if (programKey && lower === String(programKey).trim().toLowerCase()) return true;
-  if (address) {
-    const addr = String(address).trim().toLowerCase();
-    const shortAddr = shortAddress(address).toLowerCase();
-    if (lower === addr || (shortAddr && lower === shortAddr)) return true;
-  }
-  if (AUTO_TAB_NAMES.has(lower)) return true;
-  const prefixMatch = /^(?:side|fork|handoff)[-_](.+)$/.exec(lower);
-  if (prefixMatch) {
-    const rest = prefixMatch[1].trim();
-    if (
-      AUTO_TAB_NAMES.has(rest)
-      || (programName && rest === String(programName).trim().toLowerCase())
-      || (programKey && rest === String(programKey).trim().toLowerCase())
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function isLaunchCommandTitle(live, { programName, programKey } = {}) {
-  const parts = String(live ?? "").trim().toLowerCase().split(/\s+/);
-  if (parts.length < 2 || !parts[1].startsWith("-")) return false;
-  const base = parts[0].split(/[\\/]/).pop() ?? parts[0];
-  const cleanCmd = base.replace(/\.exe$/i, "").replace(/\.real$/i, "");
-  if (AUTO_TAB_NAMES.has(cleanCmd)) return true;
-  if (programName && cleanCmd === String(programName).trim().toLowerCase()) return true;
-  if (programKey && cleanCmd === String(programKey).trim().toLowerCase()) return true;
-  return false;
-}
-
-const NOISY_TITLES = new Set([
-  "thinking", "working", "running", "loading", "starting", "connecting", "generating",
-  "searching", "editing", "reading", "writing", "streaming", "processing", "analyzing", "executing",
-  "idle", "ready", "done", "waiting", "blocked", "error", "unknown", "untitled",
-  "new chat", "new session", "welcome",
-  "空闲", "空闲中", "运行中", "执行中", "思考中", "处理中", "加载中", "启动中",
-  "等待输入", "等待指令", "待确认", "已完成", "无任务", "暂无任务", "新对话", "新会话", "未知",
-  "node", "python", "python3", "cargo", "rustc", "git", "npm", "pnpm", "yarn", "bun",
-  "make", "cmake", "vim", "nvim", "nano", "less", "more", "ssh", "tmux", "screen",
-  "docker", "kubectl", "sudo", "grep", "rg", "cat", "tail", "head", "top", "htop", "watch", "curl", "wget",
-]);
-
-export function isTellingTitle(rawTitle, { address, programName, programKey } = {}) {
-  const live = cleanTitle(rawTitle);
-  if (!live) return false;
-  const lower = live.toLowerCase();
-  const normalized = lower.replace(/[.…:\s]+$/g, "");
-  const addrLower = String(address ?? "").trim().toLowerCase();
-  const shortAddrLower = shortAddress(address).toLowerCase();
-  if (live === address || (addrLower && lower === addrLower) || (shortAddrLower && lower === shortAddrLower)) return false;
-  if (programName && lower === String(programName).trim().toLowerCase()) return false;
-  if (isPathLike(rawTitle) || live.includes("@")) return false;
-  if (programKey && lower === String(programKey).trim().toLowerCase()) return false;
-  if (AUTO_TAB_NAMES.has(normalized) || NOISY_TITLES.has(normalized)) return false;
-  if (isLaunchCommandTitle(live, { programName, programKey })) return false;
-  return true;
-}
-
-export function isAutoCustomName(rawName, { address, programName, programKey } = {}) {
-  const name = String(rawName ?? "").trim();
-  if (!name) return true;
-  const lower = name.toLowerCase();
-  if (programName && lower === String(programName).trim().toLowerCase()) return true;
-  if (programKey && lower === String(programKey).trim().toLowerCase()) return true;
-  if (address) {
-    const addr = String(address).trim().toLowerCase();
-    const shortAddr = shortAddress(address).toLowerCase();
-    if (lower === addr || (shortAddr && lower === shortAddr)) return true;
-  }
-  return AUTO_TAB_NAMES.has(lower);
-}
+export { cleanTitle, isAutoCustomName, isAutoSubAgentName, isAutoTabName, isStartupBoilerplate, isTellingTitle };
 
 /**
  * Resolves display label with strict user-first precedence:
  * 1. User custom name (`herdr.name` / `custom_name`, ignoring stale auto/program names)
  * 2. User-named tab (`tab.named && !isAutoTabName(tab)`)
- * 3. Adaptive `semantic_title` (replaces boring process name / path / tab number)
- * 4. Telling live terminal/agent title
- * 5. Fallback (`tab.name` / `program.name` / `address`)
+ * 3. Adaptive `semantic_title` (when not startup boilerplate)
+ * 4. Telling live terminal/agent title (OSC title or OSC 7501 `report.title`)
+ * 5. `pair.display` (idle fallback for Pair workers without a task title yet)
+ * 6. Pending permission/question, micro summary, then `tab.name` / `program.name` / `address`
  */
 export function resolveSemanticLabel(agent, rec, tab, lead, { manyInTab = false } = {}) {
   const prog = (manyInTab ? agent?.program?.name : lead?.program?.name) ?? agent?.program?.name ?? rec?.program?.name ?? "";
   const progKey = (manyInTab ? agent?.program?.key : lead?.program?.key) ?? agent?.program?.key ?? rec?.program?.key ?? "";
   const addr = agent?.address ?? rec?.address ?? "";
+  const ctx = { address: addr, programName: prog, programKey: progKey };
 
   const custom = agent?.custom_name || rec?.labels?.["herdr.name"] || (!manyInTab ? lead?.custom_name : null);
-  if (custom && String(custom).trim() && !isAutoCustomName(custom, { address: addr, programName: prog, programKey: progKey })) {
+  if (custom && String(custom).trim() && !isAutoCustomName(custom, ctx)) {
     return String(custom).trim();
   }
 
-  const pairDisplay = rec?.labels?.["pair.display"];
-  if (pairDisplay && String(pairDisplay).trim()) return String(pairDisplay).trim();
-
-  if (tab && !manyInTab && !isAutoTabName(tab, { address: addr, programName: prog, programKey: progKey })) {
+  if (tab && !manyInTab && !isAutoTabName(tab, ctx)) {
     return String(tab.name).trim();
   }
 
-  const semantic = String(
+  const semantic = sanitizeDisplayTitle(
     agent?.semantic_title ?? rec?.semantic_title ?? (!manyInTab ? lead?.semantic_title : null) ?? "",
-  ).trim();
+    ctx,
+  );
   if (semantic) return semantic;
 
   const titleCandidates = manyInTab
     ? [
         [agent?.title, agent?.address ?? addr],
         [rec?.title, rec?.address ?? addr],
+        [rec?.report?.title, rec?.address ?? addr],
+        [agent?.report?.title, agent?.address ?? addr],
       ]
     : [
         [lead?.title, lead?.terminal ?? addr],
         [agent?.title, agent?.address ?? addr],
         [rec?.title, rec?.address ?? addr],
+        [rec?.report?.title, rec?.address ?? addr],
+        [lead?.report?.title, lead?.terminal ?? addr],
       ];
   for (const [rawTitle, titleAddr] of titleCandidates) {
     if (isTellingTitle(rawTitle, { address: titleAddr, programName: prog, programKey: progKey })) {
-      return cleanTitle(rawTitle);
+      return cleanTitle(rawTitle, ctx);
     }
   }
+
+  const pairDisplay = String(rec?.labels?.["pair.display"] ?? "").trim();
+  if (pairDisplay) return pairDisplay;
 
   const permTitle = String(rec?.pending_permission?.title ?? rec?.pending_question?.title ?? "").trim();
   if (permTitle) return permTitle;
@@ -177,7 +75,7 @@ export function resolveSemanticLabel(agent, rec, tab, lead, { manyInTab = false 
   if (micro) return micro;
 
   if (tab && !tab.named && tab.name) return tab.name;
-  return prog || tab?.name || cleanTitle(agent?.title) || addr || "";
+  return prog || tab?.name || cleanTitle(agent?.title, ctx) || addr || "";
 }
 
 /**
@@ -187,30 +85,27 @@ export function resolveSubAgentLabel(rec, pane = null) {
   const prog = pane?.program?.name ?? rec?.program?.name ?? "";
   const progKey = pane?.program?.key ?? rec?.program?.key ?? "";
   const addr = rec?.address ?? pane?.terminal ?? "";
+  const ctx = { address: addr, programName: prog, programKey: progKey };
   const custom = rec?.labels?.["herdr.name"] || pane?.custom_name;
-  if (custom && String(custom).trim() && !isAutoSubAgentName(custom, { address: addr, programName: prog, programKey: progKey })) {
+  if (custom && String(custom).trim() && !isAutoSubAgentName(custom, ctx)) {
     return String(custom).trim();
   }
 
-  const pairDisplay = rec?.labels?.["pair.display"];
-  if (pairDisplay && String(pairDisplay).trim()) return String(pairDisplay).trim();
-
   const rawName = String(rec?.name ?? "").trim();
-  const explicitName = rawName && !isAutoSubAgentName(rawName, { address: addr, programName: prog, programKey: progKey }) ? rawName : "";
-
+  const explicitName = rawName && !isAutoSubAgentName(rawName, ctx) ? rawName : "";
   if (explicitName) return explicitName;
 
-  const semantic = String(rec?.semantic_title ?? pane?.semantic_title ?? "").trim();
+  const semantic = sanitizeDisplayTitle(rec?.semantic_title ?? pane?.semantic_title ?? "", ctx);
   if (semantic) return semantic;
 
-  const isAcp = Boolean(rec?.acp || pane?.acp);
-  if (isAcp) {
-    for (const rawTitle of [pane?.title, rec?.title]) {
-      if (isTellingTitle(rawTitle, { address: addr, programName: prog, programKey: progKey })) {
-        return cleanTitle(rawTitle);
-      }
+  for (const rawTitle of [pane?.title, rec?.title, rec?.report?.title, pane?.report?.title]) {
+    if (isTellingTitle(rawTitle, ctx)) {
+      return cleanTitle(rawTitle, ctx);
     }
   }
+
+  const pairDisplay = String(rec?.labels?.["pair.display"] ?? "").trim();
+  if (pairDisplay) return pairDisplay;
 
   return rawName || rec?.template || prog || addr || "";
 }
@@ -257,7 +152,12 @@ export function buildHoverTooltip(agent, rec, { isZh = false, now = Date.now(), 
         : "";
   const prog = agent?.program?.name ?? rec?.program?.name ?? "CLI";
   const title =
-    String(displayLabel || agent?.semantic_title || rec?.semantic_title || cleanTitle(agent?.title || rec?.title) || prog).trim();
+    String(
+      displayLabel
+        || sanitizeDisplayTitle(agent?.semantic_title ?? rec?.semantic_title ?? "")
+        || cleanTitle(agent?.title || rec?.title)
+        || prog,
+    ).trim();
 
   const manual = Boolean(agent?.manual_status || rec?.manual_status);
   const statusTag = manual

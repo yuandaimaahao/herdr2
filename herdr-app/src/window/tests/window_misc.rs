@@ -556,3 +556,67 @@ fn agent_and_tab_renames_sync_names_and_keep_terminal_stays_dynamic(cx: &mut Tes
         assert!(this.live["wsl/t4j"]["labels"].get("herdr.name").is_none(), "renaming to auto program name clears herdr.name");
     });
 }
+
+#[test]
+fn auto_tab_names_cover_cli_aliases_and_machine_prefixes_without_hijacking_custom_names() {
+    use serde_json::json;
+    let rec = json!({"program": {"name": "Gemini CLI", "key": "gemini"}, "agent": "gemini"});
+    for name in [
+        "gemini",
+        "Gemini CLI",
+        "gemini-cli",
+        "qwen code",
+        "qwen-code",
+        "GitHub Copilot",
+        "antigravity cli",
+        "antigravity-cli",
+        "kimi code",
+        "kimi-cli",
+        "ubuntu-p2p/agy",
+        "devbox/claude",
+        "ubuntu-p2p/Claude Code",
+        "ubuntu-p2p/t4",
+        "ubuntu-p2p/Gemini CLI",
+    ] {
+        assert!(
+            crate::window::AppWindow::is_auto_tab_name_for_addr(name, Some(&rec), "ubuntu-p2p/t4"),
+            "{name} should be auto"
+        );
+    }
+    for name in ["项目管理", "my-repo/work", "repo/feature", "ubuntu-p2p/custom-work"] {
+        assert!(
+            !crate::window::AppWindow::is_auto_tab_name_for_addr(name, Some(&rec), "ubuntu-p2p/t4"),
+            "{name} should stay explicit custom"
+        );
+    }
+    // Program/agent fields still identify auto names behind a machine prefix.
+    let custom_prog = json!({"program": {"name": "Some Agent", "key": "some-agent"}, "agent": "some-agent"});
+    assert!(crate::window::AppWindow::is_auto_tab_name_for_addr(
+        "devbox/Some Agent",
+        Some(&custom_prog),
+        "devbox/t9"
+    ));
+    assert!(crate::window::AppWindow::is_auto_tab_name_for_addr("devbox/t9", Some(&custom_prog), "devbox/t9"));
+}
+
+#[test]
+fn program_of_recognizes_gemini_and_bwrap_wrapped_claude() {
+    use serde_json::json;
+    let gemini = crate::window::program_of(&json!({}), Some(&json!(["gemini"])));
+    assert_eq!(gemini["key"], json!("gemini"));
+    assert_eq!(gemini["agent"], json!(true));
+    let bwrap = crate::window::program_of(
+        &json!({}),
+        Some(&json!([
+            "bwrap",
+            "--dev-bind",
+            "/",
+            "/",
+            "--",
+            "claude",
+            "--dangerously-skip-permissions"
+        ])),
+    );
+    assert_eq!(bwrap["key"], json!("claude"));
+    assert_eq!(bwrap["agent"], json!(true));
+}

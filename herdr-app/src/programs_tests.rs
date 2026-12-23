@@ -61,6 +61,47 @@ fn resolves_windows_git_bash_launched_cursor_agent() {
 }
 
 #[test]
+fn resolves_missing_core_providers_and_bwrap_wrapped_agents() {
+    for cmd in ["gemini", "gemini-cli", "gemini cli"] {
+        assert_eq!(key(None, &[cmd]), "gemini", "{cmd}");
+        assert!(agent(&[cmd]), "{cmd}");
+    }
+    assert_eq!(key(Some("gemini"), &["/bin/zsh"]), "gemini");
+    assert_eq!(resolve(&t(), None, &["gemini".into()])["name"], "Gemini CLI");
+    assert_eq!(key(None, &["qwen"]), "qwen");
+    assert_eq!(key(None, &["qwen-code"]), "qwen");
+    assert_eq!(key(Some("qwen"), &["/bin/zsh"]), "qwen");
+    assert!(agent(&["qwen"]));
+    assert_eq!(key(None, &["glm"]), "glm");
+    assert_eq!(key(Some("glm"), &["/bin/zsh"]), "glm");
+    assert!(agent(&["glm"]));
+
+    let bwrap_claude = [
+        "bwrap",
+        "--dev-bind",
+        "/",
+        "/",
+        "--ro-bind",
+        "/tmp/state",
+        "/tmp/state",
+        "--unshare-pid",
+        "--proc",
+        "/proc",
+        "--die-with-parent",
+        "--",
+        "claude",
+        "--dangerously-skip-permissions",
+        "--session-id",
+        "sid-1",
+    ];
+    assert_eq!(key(None, &bwrap_claude), "claude");
+    assert!(agent(&bwrap_claude));
+    let bwrap_env_gemini = ["bwrap", "--ro-bind", "/", "/", "--", "env", "FOO=bar", "/usr/bin/gemini", "--yolo"];
+    assert_eq!(key(None, &bwrap_env_gemini), "gemini");
+    assert!(agent(&bwrap_env_gemini));
+}
+
+#[test]
 fn cmd_words_round_trip_and_resolve_windows_wrapped_agents() {
     let words: Vec<String> = ["claude", "--dangerously-skip-permissions", "fix \"bug\" & test", "C:\\work\\dir\\", ""].map(String::from).to_vec();
     let line = cmd_line(&words);
@@ -118,7 +159,9 @@ fn agents_shells_tools_and_what_interpreters_run() {
     assert!(startable().iter().any(|a| a["key"] == "claude" && a["run"] == json!(["claude", "--dangerously-skip-permissions"])));
     assert!(startable().iter().any(|a| a["key"] == "codex" && a["run"] == json!(["codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"])));
     assert!(startable().iter().any(|a| a["key"] == "opencode" && a["run"] == json!(["opencode", "--auto"])));
-    assert!(!startable().iter().any(|a| a["key"] == "gemini"));
+    assert!(startable().iter().any(|a| a["key"] == "gemini" && a["run"] == json!(["gemini"])));
+    assert!(startable().iter().any(|a| a["key"] == "qwen" && a["run"] == json!(["qwen"])));
+    assert!(startable().iter().any(|a| a["key"] == "glm" && a["run"] == json!(["glm"])));
     // A person's own key still beats a built-in `match` (python matches python3).
     let mut personal = t();
     personal.programs.insert(

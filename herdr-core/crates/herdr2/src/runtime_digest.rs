@@ -59,7 +59,12 @@ impl Core {
         let Some(existing) = existing_title.map(str::trim).filter(|s| !s.is_empty()) else {
             return false;
         };
-        let _ = existing;
+        // Self-heal stale/boilerplate titles (e.g. "Claude Code 会话启动" or a bare auto program
+        // name): never lock an invalid title, and drop any old anchor so the next digest can replace it.
+        if crate::ai::digest::sanitize_semantic_title(Some(existing), None).is_none() {
+            st.title_anchors.remove(&key);
+            return false;
+        }
         if let Some(anchor) = st.title_anchors.get(&key) {
             if det.from_transcript && !anchor.from_transcript {
                 return false;
@@ -306,17 +311,12 @@ impl Core {
         let resolved_lang = self.resolve_digest_language(st, language.as_deref());
         let orig_started_ms = t.program_started_ms;
         let live_title = t.title.clone();
+        let status_title = t.status.as_ref().map(|s| s.title.clone()).filter(|s| !s.trim().is_empty());
         let screen_fallback = self.screen_text(st, id);
         let mut snap = crate::pty_transcript::snapshot_from_terminal(&t, st.pty_prompts.get(&id));
         let addr = t.address.clone();
         crate::pty_transcript::populate_session_affinity(&mut snap, &addr, &core, st);
-        let program = t
-            .foreground
-            .as_ref()
-            .map(|f| f.name.clone())
-            .filter(|s| !s.is_empty())
-            .or_else(|| t.argv.first().cloned())
-            .unwrap_or_else(|| "terminal".into());
+        let program = effective_cli_program(&t);
         let status = t.status.as_ref().map(|s| s.state.clone()).unwrap_or_else(|| "idle".into());
         let raw_turn = t.turn;
         let turn = raw_turn.max(1);
@@ -336,18 +336,22 @@ impl Core {
                     .unwrap_or_else(|| crate::ai::digest::entries_prefer_zh(&entries));
                 crate::ai::build_deterministic_acp_digest(&status, turn, None, &entries, existing.as_deref(), is_zh)
             } else if let Some(ref screen) = screen_fallback {
-                crate::ai::digest::build_deterministic_screen_digest_with_title(
+                crate::ai::digest::build_deterministic_screen_digest_with_signals(
                     screen,
                     existing.as_deref(),
                     Some(&live_title),
+                    status_title.as_deref(),
                     Some(&program),
+                    raw_turn,
                 )
             } else {
-                crate::ai::digest::build_deterministic_screen_digest_with_title(
+                crate::ai::digest::build_deterministic_screen_digest_with_signals(
                     "",
                     existing.as_deref(),
                     Some(&live_title),
+                    status_title.as_deref(),
                     Some(&program),
+                    raw_turn,
                 )
             };
             if entries.is_empty()
@@ -399,13 +403,67 @@ impl Core {
                     return;
                 }
                 let had_title = st.pty_reg.terminals.get(&id).is_some_and(|cur| cur.semantic_title.is_some());
-                let preserve_title = lock_title || (ai_ready && !refined.used_ai && had_title);
+                let existing_valid = cur_existing.as_deref().is_none_or(crate::ai::digest::title_is_valid);
+                let ai_failed = ai_ready && !refined.used_ai;
+                let preserve_title =
+                    should_preserve_existing_title(lock_title, ai_failed, had_title, existing_valid, &det);
                 core.apply_pty_digest(&mut st, id, refined.semantic_title, refined.micro_summary, preserve_title);
                 let has_title = st.pty_reg.terminals.get(&id).is_some_and(|cur| cur.semantic_title.is_some());
                 Self::record_title_anchor(&mut st, TargetKey::Terminal(id), &det, refined.used_ai, has_title);
             }
         });
     }
+}
+
+/// Decides whether an existing valid title must be preserved. Locked titles always stay; when AI
+/// is unavailable/failed, keep a valid existing title only for a non-authoritative screen-only
+/// digest, never discarding a fresh transcript or telling OSC/status title.
+pub(crate) fn should_preserve_existing_title(
+    lock_title: bool,
+    ai_failed: bool,
+    had_title: bool,
+    existing_valid: bool,
+    det: &DeterministicDigest,
+) -> bool {
+    lock_title
+        || (ai_failed && had_title && existing_valid && !crate::ai::digest::deterministic_title_is_authoritative(det))
+}
+
+/// Resolves the effective CLI program name for a PTY terminal: canonical transcript/agent hint,
+/// then unwrapped `bwrap ... -- <cmd>`, then OSC 7501 `status.app`, then foreground/argv fallback.
+pub(crate) fn effective_cli_program(t: &crate::terminals::Terminal) -> String {
+    if let Some(hint) = crate::pty_transcript::detect_agent_hint(t) {
+        return hint;
+    }
+    let argv = t.foreground.as_ref().map(|f| f.argv.as_slice()).filter(|a| !a.is_empty()).unwrap_or(t.argv.as_slice());
+    if let Some(cmd) = bwrap_inner_command(argv) {
+        return cmd;
+    }
+    if let Some(app) = t.status.as_ref().map(|s| s.app.trim()).filter(|s| !s.is_empty()) {
+        return app.to_string();
+    }
+    t.foreground
+        .as_ref()
+        .map(|f| f.name.clone())
+        .filter(|s| !s.is_empty())
+        .or_else(|| t.argv.first().cloned())
+        .unwrap_or_else(|| "terminal".into())
+}
+
+fn bwrap_inner_command(argv: &[String]) -> Option<String> {
+    let start = argv.iter().position(|a| crate::providers::normalized_executable_stem(a) == "bwrap")?;
+    let rest = &argv[start + 1..];
+    let sep = rest.iter().position(|a| a == "--")?;
+    rest[sep + 1..].iter().find_map(|a| {
+        if a.is_empty() || a.starts_with('-') || a.contains('=') {
+            return None;
+        }
+        let stem = crate::providers::normalized_executable_stem(a);
+        if stem == "env" {
+            return None;
+        }
+        (!stem.is_empty()).then_some(stem)
+    })
 }
 
 #[cfg(test)]
@@ -471,5 +529,90 @@ mod tests {
             ..Default::default()
         };
         assert!(!Core::should_lock_title_mut(&mut st, key, Some("已持久化的标题"), &next));
+    }
+
+    #[test]
+    fn invalid_boilerplate_title_is_never_locked_and_old_anchor_is_dropped() {
+        let mut st = State::default();
+        let key = TargetKey::Terminal(8);
+        st.title_anchors
+            .insert(key, TitleAnchor { intent_fp: "osc:old".into(), from_ai: true, from_transcript: false });
+        let det = DeterministicDigest {
+            semantic_title: Some("修复登录超时".into()),
+            title_intent_fp: "osc:old".into(),
+            from_transcript: false,
+            ..Default::default()
+        };
+        assert!(!Core::should_lock_title_mut(&mut st, key, Some("Claude Code 会话启动"), &det));
+        assert!(!st.title_anchors.contains_key(&key));
+        assert!(Core::should_lock_title_mut(&mut st, key, Some("修复登录超时"), &det));
+    }
+
+    #[test]
+    fn preserve_existing_title_only_for_locked_or_non_authoritative_ai_failure() {
+        let screen_det = DeterministicDigest {
+            semantic_title: Some("旧标题".into()),
+            title_intent_fp: "screen:init".into(),
+            from_transcript: false,
+            ..Default::default()
+        };
+        let transcript_det = DeterministicDigest {
+            semantic_title: Some("新任务".into()),
+            title_intent_fp: "turns:abc".into(),
+            from_transcript: true,
+            ..Default::default()
+        };
+        let osc_det = DeterministicDigest {
+            semantic_title: Some("OSC 标题".into()),
+            title_intent_fp: "osc:abc".into(),
+            from_transcript: false,
+            ..Default::default()
+        };
+        assert!(should_preserve_existing_title(true, false, true, true, &screen_det));
+        assert!(should_preserve_existing_title(false, true, true, true, &screen_det));
+        assert!(!should_preserve_existing_title(false, false, true, true, &screen_det));
+        assert!(!should_preserve_existing_title(false, true, true, true, &transcript_det));
+        assert!(!should_preserve_existing_title(false, true, true, true, &osc_det));
+        assert!(!should_preserve_existing_title(false, true, true, false, &screen_det));
+        assert!(!should_preserve_existing_title(false, true, false, true, &screen_det));
+    }
+
+    #[test]
+    fn effective_cli_program_unwraps_bwrap_and_uses_status_app() {
+        let t = |fg_name: &str, fg_argv: Vec<&str>, status: Option<serde_json::Value>| {
+            let mut v = serde_json::json!({
+                "address": "t1",
+                "labels": {},
+                "argv": ["zsh"],
+                "cwd": "/repo",
+                "state": "live",
+                "created_ms": 0,
+                "screen": "",
+                "cols": 80,
+                "rows": 24,
+                "foreground": { "pid": 2147483000, "name": fg_name, "argv": fg_argv, "cwd": "/repo" },
+            });
+            if let Some(s) = status {
+                v["status"] = s;
+            }
+            serde_json::from_value::<crate::terminals::Terminal>(v).unwrap()
+        };
+        let bwrap =
+            t("bwrap", vec!["bwrap", "--", "claude", "--dangerously-skip-permissions", "--session-id", "sid"], None);
+        assert_eq!(effective_cli_program(&bwrap), "claude");
+        let generic =
+            t("some-unknown", vec!["some-unknown"], Some(serde_json::json!({"state": "working", "app": "agy"})));
+        assert_eq!(effective_cli_program(&generic), "agy");
+        assert_eq!(
+            bwrap_inner_command(&[
+                "bwrap".into(),
+                "--ro-bind".into(),
+                "/tmp".into(),
+                "/tmp".into(),
+                "--".into(),
+                "/usr/bin/gemini".into(),
+            ]),
+            Some("gemini".into())
+        );
     }
 }

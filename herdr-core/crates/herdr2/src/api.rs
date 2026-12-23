@@ -1874,7 +1874,17 @@ async fn ai_summarize_agent(
                 let mut st = core.lock();
                 let stale_turn = st.reg.agents.get(&id).is_some_and(|a| a.turn != turn);
                 let had_title = st.reg.agents.get(&id).is_some_and(|a| a.semantic_title.is_some());
-                let preserve_title = lock_title || stale_turn || (p.include_ai && !result.used_ai && had_title);
+                let existing_valid = existing.as_deref().is_none_or(crate::ai::digest::title_is_valid);
+                let ai_failed = p.include_ai && !result.used_ai;
+                let preserve_title = lock_title
+                    || stale_turn
+                    || crate::runtime_digest::should_preserve_existing_title(
+                        false,
+                        ai_failed,
+                        had_title,
+                        existing_valid,
+                        &det,
+                    );
                 core.apply_digest(
                     &mut st,
                     id,
@@ -1899,6 +1909,7 @@ async fn ai_summarize_agent(
                 existing,
                 orig_started_ms,
                 live_title,
+                status_title,
                 has_sent_prompts,
                 snap,
                 screen_fallback,
@@ -1921,17 +1932,12 @@ async fn ai_summarize_agent(
                 }
                 let orig_started_ms = t.program_started_ms;
                 let live_title = t.title.clone();
+                let status_title = t.status.as_ref().map(|s| s.title.clone()).filter(|s| !s.trim().is_empty());
                 let screen_fallback = core.screen_text(&st, id);
                 let mut snap = crate::pty_transcript::snapshot_from_terminal(&t, st.pty_prompts.get(&id));
                 let addr = t.address.clone();
                 crate::pty_transcript::populate_session_affinity(&mut snap, &addr, core, &mut st);
-                let program = t
-                    .foreground
-                    .as_ref()
-                    .map(|f| f.name.clone())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| t.argv.first().cloned())
-                    .unwrap_or_else(|| "terminal".into());
+                let program = crate::runtime_digest::effective_cli_program(&t);
                 let status = t
                     .status
                     .as_ref()
@@ -1951,6 +1957,7 @@ async fn ai_summarize_agent(
                     existing,
                     orig_started_ms,
                     live_title,
+                    status_title,
                     has_sent_prompts,
                     snap,
                     screen_fallback,
@@ -1964,18 +1971,22 @@ async fn ai_summarize_agent(
                     .unwrap_or_else(|| crate::ai::digest::entries_prefer_zh(&entries));
                 crate::ai::build_deterministic_acp_digest(&status, turn, None, &entries, existing.as_deref(), eff_zh)
             } else if let Some(ref screen) = screen_fallback {
-                crate::ai::digest::build_deterministic_screen_digest_with_title(
+                crate::ai::digest::build_deterministic_screen_digest_with_signals(
                     screen,
                     existing.as_deref(),
                     Some(&live_title),
+                    status_title.as_deref(),
                     Some(&program),
+                    raw_turn,
                 )
             } else {
-                crate::ai::digest::build_deterministic_screen_digest_with_title(
+                crate::ai::digest::build_deterministic_screen_digest_with_signals(
                     "",
                     existing.as_deref(),
                     Some(&live_title),
+                    status_title.as_deref(),
                     Some(&program),
+                    raw_turn,
                 )
             };
             if entries.is_empty()
@@ -2028,7 +2039,15 @@ async fn ai_summarize_agent(
                 });
                 if still_same_cli {
                     let had_title = st.pty_reg.terminals.get(&id).is_some_and(|cur| cur.semantic_title.is_some());
-                    let preserve_title = lock_title || (p.include_ai && !result.used_ai && had_title);
+                    let existing_valid = cur_existing.as_deref().is_none_or(crate::ai::digest::title_is_valid);
+                    let ai_failed = p.include_ai && !result.used_ai;
+                    let preserve_title = crate::runtime_digest::should_preserve_existing_title(
+                        lock_title,
+                        ai_failed,
+                        had_title,
+                        existing_valid,
+                        &det,
+                    );
                     core.apply_pty_digest(
                         &mut st,
                         id,

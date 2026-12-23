@@ -2,6 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, terminals, agents, focused, run, openOverlay, theme, window, shared, layout, settings, keys, updates } from "herdr";
 import { renderTopPairButton, renderTopUpdateButton } from "./pair_button.js";
+import { cleanTitle, isAutoName, isAutoTabName, isTellingTitle, sanitizeDisplayTitle } from "@herdr/shared/agent_naming.js";
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -119,66 +120,22 @@ function resolveEnabledPanels(defaultIds) {
   return out;
 }
 
-// Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
-const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
-
-const AUTO_TAB_NAMES = new Set([
-  "terminal", "终端", "shell", "zsh", "bash", "sh", "fish", "nu", "nushell", "dash",
-  "pwsh", "powershell", "powershell 7", "windows powershell", "cmd", "command prompt", "git bash", "wsl", "dos prompt", "headless",
-  "claude", "claude code", "claude-code", "codex", "antigravity", "agy", "agy.real", "opencode",
-  "cursor", "cursor-agent", "pi", "pig", "qwen", "kimi", "kimi-code", "kiro", "kiro-cli",
-  "qoder", "qodercli", "qodercn", "qoder-cn", "qoderclicn", "qoder-cli-cn", "qoder cn", "copilot", "github-copilot", "amp", "grok", "hermes", "goose", "crush",
-  "omp", "oh-my-pi", "dsh", "dsh-tui", "deepseek", "deepseek harness", "zcode", "zcode-cli", "codebuddy", "codebuddy-code", "cbc", "codebuddy-cli", "glm", "agent",
-]);
-
-function isAutoName(rawName, prog, lead = null) {
-  const name = String(rawName ?? "").trim();
-  if (!name) return true;
-  const lower = name.toLowerCase();
-  if (prog && lower === String(prog).trim().toLowerCase()) return true;
-  if (lead?.program?.key && lower === String(lead.program.key).trim().toLowerCase()) return true;
-  if (lead?.terminal) {
-    const addr = String(lead.terminal).trim().toLowerCase();
-    const slash = addr.lastIndexOf("/");
-    const shortAddr = slash >= 0 ? addr.slice(slash + 1) : addr;
-    if (lower === addr || (shortAddr && lower === shortAddr)) return true;
-  }
-  return AUTO_TAB_NAMES.has(lower);
-}
-
-function isAutoTabName(tab, prog, lead = null) {
-  if (!tab.named) return true;
-  return isAutoName(tab.name, prog, lead);
-}
-
-function isLaunchCommandTitle(live, prog, lead = null) {
-  const parts = String(live ?? "").trim().toLowerCase().split(/\s+/);
-  if (parts.length < 2 || !parts[1].startsWith("-")) return false;
-  const base = parts[0].split(/[\\/]/).pop() ?? parts[0];
-  const cleanCmd = base.replace(/\.exe$/i, "").replace(/\.real$/i, "");
-  if (AUTO_TAB_NAMES.has(cleanCmd)) return true;
-  if (prog && cleanCmd === String(prog).trim().toLowerCase()) return true;
-  if (lead?.program?.key && cleanCmd === String(lead.program.key).trim().toLowerCase()) return true;
-  return false;
-}
-
 // A tab Herdr named (unnamed, or after a default shell/agent program) follows its agent's
 // semantic title or live title, as the agents list does; a name the person gave stays.
 function label(tab, lead, rec = null) {
   const prog = lead?.program?.name;
+  const ctx = { address: lead?.terminal ?? "", programName: prog, programKey: lead?.program?.key };
   const custom = lead?.custom_name || rec?.labels?.["herdr.name"];
-  if (custom && String(custom).trim() && !isAutoName(custom, prog, lead)) return String(custom).trim();
+  if (custom && String(custom).trim() && !isAutoName(custom, ctx)) return String(custom).trim();
   const base = tab.named ? tab.name : prog ?? "Terminal";
-  if (!lead?.program?.agent && !lead?.acp) return base;
-  const auto = isAutoTabName(tab, prog, lead);
-  const semantic = String(lead?.semantic_title ?? rec?.semantic_title ?? "").trim();
-  if (auto && semantic) return semantic;
-  for (const raw of [lead?.title, rec?.title]) {
-    const live = clean(raw);
-    // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
-    const path = /^[~/]|^[A-Za-z]:\\/.test((raw ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-    const telling = live && live !== lead.terminal && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== lead.program?.key && !isLaunchCommandTitle(live, prog, lead);
-    if (auto && telling) return live;
+  const isAgent = Boolean(lead?.program?.agent || lead?.acp || (lead?.reported && !lead?.program?.shell) || (rec?.reported && !rec?.program?.shell));
+  if (!isAgent) return base;
+  const auto = isAutoTabName(tab, ctx);
+  const semantic = auto ? sanitizeDisplayTitle(lead?.semantic_title ?? rec?.semantic_title ?? "", ctx) : "";
+  if (semantic) return semantic;
+  for (const raw of [lead?.title, rec?.title, rec?.report?.title, lead?.report?.title]) {
+    if (!auto) break;
+    if (isTellingTitle(raw, ctx)) return cleanTitle(raw, ctx);
   }
   if (auto) {
     const perm = String(rec?.pending_permission?.title ?? "").trim();
@@ -190,19 +147,19 @@ function label(tab, lead, rec = null) {
 }
 
 function paneDisplayName(p) {
-  if (p?.custom_name && !isAutoName(p.custom_name, p?.program?.name, p)) return p.custom_name;
-  const semantic = isAgentPane(p) && typeof p?.semantic_title === "string" ? p.semantic_title.trim() : "";
+  const ctx = { address: p?.terminal ?? "", programName: p?.program?.name, programKey: p?.program?.key };
+  if (p?.custom_name && !isAutoName(p.custom_name, ctx)) return p.custom_name;
+  const semantic = isAgentPane(p) ? sanitizeDisplayTitle(p?.semantic_title ?? "", ctx) : "";
   if (semantic) return semantic;
-  if (p?.acp || p?.structured) return p.program?.name || clean(p.title) || p.terminal || "Agent";
-  if (p?.program?.agent) {
-    const live = clean(p.title);
-    const path = /^[~/]|^[A-Za-z]:\\/.test((p.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-    const telling = live && live !== p.terminal && live !== p.program.name && !path && !live.includes("@") && live.toLowerCase() !== p.program.key && !isLaunchCommandTitle(live, p.program.name, p);
-    return telling ? live : p.program.name;
+  const liveTitle = p?.title || p?.report?.title;
+  if (p?.acp || p?.structured) return p.program?.name || cleanTitle(liveTitle, ctx) || p.terminal || "Agent";
+  if (p?.program?.agent || p?.reported) {
+    if (isTellingTitle(liveTitle, ctx)) return cleanTitle(liveTitle, ctx);
+    return p.program?.name || cleanTitle(liveTitle, ctx) || "Terminal";
   }
   return p?.program?.shell && p.program?.name
     ? p.program.name
-    : (clean(p?.title) || p?.program?.name || p?.mod || "Terminal");
+    : (cleanTitle(p?.title, ctx) || p?.program?.name || p?.mod || "Terminal");
 }
 
 function buildTabMicroTooltip(tab, lead, displayName, elapsed, termByAddr) {

@@ -501,15 +501,22 @@ impl AppWindow {
             });
             // Strip spinner/status prefix glyphs so OSC spinner animations never look like title changes.
             let title = crate::terminal::shown_title(&raw_title).into_owned();
+            let status_title = digest_status_title(rec);
 
             let should_refresh = match self.ai_digest_attempted.get(addr) {
-                None => missing || (!is_acp && (output_at.is_some() || typed_at.is_some() || turn > 0 || !title.is_empty())),
+                None => missing
+                    || (!is_acp
+                        && (output_at.is_some()
+                            || typed_at.is_some()
+                            || turn > 0
+                            || !title.is_empty()
+                            || !status_title.is_empty())),
                 Some(prev) => {
                     let since_last = now.saturating_duration_since(prev.attempted_at);
                     let turn_changed = prev.turn != turn;
                     let seq_changed = prev.transcript_seq != transcript_seq;
                     let status_changed = prev.status != status;
-                    let title_changed = prev.title != title;
+                    let title_changed = digest_title_changed(prev, &title, &status_title);
                     let activity_changed = prev.output_at != output_at || prev.typed_at != typed_at;
                     let output_quiet = output_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(1200));
 
@@ -547,6 +554,7 @@ impl AppWindow {
                 transcript_seq,
                 status: status.clone(),
                 title,
+                status_title,
                 output_at,
                 typed_at,
                 attempted_at: now,
@@ -574,7 +582,6 @@ impl AppWindow {
                     let Ok(val) = res else {
                         return;
                     };
-                    let used_ai = val.get("usedAi").and_then(Value::as_bool) == Some(true);
                     let semantic_title = val
                         .get("semanticTitle")
                         .and_then(Value::as_str)
@@ -601,24 +608,7 @@ impl AppWindow {
                         if !still_agent {
                             return;
                         }
-                        let has_existing_sem = obj
-                            .get("semantic_title")
-                            .and_then(Value::as_str)
-                            .is_some_and(|s| !s.trim().is_empty());
-                        if let Some(st) = semantic_title
-                            && (used_ai || !has_existing_sem)
-                        {
-                            if obj.get("semantic_title").and_then(Value::as_str) != Some(st.as_str()) {
-                                obj.insert("semantic_title".into(), Value::String(st));
-                                updated = true;
-                            }
-                        }
-                        if let Some(ms) = micro_summary {
-                            if obj.get("micro_summary").and_then(Value::as_str) != Some(ms.as_str()) {
-                                obj.insert("micro_summary".into(), Value::String(ms));
-                                updated = true;
-                            }
-                        }
+                        updated = apply_digest_result(obj, semantic_title, micro_summary);
                     }
                     if updated {
                         mods::publish_terminals(this.ordered_live_values());
@@ -751,4 +741,38 @@ impl AppWindow {
         }
         addr
     }
+}
+
+/// OSC 7501 root status title (e.g. Antigravity's dynamic naming) normalized like OSC titles.
+pub(super) fn digest_status_title(rec: &Value) -> String {
+    let raw = rec.pointer("/report/title").and_then(Value::as_str).unwrap_or_default();
+    crate::terminal::shown_title(raw).into_owned()
+}
+
+/// New digest refresh trigger when either the terminal OSC title or OSC 7501 report title changes.
+pub(super) fn digest_title_changed(prev: &DigestWatermark, title: &str, status_title: &str) -> bool {
+    prev.title != title || prev.status_title != status_title
+}
+
+/// Applies a Core `ai.summarize_agent` result to a live terminal record. Core already enforces
+/// lock/preserve semantics, so any non-empty semanticTitle returned by Core may replace the old one.
+pub(super) fn apply_digest_result(
+    obj: &mut serde_json::Map<String, Value>,
+    semantic_title: Option<String>,
+    micro_summary: Option<String>,
+) -> bool {
+    let mut updated = false;
+    if let Some(st) = semantic_title
+        && obj.get("semantic_title").and_then(Value::as_str) != Some(st.as_str())
+    {
+        obj.insert("semantic_title".into(), Value::String(st));
+        updated = true;
+    }
+    if let Some(ms) = micro_summary
+        && obj.get("micro_summary").and_then(Value::as_str) != Some(ms.as_str())
+    {
+        obj.insert("micro_summary".into(), Value::String(ms));
+        updated = true;
+    }
+    updated
 }
