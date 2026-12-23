@@ -3,7 +3,11 @@
 // pair sub-agent launcher, and the Pair dialog opener.
 
 import { run, h2, exec, notify, openOverlay, settings } from "herdr";
-import { manualPairHint } from "@herdr/shared/pair.js";
+import { manualPairHint, classifyPairIsolationError, pairIsolationGuidance } from "@herdr/shared/pair.js";
+
+// `typeof` keeps isolation recovery optional for stripped test harnesses that inject no stub.
+const classifyIssue = typeof classifyPairIsolationError === "function" ? classifyPairIsolationError : () => null;
+const isolationGuidance = typeof pairIsolationGuidance === "function" ? pairIsolationGuidance : () => null;
 
 const isZh = () => typeof settings === "function" && String(settings()?.language ?? "en").toLowerCase().startsWith("zh");
 const tr = (en, zh) => (isZh() ? zh : en);
@@ -199,6 +203,15 @@ function launchPendingPairChild(k, ctx, cx, isReviewer) {
         if (!targetAddr) {
           const lastError = String(parsed?.lastError || parsed?.last_error || "").trim();
           const hint = String(parsed?.hint || parsed?.error?.hint || parsed?.error?.data?.hint || "").trim();
+          const issue = classifyIssue(`${lastError} ${hint}`);
+          if (issue) {
+            const guidance = isolationGuidance(issue, { cwd: parsed?.cwd || "", mainLabel: mainFull, tr });
+            if (typeof notify === "function") {
+              notify({ title: errTitle, body: guidance?.detail || guidance?.title || lastError, level: "error" });
+            }
+            openPairDialogFor(k);
+            return;
+          }
           const detail = lastError && hint && !lastError.includes(hint) ? `${lastError} — ${hint}` : lastError;
           const fallback = isReviewer
             ? tr(
@@ -239,6 +252,15 @@ function launchPendingPairChild(k, ctx, cx, isReviewer) {
               break;
             }
           } catch {}
+        }
+        const issue = classifyIssue(`${errMsg} ${hint}`);
+        if (issue) {
+          const guidance = isolationGuidance(issue, { cwd: "", mainLabel: mainFull, tr });
+          if (typeof notify === "function") {
+            notify({ title: errTitle, body: guidance?.detail || guidance?.title || errMsg, level: "error" });
+          }
+          openPairDialogFor(k);
+          return;
         }
         if (errMsg && hint && !errMsg.includes(hint)) errMsg = `${errMsg} — ${hint}`;
         if (typeof notify === "function") {
