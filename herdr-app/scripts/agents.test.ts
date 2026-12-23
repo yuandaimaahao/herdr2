@@ -296,7 +296,8 @@ for (const sort of ["priority", "grouped"]) test(`${sort}: a kept sub-agent show
   const { ids, clicks, writes, texts, order } = keptRender(sort);
   expect(texts.get("ag-t1")).toContain("Project");
   expect(texts.get("ag-id-t1")).toBe("t1");
-  expect(texts.get("sub-t3")).toContain("Claude");
+  // CLI sub-agents follow their telling live title (the dispatch task) instead of only the program name.
+  expect(texts.get("sub-t3")).toContain("Task t3");
   expect(texts.get("sub-t3")).not.toContain("Project");
   expect(ids).toContain("ag-t1");
   expect(ids).toContain("sub-t3");

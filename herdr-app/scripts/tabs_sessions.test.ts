@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { AUTO_TAB_NAMES, cleanTitle, isAutoName, isAutoTabName, isTellingTitle, sanitizeDisplayTitle } from "../defaults/shared/agent_naming.js";
 
 class Element {
   nodes: Element[] = [];
@@ -48,6 +49,7 @@ test("Sessions panel button renders right after Checkpoints for CLI agents and p
   const customValues: Record<string, unknown> = {
     View: class {}, div: element, svg: element, image: element, h_flex: element,
     ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
+    AUTO_TAB_NAMES, cleanTitle, isAutoName, isAutoTabName, isTellingTitle, sanitizeDisplayTitle,
     openOverlay() {}, theme: () => ({}), window: () => null, shared: () => null,
     spaces: () => [{ id: "s1", active: true, tabs: currentTabs }],
     panes: () => currentPanes,

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { formatTokens, formatElapsed, GIT_STATUS_ARGS, parseGitPorcelainV2, formatGitSummary } from "../defaults/mods/pane/git_helpers.js";
 import { resolvePairUiState } from "../defaults/shared/pair.js";
 import { renderTopPairButton as _renderTopPairButton, renderTopUpdateButton } from "../defaults/mods/tabs/pair_button.js";
+import { AUTO_TAB_NAMES, cleanTitle, isAutoName, isAutoTabName, isTellingTitle, sanitizeDisplayTitle } from "../defaults/shared/agent_naming.js";
 const renderTopPairButton = (opts: any) => _renderTopPairButton({ ...opts, resolvePairUiState });
 
 // Exercise the shipped tab bar's wheel handler without a window or a core.
@@ -30,9 +31,11 @@ const source = await readFile(new URL("../defaults/mods/tabs/main.js", import.me
 const element = () => new Element();
 const commands: string[] = [];
 const store: Record<string, string> = {};
+const naming = { AUTO_TAB_NAMES, cleanTitle, isAutoName, isAutoTabName, isTellingTitle, sanitizeDisplayTitle };
 const values: Record<string, unknown> = {
   View: class {}, div: element, svg: element, image: element, h_flex: element,
   ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
+  ...naming,
   spaces: () => [{ id: "s1", active: true, tabs: [{ id: "t1", name: "a" }, { id: "t2", name: "b", active: true }, { id: "t3", name: "c" }] }],
   panes: () => [], agents: () => [], terminals: () => [], focused: () => null, resolvePairUiState, renderTopPairButton, renderTopUpdateButton,
   run(command: string) { commands.push(command); }, openOverlay() {}, theme: () => ({}),
@@ -109,7 +112,7 @@ test("each wheel notch switches one tab", () => {
   expect(commands).toEqual(["tab.next", "tab.next", "tab.prev"]);
 });
 
-const label = new Function("View", `${source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "class Tabs")}; return label;`)(class {});
+const label = new Function("View", ...Object.keys(naming), `${source.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "class Tabs")}; return label;`)(class {}, ...Object.values(naming));
 
 const claude = { program: { name: "Claude Code", key: "claude", agent: true }, title: "my-task" };
 
