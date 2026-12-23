@@ -761,6 +761,9 @@ pub struct PairBindArgs {
     /// Deprecated/advanced: defer worker startup until the first dispatch or worker-mode explore instead of starting it eagerly at bind.
     #[arg(long)]
     pub lazy: bool,
+    /// Explicit opt-in: create an empty root commit in a freshly `git init` repository (no commits yet) so the isolated checkout can be prepared. Never runs `git init` and never commits existing files.
+    #[arg(long)]
+    pub init_empty_commit: bool,
     /// Also spawn the configured reviewer session immediately instead of waiting for the first review turn.
     #[arg(long)]
     pub spawn_reviewer: bool,

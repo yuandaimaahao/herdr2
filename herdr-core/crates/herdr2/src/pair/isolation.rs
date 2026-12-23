@@ -176,14 +176,17 @@ impl super::PairRuntime {
         &self,
         binding: PairBinding,
         dispatch_id: &str,
+        init_empty_commit: bool,
     ) -> Result<(PairBinding, IsolationDecision), RpcError> {
         let state = self.state_dir();
         let main = binding.main_addr.clone();
         let bound = binding.bound_ms;
         let dispatch_id = dispatch_id.to_owned();
-        let decision = tokio::task::spawn_blocking(move || ensure_bind_isolation(&state, &binding, &dispatch_id))
-            .await
-            .map_err(|e| RpcError::internal(format!("worktree preparation failed: {e}")))??;
+        let decision = tokio::task::spawn_blocking(move || {
+            ensure_bind_isolation(&state, &binding, &dispatch_id, init_empty_commit)
+        })
+        .await
+        .map_err(|e| RpcError::internal(format!("worktree preparation failed: {e}")))??;
         self.apply_prepared_checkout(&main, bound, decision)
     }
 
@@ -309,21 +312,15 @@ fn explore_retained_worktree(binding: &PairBinding) -> Result<Option<ExploreDeci
             "restore or resolve the retained checkout before exploring",
         ));
     }
-    let norm = match crate::worktree::normalize_owner(Path::new(&binding.cwd)) {
-        Ok(norm) => norm,
-        Err(e) => {
+    let norm = match crate::worktree::owner::classify(Path::new(&binding.cwd)) {
+        Ok(crate::worktree::owner::OwnerState::Ready(norm)) => norm,
+        Ok(state) => {
             if let Some(error) = multi_repo_isolation_error(&binding.cwd) {
                 return Err(error);
             }
-            return Err(RpcError::new(
-                "cannot_isolate",
-                format!(
-                    "Pair requires an isolated Git worktree, but the bound cwd {} cannot be isolated: {e}",
-                    binding.cwd
-                ),
-                "initialize the workspace as a Git repository with at least one commit, then retry",
-            ));
+            return Err(bind::classify_error(&binding.cwd, &state, "retry"));
         }
+        Err(e) => return Err(bind::unusable_error(&binding.cwd, &e, "retry")),
     };
     crate::worktree::validate_owned_worktree(&norm.repo_root, &dir).map_err(RpcError::internal)?;
     let Some(target_branch) = binding.active_worktree_branch.clone().or(norm.branch.clone()) else {
@@ -399,9 +396,9 @@ pub(crate) fn ensure_dispatch_isolation(
     {
         return super::provider::prepare(state_dir, binding, new_task);
     }
-    let norm = match crate::worktree::normalize_owner(std::path::Path::new(&binding.cwd)) {
-        Ok(norm) => norm,
-        Err(e) => {
+    let norm = match crate::worktree::owner::classify(std::path::Path::new(&binding.cwd)) {
+        Ok(crate::worktree::owner::OwnerState::Ready(norm)) => norm,
+        Ok(state) => {
             if let Some((workspace_root, repos)) = multi_repo::workspace(&binding.cwd) {
                 return multi_repo::ensure_multi_repo_dispatch_isolation(
                     state_dir,
@@ -414,15 +411,9 @@ pub(crate) fn ensure_dispatch_isolation(
                     &repos,
                 );
             }
-            return Err(RpcError::new(
-                "cannot_isolate",
-                format!(
-                    "Pair v2 requires an isolated Git worktree, but the bound cwd {} cannot be isolated: {e}",
-                    binding.cwd
-                ),
-                "initialize the workspace as a Git repository with at least one commit, then re-dispatch",
-            ));
+            return Err(bind::classify_error(&binding.cwd, &state, "re-dispatch"));
         }
+        Err(e) => return Err(bind::unusable_error(&binding.cwd, &e, "re-dispatch")),
     };
 
     if norm.branch.is_none() {

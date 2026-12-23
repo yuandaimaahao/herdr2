@@ -795,7 +795,7 @@ mod tests {
     #[test]
     fn eager_bind_prepares_preflight_checkout_reused_by_first_dispatch_and_cleaned() {
         let (_scratch, workspace, state_dir, binding, _heads) = setup("eager-bind");
-        let pre = ensure_bind_isolation(&state_dir, &binding, "bind_pre").unwrap();
+        let pre = ensure_bind_isolation(&state_dir, &binding, "bind_pre", false).unwrap();
         assert!(pre.freshly_created);
         assert!(!pre.continuing);
         let manifest = pre.ctx.multi_repo_manifest.clone().expect("preflight manifest");
@@ -840,7 +840,7 @@ mod tests {
         }
 
         // Rebinding/binding reuse also accepts the same verified checkout.
-        let bind_again = ensure_bind_isolation(&state_dir, &prepared, "bind_again").unwrap();
+        let bind_again = ensure_bind_isolation(&state_dir, &prepared, "bind_again", false).unwrap();
         assert!(!bind_again.freshly_created);
         assert_eq!(bind_again.ctx.worktree_dir, manifest.session_root);
 
@@ -859,7 +859,7 @@ mod tests {
     #[test]
     fn eager_bind_and_first_dispatch_protect_dirty_preflight_checkout() {
         let (_scratch, _workspace, state_dir, binding, _heads) = setup("eager-bind-dirty");
-        let pre = ensure_bind_isolation(&state_dir, &binding, "bind_dirty").unwrap();
+        let pre = ensure_bind_isolation(&state_dir, &binding, "bind_dirty", false).unwrap();
         let manifest = pre.ctx.multi_repo_manifest.clone().unwrap();
         let dirty = manifest.repos[0].worktree_path.join("dirty.txt");
         fs::write(&dirty, "uncommitted\n").unwrap();
@@ -878,7 +878,7 @@ mod tests {
             assert_eq!(worktree_count(&entry.origin_root), 2, "dirty preflight must not create new worktrees");
             assert_eq!(branch_count_for_task(&entry.origin_root, "dp_dirty"), 0);
         }
-        let error = ensure_bind_isolation(&state_dir, &prepared, "bind_again_dirty").unwrap_err();
+        let error = ensure_bind_isolation(&state_dir, &prepared, "bind_again_dirty", false).unwrap_err();
         assert_eq!(error.kind, "worktree_protected");
         assert!(
             error.message.contains("uncommitted") || error.message.contains("dirty or unverified"),

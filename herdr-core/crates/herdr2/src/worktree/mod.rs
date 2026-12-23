@@ -10,6 +10,7 @@ pub(crate) mod fork;
 #[allow(unused_imports)]
 pub(crate) use fork::*;
 pub mod multi_repo;
+pub(crate) mod owner;
 pub(crate) mod provider;
 pub mod rebase;
 pub(crate) mod session;

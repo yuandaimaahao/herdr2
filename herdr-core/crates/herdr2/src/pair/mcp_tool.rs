@@ -129,6 +129,7 @@ pub(crate) fn route_with_role(
         ("reviewer_effort", "reviewerEffort"),
         ("reviewer_fast", "reviewerFast"),
         ("reviewer_max_rounds", "reviewerMaxRounds"),
+        ("init_empty_commit", "initEmptyCommit"),
     ] {
         if !obj.contains_key(camel)
             && let Some(v) = obj.remove(snake)
@@ -292,6 +293,10 @@ pub(crate) fn pair_tool_definition() -> Value {
     props["allow_large"] = json!({
         "type": "boolean",
         "description": "Allow an intentionally large dispatch without size advisories."
+    });
+    props["init_empty_commit"] = json!({
+        "type": "boolean",
+        "description": "bind: explicit opt-in to create an empty root commit in a freshly git-init'd repository (no commits yet) so the isolated checkout can be prepared. Never runs git init or commits existing files."
     });
     props["after"] =
         json!({"type":"integer","minimum":0,"description":"inbox/wait: cursor returned by this dispatch, initially 0"});
