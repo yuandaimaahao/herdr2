@@ -3,7 +3,11 @@
 import { linkifyFilePaths } from "./acp_model.js";
 import { rewriteInlineMathInMarkdown } from "@herdr/shared/math_svg.js";
 
-const PREPARED_MD_CACHE_MAX = 128;
+// HERDR: raised from 128 — long conversations routinely hold more than 128
+// markdown blocks, and the old fixed-size FIFO thrashed linkifyFilePaths +
+// rewriteInlineMathInMarkdown on every render once past the cap. Insertion
+// order + delete/set on hit gives true LRU recency.
+const PREPARED_MD_CACHE_MAX = 512;
 const PREPARED_MD_CACHE = new Map();
 const MATH_LANGS = new Set(["math", "latex", "tex"]);
 
@@ -37,7 +41,13 @@ export function prepareMarkdownWithMath(text, color, fontSize = 14) {
   const fg = String(color || "#e4e4e7");
   const key = `${fg}|${fontSize}|${fastTextDigest(src)}`;
   const cached = PREPARED_MD_CACHE.get(key);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    // LRU: refresh recency on hit so a recently viewed block is not evicted
+    // just because many other blocks were prepared after it.
+    PREPARED_MD_CACHE.delete(key);
+    PREPARED_MD_CACHE.set(key, cached);
+    return cached;
+  }
   const linked = linkifyFilePaths(src);
   const out = rewriteInlineMathInMarkdown(linked, {
     color: fg,
@@ -46,10 +56,22 @@ export function prepareMarkdownWithMath(text, color, fontSize = 14) {
   });
   if (PREPARED_MD_CACHE.size >= PREPARED_MD_CACHE_MAX) {
     const oldest = PREPARED_MD_CACHE.keys().next().value;
-    if (oldest !== undefined) PREPARED_MD_CACHE.delete(oldest);
+    if (oldest !== undefined) {
+      PREPARED_MD_CACHE.delete(oldest);
+    }
   }
   PREPARED_MD_CACHE.set(key, out);
   return out;
+}
+
+// Test hook: the cache is module-private, so LRU behavior is asserted through
+// this introspection instead of reaching into the map.
+export function _preparedMarkdownCacheInfo() {
+  return {
+    capacity: PREPARED_MD_CACHE_MAX,
+    size: PREPARED_MD_CACHE.size,
+    keys: Array.from(PREPARED_MD_CACHE.keys()),
+  };
 }
 
 export function withAlpha(color, alphaHex) {

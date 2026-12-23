@@ -562,7 +562,20 @@ fn paint_line(
         align_width,
         wrap_boundaries,
     );
+    // HERDR: skip the line entirely when it lies outside the current content
+    // mask, so offscreen text does no glyph or decoration paint work at all.
+    // `intersects` rather than `intersect().is_empty()`: a zero-extent layout
+    // (e.g. zero-advance glyphs) whose origin sits inside the clip still paints
+    // strokes that extend past its layout width.
+    if !line_bounds.intersects(&window.content_mask().bounds) {
+        return Ok(());
+    }
     window.paint_layer(line_bounds, |window| {
+        // HERDR: cull visual rows outside the current clip while still running
+        // the wrap and decoration state machines, so visible rows render
+        // identically to unculled painting.
+        let clip = window.content_mask().bounds;
+        let mut culled_below = false;
         let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
         let baseline_offset = point(px(0.), padding_top + layout.ascent);
         let underline_y_offset = underline_y_offset(line_height, layout.ascent, layout.descent);
@@ -587,7 +600,7 @@ fn paint_line(
         let mut prev_glyph_position = Point::default();
         let mut max_glyph_size = size(px(0.), px(0.));
         let mut first_glyph_x = origin.x;
-        for (run_ix, run) in layout.runs.iter().enumerate() {
+        'runs: for (run_ix, run) in layout.runs.iter().enumerate() {
             max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
 
             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
@@ -598,19 +611,24 @@ fn paint_line(
 
                 if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
                     wraps.next();
+                    // HERDR: the strokes ended here belong to the row that is
+                    // being wrapped out of; skip them when it is above the clip.
+                    let row_above_clip = glyph_origin.y + line_height <= clip.top();
                     if let Some((underline_origin, underline_style, underline_range)) =
                         current_underline.as_mut()
                     {
                         if glyph_origin.x == underline_origin.x {
                             underline_origin.x -= max_glyph_size.width.half();
                         };
-                        paint_underline(
-                            underline_range.clone(),
-                            *underline_origin,
-                            glyph_origin.x - underline_origin.x,
-                            underline_style,
-                            window,
-                        );
+                        if !row_above_clip {
+                            paint_underline(
+                                underline_range.clone(),
+                                *underline_origin,
+                                glyph_origin.x - underline_origin.x,
+                                underline_style,
+                                window,
+                            );
+                        }
                         if glyph.index < run_end {
                             underline_origin.x = origin.x;
                             underline_origin.y += line_height;
@@ -624,11 +642,13 @@ fn paint_line(
                         if glyph_origin.x == strikethrough_origin.x {
                             strikethrough_origin.x -= max_glyph_size.width.half();
                         };
-                        window.paint_strikethrough(
-                            *strikethrough_origin,
-                            glyph_origin.x - strikethrough_origin.x,
-                            strikethrough_style,
-                        );
+                        if !row_above_clip {
+                            window.paint_strikethrough(
+                                *strikethrough_origin,
+                                glyph_origin.x - strikethrough_origin.x,
+                                strikethrough_style,
+                            );
+                        }
                         if glyph.index < run_end {
                             strikethrough_origin.x = origin.x;
                             strikethrough_origin.y += line_height;
@@ -648,6 +668,14 @@ fn paint_line(
                     glyph_origin.y += line_height;
                 }
                 prev_glyph_position = glyph.position;
+
+                // HERDR: stop once the whole visual row starts below the clip;
+                // the trailing strokes are suppressed below instead of painting
+                // garbage from state that never saw the remaining rows.
+                if glyph_origin.y >= clip.bottom() {
+                    culled_below = true;
+                    break 'runs;
+                }
 
                 let mut finished_underline: Option<(Point<Pixels>, UnderlineStyle, Range<usize>)> =
                     None;
@@ -719,13 +747,16 @@ fn paint_line(
                     if underline_origin.x == glyph_origin.x {
                         underline_origin.x -= max_glyph_size.width.half();
                     };
-                    paint_underline(
-                        underline_range,
-                        underline_origin,
-                        glyph_origin.x - underline_origin.x,
-                        &underline_style,
-                        window,
-                    );
+                    // HERDR: skip strokes on rows entirely above the clip.
+                    if glyph_origin.y + line_height > clip.top() {
+                        paint_underline(
+                            underline_range,
+                            underline_origin,
+                            glyph_origin.x - underline_origin.x,
+                            &underline_style,
+                            window,
+                        );
+                    }
                 }
 
                 if let Some((mut strikethrough_origin, strikethrough_style)) =
@@ -734,11 +765,14 @@ fn paint_line(
                     if strikethrough_origin.x == glyph_origin.x {
                         strikethrough_origin.x -= max_glyph_size.width.half();
                     };
-                    window.paint_strikethrough(
-                        strikethrough_origin,
-                        glyph_origin.x - strikethrough_origin.x,
-                        &strikethrough_style,
-                    );
+                    // HERDR: skip strokes on rows entirely above the clip.
+                    if glyph_origin.y + line_height > clip.top() {
+                        window.paint_strikethrough(
+                            strikethrough_origin,
+                            glyph_origin.x - strikethrough_origin.x,
+                            &strikethrough_style,
+                        );
+                    }
                 }
 
                 let max_glyph_bounds = Bounds {
@@ -749,7 +783,9 @@ fn paint_line(
                 let content_mask = window.content_mask();
                 // HERDR: `Bounds::intersects` treats a zero-extent collapsed mask whose
                 // origin lies inside `max_glyph_bounds` as intersecting; skip empty masks.
+                // Rows entirely above the clip are culled before the bounds test.
                 if !content_mask.bounds.is_empty()
+                    && glyph_origin.y + line_height > clip.top()
                     && max_glyph_bounds.intersects(&content_mask.bounds)
                 {
                     let vertical_offset = point(px(0.0), glyph.position.y);
@@ -781,30 +817,38 @@ fn paint_line(
             last_line_end_x -= glyph.position.x;
         }
 
-        if let Some((mut underline_start, underline_style, underline_range)) =
-            current_underline.take()
-        {
-            if last_line_end_x == underline_start.x {
-                underline_start.x -= max_glyph_size.width.half()
-            };
-            paint_underline(
-                underline_range,
-                underline_start,
-                last_line_end_x - underline_start.x,
-                &underline_style,
-                window,
-            );
-        }
+        // HERDR: the trailing strokes belong to the last visual row; skip them
+        // when that row is culled above the clip, or when iteration stopped
+        // early below it (the state never saw the remaining rows).
+        let last_row_top = origin.y + line_height * wrap_boundaries.len() as f32;
+        if !culled_below && last_row_top + line_height > clip.top() {
+            if let Some((mut underline_start, underline_style, underline_range)) =
+                current_underline.take()
+            {
+                if last_line_end_x == underline_start.x {
+                    underline_start.x -= max_glyph_size.width.half()
+                };
+                paint_underline(
+                    underline_range,
+                    underline_start,
+                    last_line_end_x - underline_start.x,
+                    &underline_style,
+                    window,
+                );
+            }
 
-        if let Some((mut strikethrough_start, strikethrough_style)) = current_strikethrough.take() {
-            if last_line_end_x == strikethrough_start.x {
-                strikethrough_start.x -= max_glyph_size.width.half()
-            };
-            window.paint_strikethrough(
-                strikethrough_start,
-                last_line_end_x - strikethrough_start.x,
-                &strikethrough_style,
-            );
+            if let Some((mut strikethrough_start, strikethrough_style)) =
+                current_strikethrough.take()
+            {
+                if last_line_end_x == strikethrough_start.x {
+                    strikethrough_start.x -= max_glyph_size.width.half()
+                };
+                window.paint_strikethrough(
+                    strikethrough_start,
+                    last_line_end_x - strikethrough_start.x,
+                    &strikethrough_style,
+                );
+            }
         }
 
         Ok(())
@@ -830,7 +874,19 @@ fn paint_line_background(
         align_width,
         wrap_boundaries,
     );
+    // HERDR: skip the line entirely when it lies outside the current content
+    // mask, so offscreen text does no background paint work at all. `intersects`
+    // rather than `intersect().is_empty()`: a zero-extent layout whose origin
+    // sits inside the clip still paints quads that extend past its width.
+    if !line_bounds.intersects(&window.content_mask().bounds) {
+        return Ok(());
+    }
     window.paint_layer(line_bounds, |window| {
+        // HERDR: cull visual rows outside the current clip while still running
+        // the wrap and decoration state machines, so visible rows render
+        // identically to unculled painting.
+        let clip = window.content_mask().bounds;
+        let mut culled_below = false;
         let mut decoration_runs = decoration_runs.iter();
         let mut wraps = wrap_boundaries.iter().peekable();
         let mut run_end = 0;
@@ -849,7 +905,7 @@ fn paint_line_background(
         );
         let mut prev_glyph_position = Point::default();
         let mut max_glyph_size = size(px(0.), px(0.));
-        for (run_ix, run) in layout.runs.iter().enumerate() {
+        'runs: for (run_ix, run) in layout.runs.iter().enumerate() {
             max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
 
             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
@@ -857,18 +913,24 @@ fn paint_line_background(
 
                 if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
                     wraps.next();
+                    // HERDR: the background quad ended here belongs to the row
+                    // that is being wrapped out of; skip it when it is above
+                    // the clip.
+                    let row_above_clip = glyph_origin.y + line_height <= clip.top();
                     if let Some((background_origin, background_color)) = current_background.as_mut()
                     {
                         if glyph_origin.x == background_origin.x {
                             background_origin.x -= max_glyph_size.width.half()
                         }
-                        window.paint_quad(fill(
-                            Bounds {
-                                origin: *background_origin,
-                                size: size(glyph_origin.x - background_origin.x, line_height),
-                            },
-                            *background_color,
-                        ));
+                        if !row_above_clip {
+                            window.paint_quad(fill(
+                                Bounds {
+                                    origin: *background_origin,
+                                    size: size(glyph_origin.x - background_origin.x, line_height),
+                                },
+                                *background_color,
+                            ));
+                        }
                         if glyph.index < run_end {
                             background_origin.x = origin.x;
                             background_origin.y += line_height;
@@ -888,6 +950,14 @@ fn paint_line_background(
                     glyph_origin.y += line_height;
                 }
                 prev_glyph_position = glyph.position;
+
+                // HERDR: stop once the whole visual row starts below the clip;
+                // the trailing background quad is suppressed below instead of
+                // painting garbage from state that never saw the remaining rows.
+                if glyph_origin.y >= clip.bottom() {
+                    culled_below = true;
+                    break 'runs;
+                }
 
                 let mut finished_background: Option<(Point<Pixels>, Hsla)> = None;
                 if glyph.index >= run_end {
@@ -926,13 +996,16 @@ fn paint_line_background(
                     if background_origin.x == glyph_origin.x {
                         background_origin.x -= max_glyph_size.width.half();
                     };
-                    window.paint_quad(fill(
-                        Bounds {
-                            origin: background_origin,
-                            size: size(width, line_height),
-                        },
-                        background_color,
-                    ));
+                    // HERDR: skip background quads on rows entirely above the clip.
+                    if glyph_origin.y + line_height > clip.top() {
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: background_origin,
+                                size: size(width, line_height),
+                            },
+                            background_color,
+                        ));
+                    }
                 }
             }
         }
@@ -944,17 +1017,23 @@ fn paint_line_background(
             last_line_end_x -= glyph.position.x;
         }
 
-        if let Some((mut background_origin, background_color)) = current_background.take() {
-            if last_line_end_x == background_origin.x {
-                background_origin.x -= max_glyph_size.width.half()
-            };
-            window.paint_quad(fill(
-                Bounds {
-                    origin: background_origin,
-                    size: size(last_line_end_x - background_origin.x, line_height),
-                },
-                background_color,
-            ));
+        // HERDR: the trailing background quad belongs to the last visual row;
+        // skip it when that row is culled above the clip, or when iteration
+        // stopped early below it.
+        let last_row_top = origin.y + line_height * wrap_boundaries.len() as f32;
+        if !culled_below && last_row_top + line_height > clip.top() {
+            if let Some((mut background_origin, background_color)) = current_background.take() {
+                if last_line_end_x == background_origin.x {
+                    background_origin.x -= max_glyph_size.width.half()
+                };
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: background_origin,
+                        size: size(last_line_end_x - background_origin.x, line_height),
+                    },
+                    background_color,
+                ));
+            }
         }
 
         Ok(())
@@ -1033,8 +1112,9 @@ fn aligned_origin_x(
 mod tests {
     use super::*;
     use crate::{
-        AppContext as _, Context, FontId, GlyphId, IntoElement, Render, ShapedGlyph, ShapedRun,
-        Styled, TestAppContext, TextRun, Underline, canvas, font, hsla,
+        AppContext as _, Background, ContentMask, Context, FontId, GlyphId, IntoElement,
+        PaddedBool32, Render, ScaledPixels, Scene, ShapedGlyph, ShapedRun, Styled, TestAppContext,
+        TextRun, Underline, canvas, font, hsla,
     };
     use std::rc::Rc;
 
@@ -1998,5 +2078,342 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    /// A view that paints through a closure during the paint phase, so
+    /// content-mask culling tests can paint directly and inspect the scene.
+    struct ClipCullTestView(Rc<dyn Fn(&mut Window, &mut App)>);
+
+    impl Render for ClipCullTestView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let paint = self.0.clone();
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, cx| paint(window, cx),
+            )
+            .size_full()
+        }
+    }
+
+    /// Geometry and color of everything a text paint puts in the scene,
+    /// normalized to logical pixels (the scene records scaled bounds) and
+    /// ignoring fields that legitimately differ between equally visible
+    /// paints: the recorded content mask and the layer draw order. Bounds
+    /// are `[x, y, width, height]`.
+    #[derive(Clone, Debug, PartialEq)]
+    struct TextPaintSnapshot {
+        quads: Vec<([f32; 4], Background)>,
+        underlines: Vec<([f32; 4], Hsla, f32, PaddedBool32)>,
+        sprite_bounds: Vec<[f32; 4]>,
+        path_count: usize,
+    }
+
+    fn logical_bounds(b: Bounds<ScaledPixels>, scale: f32) -> [f32; 4] {
+        [
+            b.origin.x.0 / scale,
+            b.origin.y.0 / scale,
+            b.size.width.0 / scale,
+            b.size.height.0 / scale,
+        ]
+    }
+
+    fn text_paint_snapshot(scene: &Scene, scale: f32) -> TextPaintSnapshot {
+        TextPaintSnapshot {
+            quads: scene
+                .quads
+                .iter()
+                .map(|q| (logical_bounds(q.bounds, scale), q.background))
+                .collect(),
+            underlines: scene
+                .underlines
+                .iter()
+                .map(|u| {
+                    (
+                        logical_bounds(u.bounds, scale),
+                        u.color,
+                        u.thickness.0 / scale,
+                        u.wavy,
+                    )
+                })
+                .collect(),
+            sprite_bounds: scene
+                .monochrome_sprites
+                .iter()
+                .map(|s| logical_bounds(s.bounds, scale))
+                .chain(
+                    scene
+                        .subpixel_sprites
+                        .iter()
+                        .map(|s| logical_bounds(s.bounds, scale)),
+                )
+                .collect(),
+            path_count: scene.paths.len(),
+        }
+    }
+
+    fn snapshot_rows_within(
+        snapshot: &TextPaintSnapshot,
+        top: Pixels,
+        bottom: Pixels,
+    ) -> TextPaintSnapshot {
+        // A primitive belongs to the row its top edge falls in: wavy strokes
+        // may bleed a padding past the row's bottom edge.
+        let within = |b: &[f32; 4]| b[1] >= top.0 && b[1] < bottom.0;
+        TextPaintSnapshot {
+            quads: snapshot
+                .quads
+                .iter()
+                .filter(|(b, _)| within(b))
+                .cloned()
+                .collect(),
+            underlines: snapshot
+                .underlines
+                .iter()
+                .filter(|(b, ..)| within(b))
+                .cloned()
+                .collect(),
+            sprite_bounds: snapshot
+                .sprite_bounds
+                .iter()
+                .filter(|b| within(b))
+                .cloned()
+                .collect(),
+            path_count: snapshot.path_count,
+        }
+    }
+
+    fn paint_wrapped_with_clip(
+        window: &mut Window,
+        cx: &mut App,
+        wrapped: &WrappedLine,
+        origin: Point<Pixels>,
+        line_height: Pixels,
+        clip: Bounds<Pixels>,
+    ) -> TextPaintSnapshot {
+        let scale = window.scale_factor();
+        window.next_frame.scene.clear();
+        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+            wrapped
+                .paint(origin, line_height, TextAlign::Left, None, window, cx)
+                .unwrap();
+        });
+        text_paint_snapshot(&window.next_frame.scene, scale)
+    }
+
+    /// Like [`paint_wrapped_with_clip`] but paints only line backgrounds.
+    fn paint_wrapped_background_with_clip(
+        window: &mut Window,
+        cx: &mut App,
+        wrapped: &WrappedLine,
+        origin: Point<Pixels>,
+        line_height: Pixels,
+        clip: Bounds<Pixels>,
+    ) -> TextPaintSnapshot {
+        let scale = window.scale_factor();
+        window.next_frame.scene.clear();
+        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+            wrapped
+                .paint_background(origin, line_height, TextAlign::Left, None, window, cx)
+                .unwrap();
+        });
+        text_paint_snapshot(&window.next_frame.scene, scale)
+    }
+
+    #[gpui::test]
+    fn test_paint_line_culls_rows_outside_content_mask(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| {
+            ClipCullTestView(Rc::new(|window, cx| {
+                let underline = UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(black()),
+                    wavy: true,
+                };
+                let background = hsla(0.3, 0.8, 0.5, 1.);
+                // One decoration run spans both visual rows, so the underline
+                // and the background cross the wrap boundary and the clip.
+                let line = underline_test_line(
+                    "abcd",
+                    &[DecorationRun {
+                        len: 4,
+                        color: black(),
+                        background_color: Some(background),
+                        underline: Some(underline),
+                        strikethrough: None,
+                    }],
+                    false,
+                    window,
+                );
+                let wrapped = WrappedLine {
+                    layout: Arc::new(WrappedLineLayout {
+                        unwrapped_layout: line.layout,
+                        wrap_boundaries: SmallVec::from_buf([WrapBoundary {
+                            run_ix: 0,
+                            glyph_ix: 2,
+                        }]),
+                        wrap_width: Some(px(16.)),
+                    }),
+                    text: line.text,
+                    decoration_runs: line.decoration_runs.into_vec(),
+                };
+                let line_height = px(20.);
+                let origin = point(px(40.), px(30.));
+                let row0_top = origin.y;
+                let row1_top = origin.y + line_height;
+                let clip_all = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(160.)));
+                let clip_rows = Bounds::new(origin, size(px(200.), line_height * 2.));
+                let clip_row0 = Bounds::new(point(px(0.), row0_top), size(px(200.), line_height));
+                let clip_row1 = Bounds::new(point(px(0.), row1_top), size(px(200.), line_height));
+
+                let full =
+                    paint_wrapped_with_clip(window, cx, &wrapped, origin, line_height, clip_all);
+                assert_eq!(
+                    full.underlines.len(),
+                    2,
+                    "the wrapped underline must paint one stroke per row: {full:?}"
+                );
+                let row0_of_full = snapshot_rows_within(&full, row0_top, row1_top);
+                let row1_of_full = snapshot_rows_within(&full, row1_top, row1_top + line_height);
+
+                // A clip covering exactly both rows paints identically to the
+                // full paint: culling must not alter visible rendering.
+                let rows =
+                    paint_wrapped_with_clip(window, cx, &wrapped, origin, line_height, clip_rows);
+                assert_eq!(rows, full);
+
+                // Only row 0 visible: row 1's strokes, quads and glyphs vanish,
+                // while row 0 renders identically to the full paint.
+                let row0 =
+                    paint_wrapped_with_clip(window, cx, &wrapped, origin, line_height, clip_row0);
+                assert_eq!(row0, row0_of_full);
+                assert_eq!(row0.underlines.len(), 1);
+                assert_ne!(row0.underlines[0].0, full.underlines[1].0);
+
+                // Only row 1 visible: the state machine must cross the culled
+                // row so row 1 still renders identically to the full paint.
+                let row1 =
+                    paint_wrapped_with_clip(window, cx, &wrapped, origin, line_height, clip_row1);
+                assert_eq!(row1, row1_of_full);
+                assert_eq!(row1.underlines.len(), 1);
+                assert_ne!(row1.underlines[0].0, full.underlines[0].0);
+
+                // Entirely offscreen lines paint nothing at all.
+                let empty = TextPaintSnapshot {
+                    quads: Vec::new(),
+                    underlines: Vec::new(),
+                    sprite_bounds: Vec::new(),
+                    path_count: 0,
+                };
+                let clip_above =
+                    Bounds::new(point(px(0.), px(-100.)), size(px(200.), px(20.)));
+                let above =
+                    paint_wrapped_with_clip(window, cx, &wrapped, origin, line_height, clip_above);
+                assert_eq!(above, empty, "a line above the clip must paint nothing");
+                let clip_below =
+                    Bounds::new(point(px(0.), px(100.)), size(px(200.), px(20.)));
+                let below =
+                    paint_wrapped_with_clip(window, cx, &wrapped, origin, line_height, clip_below);
+                assert_eq!(below, empty, "a line below the clip must paint nothing");
+
+                // Backgrounds cull the same way when painted alone.
+                let full_bg = paint_wrapped_background_with_clip(
+                    window, cx, &wrapped, origin, line_height, clip_all,
+                );
+                assert_eq!(
+                    full_bg.quads.len(),
+                    2,
+                    "one background quad per row: {full_bg:?}"
+                );
+                assert!(full_bg.underlines.is_empty());
+                let row0_bg_of_full =
+                    snapshot_rows_within(&full_bg, row0_top, row1_top);
+                let row1_bg_of_full =
+                    snapshot_rows_within(&full_bg, row1_top, row1_top + line_height);
+                let rows_bg = paint_wrapped_background_with_clip(
+                    window, cx, &wrapped, origin, line_height, clip_rows,
+                );
+                assert_eq!(rows_bg, full_bg);
+                let bg_row0 = paint_wrapped_background_with_clip(
+                    window, cx, &wrapped, origin, line_height, clip_row0,
+                );
+                assert_eq!(bg_row0, row0_bg_of_full);
+                let bg_row1 = paint_wrapped_background_with_clip(
+                    window, cx, &wrapped, origin, line_height, clip_row1,
+                );
+                assert_eq!(bg_row1, row1_bg_of_full);
+            }))
+        });
+        cx.simulate_window_scale_factor_change(window.into(), 1.);
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn test_paint_line_background_culls_single_offscreen_line(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| {
+            ClipCullTestView(Rc::new(|window, cx| {
+                let background = hsla(0.6, 0.7, 0.4, 1.);
+                let line = underline_test_line(
+                    "abcd",
+                    &[DecorationRun {
+                        len: 4,
+                        color: black(),
+                        background_color: Some(background),
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                    false,
+                    window,
+                );
+                let line_height = px(20.);
+                let origin = point(px(10.), px(20.));
+
+                let mut paint = |window: &mut Window, clip: Bounds<Pixels>| {
+                    let scale = window.scale_factor();
+                    window.next_frame.scene.clear();
+                    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                        line.paint_background(
+                            origin,
+                            line_height,
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        )
+                        .unwrap();
+                    });
+                    text_paint_snapshot(&window.next_frame.scene, scale)
+                };
+
+                let inside = paint(
+                    window,
+                    Bounds::new(point(px(0.), px(0.)), size(px(200.), px(100.))),
+                );
+                assert_eq!(inside.quads.len(), 1, "one background quad: {inside:?}");
+                assert_eq!(inside.quads[0].0[1], origin.y.0);
+
+                let above = paint(
+                    window,
+                    Bounds::new(point(px(0.), px(-80.)), size(px(200.), px(15.))),
+                );
+                assert!(above.quads.is_empty(), "culled above: {above:?}");
+
+                let below = paint(
+                    window,
+                    Bounds::new(point(px(0.), px(50.)), size(px(200.), px(30.))),
+                );
+                assert!(below.quads.is_empty(), "culled below: {below:?}");
+
+                // Touching the row's bottom edge counts as culled, matching
+                // `Bounds::intersects` strict-edge semantics.
+                let touching = paint(
+                    window,
+                    Bounds::new(point(px(0.), px(-10.)), size(px(200.), px(30.))),
+                );
+                assert!(touching.quads.is_empty(), "touching rows are culled: {touching:?}");
+            }))
+        });
+        cx.simulate_window_scale_factor_change(window.into(), 1.);
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
     }
 }

@@ -666,6 +666,35 @@ impl Element for InlineFlow {
         let preserve_selection = crate::GlobalState::global(cx)
             .text_view_state()
             .is_some_and(|view| view.read(cx).preserve_inline_selection);
+        // HERDR: an offscreen flow paints nothing visible. Skip the background
+        // quads and child paints unless selection activity (an active window
+        // or view selection, or a table-preserved selection) or stale inline
+        // selections that must clear require this paint phase.
+        let offscreen = !_bounds.intersects(&window.content_mask().bounds);
+        if offscreen {
+            let selection_active = crate::TextSelection::has_selection(window, cx)
+                || crate::GlobalState::global(cx).text_view_state().is_some_and(|view| {
+                    let view = view.read(cx);
+                    view.preserve_inline_selection
+                        && (view.is_all_selected()
+                            || view.multi_click_selection().is_some()
+                            || view.selection_points(cx).is_some())
+                });
+            let any_stale_selection = !preserve_selection
+                && self.items.iter().any(|item| {
+                    matches!(
+                        item,
+                        InlineFlowItem::Text { state, .. }
+                            if state
+                                .lock()
+                                .map(|state| state.selection.is_some())
+                                .unwrap_or(false)
+                    )
+                });
+            if !selection_active && !any_stale_selection {
+                return;
+            }
+        }
         for item in &self.items {
             if !preserve_selection
                 && let InlineFlowItem::Text { state, .. } = item

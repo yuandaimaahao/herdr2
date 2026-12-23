@@ -48,14 +48,29 @@ function supportsCodeBlockCopy() {
   }
   return _supportsCodeBlockCopy;
 }
+// HERDR: derived markdown options are memoized per input object (the cached
+// mdOptions result), so repeated TextView builds per render reuse one object.
+const _withoutCodeBlockCopyCache = new WeakMap();
 function withoutCodeBlockCopy(mdOpts) {
-  return supportsCodeBlockCopy() ? { ...mdOpts, code_block_copy: false } : mdOpts;
+  if (!supportsCodeBlockCopy()) return mdOpts;
+  let derived = _withoutCodeBlockCopyCache.get(mdOpts);
+  if (!derived) {
+    derived = { ...mdOpts, code_block_copy: false };
+    _withoutCodeBlockCopyCache.set(mdOpts, derived);
+  }
+  return derived;
 }
 const LANE_MAX_W = 736; // 46rem editorial content column (--chat-content-max-width)
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const DEFAULT_VISIBLE_ITEMS = 30;
 const VISIBLE_ITEMS_STEP = 30;
 const DEFAULT_VISIBLE_STEPS = 24;
+// HERDR: wrapped code blocks used to build one element per line. GPUI shapes
+// every \n as a line break regardless of white-space mode, so chunking lines
+// into one element per CODE_WRAP_CHUNK_LINES keeps newlines and the
+// preserveIndentForWrap indentation while cutting node count ~30x, and lets
+// viewport culling skip whole offscreen chunks.
+const CODE_WRAP_CHUNK_LINES = 36;
 let _frameSettings = null;
 const readSettings = () => _frameSettings ?? (typeof settings === "function" ? settings() : null);
 const isZh = () => String(readSettings()?.language ?? "en").toLowerCase().startsWith("zh");
@@ -180,7 +195,7 @@ export default class Peek extends View {
     this.mermaidPan = null;
     this.mermaidPanAnchor = null;
     this.lastMermaidStageBounds = null;
-    this.hoveredRows = {};
+    this._mdOptionsCache = null;
     this.workingStartedAt = null;
     this.copiedId = null;
     this.autoFollow = true;
@@ -3072,9 +3087,31 @@ export default class Peek extends View {
   }
 
   mdOptions(t, cwd) {
-    const isDark = readSettings()?.dark ?? true;
+    // HERDR: memoized by every input that shapes the options (dark flag,
+    // locale, cwd, theme colors) — this runs per message per render.
+    const dark = Boolean(readSettings()?.dark ?? true);
+    const language = String(readSettings()?.language ?? "en");
+    const key = [
+      dark ? 1 : 0,
+      language,
+      cwd ?? "",
+      t.foreground,
+      t.muted,
+      t.accent,
+      t.selection,
+      t.code_bg,
+      t.popover,
+      t.surface,
+      t.raised,
+      t.border,
+    ].join("|");
+    const cached = this._mdOptionsCache;
+    if (cached && cached.key === key) {
+      return cached.opts;
+    }
+    const isDark = dark;
     const opts = {
-      dark: Boolean(isDark),
+      dark: isDark,
       foreground: t.foreground,
       muted: t.muted,
       link: t.accent ?? t.foreground,
@@ -3095,6 +3132,7 @@ export default class Peek extends View {
       opts.code_copied_label = tr("✓ Copied", "✓ 已复制");
     }
     if (cwd) opts.root_dir = cwd;
+    this._mdOptionsCache = { key, opts };
     return opts;
   }
 
@@ -3424,8 +3462,6 @@ export default class Peek extends View {
       : `${(lines.length > 14 ? lines.slice(0, 12).join("\n") : fullBody.slice(0, 720)).trimEnd()}…`;
     const isRich = displayBody.includes("\n") || displayBody.length > 72 || /[`*_#[\]|>$]|\\\(|\\\[/.test(displayBody) || attachments.length > 0;
     const attachmentsEl = attachments.length > 0 ? this.renderAttachments(t, attachments, item.id, mono, { isUser: true }) : null;
-    const rowHoverKey = `row-u-${item.id}`;
-    const hovered = Boolean(this.hoveredRows?.[rowHoverKey]);
 
     return v_flex()
       .id(`acp-row-${item.id}`)
@@ -3435,12 +3471,6 @@ export default class Peek extends View {
       .flex_none()
       .items_end()
       .gap(4)
-      .on_hover((on, cx) => {
-        if (Boolean(this.hoveredRows[rowHoverKey]) !== on) {
-          this.hoveredRows[rowHoverKey] = on;
-          cx.notify();
-        }
-      })
       .when(isDelegated, (el) =>
         el.child(
           h_flex()
@@ -3541,7 +3571,10 @@ export default class Peek extends View {
                     .px(4)
                     .gap(6)
                     .items_center()
-                    .opacity(hovered || confirmThis || this.copiedId === `u-${item.id}` ? 1 : 0.45)
+                    // HERDR: native hover styling — no JS hover state, so
+                    // pointer sweeps trigger zero cx.notify() re-renders.
+                    .opacity(confirmThis || this.copiedId === `u-${item.id}` ? 1 : 0.6)
+                    .hover((s) => s.opacity(1))
                     .when(Boolean(time), (meta) => meta.child(div().text_size(11).text_color(t.dim).child(time)))
                     .when(Boolean(fullBody), (meta) => meta.child(this.copyPill(t, `u-${item.id}`, fullBody, tr("Copy message", "复制消息"), true)))
                     .when(canRewind, (meta) =>
@@ -4568,8 +4601,6 @@ export default class Peek extends View {
     const time = formatTime(item.ts_ms);
     const nonPlanSteps = item.steps.filter((s) => s.kind !== "plan");
     const onlyPlan = item.steps.length > 0 && nonPlanSteps.length === 0;
-    const groupHoverKey = `row-ag-${item.id}`;
-    const hovered = Boolean(this.hoveredRows?.[groupHoverKey]);
 
     if (onlyPlan && item.latestPlan) {
       return v_flex()
@@ -4665,12 +4696,6 @@ export default class Peek extends View {
               .rounded(6)
               .cursor_pointer()
               .hover((s) => s.bg(t.hover))
-              .on_hover((on, cx) => {
-                if (Boolean(this.hoveredRows[groupHoverKey]) !== on) {
-                  this.hoveredRows[groupHoverKey] = on;
-                  cx.notify();
-                }
-              })
               .on_mouse_down("left", stopMouse)
               .on_click((_e, cx) => {
                 this.expandedGroups[item.id] = !open;
@@ -4700,7 +4725,8 @@ export default class Peek extends View {
                   .text_color(running ? t.foreground : t.muted)
                   .child(summary),
               )
-              .when(Boolean(time), (tEl) => tEl.child(div().text_size(11).text_color(t.dim).opacity(hovered ? 1 : 0.45).flex_none().child(time)))
+              // HERDR: native hover — no JS hover state, no notify.
+              .when(Boolean(time), (tEl) => tEl.child(div().text_size(11).text_color(t.dim).opacity(0.6).hover((s) => s.opacity(1)).flex_none().child(time)))
               .child(svg(open ? ICONS.chevronDown : ICONS.chevronRight).size(12).flex_none().text_color(t.dim)),
           )
           .when(open && stepNodes.length > 0, (wrap) =>
@@ -5278,8 +5304,6 @@ export default class Peek extends View {
     const time = formatTime(item.ts_ms);
     const mdOpts = this.mdOptions(t, this.term()?.cwd);
     const isDark = Boolean(readSettings()?.dark ?? true);
-    const rowHoverKey = `row-as-${item.id}`;
-    const hovered = Boolean(this.hoveredRows?.[rowHoverKey]);
     const blocks = (item.blocks ?? []).map((block, bi) => {
       if (block.type === "math") {
         return this.renderMathBlock(t, `${item.id}-math-${bi}`, block, mono, mdOpts);
@@ -5292,10 +5316,25 @@ export default class Peek extends View {
         if (isMathLang(block.lang)) {
           return this.renderMathBlock(t, key, block, mono, mdOpts);
         }
-        const fence = fenceFor(block.code);
-        const fenced = `${fence}\n${block.code}\n${fence}`;
+        // HERDR: build only the representation this block renders.
         const wrapped = Boolean(this.wrappedCodes?.[key]);
-        const codeLines = String(block.code ?? "").replace(/\r\n/g, "\n").split("\n");
+        let fenced = null;
+        let wrappedChunks = null;
+        if (wrapped) {
+          const codeLines = String(block.code ?? "").replace(/\r\n/g, "\n").split("\n");
+          wrappedChunks = [];
+          for (let i = 0; i < codeLines.length; i += CODE_WRAP_CHUNK_LINES) {
+            wrappedChunks.push(
+              codeLines
+                .slice(i, i + CODE_WRAP_CHUNK_LINES)
+                .map((line) => preserveIndentForWrap(line))
+                .join("\n"),
+            );
+          }
+        } else {
+          const fence = fenceFor(block.code);
+          fenced = `${fence}\n${block.code}\n${fence}`;
+        }
         return v_flex()
           .id(`acp-codecard-${key}`)
           .w_full()
@@ -5365,18 +5404,18 @@ export default class Peek extends View {
                 .min_w(0)
                 .px(12)
                 .py(8)
-                .gap(1)
                 .children(
-                  codeLines.map((line) =>
+                  wrappedChunks.map((chunk) =>
                     div()
                       .w_full()
                       .min_w(0)
                       .whitespace_normal()
                       .font_family(mono)
                       .text_size(12)
-                      .line_height("19px")
+                      // 19px text + the original 1px row gap, pitch unchanged.
+                      .line_height("20px")
                       .text_color(isDark ? "#e4e4e7" : t.foreground)
-                      .child(preserveIndentForWrap(line)),
+                      .child(chunk),
                   ),
                 ),
             ),
@@ -5410,12 +5449,6 @@ export default class Peek extends View {
       .min_w(0)
       .flex_none()
       .gap(10)
-      .on_hover((on, cx) => {
-        if (Boolean(this.hoveredRows[rowHoverKey]) !== on) {
-          this.hoveredRows[rowHoverKey] = on;
-          cx.notify();
-        }
-      })
       .children(blocks)
       .when(Boolean(attachmentsEl), (el) => el.child(attachmentsEl))
       .when(Boolean(item.changedFiles), (el) => el.child(this.renderChangedFilesCard(t, item, mono)))
@@ -5435,7 +5468,9 @@ export default class Peek extends View {
                 .pt(1)
                 .gap(8)
                 .items_center()
-                .opacity(hovered || confirmThis || this.copiedId === copyTurnKey ? 1 : 0.45)
+                // HERDR: native hover styling — no JS hover state, no notify.
+                .opacity(confirmThis || this.copiedId === copyTurnKey ? 1 : 0.6)
+                .hover((s) => s.opacity(1))
                 .child(this.copyPill(t, copyTurnKey, item.text, tr("Copy", "复制"), true))
                 .when(Boolean(time), (meta) => meta.child(div().text_size(11).text_color(t.dim).child(time)))
                 .when(canRewind, (meta) =>

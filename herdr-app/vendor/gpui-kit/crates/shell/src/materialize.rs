@@ -1107,8 +1107,13 @@ fn materialize_component(
             )
         }
         Component::TextView(spec) => {
-            let mut tv_style = TextViewStyle::from_theme(&Theme::global(cx));
-            let mut syntax_spec: Option<std::collections::BTreeMap<String, String>> = None;
+            // HERDR: re-materializing dozens of TextViews per scroll frame
+            // re-parsed hex colors and rebuilt TextViewStyle (including its
+            // heading closure) for each; the constructed style, syntax map and
+            // code-copy labels are cached by the theme inputs that produce
+            // them, mirroring `cached_code_block_highlighter`.
+            let (tv_style, syntax_spec, code_copy_cfg) =
+                cached_text_view_theme(cx, spec.theme.as_ref());
             let image_options = spec
                 .theme
                 .as_ref()
@@ -1118,96 +1123,6 @@ fn materialize_component(
                     allow_data_images: theme_spec.allow_data_images,
                 })
                 .unwrap_or_default();
-
-            if let Some(theme_spec) = spec.theme.as_ref() {
-                let parse_color = |raw: &Option<String>| -> Option<gpui::Hsla> {
-                    raw.as_ref()
-                        .and_then(|s| Bridged::Str(s.clone()).as_color().ok())
-                };
-                if let Some(dark) = theme_spec.dark {
-                    tv_style = tv_style.with_dark(dark);
-                }
-                let custom_fg = parse_color(&theme_spec.foreground);
-                if let Some(fg) = custom_fg {
-                    tv_style = tv_style.with_foreground(fg);
-                }
-                if let Some(muted) = parse_color(&theme_spec.muted) {
-                    tv_style = tv_style.with_muted_foreground(muted);
-                }
-                if let Some(link) = parse_color(&theme_spec.link) {
-                    tv_style = tv_style.with_link(link);
-                }
-                if let Some(selection) = parse_color(&theme_spec.selection) {
-                    tv_style = tv_style.with_selection(selection);
-                }
-                let custom_code_bg = parse_color(&theme_spec.code_background);
-                if let Some(code_bg) = custom_code_bg {
-                    tv_style = tv_style.with_code_background(code_bg);
-                }
-                if let Some(border) = parse_color(&theme_spec.border) {
-                    tv_style = tv_style.with_border(border);
-                }
-                if theme_spec.inline_code_background.is_some()
-                    || theme_spec.inline_code_foreground.is_some()
-                    || custom_code_bg.is_some()
-                {
-                    let mut inline = tv_style.inline_code();
-                    if let Some(bg) = parse_color(&theme_spec.inline_code_background).or(custom_code_bg)
-                    {
-                        inline.background_color = Some(bg);
-                    }
-                    if let Some(fg) = parse_color(&theme_spec.inline_code_foreground) {
-                        inline.color = Some(fg);
-                    }
-                    tv_style = tv_style.with_inline_code(inline);
-                }
-                if let Some(heading_fg) = parse_color(&theme_spec.heading) {
-                    tv_style = tv_style.with_heading(move |_| {
-                        StyleRefinement::default().text_color(heading_fg)
-                    });
-                }
-                if custom_code_bg.is_some() || custom_fg.is_some() {
-                    let mut table_head = StyleRefinement::default();
-                    if let Some(bg) = custom_code_bg {
-                        table_head = table_head.bg(bg);
-                    }
-                    if let Some(fg) = custom_fg {
-                        table_head = table_head.text_color(fg);
-                    }
-                    tv_style = tv_style
-                        .with_table(StyleRefinement::default().bg(gpui::transparent_black()))
-                        .with_table_head(table_head);
-                }
-                if let Some(hint) = theme_spec.link_tooltip_hint.as_deref()
-                    && !hint.trim().is_empty()
-                {
-                    tv_style = tv_style.with_link_tooltip_hint(hint.to_string());
-                }
-                if !theme_spec.syntax.is_empty() {
-                    syntax_spec = Some(theme_spec.syntax.clone());
-                }
-            }
-
-            let code_copy_cfg = spec.theme.as_ref().and_then(|ts| {
-                ts.code_block_copy.then(|| {
-                    (
-                        SharedString::from(
-                            ts.code_copy_label
-                                .as_deref()
-                                .filter(|s| !s.trim().is_empty())
-                                .unwrap_or("Copy")
-                                .to_string(),
-                        ),
-                        SharedString::from(
-                            ts.code_copied_label
-                                .as_deref()
-                                .filter(|s| !s.trim().is_empty())
-                                .unwrap_or("✓ Copied")
-                                .to_string(),
-                        ),
-                    )
-                })
-            });
             let view_id_for_copy = spec.id.clone();
             let fg_for_copy = tv_style.foreground();
             let muted_for_copy = tv_style.muted_foreground();
@@ -1220,7 +1135,7 @@ fn materialize_component(
             }
             .style(tv_style);
             if matches!(spec.format, crate::spec::TextViewFormat::Markdown) {
-                if let Some(syntax_map) = syntax_spec {
+                if let Some(syntax_map) = &syntax_spec {
                     view = view.shared_code_block_highlighter(cached_code_block_highlighter(
                         syntax_map,
                     ));
@@ -1864,8 +1779,11 @@ type SharedCodeBlockHighlighter = std::sync::Arc<
         + Sync,
 >;
 
+/// HERDR: the syntax map a theme produces is shared by every TextView of a
+/// mod; the cache is keyed by the borrowed map and the clone only happens on
+/// a miss, so re-materializing text views per scroll frame does not re-clone.
 fn cached_code_block_highlighter(
-    syntax_map: std::collections::BTreeMap<String, String>,
+    syntax_map: &std::collections::BTreeMap<String, String>,
 ) -> SharedCodeBlockHighlighter {
     use std::collections::{BTreeMap, HashMap};
     use std::sync::{Arc, LazyLock, Mutex};
@@ -1874,13 +1792,13 @@ fn cached_code_block_highlighter(
         LazyLock::new(|| Mutex::new(HashMap::new()));
 
     if let Ok(guard) = CACHE.lock()
-        && let Some(existing) = guard.get(&syntax_map)
+        && let Some(existing) = guard.get(syntax_map)
     {
         return existing.clone();
     }
 
     let mut colors = HashMap::new();
-    for (name, hex) in &syntax_map {
+    for (name, hex) in syntax_map {
         if let Ok(color) = Bridged::Str(hex.clone()).as_color() {
             colors.insert(name.clone(), color);
         }
@@ -1896,9 +1814,166 @@ fn cached_code_block_highlighter(
         if guard.len() >= 32 {
             guard.clear();
         }
-        guard.insert(syntax_map, highlighter.clone());
+        guard.insert(syntax_map.clone(), highlighter.clone());
     }
     highlighter
+}
+
+/// What one `TextViewTheme` spec builds: the resolved rich-text style, the
+/// syntax color map for code-block highlighting, and the code-block Copy
+/// button labels. All depend only on the base theme plus the spec, which is
+/// exactly what the cache below keys on.
+type TextViewThemeCacheEntry = (
+    TextViewStyle,
+    Option<std::sync::Arc<std::collections::BTreeMap<String, String>>>,
+    Option<(SharedString, SharedString)>,
+);
+
+/// HERDR: re-materializing dozens of TextViews per scroll frame used to
+/// re-parse hex colors, rebuild `TextViewStyle` (including its heading
+/// closure) and re-clone the syntax map for each; cache the entry by the base
+/// theme colors, the appearance and the `TextViewTheme` spec, mirroring
+/// `cached_code_block_highlighter`.
+fn cached_text_view_theme(
+    cx: &App,
+    theme_spec: Option<&crate::spec::TextViewThemeSpec>,
+) -> TextViewThemeCacheEntry {
+    use gpui_base::ThemeAppearance;
+    use std::sync::{LazyLock, Mutex};
+
+    type StyleCacheKey = (
+        gpui_base::ColorTokens,
+        bool,
+        Option<crate::spec::TextViewThemeSpec>,
+    );
+
+    static CACHE: LazyLock<Mutex<Vec<(StyleCacheKey, TextViewThemeCacheEntry)>>> =
+        LazyLock::new(|| Mutex::new(Vec::new()));
+
+    let theme = Theme::global(cx);
+    let key: StyleCacheKey = (
+        theme.tokens.colors,
+        theme.appearance == ThemeAppearance::Dark,
+        theme_spec.cloned(),
+    );
+    if let Ok(guard) = CACHE.lock()
+        && let Some((_, entry)) = guard.iter().find(|(cached, _)| *cached == key)
+    {
+        return entry.clone();
+    }
+
+    let entry = build_text_view_theme(&theme, theme_spec);
+    if let Ok(mut guard) = CACHE.lock() {
+        if guard.len() >= 32 {
+            guard.clear();
+        }
+        guard.push((key, entry.clone()));
+    }
+    entry
+}
+
+/// Builds the style, syntax map and copy labels for one theme spec. Kept as a
+/// free function so the cache stays the only caller of the parsing work.
+fn build_text_view_theme(
+    theme: &Theme,
+    theme_spec: Option<&crate::spec::TextViewThemeSpec>,
+) -> TextViewThemeCacheEntry {
+    use std::sync::Arc;
+
+    let mut tv_style = TextViewStyle::from_theme(theme);
+    let mut syntax_spec: Option<Arc<std::collections::BTreeMap<String, String>>> = None;
+    let code_copy_cfg = theme_spec.and_then(|ts| {
+        ts.code_block_copy.then(|| {
+            (
+                SharedString::from(
+                    ts.code_copy_label
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("Copy")
+                        .to_string(),
+                ),
+                SharedString::from(
+                    ts.code_copied_label
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("✓ Copied")
+                        .to_string(),
+                ),
+            )
+        })
+    });
+
+    if let Some(theme_spec) = theme_spec {
+        let parse_color = |raw: &Option<String>| -> Option<gpui::Hsla> {
+            raw.as_ref()
+                .and_then(|s| Bridged::Str(s.clone()).as_color().ok())
+        };
+        if let Some(dark) = theme_spec.dark {
+            tv_style = tv_style.with_dark(dark);
+        }
+        let custom_fg = parse_color(&theme_spec.foreground);
+        if let Some(fg) = custom_fg {
+            tv_style = tv_style.with_foreground(fg);
+        }
+        if let Some(muted) = parse_color(&theme_spec.muted) {
+            tv_style = tv_style.with_muted_foreground(muted);
+        }
+        if let Some(link) = parse_color(&theme_spec.link) {
+            tv_style = tv_style.with_link(link);
+        }
+        if let Some(selection) = parse_color(&theme_spec.selection) {
+            tv_style = tv_style.with_selection(selection);
+        }
+        let custom_code_bg = parse_color(&theme_spec.code_background);
+        if let Some(code_bg) = custom_code_bg {
+            tv_style = tv_style.with_code_background(code_bg);
+        }
+        if let Some(border) = parse_color(&theme_spec.border) {
+            tv_style = tv_style.with_border(border);
+        }
+        if theme_spec.inline_code_background.is_some()
+            || theme_spec.inline_code_foreground.is_some()
+            || custom_code_bg.is_some()
+        {
+            let mut inline = tv_style.inline_code();
+            if let Some(bg) =
+                parse_color(&theme_spec.inline_code_background).or(custom_code_bg)
+            {
+                inline.background_color = Some(bg);
+            }
+            if let Some(fg) = parse_color(&theme_spec.inline_code_foreground) {
+                inline.color = Some(fg);
+            }
+            tv_style = tv_style.with_inline_code(inline);
+        }
+        if let Some(heading_fg) = parse_color(&theme_spec.heading) {
+            tv_style = tv_style.with_heading(move |_| {
+                StyleRefinement::default().text_color(heading_fg)
+            });
+        }
+        if custom_code_bg.is_some() || custom_fg.is_some() {
+            let mut table_head = StyleRefinement::default();
+            if let Some(bg) = custom_code_bg {
+                table_head = table_head.bg(bg);
+            }
+            if let Some(fg) = custom_fg {
+                table_head = table_head.text_color(fg);
+            }
+            tv_style = tv_style
+                .with_table(StyleRefinement::default().bg(gpui::transparent_black()))
+                .with_table_head(table_head);
+        }
+        if let Some(hint) = theme_spec.link_tooltip_hint.as_deref()
+            && !hint.trim().is_empty()
+        {
+            tv_style = tv_style.with_link_tooltip_hint(hint.to_string());
+        }
+        if !theme_spec.syntax.is_empty() {
+            syntax_spec = Some(Arc::new(theme_spec.syntax.clone()));
+        }
+    }
+
+    (tv_style, syntax_spec, code_copy_cfg)
 }
 
 fn finish<E>(mut element: E, refinement: StyleRefinement, children: Children) -> AnyElement
