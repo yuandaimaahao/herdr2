@@ -12,6 +12,7 @@ pub mod cache;
 #[cfg(test)]
 mod circuit_settings;
 pub mod client;
+pub mod comm_assist;
 pub mod compact;
 pub mod config;
 pub mod digest;
@@ -28,6 +29,11 @@ pub use briefing::{
     BriefingTerminalInput, build_deterministic_briefing, enhance_briefing_headline,
 };
 pub use client::{AiModelsResult, AiProtocol, AiTestResult, allows_keyless_url};
+pub use comm_assist::{
+    PostInterruptVerdict, PtyInputReadiness, TuiTurnTelemetry, TurnStageSummary, WakeupAiSummary,
+    check_pty_input_ready, deterministic_post_interrupt_check, extract_deterministic_tui_telemetry,
+    extract_tui_turn_telemetry, summarize_wakeup_beacon, verify_post_interrupt_screen,
+};
 pub use config::{
     AiCoreConfig, AiPaths, format_ms_iso, is_loopback_http_url, mask_key, normalize_ai_language, normalize_prompt_mode,
     now_iso, now_ms_u64, parse_ai_token_size, parse_iso_ms, prompt_lang_code, read_app_settings_language,
@@ -45,8 +51,10 @@ pub use handoff_ai::{
     distill_omitted_turns_focused, recommend_handoff,
 };
 pub use terminal_state::{
-    ClassifyTerminalStateParams, ClassifyTerminalStateResult, DistillCliPairReplyResult, classify_acp_turn_state,
-    classify_terminal_state, distill_cli_pair_reply, strip_tui_chrome_fallback,
+    ClassifyTerminalStateParams, ClassifyTerminalStateResult, DistillCliPairReplyResult, PtyApprovalOption,
+    classify_acp_turn_state, classify_terminal_state, clean_safe_pty_key, clean_safe_pty_key_sequence,
+    compute_pty_prompt_fingerprint, distill_cli_pair_reply, extract_deterministic_pty_approval,
+    strip_tui_chrome_fallback,
 };
 
 use crate::paths::Paths;

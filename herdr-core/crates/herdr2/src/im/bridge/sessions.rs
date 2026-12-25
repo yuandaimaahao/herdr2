@@ -498,7 +498,16 @@ impl ConversationBridge {
                 format!("{} · {}", Path::new(&a.cwd).file_name().and_then(|s| s.to_str()).unwrap_or(&a.cwd), a.address);
             return Some((a.address.clone(), label, a.pending_permission.clone(), a.pending_question.clone()));
         }
-        let rec = self.lookup_mirror_agent(agent_addr)?;
+        if let Some((None, TargetKey::Terminal(tid))) = parse_target_kind(agent_addr)
+            && let Some(core) = self.inproc_core()
+        {
+            let st = core.lock();
+            let t = st.pty_reg.terminals.get(&tid)?;
+            let label =
+                format!("{} · {}", Path::new(&t.cwd).file_name().and_then(|s| s.to_str()).unwrap_or(&t.cwd), t.address);
+            return Some((t.address.clone(), label, t.pending_permission.clone(), t.pending_question.clone()));
+        }
+        let rec = self.lookup_mirror_agent(agent_addr).or_else(|| self.lookup_mirror_terminal(agent_addr))?;
         let addr = rec["address"].as_str().unwrap_or(agent_addr).to_string();
         let cwd = rec["cwd"].as_str().unwrap_or("");
         let label = format!("{} · {}", Path::new(cwd).file_name().and_then(|s| s.to_str()).unwrap_or(cwd), addr);

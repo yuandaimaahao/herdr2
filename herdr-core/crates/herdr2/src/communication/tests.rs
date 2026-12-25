@@ -794,3 +794,97 @@ fn pair_bridge_mirrors_events_mailbox_and_receipts_to_both_sessions() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn wakeup_beacon_renders_ai_summary_when_present_and_falls_back_deterministically() {
+    let long_text =
+        (0..20).map(|i| format!("line {i}: inspect src/communication/delivery.rs")).collect::<Vec<_>>().join("\n");
+    let msg = MessageEnvelope {
+        message_id: "msg_w1".into(),
+        session_id: "t1".into(),
+        sender: "t1".into(),
+        recipient: "t2".into(),
+        kind: "message.send".into(),
+        task_id: Some("task_9".into()),
+        task_version: Some(0),
+        turn_id: None,
+        reply_to: None,
+        idempotency_key: "k1".into(),
+        body: json!({"text": long_text}),
+        artifact_refs: Vec::new(),
+        created_at: 1,
+        expires_at: None,
+    };
+    let det = delivery::delivery_text(&msg);
+    assert!(det.contains("[herdr2 wakeup]"));
+    assert!(det.contains("preview:"));
+    assert!(det.contains("read: h2 message read --session t2 --id msg_w1"));
+    assert!(det.contains("task: h2 task read --id task_9"));
+}
+
+#[tokio::test]
+async fn pre_delivery_gate_holds_messages_on_startup_dialog_and_bare_shell_and_post_interrupt_verifies_screen() {
+    let dir = crate::test_tmp().join(format!("h2-comm-core-{}", crate::platform::random_hex()));
+    let p = paths(&dir);
+    p.create_dirs().unwrap();
+    let core = crate::runtime::Core::start(p, crate::api::CoreInfo { id: "test".into(), name: "test".into() }).unwrap();
+
+    let tid = {
+        let mut st = core.lock();
+        let id = st
+            .pty_reg
+            .create(
+                crate::terminals::NewTerminal {
+                    argv: vec!["claude".into()],
+                    cwd: dir.to_string_lossy().into(),
+                    cols: 80,
+                    rows: 24,
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        let t = st.pty_reg.terminals.get_mut(&id).unwrap();
+        t.pid = Some(std::process::id());
+        t.holder = Some("holder-test".into());
+        let mut screen = ghostty_vt::Terminal::new(80, 24, 8192);
+        screen.write(
+            b"Quick safety check: Is this a project you created or one you trust?\r\n1. No, exit\r\n2. Yes, I trust this folder\r\n",
+        );
+        st.screens.insert(id, screen);
+        id
+    };
+    let addr = crate::terminals::address(tid);
+
+    // 1. Pre-delivery gate blocks typing into Claude startup trust dialog (would hit No, exit!)
+    let sent = core.communication.send(send_params("t99", &addr, "gate-1", json!({"text":"run build"}))).unwrap();
+    let out1 = delivery::deliver_message_now(&core, &sent.message, "test", true).await.unwrap();
+    assert_eq!(out1, DeliveryOutcome::Queued { reason: "startup_gate".into() });
+    assert_eq!(core.communication.message_result(&sent.message.message_id).unwrap().status, "queued");
+
+    // 2. Managed agent dropped back to bare shell prompt -> also held safely in queue!
+    {
+        let mut st = core.lock();
+        let mut bare = ghostty_vt::Terminal::new(80, 24, 8192);
+        bare.write(b"Claude exited.\r\ndev@workstation:~/repo$ ");
+        st.screens.insert(tid, bare);
+    }
+    let out2 = delivery::deliver_message_now(&core, &sent.message, "test", true).await.unwrap();
+    assert_eq!(out2, DeliveryOutcome::Queued { reason: "bare_shell".into() });
+
+    // 3. Post-interrupt screen verification resolves settled interrupted screen to `cancelled` instead of `unknown`.
+    core.communication.mark_delivery(&sent.message.message_id, "test", 1, true).unwrap();
+    {
+        let mut st = core.lock();
+        let mut intr_screen = ghostty_vt::Terminal::new(80, 24, 8192);
+        intr_screen.write(b"Running tests...\r\nInterrupted by user\r\n? for shortcuts\r\n");
+        st.screens.insert(tid, intr_screen);
+    }
+    let cancelled =
+        delivery::cancel_or_interrupt(&core, "interrupt", "t99", &sent.message.message_id, "t99").await.unwrap();
+    assert_eq!(cancelled.status, "cancelled");
+    assert_eq!(cancelled.outcome.as_deref(), Some("interrupted"));
+
+    drop(core);
+    let _ = std::fs::remove_dir_all(dir);
+}

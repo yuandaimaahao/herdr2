@@ -210,6 +210,12 @@ pub struct Terminal {
     /// Transient `(approve_key, deny_key)` tokens inferred for `pending_permission`.
     #[serde(skip)]
     pub pending_perm_keys: Option<(Option<String>, Option<String>)>,
+    /// Transient normalized screen fingerprint captured with `pending_permission` (TOCTOU guard).
+    #[serde(skip)]
+    pub pending_perm_fingerprint: Option<String>,
+    /// Latest extracted TUI footer usage metrics and turn activity stages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<crate::ai::TuiTurnTelemetry>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -460,6 +466,8 @@ impl Registry {
                 pending_permission: None,
                 pending_question: None,
                 pending_perm_keys: None,
+                pending_perm_fingerprint: None,
+                telemetry: None,
             },
         );
         Ok(id)

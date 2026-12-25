@@ -42,6 +42,7 @@ pub mod probe;
 pub mod providers;
 pub mod pty_adapters;
 pub mod pty_input;
+pub mod pty_prompt;
 pub mod pty_transcript;
 pub mod put;
 pub mod relay;

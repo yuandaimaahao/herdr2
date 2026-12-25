@@ -242,6 +242,7 @@ cases:
         - pair.worker
         - pair.mailbox
         - pair.resume
+        - pair.nudge
         - pair.rollback
         - pair.get
       cli:
@@ -251,6 +252,7 @@ cases:
         - "h2 pair wait"
         - "h2 pair reply"
         - "h2 pair resume"
+        - "h2 pair nudge"
         - "h2 pair inbox"
         - "h2 pair rollback"
       app_commands: []

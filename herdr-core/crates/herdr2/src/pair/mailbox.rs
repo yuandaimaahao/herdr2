@@ -49,6 +49,9 @@ pub struct PairMessage {
     pub recommended: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected: Option<String>,
+    /// Optional provenance marker (e.g. `"ai_extracted"` when promoted from an oral CLI prompt).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -181,6 +184,7 @@ pub(super) fn message(
         options: Vec::new(),
         recommended: None,
         selected: None,
+        source: None,
     })
 }
 

@@ -8,7 +8,7 @@ use super::{
     DEAD_STALL_WATCHDOG_SECS, DispatchFinalizeCtx, LIVENESS_HEARTBEAT_SECS, SubTurnOutcome, is_pty_sub_healthy,
     is_sub_target_live,
 };
-use crate::permissions::{PublicPermission, PublicPermissionOption, PublicQuestion, PublicQuestionItem};
+use crate::permissions::{PublicPermission, PublicQuestion};
 use crate::platform::descendants::{pid_has_active_children, sample_descendant_activity};
 use crate::runtime::{Core, TargetKey};
 use crate::transcript::Entry;
@@ -336,6 +336,7 @@ pub(crate) async fn wait_while_sub_working(ctx: &mut DispatchFinalizeCtx) -> Wai
                         &ctx.core.ai,
                         crate::ai::ClassifyTerminalStateParams {
                             on: None,
+                            terminal: None,
                             program: Some(ctx.sub_agent_name.clone()),
                             raw_title,
                             tail_lines,
@@ -434,6 +435,7 @@ pub(crate) async fn wait_while_sub_working(ctx: &mut DispatchFinalizeCtx) -> Wai
                         &ctx.core.ai,
                         crate::ai::ClassifyTerminalStateParams {
                             on: None,
+                            terminal: None,
                             program: Some(ctx.sub_agent_name.clone()),
                             raw_title,
                             tail_lines,
@@ -767,6 +769,9 @@ pub(crate) async fn extract_cli_sub_post_turn(
         wait_res.status.as_deref() == Some("blocked") || existing_status.as_deref() == Some("blocked");
     let mut blocked_kind: Option<String> = None;
     let mut blocked_summary: Option<String> = (!status_msg.trim().is_empty()).then(|| status_msg.clone());
+    let mut blocked_target: Option<String> = None;
+    let mut blocked_options: Vec<crate::ai::PtyApprovalOption> = Vec::new();
+    let mut blocked_fp: Option<String> = None;
     let mut inferred_keys: (Option<String>, Option<String>) = (None, None);
 
     if !is_timeout && sub_live {
@@ -777,6 +782,7 @@ pub(crate) async fn extract_cli_sub_post_turn(
                 &ctx.core.ai,
                 crate::ai::ClassifyTerminalStateParams {
                     on: None,
+                    terminal: None,
                     program: Some(ctx.sub_agent_name.clone()),
                     raw_title,
                     tail_lines,
@@ -791,88 +797,51 @@ pub(crate) async fn extract_cli_sub_post_turn(
                 if verdict.summary.is_some() {
                     blocked_summary = verdict.summary;
                 }
+                blocked_target = verdict.target;
+                blocked_options = verdict.options;
+                blocked_fp = verdict.screen_fingerprint;
                 inferred_keys = (verdict.approve_key, verdict.deny_key);
             }
         }
-        // Heuristic `[y/n]` fallback when Core AI is disabled/unconfigured.
-        if inferred_keys.0.is_none() {
+        // Heuristic `[y/n]` & numbered-choice fallback when Core AI is disabled/unconfigured.
+        if inferred_keys.0.is_none()
+            && blocked_options.is_empty()
+            && let Some((det_target, det_opts)) = crate::ai::extract_deterministic_pty_approval(&raw_screen)
+        {
             let bottom = crate::ai::strip_tui_chrome_fallback(&raw_screen, 6);
             let last_lower =
                 bottom.lines().last().unwrap_or("").trim_end_matches([':', '>', '?', ' ']).to_ascii_lowercase();
-            let bottom_lower = bottom.to_ascii_lowercase();
             let trailing_yn = last_lower.ends_with("[y/n]") || last_lower.ends_with("(y/n)");
-            if trailing_yn || (effective_blocked && (bottom_lower.contains("[y/n]") || bottom_lower.contains("(y/n)")))
-            {
+            if trailing_yn || effective_blocked {
                 effective_blocked = true;
                 blocked_kind.get_or_insert_with(|| "permission".into());
-                inferred_keys = (Some("y".into()), Some("n".into()));
+                if blocked_target.is_none() {
+                    blocked_target = det_target;
+                }
+                blocked_options = det_opts;
             }
+        }
+        if blocked_fp.is_none() {
+            blocked_fp = crate::ai::compute_pty_prompt_fingerprint(&raw_screen);
         }
     }
 
     if !is_timeout && sub_live && effective_blocked {
-        let prompt_desc = blocked_summary.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
-            let tail = crate::ai::strip_tui_chrome_fallback(&raw_screen, 4);
-            if tail.is_empty() {
-                format!("CLI sub-agent {} is awaiting interactive input", ctx.sub_addr)
-            } else {
-                tail.lines().last().unwrap_or("Awaiting confirmation").chars().take(120).collect()
-            }
-        });
-        let req_id = format!("pty-{}", ctx.dispatch_id);
-        if blocked_kind.as_deref() == Some("question") {
-            let pq = PublicQuestion {
-                request_id: req_id,
-                session_id: ctx.sub_addr.clone(),
-                tool_call_id: None,
-                title: prompt_desc.clone(),
-                questions: vec![PublicQuestionItem {
-                    id: "answer".into(),
-                    header: None,
-                    question: prompt_desc,
-                    multi_select: false,
-                    required: true,
-                    allow_custom: true,
-                    custom_field_id: None,
-                    other_sentinel: None,
-                    field_type: "text".into(),
-                    default_value: None,
-                    options: Vec::new(),
-                }],
-            };
-            if let Some(t) = ctx.core.lock().pty_reg.terminals.get_mut(&sub_tid) {
-                t.pending_question = Some(pq.clone());
-            }
-            pending_q = Some(pq);
-        } else {
-            let mut options = Vec::new();
-            if let Some(ref ok_k) = inferred_keys.0 {
-                options.push(PublicPermissionOption {
-                    option_id: ok_k.clone(),
-                    name: format!("Approve ({ok_k})"),
-                    kind: "allow_once".into(),
-                });
-            }
-            if let Some(ref no_k) = inferred_keys.1 {
-                options.push(PublicPermissionOption {
-                    option_id: no_k.clone(),
-                    name: format!("Deny ({no_k})"),
-                    kind: "reject_once".into(),
-                });
-            }
-            let pp = PublicPermission {
-                request_id: req_id,
-                session_id: ctx.sub_addr.clone(),
-                title: prompt_desc,
-                kind: blocked_kind.or_else(|| Some("permission".into())),
-                options,
-            };
-            if let Some(t) = ctx.core.lock().pty_reg.terminals.get_mut(&sub_tid) {
-                t.pending_permission = Some(pp.clone());
-                t.pending_perm_keys = Some(inferred_keys);
-            }
-            pending_perm = Some(pp);
-        }
+        let (pp, pq) = crate::pty_prompt::synthesize_pair_blocked_prompt(
+            &ctx.core,
+            sub_tid,
+            &ctx.sub_addr,
+            &ctx.dispatch_id,
+            &raw_screen,
+            blocked_kind,
+            blocked_summary.as_deref(),
+            blocked_target.as_deref(),
+            &blocked_options,
+            inferred_keys,
+            blocked_fp,
+        );
+        pending_perm = pp;
+        pending_q = pq;
     }
 
     // 3. Fallback to Core AI `pair_cli_digest` / TUI-chrome stripper without a JSONL transcript.

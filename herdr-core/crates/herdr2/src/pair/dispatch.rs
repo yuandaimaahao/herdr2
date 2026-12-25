@@ -2,6 +2,11 @@
 use super::task_record::{DispatchTaskFields, PairTaskRecord};
 use super::*;
 
+enum ContinuationReq {
+    Resume(dialogue::PairResumeParams),
+    Nudge(nudge::PairNudgeParams),
+}
+
 impl PairRuntime {
     pub async fn dispatch(&self, core: &Arc<Core>, p: PairDispatchParams) -> Result<PairDispatchResult, RpcError> {
         self.start_dispatch(core, p, None).await
@@ -13,19 +18,28 @@ impl PairRuntime {
         r: dialogue::PairResumeParams,
     ) -> Result<PairDispatchResult, RpcError> {
         let p = PairDispatchParams { caller: Some(r.caller.clone()), ..Default::default() };
-        self.start_dispatch(core, p, Some(r)).await
+        self.start_dispatch(core, p, Some(ContinuationReq::Resume(r))).await
+    }
+
+    pub(crate) async fn nudge_receipt(
+        &self,
+        core: &Arc<Core>,
+        n: nudge::PairNudgeParams,
+    ) -> Result<PairDispatchResult, RpcError> {
+        let p = PairDispatchParams { caller: Some(n.caller.clone()), wait: n.wait, ..Default::default() };
+        self.start_dispatch(core, p, Some(ContinuationReq::Nudge(n))).await
     }
 
     async fn start_dispatch(
         &self,
         core: &Arc<Core>,
         mut p: PairDispatchParams,
-        resume: Option<dialogue::PairResumeParams>,
+        continuation_req: Option<ContinuationReq>,
     ) -> Result<PairDispatchResult, RpcError> {
         p.slice =
             p.slice.as_ref().map(PairSliceSpec::validate_and_sanitize).transpose().map_err(RpcError::invalid_params)?;
         self.assert_not_sub_caller(core, p.caller.as_deref())?;
-        if resume.is_none() && p.task.trim().is_empty() {
+        if continuation_req.is_none() && p.task.trim().is_empty() {
             return Err(RpcError::invalid_params("dispatch task cannot be empty"));
         }
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), true)?;
@@ -40,8 +54,12 @@ impl PairRuntime {
         let core = core.clone();
         let (blocked, question) = tokio::sync::oneshot::channel();
         let mut delivery = tokio::spawn(async move {
-            meter::scope(&core, &main_addr, core.pair.dispatch_inner(&core, p, main_addr.clone(), blocked, resume))
-                .await
+            meter::scope(
+                &core,
+                &main_addr,
+                core.pair.dispatch_inner(&core, p, main_addr.clone(), blocked, continuation_req),
+            )
+            .await
         });
         let completed = tokio::select! {
             result = &mut delivery => result,
@@ -59,7 +77,7 @@ impl PairRuntime {
         p: PairDispatchParams,
         main_addr: String,
         blocked: tokio::sync::oneshot::Sender<PairDispatchResult>,
-        resume: Option<dialogue::PairResumeParams>,
+        continuation_req: Option<ContinuationReq>,
     ) -> Result<PairDispatchResult, RpcError> {
         let lock = self.dispatch_lock_for(&main_addr);
         let guard = lock.try_lock_owned().map_err(|_| {
@@ -85,25 +103,32 @@ impl PairRuntime {
         if binding.takeover.is_some() {
             return Err(RpcError::new("invalid_state", "main owns this checkout", "use pair finish or rollback"));
         }
-        let (p, decisions) = if let Some(request) = &resume {
-            let (params, context) = dialogue::continuation(&binding, request)?;
-            (params, Some(context))
-        } else {
-            if !p.new_task
-                && binding.history.last().is_some_and(|r| {
-                    r.status == "changes_requested"
-                        && r.paused.as_ref().is_some_and(|pause| pause.epoch == binding.binding_epoch)
-                })
-            {
-                return Err(RpcError::new(
-                    "invalid_state",
-                    "paused task requires a decision",
-                    "check pair inbox, reply and resume or take over",
-                ));
+        let (p, decisions, resumed_from_id, nudged_rev) = match &continuation_req {
+            Some(ContinuationReq::Resume(request)) => {
+                let (params, context) = dialogue::continuation(&binding, request)?;
+                (params, Some(context), Some(request.dispatch_id.clone()), None)
             }
-            (p, None)
+            Some(ContinuationReq::Nudge(request)) => {
+                let (params, context, rev) = nudge::continuation(&binding, request)?;
+                (params, Some(context), Some(request.dispatch_id.clone()), Some(rev))
+            }
+            None => {
+                if !p.new_task
+                    && binding.history.last().is_some_and(|r| {
+                        r.status == "changes_requested"
+                            && r.paused.as_ref().is_some_and(|pause| pause.epoch == binding.binding_epoch)
+                    })
+                {
+                    return Err(RpcError::new(
+                        "invalid_state",
+                        "paused task requires a decision",
+                        "check pair inbox, reply and resume or take over",
+                    ));
+                }
+                (p, None, None, None)
+            }
         };
-        let is_rework = resume.is_some()
+        let is_rework = continuation_req.is_some()
             || (!p.new_task && binding.history.last().is_some_and(|r| isolation::repairable_status(&r.status)));
         let split_advisory = sizing::evaluate_dispatch(self.config_get().split_guard_mode, &p, &binding, is_rework)?;
         // A persisted reviewer policy must still be enforceable after a restart.
@@ -189,7 +214,8 @@ impl PairRuntime {
             requested_verification.clone()
         };
         let record = PairDispatchRecord {
-            resumed_from: resume.map(|req| req.dispatch_id),
+            resumed_from: resumed_from_id,
+            nudged_rev,
             delivery: if is_provider {
                 None
             } else if iso.ctx.task_branch.is_some() {
@@ -425,6 +451,7 @@ impl PairRuntime {
                         t.pending_permission = None;
                         t.pending_question = None;
                         t.pending_perm_keys = None;
+                        t.pending_perm_fingerprint = None;
                     }
                     let tail = visible_cli_screen_tail(&st, sub_tid, 24);
                     let t = st.pty_reg.terminals.get(&sub_tid);
@@ -479,6 +506,7 @@ impl PairRuntime {
                             if let Some(t) = core.lock().pty_reg.terminals.get_mut(&sub_tid) {
                                 t.pending_permission = Some(pp.clone());
                                 t.pending_perm_keys = Some(inferred_keys);
+                                t.pending_perm_fingerprint = crate::ai::compute_pty_prompt_fingerprint(&dialog_tail);
                             }
                             let elapsed_ms = dispatch_elapsed_ms(created_ms, started_at, now_ms());
                             let summary =

@@ -685,6 +685,7 @@ impl AppWindow {
             let core = self.core.clone();
             let language = self.person.language.clone();
             let params = json!({
+                "terminal": job.addr,
                 "program": job.program,
                 "rawTitle": job.raw_title,
                 "tailLines": job.tail_lines,

@@ -15,7 +15,7 @@ mod store;
 mod tasks;
 mod types;
 
-pub use delivery::{DeliveryOutcome, drain_inbox, target_availability};
+pub use delivery::{DeliveryOutcome, delivery_text, drain_inbox, target_availability};
 pub use types::*;
 
 use crate::paths::{Paths, read_state, write_atomic};

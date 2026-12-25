@@ -219,6 +219,9 @@ pub(super) async fn finalize_dispatch(
     if ctx.core.restart.load(std::sync::atomic::Ordering::SeqCst) {
         return Err(RpcError::internal("dispatch interrupted by core restart"));
     }
+    if is_blocked && !is_timeout && !is_cancelled && !is_error && pending_permission.is_none() {
+        nudge::promote_oral_cli_question(&ctx, &mut pending_question, &mut is_blocked);
+    }
     let posted = ctx.core.pair.worker_receipt(&ctx);
     let pause = dialogue::pause(&ctx, posted.is_some() || sub_receipt.is_some());
     // Completion-receipt convergence (§3.3): a settled turn WITHOUT a valid receipt is diagnosed,
@@ -235,7 +238,7 @@ pub(super) async fn finalize_dispatch(
         && !is_error
     {
         receipt_diagnostics.push(format!(
-            "completion receipt missing for dispatch {id} — idle is not success and Core did not auto-request it (no extra model turn); inspect `h2 pair diff --id {id}` or ask the worker to resend only the <pair-result> line with dispatchId {id} in its next reply",
+            "completion receipt missing for dispatch {id} — idle is not success and Core did not auto-request it (no extra model turn); run `h2 pair nudge --id {id}` for a one-shot receipt prompt, inspect `h2 pair diff --id {id}`, or ask the worker to resend only the <pair-result> line with dispatchId {id} in its next reply",
             id = ctx.dispatch_id
         ));
     }
@@ -913,6 +916,7 @@ pub(super) async fn finalize_dispatch(
         }
         let rec = PairDispatchRecord {
             resumed_from: b.history.last().and_then(|r| r.resumed_from.clone()),
+            nudged_rev: b.history.last().and_then(|r| r.nudged_rev),
             paused: pause.clone().filter(|_| status_str == "changes_requested"),
             messages: std::mem::take(&mut b.history.last_mut().expect("active dispatch").messages),
             prior_evidence: Vec::new(),

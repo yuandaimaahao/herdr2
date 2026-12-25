@@ -746,6 +746,7 @@ features:
         - pair.worker
         - pair.mailbox
         - pair.resume
+        - pair.nudge
         - pair.steer
         - pair.steer.active
         - pair.diff

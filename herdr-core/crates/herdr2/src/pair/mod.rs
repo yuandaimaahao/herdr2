@@ -44,6 +44,7 @@ pub(crate) mod live_status;
 pub mod mailbox;
 pub(crate) mod mcp_tool;
 pub(crate) mod meter;
+pub mod nudge;
 pub(crate) mod patch_file;
 pub(crate) mod prompts;
 pub(crate) mod rebase;

@@ -583,6 +583,9 @@ pub struct PairDispatchRecord {
     /// Explicit continuation after a decision pause, excluded from duplicate/rework counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_from: Option<String>,
+    /// Task revision for which a one-shot missing-receipt nudge was issued (prevents repeat loops).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nudged_rev: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<super::dialogue::Pause>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

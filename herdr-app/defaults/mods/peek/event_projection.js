@@ -97,6 +97,7 @@ function isQuestionEvent(kind, payload) {
 export function classifyEventType(kind, payload = {}) {
   const lower = String(kind ?? "").trim().toLowerCase();
   if (lower.startsWith("artifact.")) return "artifact";
+  if (lower === "pair.question" || lower === "pair.proposal") return "question";
   if (lower.startsWith("task.") || lower.startsWith("pair.")) return "task";
   if (isQuestionEvent(lower, asObject(payload))) return "question";
   if (RECEIPT_KINDS.has(lower)) return "receipt";
@@ -249,6 +250,7 @@ export function projectEvent(rawEvent, options = {}) {
     isUnread: unread,
     bodyText,
     text: bodyText,
+    aiExtracted: payload.source === "ai_extracted",
     artifactIds,
     artifactId: artifactIds[0] ?? null,
     payload,

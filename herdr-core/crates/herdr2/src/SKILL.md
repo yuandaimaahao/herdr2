@@ -52,15 +52,19 @@ for unescaped JSON or plain text without shell quoting; `--body`, `--body-file`
 and `--stdin` are mutually exclusive. `h2 artifact create` accepts
 `--content-file <PATH>` or `--stdin` in place of `--content`.
 
-Messages are delivered to the recipient PTY at a safe input boundary. A busy
-recipient keeps them in an ordered inbox and drains them when idle. A missing or
-exited `t*` session returns `session_unavailable` unless `--allow-queue` keeps
-the message queued. Bodies larger than the inline limit are stored as an
-artifact; read them with `h2 artifact read <id>`. `message cancel` and
-`message interrupt` return a durable `command_id`; an interrupt without a
-reliable receipt is recorded as `unknown` and freezes the turn. After a Core
-restart, uncertain deliveries become `recovery_required`; inspect evidence and
-resolve explicitly with `h2 message recover --id <id> --action requeue|confirm|discard`.
+Messages are delivered to the recipient PTY at a safe input boundary (gated
+against bare OS shell drop-outs, startup confirmation dialogs, modal pickers and
+editors). A busy recipient keeps them in an ordered inbox and drains them when
+idle. A missing or exited `t*` session returns `session_unavailable` unless
+`--allow-queue` keeps the message queued. Bodies larger than the inline limit
+are stored as an artifact (and oversized PTY deliveries send a compact wakeup
+beacon with an optional Core AI intent summary); read them with
+`h2 artifact read <id>`. `message cancel` and `message interrupt` return a
+durable `command_id`; post-interrupt screen verification confirms settled
+cancels when possible, otherwise an interrupt without a reliable receipt is
+recorded as `unknown` and freezes the turn. After a Core restart, uncertain
+deliveries become `recovery_required`; inspect evidence and resolve explicitly
+with `h2 message recover --id <id> --action requeue|confirm|discard`.
 
 Message receipts are `accepted`, `queued`, `delivered`, `started`, `completed`,
 `failed`, `cancelled`, `unknown` and `recovery_required`. `unknown` requires
@@ -118,6 +122,7 @@ EOF
 h2 pair wait --id <dispatch-id> --until-settled
 h2 pair reply --id <dispatch-id> --task-rev <rev> --reply-to <msg-id> -- "<answer>"
 h2 pair resume --id <dispatch-id> --task-rev <rev>
+h2 pair nudge --id <dispatch-id>       # one-shot receipt prompt if worker omitted pair receipt
 h2 pair steer --id <dispatch-id> "<guidance>"
 h2 pair result --id <dispatch-id> --section summary|verify|review|files|evidence
 h2 pair diff --id <dispatch-id> --stat
@@ -147,9 +152,15 @@ candidates always require `h2 pair receipt`.
 
 Task versions are optimistic locks. A stale version is rejected. Binding and
 dispatch are separate operations. An idle worker can still have a task waiting
-for review. Questions use mailbox messages with a question ID; a reply answers
-that question only. Changing the objective creates a new task version via
-`pair steer` (or `h2 task steer` for standalone `h2 task` workflows).
+for review; if it settled without calling `h2 pair receipt`, run
+`h2 pair nudge --id <dispatch-id>` (at most once per task revision; Core never
+fabricates a receipt). Questions use mailbox messages with a question ID
+(including oral terminal questions promoted with `source: "ai_extracted"`); a
+reply answers that question only. Interactive PTY approvals (`h2 approve` /
+`h2 deny`) enforce whitelisted keystrokes and verify the terminal screen
+fingerprint (`stale_version` on drift). Changing the objective creates a new
+task version via `pair steer` (or `h2 task steer` for standalone `h2 task`
+workflows).
 
 ## Recovery and cancellation
 

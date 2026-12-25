@@ -84,6 +84,7 @@ worker question or proposal and explicitly resume the paused task:
 h2 pair reply --id <dispatch-id> --task-rev <rev> --reply-to <msg-id> \
   [--selected "<opt>"] -- "<answer>"
 h2 pair resume --id <dispatch-id> --task-rev <rev>
+h2 pair nudge --id <dispatch-id>       # one-shot receipt collection if worker omitted pair receipt
 h2 pair steer --id <dispatch-id> "<guidance>"
 ```
 
@@ -145,8 +146,14 @@ with `h2 message read --after`. A stale task version is rejected. A timeout is
 not a failure. Inspect the message or task ID before retrying.
 
 Worker process state and task state are separate. An idle or exited Worker can
-still have a task waiting for review. If an interrupt result is unknown, inspect
-its evidence and mark recovery required before repeating destructive work.
+still have a task waiting for review. If a worker settled without calling
+`h2 pair receipt`, Core never fabricates a receipt; run
+`h2 pair nudge --id <dispatch-id>` (allowed at most once per task revision) to
+prompt the worker to submit its authenticated receipt. Oral blocking questions
+detected on a CLI worker screen by Core AI are promoted into the dispatch
+mailbox with `source: "ai_extracted"` so Main can answer and resume them
+normally. If an interrupt result is unknown, inspect its evidence and mark
+recovery required before repeating destructive work.
 
 ## Review and recovery
 

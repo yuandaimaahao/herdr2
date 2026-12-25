@@ -150,7 +150,7 @@ pub(crate) fn route_with_role(
         return Err("dispatch is writable. For a read-only investigation use action=explore".into());
     }
     let method = match action.as_str() {
-        "inbox" | "reply" | "wait" | "resume" => {
+        "inbox" | "reply" | "wait" | "resume" | "nudge" => {
             let caller = me.ok_or("mailbox requires the calling main session")?;
             if obj.contains_key("main") || obj.contains_key("on") {
                 return Err("mailbox only applies to the calling local main".into());
@@ -158,6 +158,8 @@ pub(crate) fn route_with_role(
             obj.insert("caller".into(), json!(caller));
             if action == "resume" {
                 "pair.resume"
+            } else if action == "nudge" {
+                "pair.nudge"
             } else {
                 obj.insert("action".into(), json!(action));
                 "pair.mailbox"

@@ -370,6 +370,7 @@ impl Core {
                 t.pending_permission = None;
                 t.pending_question = None;
                 t.pending_perm_keys = None;
+                t.pending_perm_fingerprint = None;
                 let change = crate::status::park_terminal(t);
                 (old_inst, scope, change, t.argv.clone(), t.cwd.clone())
             };

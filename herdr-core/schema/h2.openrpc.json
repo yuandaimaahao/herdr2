@@ -2310,6 +2310,20 @@
               "null"
             ]
           },
+          "options": {
+            "description": "Optional structured interactive approval choices with whitelisted single-key tokens.",
+            "items": {
+              "$ref": "#/components/schemas/PtyApprovalOption"
+            },
+            "type": "array"
+          },
+          "screenFingerprint": {
+            "description": "Normalized bottom-of-screen fingerprint captured with this verdict for TOCTOU verification.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "semanticTitle": {
             "description": "Concise semantic task title (<= 24 chars) for unnamed tab / sidebar subtitle.",
             "type": [
@@ -2326,6 +2340,13 @@
           },
           "summary": {
             "description": "Concise human-readable reason (<= 48 chars) for sidebar tooltip/subtitle.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "description": "Optional command or file path awaiting confirmation on a blocked PTY prompt (<= 80 chars).",
             "type": [
               "string",
               "null"
@@ -7976,6 +7997,15 @@
               }
             ]
           },
+          "nudgedRev": {
+            "description": "Task revision for which a one-shot missing-receipt nudge was issued (prevents repeat loops).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "outOfScope": {
             "type": [
               "string",
@@ -9142,6 +9172,13 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "source": {
+            "description": "Optional provenance marker (e.g. `\"ai_extracted\"` when promoted from an oral CLI prompt).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "stage": {
             "anyOf": [
@@ -11655,6 +11692,21 @@
         ],
         "type": "object"
       },
+      "PtyApprovalOption": {
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "key"
+        ],
+        "type": "object"
+      },
       "PublicPermission": {
         "properties": {
           "kind": {
@@ -13266,6 +13318,17 @@
               "null"
             ]
           },
+          "telemetry": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TuiTurnTelemetry"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest extracted TUI footer usage metrics and turn activity stages."
+          },
           "template": {
             "default": null,
             "description": "The template that started it.",
@@ -13654,6 +13717,17 @@
               "null"
             ]
           },
+          "telemetry": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TuiTurnTelemetry"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest extracted TUI footer usage metrics and turn activity stages."
+          },
           "template": {
             "default": null,
             "description": "The template that started it.",
@@ -13753,6 +13827,67 @@
         },
         "required": [
           "turn"
+        ],
+        "type": "object"
+      },
+      "TuiTurnTelemetry": {
+        "properties": {
+          "contextPercent": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "contextSize": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "costUsd": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/TurnStageSummary"
+            },
+            "type": "array"
+          },
+          "tokensUsed": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "usedAi": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "TurnStageSummary": {
+        "properties": {
+          "phase": {
+            "description": "`\"explore\"`, `\"edit\"`, `\"verify\"`, `\"blocker\"`, or `\"summary\"`.",
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "phase",
+          "text"
         ],
         "type": "object"
       },
@@ -22035,6 +22170,18 @@
             },
             "type": "array"
           }
+        },
+        {
+          "description": "Optional local terminal address (`t1`) to synchronize structured blocked prompts onto.",
+          "name": "terminal",
+          "required": false,
+          "schema": {
+            "description": "Optional local terminal address (`t1`) to synchronize structured blocked prompts onto.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
         }
       ],
       "result": {
@@ -29389,6 +29536,111 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PairDispatchResult"
+        }
+      }
+    },
+    {
+      "description": "Send an explicit one-shot reminder to collect an authenticated completion receipt from a settled worker.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "invalid_state"
+          },
+          "message": "invalid_state"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "stale_version"
+          },
+          "message": "stale_version"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "spawn_failed"
+          },
+          "message": "spawn_failed"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "review_handoff"
+          },
+          "message": "review_handoff"
+        }
+      ],
+      "name": "pair.nudge",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "caller",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "dispatchId",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "taskRev",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "wait",
+          "required": false,
+          "schema": {
+            "default": true,
+            "type": "boolean"
           }
         }
       ],

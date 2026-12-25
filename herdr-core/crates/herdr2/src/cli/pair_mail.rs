@@ -63,6 +63,14 @@ pub(super) fn execute_mail(paths: &Paths, caller: Option<String>, sub: PairSub) 
             method = "pair.resume";
             json!({"dispatchId":id,"taskRev":task_rev})
         }
+        PairSub::Nudge(PairNudgeArgs { id, task_rev, no_wait }) => {
+            method = "pair.nudge";
+            let mut p = json!({"dispatchId":id,"wait":!no_wait});
+            if let Some(rev) = task_rev {
+                p["taskRev"] = json!(rev);
+            }
+            p
+        }
         PairSub::Reply(PairReplyArgs { main, id, task_rev, reply_to, selected, text }) => {
             if let Some(addr) = main {
                 if caller.as_ref().is_some_and(|c| c != &addr) || addr.contains('/') {

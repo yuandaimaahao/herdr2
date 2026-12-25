@@ -184,6 +184,8 @@ pub enum PairSub {
     Reply(PairReplyArgs),
     /// Explicitly continue the latest paused task asynchronously after all answers.
     Resume(PairResumeArgs),
+    /// Request a one-shot authenticated completion receipt from a settled worker that omitted `h2 pair receipt`.
+    Nudge(PairNudgeArgs),
     /// Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and reported checks.
     Dispatch(Box<PairDispatchArgs>),
     /// Send mid-turn steering guidance to the paired sub-agent.
@@ -535,6 +537,19 @@ pub struct PairResumeArgs {
     /// Current task revision.
     #[arg(long)]
     pub task_rev: u64,
+}
+
+#[derive(Args)]
+pub struct PairNudgeArgs {
+    /// Settled dispatch ID missing a valid completion receipt.
+    #[arg(long, visible_alias = "dispatch-id")]
+    pub id: String,
+    /// Optional expected task revision check.
+    #[arg(long)]
+    pub task_rev: Option<u64>,
+    /// Return immediately without waiting for the receipt turn to settle.
+    #[arg(long)]
+    pub no_wait: bool,
 }
 
 #[derive(Args)]

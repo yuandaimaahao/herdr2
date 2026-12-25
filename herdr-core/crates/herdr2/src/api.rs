@@ -565,6 +565,9 @@ methods! { 'a => Ctx<'a>;
     "pair.resume" => pair_resume, crate::pair::dialogue::PairResumeParams => crate::pair::types::PairDispatchResult,
         "Continue the latest answered decision pause in the same checkout asynchronously.",
         errors ["invalid_params","invalid_state","busy","unavailable","not_found","spawn_failed","review_handoff"];
+    "pair.nudge" => pair_nudge, crate::pair::nudge::PairNudgeParams => crate::pair::types::PairDispatchResult,
+        "Send an explicit one-shot reminder to collect an authenticated completion receipt from a settled worker.",
+        errors ["invalid_params","invalid_state","stale_version","busy","unavailable","not_found","spawn_failed","review_handoff"];
     "pair.worker" => pair_worker, crate::pair::mailbox::PairWorkerParams => crate::pair::mailbox::PairMailboxResult,
         "Read the assigned task or exchange messages as its active local worker.",
         errors ["invalid_params","invalid_state","unavailable"];
@@ -1436,26 +1439,70 @@ async fn resolve_perm(core: Ctx<'_>, p: ApproveParams, approve: bool) -> Result<
         let addr = crate::terminals::address(tid);
         let (req_id, key_to_send, startup) = {
             let mut st = core.lock();
-            let t = st
-                .pty_reg
-                .terminals
-                .get_mut(&tid)
-                .ok_or_else(|| RpcError::new("not_found", format!("{addr} was removed"), "see `h2 ls --all`"))?;
-            let perm = t
-                .pending_permission
-                .take()
-                .ok_or_else(|| RpcError::new("not_blocked", format!("{addr} has no pending permission prompt"), ""))?;
-            let keys = t.pending_perm_keys.take().unwrap_or((None, None));
-            let chosen =
-                p.option.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).or(if approve {
-                    keys.0
-                } else {
-                    keys.1
+            let (expected_fp, chosen_candidate, req_id, startup) = {
+                let t =
+                    st.pty_reg.terminals.get(&tid).ok_or_else(|| {
+                        RpcError::new("not_found", format!("{addr} was removed"), "see `h2 ls --all`")
+                    })?;
+                let perm = t.pending_permission.as_ref().ok_or_else(|| {
+                    RpcError::new("not_blocked", format!("{addr} has no pending permission prompt"), "")
+                })?;
+                let keys = t.pending_perm_keys.clone().unwrap_or((None, None));
+                let explicit = p.option.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                if let Some(opt) = explicit
+                    && !perm.options.is_empty()
+                    && !perm.options.iter().any(|o| o.option_id.eq_ignore_ascii_case(opt))
+                    && crate::ai::clean_safe_pty_key_sequence(Some(opt)).is_none()
+                {
+                    return Err(RpcError::invalid_params("unknown or unsafe PTY permission option id"));
+                }
+                let chosen = explicit.map(str::to_string).or(if approve { keys.0 } else { keys.1 });
+                let startup = (perm.kind.as_deref() == Some("startup_dialog")).then(|| {
+                    approve
+                        && perm.options.iter().any(|o| o.kind == "allow_once" && Some(&o.option_id) == chosen.as_ref())
                 });
-            let startup = (perm.kind.as_deref() == Some("startup_dialog")).then(|| {
-                approve && perm.options.iter().any(|o| o.kind == "allow_once" && Some(&o.option_id) == chosen.as_ref())
-            });
-            (perm.request_id, chosen, startup)
+                (t.pending_perm_fingerprint.clone(), chosen, perm.request_id.clone(), startup)
+            };
+            let verified_res = crate::pty_prompt::verify_pty_approval_safety(
+                &st,
+                tid,
+                &addr,
+                expected_fp.as_deref(),
+                chosen_candidate.as_deref(),
+            );
+            match verified_res {
+                Ok(safe_tok) => {
+                    if let Some(t) = st.pty_reg.terminals.get_mut(&tid) {
+                        t.pending_permission = None;
+                        t.pending_perm_keys = None;
+                        t.pending_perm_fingerprint = None;
+                    }
+                    (req_id, Some(safe_tok), startup)
+                }
+                Err(err) if err.kind == "stale_version" => {
+                    if let Some(t) = st.pty_reg.terminals.get_mut(&tid) {
+                        t.pending_permission = None;
+                        t.pending_perm_keys = None;
+                        t.pending_perm_fingerprint = None;
+                    }
+                    if let Some(false_startup) = startup {
+                        let _ = false_startup;
+                        core.pair.resolve_startup(&req_id, false);
+                    }
+                    return Err(err);
+                }
+                Err(err) if err.kind == "invalid_params" => {
+                    return Err(err);
+                }
+                Err(_) => {
+                    if let Some(t) = st.pty_reg.terminals.get_mut(&tid) {
+                        t.pending_permission = None;
+                        t.pending_perm_keys = None;
+                        t.pending_perm_fingerprint = None;
+                    }
+                    (req_id, None, startup)
+                }
+            }
         };
         let sent = async {
             let Some(key_tok) = key_to_send else {
@@ -1783,7 +1830,13 @@ async fn ai_classify_terminal_state(
     core: Ctx<'_>,
     p: crate::ai::ClassifyTerminalStateParams,
 ) -> Result<crate::ai::ClassifyTerminalStateResult, RpcError> {
-    Ok(crate::ai::classify_terminal_state(&core.ai, p).await)
+    let terminal = p.terminal.clone();
+    let tail_lines = p.tail_lines.clone();
+    let verdict = crate::ai::classify_terminal_state(&core.ai, p).await;
+    if let Some(ref addr) = terminal {
+        crate::pty_prompt::sync_pty_verdict_to_terminal(core.core, addr, &tail_lines, &verdict);
+    }
+    Ok(verdict)
 }
 
 async fn ai_briefing(core: Ctx<'_>, p: crate::ai::BriefingParams) -> Result<crate::ai::BriefingSnapshot, RpcError> {

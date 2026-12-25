@@ -237,6 +237,7 @@ impl PairRuntime {
             {
                 t.pending_permission = None;
                 t.pending_perm_keys = None;
+                t.pending_perm_fingerprint = None;
             }
             return Err("CLI startup confirmation denied, expired or disconnected".into());
         }

@@ -392,6 +392,27 @@ impl Core {
                     from_cache: false,
                 }
             };
+            if let Some(ref screen) = screen_fallback
+                && !screen.trim().is_empty()
+                && matches!(status.as_str(), "done" | "idle" | "blocked")
+            {
+                let tel = crate::ai::extract_tui_turn_telemetry(
+                    &core.ai,
+                    Some(&program),
+                    screen,
+                    ai_ready && status == "done",
+                )
+                .await;
+                if !tel.is_empty() {
+                    let mut st = core.lock();
+                    if let Some(cur) = st.pty_reg.terminals.get_mut(&id)
+                        && cur.is_live()
+                        && cur.program_started_ms == orig_started_ms
+                    {
+                        cur.telemetry = Some(tel);
+                    }
+                }
+            }
             if refined.semantic_title.is_some() || refined.micro_summary.is_some() {
                 let mut st = core.lock();
                 let still_same_cli = st.pty_reg.terminals.get(&id).is_some_and(|cur| {

@@ -2360,6 +2360,7 @@ Commands:
   wait         Wait for messages or settlement for up to 600 seconds
   reply        Answer an open question for this main without modifying requirements
   resume       Explicitly continue the latest paused task asynchronously after all answers
+  nudge        Request a one-shot authenticated completion receipt from a settled worker that omitted `h2 pair receipt`
   dispatch     Delegate a concrete task to the paired sub-agent and return its reply, diff stat, and reported checks
   steer        Send mid-turn steering guidance to the paired sub-agent
   inspect      Show changes since the last recorded read. Does not approve or merge
@@ -3016,6 +3017,21 @@ Options:
       --commit <COMMIT>   Real commit now on the target branch representing the integrated work
       --on <MACHINE>      Target remote machine (`h2 machine ls`)
   -h, --help              Print help
+```
+
+## h2 pair nudge
+
+```text
+Request a one-shot authenticated completion receipt from a settled worker that omitted `h2 pair receipt`
+
+Usage: h2 pair nudge [OPTIONS] --id <ID>
+
+Options:
+      --id <ID>              Settled dispatch ID missing a valid completion receipt [alias: --dispatch-id]
+      --json                 JSON output even in a terminal
+      --task-rev <TASK_REV>  Optional expected task revision check
+      --no-wait              Return immediately without waiting for the receipt turn to settle
+  -h, --help                 Print help
 ```
 
 ## h2 pair patch

@@ -47,8 +47,8 @@ Rules:
 - Distinguish actual prompts at the bottom from code snippets or documentation quoted earlier in the screen.
 - Keep `summary` under 20 characters (Chinese) or 40 characters (English), stating what question/approval is awaited (`blocked`), what failed (`error`), current step (`working`), or completed outcome (`done`); set null when `idle`.
 - Optionally include `semantic_title` (<= 12 zh / <= 24 en chars) and `micro_summary` (<= 42 zh / <= 90 en chars) ONLY when the user's concrete task objective is unmistakably visible (null on welcome screens, "Recent activity" lists, raw logs/diffs/test output, or idle prompts).
-- When `state` is `"blocked"` and `kind` is `"permission"` on an unambiguous bottom prompt (`[y/n]`, `[Y/n]`, `1. Yes / 2. No`), set `approve_key` (`"y"`, `"1"`, `"enter"`) and `deny_key` (`"n"`, `"2"`, `"esc"`); otherwise set both to null.
-Output JSON: {"state":"working|blocked|done|error|idle","kind":"permission|question|auth|null","confidence":0.0,"summary":"...|null","semantic_title":"...|null","micro_summary":"...|null","approve_key":"y|1|enter|null","deny_key":"n|2|esc|null"}
+- When `state` is `"blocked"` and `kind` is `"permission"` on an unambiguous bottom prompt (`[y/n]`, `[Y/n]`, `1. Yes / 2. No`), set `approve_key` (`"y"`, `"1"`, `"enter"`) and `deny_key` (`"n"`, `"2"`, `"esc"`); otherwise set both to null. Optionally extract `target` (the concrete command or file path requested, <=80c, or null) and up to 4 `options` (`[{"label":"<=32c","key":"y|n|1|2|3|4|5|enter|esc"}]`) when explicit choices are shown on screen.
+Output JSON: {"state":"working|blocked|done|error|idle","kind":"permission|question|auth|null","confidence":0.0,"summary":"...|null","semantic_title":"...|null","micro_summary":"...|null","approve_key":"y|1|enter|null","deny_key":"n|2|esc|null","target":"...|null","options":[]}
 
 [OP: notes_digest]
 Distill failed/non-zero-exited child agent `tail` (`address`, `status`, `exit_code`, `cwd`) into concrete `root_cause` (specific compiler error, failing test, missing dep, permission error, or panic — never generic boilerplate), up to 5 mentioned `files`, and one actionable `next_step` (<=80c).
@@ -151,7 +151,23 @@ JSON: {"changed":false,"confidence":0.0,"repos":[],"targets":[]}
 
 [OP: pair_review_parse]
 Extract structured code-review verdict from free-form reviewer `reply` (`verdict`: `"approved"` only if reviewer found no blocking/actionable defects; `"changes_requested"` if defects require fixes).
-JSON: {"verdict":"approved|changes_requested","summary":"1-2 sentences","findings":[{"severity":"blocker|major|minor","file":"path|null","line":null,"message":"defect"}]}"#;
+JSON: {"verdict":"approved|changes_requested","summary":"1-2 sentences","findings":[{"severity":"blocker|major|minor","file":"path|null","line":null,"message":"defect"}]}
+
+[OP: pty_input_gate]
+Decide if a managed coding-agent terminal `tail` (`program`, `foreground`, `raw_title`) is ready at the agent's main input prompt to receive a new message (`ready: true`). Set `ready: false` (`confidence >= 0.78`) ONLY when clearly dropped out to a bare OS shell prompt (`bash`/`zsh`/`sh`/`pwsh` `$`/`%`/`#` with no agent TUI), parked on a startup trust/login gate (`startup_gate`), inside a modal submenu/picker (`modal_dialog`), or inside a full-screen editor/pager (`editor`).
+JSON: {"ready":true,"blocker":"none|bare_shell|startup_gate|modal_dialog|editor","confidence":0.0,"reason":"<=40c|null"}
+
+[OP: wakeup_summary]
+Distill an oversized cross-agent message (`sender`, `kind`, `body`) into a high-density wakeup preview: one concise `intent` sentence (<=110c) plus up to 3 concrete `key_points` (<=80c each, preserving file paths, acceptance rules, or questions).
+JSON: {"intent":"1 concise sentence","key_points":["..."]}
+
+[OP: pty_interrupt_check]
+Verify after an interrupt signal whether a settled terminal `tail` (`program`, `raw_title`) confirms the active turn stopped/cancelled (`Interrupted`, `Cancelled`, `^C`) and returned to an idle input prompt (`interrupted: true`), vs still running or ambiguous (`interrupted: false`).
+JSON: {"interrupted":false,"confidence":0.0,"reason":"<=40c|null"}
+
+[OP: tui_telemetry]
+Extract visible TUI footer metrics (`tokens_used`: int|null, `context_percent`: number 0..100|null, `cost_usd`: number|null) and up to 4 chronological activity `stages` (`[{"phase":"explore|edit|verify|blocker|summary","text":"<=60c"}]`) from a finished CLI screen `tail`.
+JSON: {"tokens_used":null,"context_percent":null,"cost_usd":null,"stages":[]}"#;
 
 /// Returns true when the built-in control-plane `op` contract expects a single JSON object response.
 pub fn op_expects_json(op: &str) -> bool {
@@ -181,6 +197,10 @@ pub fn op_expects_json(op: &str) -> bool {
             | "pair_cli_digest"
             | "pair_mutation_detect"
             | "pair_review_parse"
+            | "pty_input_gate"
+            | "wakeup_summary"
+            | "pty_interrupt_check"
+            | "tui_telemetry"
     )
 }
 
@@ -188,7 +208,7 @@ pub fn op_expects_json(op: &str) -> bool {
 pub fn compact_system_for_op(op: &str) -> &'static str {
     match op {
         "pty_status" => {
-            "Pure text JSON classifier (no tools). Classify coding agent state into {\"state\":\"working|blocked|done|error|idle\",\"kind\":\"permission|question|auth|null\",\"confidence\":0.0,\"summary\":\"<=20 chars|null\"}. Set \"blocked\" ONLY when agent genuinely asks user a blocking question/choice or tool approval; if task is completed (even with numbered summary or polite optional offer), return \"done\". Reply JSON only."
+            "Pure text JSON classifier (no tools). Classify coding agent state into {\"state\":\"working|blocked|done|error|idle\",\"kind\":\"permission|question|auth|null\",\"confidence\":0.0,\"summary\":\"<=20 chars|null\",\"approve_key\":\"y|1|enter|null\",\"deny_key\":\"n|2|esc|null\",\"target\":\"<=80 chars|null\",\"options\":[{\"label\":\"<=32c\",\"key\":\"y|n|1|2|3|enter|esc\"}]}. Set \"blocked\" ONLY when agent genuinely asks user a blocking question/choice or tool approval; if task is completed (even with numbered summary or polite optional offer), return \"done\". Reply JSON only."
         }
         "notes_digest" => {
             "Pure text JSON summarizer (no tools). Summarize child agent error/exit output as {\"root_cause\":\"1 sentence\",\"files\":[\"...\"],\"next_step\":\"concise action\"}. Reply JSON only."
@@ -264,6 +284,18 @@ pub fn compact_system_for_op(op: &str) -> &'static str {
         }
         "pair_review_parse" => {
             "Pure text JSON extractor (no tools). Parse reviewer `reply` into {\"verdict\":\"approved|changes_requested\",\"summary\":\"...\",\"findings\":[{\"severity\":\"blocker|major|minor\",\"file\":null,\"line\":null,\"message\":\"...\"}]}. Reply JSON only."
+        }
+        "pty_input_gate" => {
+            "Pure text JSON gate (no tools). Decide if terminal `tail` is at the coding agent's main input prompt (`ready: true`) vs dropped to bare OS shell, startup gate, modal picker, or editor (`ready: false`, `confidence >= 0.78`). Reply JSON only: {\"ready\":true,\"blocker\":\"none|bare_shell|startup_gate|modal_dialog|editor\",\"confidence\":0.0,\"reason\":\"<=40c|null\"}."
+        }
+        "wakeup_summary" => {
+            "Pure text JSON summarizer (no tools). Summarize oversized cross-agent message into {\"intent\":\"<=110c\",\"key_points\":[\"<=80c\"]}. Reply JSON only."
+        }
+        "pty_interrupt_check" => {
+            "Pure text JSON verifier (no tools). Check if settled terminal `tail` confirms turn was interrupted/cancelled and returned to idle prompt: {\"interrupted\":false,\"confidence\":0.0,\"reason\":\"<=40c|null\"}. Reply JSON only."
+        }
+        "tui_telemetry" => {
+            "Pure text JSON extractor (no tools). Extract visible TUI footer metrics and up to 4 activity stages: {\"tokens_used\":null,\"context_percent\":null,\"cost_usd\":null,\"stages\":[{\"phase\":\"explore|edit|verify|blocker|summary\",\"text\":\"<=60c\"}]}. Reply JSON only."
         }
         _ => "You are a pure text assistant with NO tools or shell access. Never emit tool tags or shell commands.",
     }
@@ -345,6 +377,10 @@ mod tests {
             "pair_cli_digest",
             "pair_mutation_detect",
             "pair_review_parse",
+            "pty_input_gate",
+            "wakeup_summary",
+            "pty_interrupt_check",
+            "tui_telemetry",
         ] {
             assert!(HERDR2_CONTROL_PLANE_SYSTEM.contains(&format!("[OP: {op}]")), "missing {op}");
         }

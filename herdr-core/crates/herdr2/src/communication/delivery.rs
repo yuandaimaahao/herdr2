@@ -95,7 +95,11 @@ fn wakeup_preview(text: &str) -> String {
     bounded_chars(&joined, WAKEUP_PREVIEW_CHARS)
 }
 
-fn wakeup_beacon(message: &MessageEnvelope, rendered: &str) -> String {
+fn wakeup_beacon_with_summary(
+    message: &MessageEnvelope,
+    rendered: &str,
+    ai_summary: Option<&crate::ai::WakeupAiSummary>,
+) -> String {
     let task_id = message.task_id.as_deref().or_else(|| message.body.get("task_id").and_then(Value::as_str));
     let mut lines = vec![format!(
         "[herdr2 wakeup] from={} kind={} to={} id={} bytes={} lines={}",
@@ -109,10 +113,17 @@ fn wakeup_beacon(message: &MessageEnvelope, rendered: &str) -> String {
     if let Some(header) = rendered.lines().next().filter(|line| !line.trim().is_empty()) {
         lines.push(format!("header: {}", bounded_chars(header, 160)));
     }
-    lines.push("preview:".into());
-    let preview = wakeup_preview(rendered);
-    if !preview.is_empty() {
-        lines.extend(preview.lines().map(str::to_string));
+    if let Some(sum) = ai_summary {
+        lines.push(format!("summary: {}", bounded_chars(&sum.intent, 140)));
+        for pt in sum.key_points.iter().take(3) {
+            lines.push(format!("- {}", bounded_chars(pt, 100)));
+        }
+    } else {
+        lines.push("preview:".into());
+        let preview = wakeup_preview(rendered);
+        if !preview.is_empty() {
+            lines.extend(preview.lines().map(str::to_string));
+        }
     }
     lines.push(format!("read: h2 message read --session {} --id {}", message.recipient, message.message_id));
     if let Some(task_id) = task_id {
@@ -122,10 +133,25 @@ fn wakeup_beacon(message: &MessageEnvelope, rendered: &str) -> String {
     lines.join("\n")
 }
 
+fn wakeup_beacon(message: &MessageEnvelope, rendered: &str) -> String {
+    wakeup_beacon_with_summary(message, rendered, None)
+}
+
 pub fn delivery_text(message: &MessageEnvelope) -> String {
     let rendered = render_inline_delivery_text(message);
     if rendered.len() > MAX_INLINE_DELIVERY_BYTES || rendered.lines().count() > MAX_INLINE_DELIVERY_LINES {
         wakeup_beacon(message, &rendered)
+    } else {
+        rendered
+    }
+}
+
+pub async fn delivery_text_for_core(core: &Core, message: &MessageEnvelope) -> String {
+    let rendered = render_inline_delivery_text(message);
+    if rendered.len() > MAX_INLINE_DELIVERY_BYTES || rendered.lines().count() > MAX_INLINE_DELIVERY_LINES {
+        let ai_sum =
+            crate::ai::summarize_wakeup_beacon(&core.ai, &message.sender, &message.kind, &rendered, None).await;
+        wakeup_beacon_with_summary(message, &rendered, ai_sum.as_ref())
     } else {
         rendered
     }
@@ -237,7 +263,41 @@ async fn deliver_one(core: &Arc<Core>, message: &MessageEnvelope, source: &str) 
     if available.busy {
         return Ok(DeliveryOutcome::Queued { reason: "busy".into() });
     }
-    let text = delivery_text(message);
+    let (program, is_managed_agent, fg_cmd, raw_title, visible_tail) = {
+        let st = core.lock();
+        if let Some(t) = st.pty_reg.terminals.get(&available.id) {
+            let detected = crate::pty_adapters::PtyCliKind::detect(&t.argv);
+            let prog = if detected != crate::pty_adapters::PtyCliKind::Generic {
+                Some(detected.as_str().to_string())
+            } else {
+                t.saved_cli.as_ref().map(|s| s.kind.clone())
+            };
+            let managed = prog.is_some()
+                || matches!(
+                    t.origin(),
+                    crate::terminals::LaunchSource::Managed | crate::terminals::LaunchSource::ManagedResume
+                );
+            let fg = t.foreground.as_ref().map(|f| f.name.clone());
+            let title = t.title.clone();
+            let tail = crate::templates::visible_screen_tail(&st, available.id, 24);
+            (prog, managed, fg, title, tail)
+        } else {
+            (None, false, None, String::new(), String::new())
+        }
+    };
+    if let crate::ai::PtyInputReadiness::NotReady { blocker, .. } = crate::ai::check_pty_input_ready(
+        &core.ai,
+        program.as_deref(),
+        is_managed_agent,
+        fg_cmd.as_deref(),
+        &raw_title,
+        &visible_tail,
+    )
+    .await
+    {
+        return Ok(DeliveryOutcome::Queued { reason: blocker });
+    }
+    let text = delivery_text_for_core(core, message).await;
     match core.pty_send(available.id, &text, false, None).await {
         Ok(sent) => {
             let started = sent.started == Some(true) || sent.status.as_deref() == Some("working");
@@ -252,23 +312,30 @@ async fn deliver_one(core: &Arc<Core>, message: &MessageEnvelope, source: &str) 
     }
 }
 
-/// Drains queued messages for one recipient in creation order while its input boundary is idle.
-pub async fn drain_inbox(core: &Arc<Core>, session_id: &str) -> Result<usize, RpcError> {
+async fn drain_inbox_with_reason(core: &Arc<Core>, session_id: &str) -> Result<(usize, Option<String>), RpcError> {
     let lane = core.communication.drain_lock(session_id);
     let _guard = lane.lock().await;
     let mut delivered = 0usize;
     loop {
         let candidates = core.communication.inbox_messages(session_id);
         let Some(first) = candidates.first() else {
-            return Ok(delivered);
+            return Ok((delivered, None));
         };
         match deliver_one(core, first, "core").await {
             Ok(DeliveryOutcome::Delivered { .. }) => delivered += 1,
-            Ok(_) => return Ok(delivered),
-            Err(err) if err.kind == "session_unavailable" => return Ok(delivered),
+            Ok(DeliveryOutcome::Queued { reason }) => return Ok((delivered, Some(reason))),
+            Ok(DeliveryOutcome::Unsupported) => return Ok((delivered, None)),
+            Err(err) if err.kind == "session_unavailable" => {
+                return Ok((delivered, Some("session_unavailable".into())));
+            }
             Err(err) => return Err(err),
         }
     }
+}
+
+/// Drains queued messages for one recipient in creation order while its input boundary is idle.
+pub async fn drain_inbox(core: &Arc<Core>, session_id: &str) -> Result<usize, RpcError> {
+    Ok(drain_inbox_with_reason(core, session_id).await?.0)
 }
 
 /// Delivers a freshly persisted message now, or queues it when the target is busy.
@@ -301,11 +368,11 @@ pub async fn deliver_message_now(
             _ => {}
         }
     }
-    drain_inbox(core, recipient).await?;
+    let (_, hold_reason) = drain_inbox_with_reason(core, recipient).await?;
     let status = core.communication.message_result(&message.message_id)?.status;
     match status.as_str() {
         "delivered" | "started" => Ok(DeliveryOutcome::Delivered { status, turn: 0 }),
-        _ => Ok(DeliveryOutcome::Queued { reason: "queued".into() }),
+        _ => Ok(DeliveryOutcome::Queued { reason: hold_reason.unwrap_or_else(|| "queued".into()) }),
     }
 }
 
@@ -318,7 +385,33 @@ async fn interrupt_target(core: &Arc<Core>, message: &MessageEnvelope) -> (Strin
     }
     match core.pty_interrupt(available.id, Duration::from_secs(2)).await {
         Ok((Interrupted::Stopped | Interrupted::Exited, _)) => ("interrupted".into(), true),
-        Ok((Interrupted::StillWorking | Interrupted::Unknown, _)) | Err(_) => ("unknown".into(), false),
+        Ok((Interrupted::StillWorking | Interrupted::Unknown, _)) | Err(_) => {
+            let snapshot = {
+                let st = core.lock();
+                st.pty_reg.terminals.get(&available.id).filter(|t| t.is_live()).and_then(|t| {
+                    if t.status.as_ref().is_some_and(|s| s.state == "working") {
+                        return None;
+                    }
+                    let settled =
+                        st.last_output.get(&available.id).is_none_or(|at| at.elapsed() >= Duration::from_millis(300));
+                    let detected = crate::pty_adapters::PtyCliKind::detect(&t.argv);
+                    let prog = (detected != crate::pty_adapters::PtyCliKind::Generic)
+                        .then(|| detected.as_str().to_string())
+                        .or_else(|| t.saved_cli.as_ref().map(|s| s.kind.clone()));
+                    let tail = crate::templates::visible_screen_tail(&st, available.id, 20);
+                    Some((prog, t.title.clone(), tail, settled))
+                })
+            };
+            if let Some((prog, raw_title, tail, settled)) = snapshot {
+                let verdict =
+                    crate::ai::verify_post_interrupt_screen(&core.ai, prog.as_deref(), &raw_title, &tail, settled)
+                        .await;
+                if verdict.interrupted {
+                    return ("interrupted".into(), true);
+                }
+            }
+            ("unknown".into(), false)
+        }
     }
 }
 

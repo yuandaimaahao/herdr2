@@ -157,6 +157,20 @@ export function renderEventCard(view, card, ctx) {
             .text_color(t.foreground)
             .child(String(card.status || "unknown")),
         )
+        .when(Boolean(card.aiExtracted), (row) =>
+          row.child(
+            div()
+              .flex_none()
+              .px(6)
+              .py(1)
+              .rounded(5)
+              .bg(withAlpha("#8b5cf6", "22") ?? t.raised)
+              .text_size(10.5)
+              .font_medium()
+              .text_color("#8b5cf6")
+              .child(tr("AI Extracted", "AI 提取")),
+          ),
+        )
         .when(Boolean(card.unread), (row) =>
           row.child(
             h_flex()

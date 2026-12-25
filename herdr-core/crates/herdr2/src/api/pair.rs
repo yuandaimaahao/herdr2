@@ -211,6 +211,33 @@ pub(super) async fn pair_resume(
     Ok(result)
 }
 
+pub(super) async fn pair_nudge(
+    core: Ctx<'_>,
+    p: crate::pair::nudge::PairNudgeParams,
+) -> Result<PairDispatchResult, RpcError> {
+    let target_dispatch = p.dispatch_id.clone();
+    let result = core.pair.nudge_receipt(core.core, p).await?;
+    bridge_pair(
+        core,
+        "nudged",
+        &result.main_addr,
+        Some(&result.sub_addr),
+        Some(&result.dispatch_id),
+        result.task_id.as_deref(),
+        json!({"nudged_from": target_dispatch, "status": result.status}),
+    );
+    let _ = core.communication.bridge_pair_dispatch(
+        &result.main_addr,
+        &result.sub_addr,
+        &result.dispatch_id,
+        result.task_id.as_deref(),
+        "",
+        &result.status,
+        &result.summary,
+    );
+    Ok(result)
+}
+
 pub(super) async fn pair_worker(core: Ctx<'_>, p: PairWorkerParams) -> Result<PairMailboxResult, RpcError> {
     use crate::pair::mailbox::WorkerAction;
     let action = match &p.action {

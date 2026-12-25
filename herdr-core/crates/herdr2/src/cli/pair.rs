@@ -211,6 +211,7 @@ pub fn execute(paths: &Paths, cli: PairCli) -> Result<Out, RpcError> {
         sub @ (PairSub::Receipt
         | PairSub::Worker
         | PairSub::Resume(_)
+        | PairSub::Nudge(_)
         | PairSub::Inbox(_)
         | PairSub::Wait(_)
         | PairSub::Reply(_)) => pair_mail::execute_mail(paths, caller, sub),
