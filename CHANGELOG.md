@@ -1,5 +1,29 @@
 # Changelog
 
+## v2.1.3
+
+### 中文
+
+#### 新增功能
+
+- **对话视图长会话渲染与滚动性能优化**：在 `gpui-pre` / `gpui-kit` 中按窗口内容裁剪区域跳过屏外文本与 `TextView` / `Inline` / `InlineFlow` 绘制（保留选区、Ctrl+A 复制完整性与复用布局），并缓存物化后的 `TextViewStyle` 与语法高亮颜色表；Peek 对话视图移除逐行悬停重绘状态机，改用原生 `.hover()` 透明度样式；缓存 `mdOptions` 与 `withoutCodeBlockCopy`，将 `PREPARED_MD_CACHE` 扩容至 512 并启用 LRU 淘汰；折行代码块改为按 36 行分块渲染，并仅按需计算 fenced 或 chunked 表示。
+
+#### 问题修复
+
+- **空仓（Unborn）与非 Git 目录的 Pair 绑定恢复体验**：Core 新增 `worktree::owner` 将目标目录分类为 `NotGitRepo` / `Unborn` / `Ready`，输出单行可读错误与针对性提示，并提供显式 `pair.bind --init-empty-commit`（仅在已验证的空仓用临时索引创建空根提交，不执行 `git init`、不暂存/提交现有文件，存在进行中 Git 操作时拒绝执行）；桌面端 Pair 弹窗新增本地化恢复卡片，支持一键创建空根提交并绑定或请求主智能体处理，并兼容远端/WSL `--on` 与 `agent.send`；同时修复 `UNKNOWN_FLAG_RE` 将真实 `empty_initial_commit` 失败误判为 Core 不支持该参数的问题。
+- **智能体命名、报告标题刷新与包装 CLI 识别**：抽取共享智能体命名规则（`shared/agent_naming.js`）并让任务标题优先于 `pair.display`；支持从报告标题刷新智能体标题，使语义标题适配多轮对话；支持解析包装后的 CLI，并补充 Gemini CLI、Qwen Code 与 GLM 的程序定义及图标（`glm.svg`、`qwen.svg`）。
+
+### English
+
+#### New Features
+
+- **Long-Conversation Rendering & Scroll Performance**: Cull offscreen text painting and `TextView` / `Inline` / `InlineFlow` draws against the window content mask in `gpui-pre` / `gpui-kit` (preserving active selection, Ctrl+A copy completeness, and retained layouts), and cache materialized `TextViewStyle` and syntax color maps. In Peek, remove per-row hover state re-renders in favor of native `.hover()` opacity styling, memoize `mdOptions` and `withoutCodeBlockCopy`, expand `PREPARED_MD_CACHE` to 512 entries with LRU eviction, render wrapped code blocks in 36-line chunks, and compute fenced or chunked representations lazily per block.
+
+#### Bug Fixes
+
+- **Unborn & Non-Git Pair Bind Recovery**: Add `worktree::owner` in Core to classify bound directories as `NotGitRepo` / `Unborn` / `Ready` with concise single-line errors and tailored hints, plus opt-in `pair.bind --init-empty-commit` (creates an empty root commit using a temporary index without running `git init`, staging/committing existing files, or mutating repositories with in-progress Git ops). Add a localized recovery card in the Pair dialog with one-click empty initial commit & bind or ask-main-agent actions (supporting remote/WSL `--on` and `agent.send`), and fix `UNKNOWN_FLAG_RE` so real `empty_initial_commit` failures are no longer misreported as an unsupported Core flag.
+- **Agent Naming, Report Title Refresh & Wrapped CLI Resolution**: Extract shared agent naming rules (`shared/agent_naming.js`) and let task titles win over `pair.display`; refresh agent titles from report titles, make semantic titles adapt to chat turns, resolve wrapped CLIs, and add program entries and icons for Gemini CLI, Qwen Code, and GLM (`glm.svg`, `qwen.svg`).
+
 ## v2.1.2
 
 ### 中文
