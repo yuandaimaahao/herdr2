@@ -511,3 +511,117 @@ fn from_dirty_dispatches_snapshot_baseline_preserves_owner_edits_and_returns_to_
     assert_eq!(err["error"]["kind"], "invalid_params", "{err}");
     assert!(err["error"]["message"].as_str().is_some_and(|m| m.contains("in-progress commit-mode task")), "{err}");
 }
+
+#[test]
+fn slice_merge_captures_interface_snapshot_injects_into_next_slice_and_clears_on_rollback() {
+    let s = Session::new();
+    let repo_dir = s.root.join("repo");
+    let main_t = setup_binding(&s, &repo_dir);
+
+    let write_target_script = |name: &str, target: &str, edits: &str, check: &str| {
+        let script = s.root.join(name);
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 set -eu\n\
+                 DID=$(printf '%s\\n' \"$H2_TEST_PROMPT\" | sed -n 's/.*\\[Pair Dispatch \\(dp_[^]]*\\)\\].*/\\1/p' | head -n1)\n\
+                 {edits}\n\
+                 git add -A\n\
+                 git commit -qm 'task work'\n\
+                 HEAD=$(git rev-parse HEAD)\n\
+                 printf '<pair-result>{{\"dispatchId\":\"%s\",\"head\":\"%s\",\"changed\":true,\"repos\":[],\"targets\":[\"{target}\"],\"workerCheck\":{{\"status\":\"passed\",\"summary\":\"{check}\"}}}}</pair-result>\\n' \"$DID\" \"$HEAD\"\n",
+            ),
+        )
+        .unwrap();
+        make_exec(&script);
+        script
+    };
+
+    let slice1_script = write_target_script(
+        "slice1.sh",
+        "src/contract.rs",
+        "mkdir -p src\nprintf 'pub struct OrderContract { pub id: u64 }\\npub fn validate_order(c: &OrderContract) -> bool { c.id > 0 }\\n' > src/contract.rs",
+        "cargo check",
+    );
+    let d1 = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--title",
+        "Order contract types",
+        "--slice",
+        "1/2",
+        "--out-of-scope",
+        "HTTP routes",
+        "--verify",
+        "自主制定类型层验证方案并在 workerCheck 如实汇报",
+        &format!("SH:{}", slice1_script.display()),
+    ]);
+    assert_eq!(d1["status"], "pending", "{d1}");
+    let d1_id = d1["dispatchId"].as_str().unwrap();
+    let cand1 = d1["candidate"]["commit"].as_str().unwrap();
+
+    let merged1 = s.json(&["pair", "merge", "--main", &main_t, "--id", d1_id, "--candidate", cand1]);
+    assert_eq!(merged1["merged"], true, "{merged1}");
+
+    // Verify `lastSliceSnapshot` is persisted on the binding with the landed public signatures.
+    let status_after_m1 = s.json(&["pair", "status", "--main", &main_t]);
+    let snap = &status_after_m1["binding"]["lastSliceSnapshot"];
+    assert_eq!(snap["dispatchId"], d1_id, "{status_after_m1}");
+    assert!(
+        snap["signatures"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|v| v.as_str().is_some_and(|s| s.contains("pub struct OrderContract")))),
+        "expected OrderContract signature in snapshot: {snap}"
+    );
+
+    // Slice 2: capture `$H2_TEST_PROMPT` seen by the worker and verify `[Previous Slice Interface Snapshot]` injection.
+    let prompt_dump = s.root.join("slice2_prompt.txt");
+    let slice2_script = write_target_script(
+        "slice2.sh",
+        "src/routes.rs",
+        &format!(
+            "printf '%s' \"$H2_TEST_PROMPT\" > {}\nprintf 'pub fn route() {{}}\\n' > src/routes.rs",
+            prompt_dump.display()
+        ),
+        "cargo test",
+    );
+    let d2 = s.json(&[
+        "pair",
+        "dispatch",
+        "--main",
+        &main_t,
+        "--title",
+        "Wire routes",
+        "--slice",
+        "2/2",
+        "--out-of-scope",
+        "CLI flags",
+        &format!("SH:{}", slice2_script.display()),
+    ]);
+    assert_eq!(d2["status"], "pending", "{d2}");
+    let captured_prompt = std::fs::read_to_string(&prompt_dump).unwrap();
+    assert!(
+        captured_prompt.contains("[Previous Slice Interface Snapshot")
+            && captured_prompt.contains("src/contract.rs: pub struct OrderContract")
+            && captured_prompt.contains("src/contract.rs: pub fn validate_order"),
+        "Slice 2 prompt must include Slice 1's exported symbols: {captured_prompt}"
+    );
+
+    // Merge Slice 2, then roll it back -> `lastSliceSnapshot` matching Slice 2 must be cleared.
+    let d2_id = d2["dispatchId"].as_str().unwrap();
+    let cand2 = d2["candidate"]["commit"].as_str().unwrap();
+    s.json(&["pair", "merge", "--main", &main_t, "--id", d2_id, "--candidate", cand2]);
+    let status_after_m2 = s.json(&["pair", "status", "--main", &main_t]);
+    assert_eq!(status_after_m2["binding"]["lastSliceSnapshot"]["dispatchId"], d2_id);
+
+    let rb = s.json(&["pair", "rollback", "--main", &main_t, "--id", d2_id]);
+    assert_eq!(rb["status"], "rolled_back", "{rb}");
+    let status_after_rb = s.json(&["pair", "status", "--main", &main_t]);
+    assert!(
+        status_after_rb["binding"]["lastSliceSnapshot"].is_null(),
+        "rolling back the latest merged slice must clear its stale interface snapshot: {status_after_rb}"
+    );
+}

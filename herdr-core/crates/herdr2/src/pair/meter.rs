@@ -14,20 +14,8 @@ tokio::task_local! { static TRACE: Arc<Trace>; }
 
 pub(super) async fn scope<F: Future>(core: &Core, main: &str, f: F) -> F::Output {
     let mut trace = Trace::default();
-    if let Some(TargetKey::Terminal(_)) = TargetKey::parse(main) {
-        // Only use an already pinned transcript. Never guess from other sessions in this repo.
-        let path = core.target_checkpoints_ref(&mut core.lock(), main).cli_transcript_path.clone();
-        if let Some(path) = path
-            && let Ok(meta) = std::fs::metadata(&path)
-            && meta.is_file()
-        {
-            trace.cli = Some(cli_telemetry::CliTurnBoundary {
-                jsonl_path: Some(path.into()),
-                jsonl_byte_offset: meta.len(),
-                sent_ms: now_ms(),
-                ..Default::default()
-            });
-        }
+    if let Some(TargetKey::Terminal(tid)) = TargetKey::parse(main) {
+        trace.cli = Some(cli_telemetry::capture_cli_turn_boundary(core, tid, "").await);
     }
     TRACE.scope(Arc::new(trace), f).await
 }
@@ -91,11 +79,34 @@ pub(super) fn start(core: &Core, main: &str) -> PairMeter {
 pub(super) async fn cli_end(core: &Core, main: &str) -> Option<PairTokenUsage> {
     let TargetKey::Terminal(id) = TargetKey::parse(main)? else { return None };
     let boundary = TRACE.try_with(|t| t.cli.clone()).ok().flatten();
+    let (pinned_path, pinned_kind, snap_opt) = {
+        let mut st = core.lock();
+        if let Some(t) = st.pty_reg.terminals.get(&id).cloned() {
+            let mut s = crate::pty_transcript::snapshot_from_terminal(&t, None);
+            crate::pty_transcript::populate_session_affinity(&mut s, &t.address, core, &mut st);
+            let tc = core.target_checkpoints(&mut st, &t.address);
+            if s.agent_hint.is_none() {
+                s.agent_hint = tc.cli_kind.clone();
+            }
+            (tc.cli_transcript_path, tc.cli_kind, Some(s))
+        } else {
+            (None, None, None)
+        }
+    };
     let mut usage = PairTokenUsage::default();
     if let Some(boundary) = boundary {
         usage = tokio::task::spawn_blocking(move || {
-            if let Some(path) = &boundary.jsonl_path
-                && std::fs::metadata(path).is_ok_and(|m| m.len() > boundary.jsonl_byte_offset)
+            let resolved = boundary.jsonl_path.clone().or_else(|| {
+                cli_telemetry::resolve_cli_jsonl_path(
+                    pinned_path.as_deref(),
+                    pinned_kind.as_deref(),
+                    snap_opt.as_ref(),
+                    "",
+                )
+            });
+            if let Some(ref path) = resolved
+                && std::fs::metadata(path)
+                    .is_ok_and(|m| boundary.jsonl_path.is_none() || m.len() > boundary.jsonl_byte_offset)
             {
                 return cli_telemetry::parse_cli_turn_token_usage_since(path, &boundary);
             }
@@ -104,10 +115,12 @@ pub(super) async fn cli_end(core: &Core, main: &str) -> Option<PairTokenUsage> {
         .await
         .unwrap_or_default();
     }
-    if let Some(ctx) = live_status::inspect_live_pty_screen(&core.lock(), id).1 {
+    let (_, screen_ctx, bar_model) = live_status::inspect_live_pty_screen(&core.lock(), id);
+    if let Some(ctx) = screen_ctx {
         usage.context_used = ctx.used;
         usage.context_size = ctx.size;
     }
+    super::cli_cost::populate_estimated_cost(&mut usage, bar_model.as_deref());
     (!usage.is_empty()).then_some(usage)
 }
 

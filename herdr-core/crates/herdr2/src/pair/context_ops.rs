@@ -17,7 +17,50 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const DEFAULT_TIMEOUT_SECS: f64 = 120.0;
+const AUTO_CONTEXT_TIMEOUT_SECS: u64 = 30;
 const CONTEXT_PRESSURE_PCT: u64 = 65;
+const CROSS_MODULE_COMPACT_PCT: u64 = 35;
+const NEW_TASK_CLEAR_PCT: u64 = 25;
+const HIGH_FALLBACK_TOKENS: u64 = 120_000;
+const CROSS_MODULE_FALLBACK_TOKENS: u64 = 40_000;
+const NEW_TASK_FALLBACK_TOKENS: u64 = 28_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AutoContextGoal {
+    Clear,
+    CompactOrClear,
+}
+
+/// Pure policy deciding whether Core should automatically compact or clear worker context at a
+/// clean task boundary (`pair merge` completion or before a fresh non-rework `pair dispatch`).
+pub(crate) fn decide_auto_context_policy(
+    used: u64,
+    size: u64,
+    is_after_merge: bool,
+    is_new_task: bool,
+    is_cross_module: bool,
+) -> Option<AutoContextGoal> {
+    if used == 0 {
+        return None;
+    }
+    let high_pressure = context_is_high(used, size) || (size == 0 && used >= HIGH_FALLBACK_TOKENS);
+    if high_pressure {
+        return Some(if is_new_task { AutoContextGoal::Clear } else { AutoContextGoal::CompactOrClear });
+    }
+    if !is_after_merge {
+        let new_task_stale = (size > 0 && used.saturating_mul(100) >= size.saturating_mul(NEW_TASK_CLEAR_PCT))
+            || used >= NEW_TASK_FALLBACK_TOKENS;
+        if is_new_task && new_task_stale {
+            return Some(AutoContextGoal::Clear);
+        }
+        let cross_mod_stale = (size > 0 && used.saturating_mul(100) >= size.saturating_mul(CROSS_MODULE_COMPACT_PCT))
+            || used >= CROSS_MODULE_FALLBACK_TOKENS;
+        if is_cross_module && cross_mod_stale {
+            return Some(AutoContextGoal::CompactOrClear);
+        }
+    }
+    None
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -312,6 +355,15 @@ impl PairRuntime {
         let (main_addr, _) = resolve_main_target(core, p.main.as_deref(), p.caller.as_deref(), false)?;
         let _guard = self.try_lock_idle(&main_addr)?;
         let timeout = parse_timeout(p.timeout)?;
+        self.execute_clear_locked(core, main_addr, timeout).await
+    }
+
+    pub(super) async fn execute_clear_locked(
+        &self,
+        core: &Core,
+        main_addr: String,
+        timeout: Duration,
+    ) -> Result<PairClearResult, RpcError> {
         let snap = self.binding_snap(&main_addr)?;
         Self::reject_if_busy(&snap)?;
         let live = Self::live_sub(core, &snap);
@@ -333,8 +385,8 @@ impl PairRuntime {
                     "this CLI has no in-place clear or new command, so only the worker process was restarted"
                 };
                 let updated = self.persist_wipe(core, &main_addr, true);
-                if let Some(tk) = live {
-                    terminate_sub_targets(core, &[tk], true).await;
+                if let (Some(tk), Some(core_arc)) = (live, core.arc()) {
+                    terminate_sub_targets(&core_arc, &[tk], true).await;
                 }
                 ("restarted_fallback", None, Some(reason.to_string()), updated)
             }
@@ -350,8 +402,8 @@ impl PairRuntime {
                     }
                     Err(err) => {
                         let updated = self.persist_wipe(core, &main_addr, true);
-                        if let Some(tk) = live {
-                            terminate_sub_targets(core, &[tk], true).await;
+                        if let (Some(tk), Some(core_arc)) = (live, core.arc()) {
+                            terminate_sub_targets(&core_arc, &[tk], true).await;
                         }
                         ("restarted_fallback", Some(cmd), Some(err), updated)
                     }
@@ -380,6 +432,16 @@ impl PairRuntime {
         let _guard = self.try_lock_idle(&main_addr)?;
         let timeout = parse_timeout(p.timeout)?;
         let focus = clean_focus(p.focus.as_deref())?;
+        self.execute_compact_locked(core, main_addr, focus, timeout).await
+    }
+
+    pub(super) async fn execute_compact_locked(
+        &self,
+        core: &Core,
+        main_addr: String,
+        focus: Option<String>,
+        timeout: Duration,
+    ) -> Result<PairCompactResult, RpcError> {
         let snap = self.binding_snap(&main_addr)?;
         Self::reject_if_busy(&snap)?;
         let live = Self::live_sub(core, &snap);
@@ -498,6 +560,81 @@ impl PairRuntime {
             }
         }
     }
+
+    async fn run_auto_goal(
+        &self,
+        core: &Core,
+        main_addr: &str,
+        goal: AutoContextGoal,
+        focus: Option<String>,
+    ) -> Option<String> {
+        let timeout = Duration::from_secs(AUTO_CONTEXT_TIMEOUT_SECS);
+        match goal {
+            AutoContextGoal::Clear => self
+                .execute_clear_locked(core, main_addr.to_string(), timeout)
+                .await
+                .ok()
+                .filter(|r| r.cleared)
+                .map(|_| "cleared".to_string()),
+            AutoContextGoal::CompactOrClear => {
+                if let Ok(res) = self.execute_compact_locked(core, main_addr.to_string(), focus, timeout).await
+                    && res.compacted
+                    && !context_not_reduced(res.context_before.as_ref(), res.context_after.as_ref())
+                {
+                    return Some("compacted".to_string());
+                }
+                self.execute_clear_locked(core, main_addr.to_string(), timeout)
+                    .await
+                    .ok()
+                    .filter(|r| r.cleared)
+                    .map(|_| "cleared".to_string())
+            }
+        }
+    }
+
+    /// Runs automatic worker-context governance right after a successful `pair merge` / `merged`
+    /// while the caller still holds `dispatch_lock_for(main_addr)`.
+    pub(super) async fn auto_govern_context_after_merge(&self, core: &Core, main_addr: &str) -> Option<String> {
+        let snap = self.binding_snap(main_addr).ok()?;
+        if Self::reject_if_busy(&snap).is_err() {
+            return None;
+        }
+        let live = Self::live_sub(core, &snap);
+        if live.is_none() && snap.sub_addr.is_none() {
+            return None;
+        }
+        let obs = Self::observe(core, &snap, live)?;
+        let goal = decide_auto_context_policy(obs.used, obs.size, true, false, false)?;
+        let focus = super::interface_snap::compact_focus_hint(snap.last_slice_snapshot.as_ref(), None);
+        self.run_auto_goal(core, main_addr, goal, focus).await
+    }
+
+    /// Runs automatic worker-context governance right before a fresh non-rework `pair dispatch`
+    /// while the caller already holds `dispatch_lock_for(main_addr)`.
+    pub(super) async fn auto_govern_context_before_dispatch(
+        &self,
+        core: &Core,
+        main_addr: &str,
+        p: &PairDispatchParams,
+    ) -> Option<String> {
+        let snap = self.binding_snap(main_addr).ok()?;
+        if Self::reject_if_busy(&snap).is_err() {
+            return None;
+        }
+        let live = Self::live_sub(core, &snap);
+        if live.is_none() && snap.sub_addr.is_none() {
+            return None;
+        }
+        let obs = Self::observe(core, &snap, live)?;
+        let cross_mod = snap
+            .last_slice_snapshot
+            .as_ref()
+            .is_some_and(|s| super::interface_snap::is_cross_module_switch(&s.module_prefixes, &p.files_hint));
+        let goal = decide_auto_context_policy(obs.used, obs.size, false, p.new_task, cross_mod)?;
+        let next_label = p.title.as_deref().or_else(|| p.task.lines().next());
+        let focus = super::interface_snap::compact_focus_hint(snap.last_slice_snapshot.as_ref(), next_label);
+        self.run_auto_goal(core, main_addr, goal, focus).await
+    }
 }
 
 fn settle_wait(op: &str, ended: bool, status: Option<&str>, reason: &str) -> Result<(), String> {
@@ -558,6 +695,20 @@ mod tests {
         assert_eq!(decide_compact(false, Some("/compact")), CompactChoice::NotRunning);
         assert_eq!(decide_compact(true, None), CompactChoice::Unsupported);
         assert_eq!(decide_compact(true, Some("/compact")), CompactChoice::InPlace);
+
+        // Policy-based automatic worker context governance:
+        assert_eq!(decide_auto_context_policy(0, 200_000, true, false, false), None);
+        assert_eq!(decide_auto_context_policy(50_000, 200_000, true, false, false), None);
+        assert_eq!(
+            decide_auto_context_policy(135_000, 200_000, true, false, false),
+            Some(AutoContextGoal::CompactOrClear)
+        );
+        assert_eq!(decide_auto_context_policy(60_000, 200_000, false, true, false), Some(AutoContextGoal::Clear));
+        assert_eq!(
+            decide_auto_context_policy(80_000, 200_000, false, false, true),
+            Some(AutoContextGoal::CompactOrClear)
+        );
+        assert_eq!(decide_auto_context_policy(20_000, 200_000, false, false, true), None);
         let clear_err = settle_wait("clear", false, Some("working"), "timeout").unwrap_err();
         assert!(clear_err.starts_with("clear did not settle"), "{clear_err}");
         let compact_err = settle_wait("compact", false, None, "timeout").unwrap_err();

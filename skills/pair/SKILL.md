@@ -36,9 +36,10 @@ h2 pair diff --id <dispatch-id> [--path "<glob>"] [--exclude "<glob>"] \
 h2 pair merge --id <dispatch-id> --candidate <commit-sha>
 ```
 
-For WorkspaceProvider v1 projects (such as AOSP Harness), pass
-`--verify provider:check` for manifest checks, and optionally enforce provider
-evidence gates with `--verify-target <target> --verify-required build[,deploy,device-check,feature-check]`.
+For WorkspaceProvider v1 projects (such as AOSP Harness), `--verify` still
+passes prompt-level verification guidance to the worker (just like Git
+workspaces); when structured provider evidence gates are also needed, pass
+`--verify-target <target> --verify-required build[,deploy,device-check,feature-check]`.
 
 If `h2 pair status --compact` reports `manualCliMain: true`, this shell-launched
 main cannot bind or start a worker. Tell the user to open `+` (New agent or
@@ -54,13 +55,15 @@ is allowed only after the current task version passes acceptance.
 
 ### Verification model
 
+Across **all** workspace modes (Git, multi-repository and WorkspaceProvider),
 `--verify` is optional **prompt-level verification guidance**: natural-language
 verification expectations or suggested checks passed to the worker prompt. It is
-not a mandatory single shell command and Core never executes it. The worker
-dynamically selects verification methods tailored to its actual changes and
-reports honestly in `workerCheck` what it ran, its results, or why checks were
-skipped. Main acts as the final verification backstop before and after
-integration; missing or skipped checks are not passes.
+never a mandatory single shell command and Core never executes it. Real-world
+changes rarely reduce to one fixed command — let the worker formulate and run a
+verification plan tailored to its actual edits and report honestly in
+`workerCheck` what it ran, its results, or why checks were skipped. Main acts as
+the final verification backstop before and after integration; missing or skipped
+checks are not passes.
 
 ### Slices, waiting, decisions and steering
 
@@ -104,8 +107,15 @@ h2 pair clear
 
 `h2 pair reject` returns the candidate to the worker for edits without discarding
 it. `h2 pair rollback --dry-run` previews impact before any confirmed rollback.
-Use `h2 pair compact --focus "..."` or `h2 pair clear` when the worker context is
-too large or belongs to an unrelated task.
+Core automatically compacts or clears worker context when context occupancy
+reaches 65% after merge or before cross-module / `--new-task` dispatches, and
+carries a bounded `[Previous Slice Interface Snapshot]` of landed exported
+symbols into subsequent slices. You can also run `h2 pair compact --focus "..."`
+or `h2 pair clear` manually, and inspect token/cache/cost ledgers (`costUsd`,
+`estimatedCostUsd`, `effectiveCostUsd`, `cacheHitRatio`) with `h2 pair stats`.
+Under default `confirm_once` guard mode, localized single-file micro-edits
+(`<= 20` changed lines with no pending candidate) may be applied directly on
+Main, whereas multi-file, new-file or larger edits delegate via `h2 pair dispatch`.
 
 ## Worker workflow
 

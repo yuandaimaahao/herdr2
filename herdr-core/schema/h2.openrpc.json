@@ -7272,6 +7272,17 @@
               "null"
             ]
           },
+          "lastSliceSnapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PairSliceInterfaceSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Bounded exported-symbol contract captured from the most recently merged slice."
+          },
           "lastSyncedMainTurn": {
             "default": 0,
             "description": "Latest main-session turn number whose context was distilled into the paired sub-agent.",
@@ -8819,6 +8830,12 @@
             "minimum": 0,
             "type": "integer"
           },
+          "microEditPasses": {
+            "description": "Single-file micro-edits (`<= 20` changed lines) fast-pathed directly without blocking.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "periodicRefreshes": {
             "default": 0,
             "format": "uint32",
@@ -9008,6 +9025,13 @@
       },
       "PairMergeResult": {
         "properties": {
+          "autoContextAction": {
+            "description": "Automatic worker-context governance triggered after merge (`\"compacted\"` or `\"cleared\"`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "dispatchId": {
             "type": "string"
           },
@@ -10233,6 +10257,52 @@
         ],
         "type": "object"
       },
+      "PairSliceInterfaceSnapshot": {
+        "description": "Bounded public/exported symbol contract captured from the most recently merged slice.",
+        "properties": {
+          "capturedMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dispatchId": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "modulePrefixes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "signatures": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sliceLabel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taskTitle": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "dispatchId",
+          "taskTitle",
+          "capturedMs"
+        ],
+        "type": "object"
+      },
       "PairSliceSpec": {
         "description": "First-class slice metadata for a multi-slice plan (`1/3`, label, overall plan excerpt).",
         "properties": {
@@ -10873,9 +10943,15 @@
       "PairTokenUsage": {
         "description": "Per-dispatch or cumulative token & context window telemetry for a paired ACP sub-agent.",
         "properties": {
+          "cacheWriteTokens": {
+            "description": "Subset of `cached_read_tokens` billed at cache-creation/write rates (e.g. Claude `cache_creation_input_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "cachedReadTokens": {
             "default": 0,
-            "description": "Prompt/KV cache read tokens hit (when reported by the ACP adapter).",
+            "description": "Prompt/KV cache read tokens hit (when reported by the ACP adapter or CLI session log).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -10895,7 +10971,7 @@
             "type": "integer"
           },
           "costUsd": {
-            "description": "Estimated USD cost reported by the ACP adapter, if available.",
+            "description": "Provider-reported USD cost (strictly observed from adapter/CLI logs, never guessed).",
             "format": "double",
             "type": [
               "number",
@@ -10909,12 +10985,27 @@
             "minimum": 0,
             "type": "integer"
           },
+          "estimatedCostUsd": {
+            "description": "Deterministic catalog-rate USD estimate derived from `(model, input, cache_read, cache_write, output)`.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "inputTokens": {
             "default": 0,
             "description": "Input/prompt tokens consumed (when reported by the ACP adapter).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "model": {
+            "description": "Observed model identifier associated with this turn's token ledger.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "outputTokens": {
             "default": 0,

@@ -41,6 +41,13 @@ pub struct PairGuardStats {
     pub local_edit_drift_turns: u32,
     #[serde(default)]
     pub periodic_refreshes: u32,
+    /// Single-file micro-edits (`<= 20` changed lines) fast-pathed directly without blocking.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub micro_edit_passes: u32,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 impl PairGuardStats {
@@ -50,6 +57,7 @@ impl PairGuardStats {
             && self.explore_nudges == 0
             && self.local_edit_drift_turns == 0
             && self.periodic_refreshes == 0
+            && self.micro_edit_passes == 0
     }
 }
 

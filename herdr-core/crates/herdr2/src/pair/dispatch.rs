@@ -158,15 +158,27 @@ impl PairRuntime {
                 "--from-dirty is only supported for Git workspaces; workspace providers use their own isolation workflow",
             ));
         }
-        if is_provider && p.verify_cmd.as_deref().is_some_and(|cmd| !provider::check_command(cmd)) {
-            return Err(RpcError::invalid_params(
-                "Provider supports --verify provider:check (manifest only). Run builds separately after integration.",
-            ));
-        }
         let requested_verification = p.verification.clone().map(|v| v.normalize()).transpose()?;
         if requested_verification.is_some() && !is_provider {
             return Err(RpcError::invalid_params("verification requires a workspace provider checkout"));
         }
+        let auto_ctx_action = if !is_rework && continuation_req.is_none() {
+            self.auto_govern_context_before_dispatch(core, &main_addr, &p).await
+        } else {
+            None
+        };
+        let binding = if auto_ctx_action.is_some() {
+            self.inner
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .state
+                .bindings
+                .get(&main_addr)
+                .cloned()
+                .unwrap_or(binding)
+        } else {
+            binding
+        };
         let preparing = Instant::now();
         // Generated before checkout preparation: the isolated task branch (commit-mode
         // delivery) is named from this dispatch's task id, which the preparation must agree on.
@@ -362,6 +374,24 @@ impl PairRuntime {
         if !rollback_notices.is_empty() {
             context_sections.push(format!("[Workspace Rollback Notice]\n{}", rollback_notices.join("\n")));
         }
+        let continuation = decisions.map(|task| PairDispatchParams { task, ..p.clone() });
+        let (inferred_files, inferred_acceptance) = if continuation.is_some() {
+            (Vec::new(), None)
+        } else {
+            enrich_sparse_dispatch(&core.ai, &binding.cwd, &p).await
+        };
+        if continuation.is_none()
+            && let Some(ref snap) = binding.last_slice_snapshot
+            && interface_snap::should_inject_snapshot(
+                snap,
+                &p,
+                &inferred_files,
+                freshly_spawned || !binding.context_synced || auto_ctx_action.is_some(),
+            )
+            && let Some(block) = interface_snap::format_prompt_block(snap)
+        {
+            context_sections.push(block);
+        }
         context_sections.extend(task_anchor);
         let context_prefix = context_sections.join("\n\n");
 
@@ -387,14 +417,6 @@ impl PairRuntime {
         // 4. Prepare temporary `.patch` slot and send structured task prompt to sub-agent (`a*` ACP or `t*` PTY).
         let _ = patch_file::prepare_dispatch_patch_slot(&dispatch_id);
         let workspace_notice = detect_workspace_conflicts(core, &main_addr, Some(&sub_addr), &binding.cwd);
-        // Keep the assignment in the record for pair_task. Never send its original
-        // commands as fresh instructions when continuing a suspended turn.
-        let continuation = decisions.map(|task| PairDispatchParams { task, ..p.clone() });
-        let (inferred_files, inferred_acceptance) = if continuation.is_some() {
-            (Vec::new(), None)
-        } else {
-            enrich_sparse_dispatch(&core.ai, &binding.cwd, &p).await
-        };
         let rpc_receipt = freshly_spawned || binding.receipt_verifier.is_some();
         let mut prompt = if rpc_receipt {
             build_dispatch_prompt_rpc_receipt(

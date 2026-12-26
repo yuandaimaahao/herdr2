@@ -48,6 +48,9 @@ pub(crate) struct PairGuardState {
     pub turn_edit_strikes: u32,
     pub turn_bypassed: bool,
     pub turn_had_pair_activity: bool,
+    pub turn_micro_file: Option<String>,
+    pub turn_micro_lines: u32,
+    pub turn_micro_exhausted: bool,
     /// Pair itself integrated/rolled back the bound repository since the last main checkpoint.
     pub pair_integration_since_checkpoint: bool,
     pub pending_drift_files: Option<u32>,
@@ -65,6 +68,9 @@ impl PairGuardState {
         self.turn_edit_strikes = 0;
         self.turn_bypassed = false;
         self.turn_had_pair_activity = false;
+        self.turn_micro_file = None;
+        self.turn_micro_lines = 0;
+        self.turn_micro_exhausted = false;
     }
 }
 
@@ -242,6 +248,42 @@ fn guard_eligible(core: &Core, local: &str, b: &PairBinding) -> bool {
         && b.review_handoff_turn.is_none()
 }
 
+fn binding_allows_micro_edit(b: &PairBinding, mode: PairGuardMode) -> bool {
+    mode != PairGuardMode::Strict && b.history.last().is_none_or(|r| r.status != "pending")
+}
+
+fn try_allow_micro_edit(
+    s: &mut PairGuardState,
+    binding: &PairBinding,
+    mode: PairGuardMode,
+    tool_name: &str,
+    payload: Option<&serde_json::Value>,
+    target_paths: &[String],
+    payload_cwd: Option<&str>,
+) -> bool {
+    if s.turn_micro_exhausted || !binding_allows_micro_edit(binding, mode) {
+        return false;
+    }
+    let repo_norm = normalize_path(&binding.cwd);
+    let base_norm = payload_cwd.map(normalize_path).filter(|p| !p.is_empty()).unwrap_or(repo_norm);
+    let Some(span) =
+        super::micro_edit::inspect_micro_edit(tool_name, payload, target_paths, |raw| resolve_lexical(raw, &base_norm))
+    else {
+        return false;
+    };
+    if s.turn_micro_file.as_deref().is_some_and(|prev| prev != span.norm_path) {
+        return false;
+    }
+    let next_lines = s.turn_micro_lines.saturating_add(span.changed_lines);
+    if next_lines > super::micro_edit::MAX_MICRO_EDIT_LINES {
+        return false;
+    }
+    s.turn_micro_file = Some(span.norm_path);
+    s.turn_micro_lines = next_lines;
+    s.stats.micro_edit_passes = s.stats.micro_edit_passes.saturating_add(1);
+    true
+}
+
 pub(crate) fn build_edit_guard_message(b: &PairBinding, mode: PairGuardMode) -> String {
     let sub = b.sub_addr.as_deref().unwrap_or("lazy");
     let dispatch_hint = "h2 pair dispatch --stdin --compact --acceptance '...' <<'EOF'\\n<task spec>\\nEOF";
@@ -408,6 +450,7 @@ impl PairRuntime {
     /// - Read tools targeting the bound repository count toward a one-shot `pair explore` nudge
     ///   (for `agy`, queued into `pending_intra_turn_reminder` for the next `PreInvocation`).
     /// - Tools targeting paths outside the bound repository (e.g. sibling repos) always pass.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn evaluate_pre_tool_guard(
         &self,
         core: &Core,
@@ -415,6 +458,7 @@ impl PairRuntime {
         tool_name: &str,
         payload_cwd: Option<&str>,
         target_paths: &[String],
+        payload: Option<&serde_json::Value>,
         queue_nudge_for_pre_invocation: bool,
     ) -> GuardDecision {
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
@@ -443,31 +487,37 @@ impl PairRuntime {
         }
 
         match class {
-            ToolClass::Write => match guard_mode {
-                PairGuardMode::Nudge => {
-                    let msg = build_edit_guard_message(&binding, guard_mode);
-                    if queue_nudge_for_pre_invocation {
-                        s.pending_intra_turn_reminder = Some(msg);
-                        GuardDecision::Allow
-                    } else {
-                        GuardDecision::Nudge(msg)
-                    }
+            ToolClass::Write => {
+                if try_allow_micro_edit(s, &binding, guard_mode, tool_name, payload, target_paths, payload_cwd) {
+                    return GuardDecision::Allow;
                 }
-                PairGuardMode::ConfirmOnce => {
-                    if s.turn_edit_strikes == 0 {
-                        s.turn_edit_strikes = 1;
+                s.turn_micro_exhausted = true;
+                match guard_mode {
+                    PairGuardMode::Nudge => {
+                        let msg = build_edit_guard_message(&binding, guard_mode);
+                        if queue_nudge_for_pre_invocation {
+                            s.pending_intra_turn_reminder = Some(msg);
+                            GuardDecision::Allow
+                        } else {
+                            GuardDecision::Nudge(msg)
+                        }
+                    }
+                    PairGuardMode::ConfirmOnce => {
+                        if s.turn_edit_strikes == 0 {
+                            s.turn_edit_strikes = 1;
+                            s.stats.guard_blocks = s.stats.guard_blocks.saturating_add(1);
+                            GuardDecision::Deny(build_edit_guard_message(&binding, guard_mode))
+                        } else {
+                            GuardDecision::Allow
+                        }
+                    }
+                    PairGuardMode::Strict => {
+                        s.turn_edit_strikes = s.turn_edit_strikes.saturating_add(1);
                         s.stats.guard_blocks = s.stats.guard_blocks.saturating_add(1);
                         GuardDecision::Deny(build_edit_guard_message(&binding, guard_mode))
-                    } else {
-                        GuardDecision::Allow
                     }
                 }
-                PairGuardMode::Strict => {
-                    s.turn_edit_strikes = s.turn_edit_strikes.saturating_add(1);
-                    s.stats.guard_blocks = s.stats.guard_blocks.saturating_add(1);
-                    GuardDecision::Deny(build_edit_guard_message(&binding, guard_mode))
-                }
-            },
+            }
             ToolClass::Read => {
                 if s.turn_had_pair_activity || s.turn_explore_nudged {
                     return GuardDecision::Allow;
@@ -499,15 +549,17 @@ impl PairRuntime {
         tool_name: &str,
         payload_cwd: Option<&str>,
         target_paths: &[String],
+        payload: Option<&serde_json::Value>,
     ) -> Option<String> {
         let local = main_addr.rsplit_once('/').map_or(main_addr, |(_, tail)| tail);
         let class = classify_tool(tool_name);
         if class == ToolClass::Other {
             return None;
         }
-        let binding = {
+        let (binding, guard_mode) = {
             let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            inner.state.bindings.get(local).cloned()?
+            let b = inner.state.bindings.get(local).cloned()?;
+            (b, inner.config.guard_mode)
         };
         if !guard_eligible(core, local, &binding) {
             return None;
@@ -522,6 +574,10 @@ impl PairRuntime {
         }
         match class {
             ToolClass::Write => {
+                if try_allow_micro_edit(s, &binding, guard_mode, tool_name, payload, target_paths, payload_cwd) {
+                    return None;
+                }
+                s.turn_micro_exhausted = true;
                 if s.turn_edit_strikes == 0 {
                     s.turn_edit_strikes = 1;
                     Some(build_post_tool_edit_reminder(&binding))
@@ -570,8 +626,12 @@ impl PairRuntime {
             let mut map = self.guard.lock().unwrap_or_else(|p| p.into_inner());
             let s = map.entry(local.to_string()).or_default();
             let pair_integration = std::mem::take(&mut s.pair_integration_since_checkpoint);
-            let changed_ui = if changed_files == 0 {
-                // A clean turn with no local repo edits clears any stale UI drift badge.
+            let micro_exempt = changed_files == 1
+                && !s.turn_micro_exhausted
+                && s.turn_micro_file.is_some()
+                && s.turn_edit_strikes == 0;
+            let changed_ui = if changed_files == 0 || micro_exempt {
+                // A clean turn or an authorized single-file micro-edit clears any stale UI drift badge.
                 s.active_drift_files.take().is_some()
             } else if !pair_integration && !s.turn_had_pair_activity && !s.turn_bypassed {
                 s.pending_drift_files = Some(changed_files);

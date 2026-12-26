@@ -409,6 +409,7 @@ impl PairRuntime {
                     prev.last_synced_main_turn = 0;
                     prev.total_usage.context_used = 0;
                     prev.pending_rollback_notices.clear();
+                    prev.last_slice_snapshot = None;
                 }
                 if resume::core_identity_changed(&prev, &spec, &effective_cwd) {
                     resume::clear_sub_resume(&core.paths.state, &mut prev);
@@ -471,6 +472,7 @@ impl PairRuntime {
                     total_usage: PairTokenUsage::default(),
                     last_active_ms: now,
                     pending_rollback_notices: Vec::new(),
+                    last_slice_snapshot: None,
                     bound_ms: now,
                     updated_ms: now,
                     history: Vec::new(),

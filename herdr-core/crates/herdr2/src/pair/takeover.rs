@@ -343,6 +343,7 @@ impl PairRuntime {
                 partial: false,
                 repos: Vec::new(),
                 hint: None,
+                auto_context_action: None,
             });
         }
         let expected_commit = record.candidate.as_ref().map(|c| c.commit.clone());

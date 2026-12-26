@@ -124,6 +124,7 @@ impl AcpTurnLedger {
             dst.input_tokens = dst.input_tokens.max(u.input_tokens);
             dst.output_tokens = dst.output_tokens.max(u.output_tokens);
             dst.cached_read_tokens = dst.cached_read_tokens.max(u.cached_read_tokens);
+            dst.cache_write_tokens = dst.cache_write_tokens.max(u.cache_write_tokens);
             dst.delta_context_tokens = dst.delta_context_tokens.max(u.delta_context_tokens);
             if u.context_used > 0 || u.context_size > 0 {
                 dst.context_used = u.context_used;
@@ -131,6 +132,12 @@ impl AcpTurnLedger {
             }
             if let Some(c) = u.cost_usd.filter(|c| c.is_finite() && *c > 0.0) {
                 dst.cost_usd = Some(dst.cost_usd.map_or(c, |p| p.max(c)));
+            }
+            if let Some(ec) = u.estimated_cost_usd.filter(|c| c.is_finite() && *c > 0.0) {
+                dst.estimated_cost_usd = Some(dst.estimated_cost_usd.map_or(ec, |p| p.max(ec)));
+            }
+            if let Some(m) = u.model.filter(|s| !s.trim().is_empty()) {
+                dst.model = Some(m);
             }
         }
     }

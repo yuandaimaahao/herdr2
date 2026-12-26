@@ -77,7 +77,7 @@ fn pre_tool_guard_response(core: &Core, addr: &str, payload: &Value, is_agy: boo
         payload.get("tool_name").or_else(|| payload.pointer("/toolCall/name")).and_then(Value::as_str).unwrap_or("");
     let payload_cwd = payload.get("cwd").and_then(Value::as_str);
     let paths = crate::pair::guard::extract_target_paths(payload);
-    match core.pair.evaluate_pre_tool_guard(core, addr, tool, payload_cwd, &paths, is_agy) {
+    match core.pair.evaluate_pre_tool_guard(core, addr, tool, payload_cwd, &paths, Some(payload), is_agy) {
         crate::pair::guard::GuardDecision::Deny(reason) if is_agy => {
             json!({ "decision": "deny", "reason": reason })
         }
@@ -496,7 +496,7 @@ pub async fn handle_checkpoint_hook(
                     let tool = payload.get("tool_name").and_then(Value::as_str).unwrap_or("");
                     let pcwd = payload.get("cwd").and_then(Value::as_str);
                     let paths = crate::pair::guard::extract_target_paths(payload);
-                    notice = core.pair.evaluate_post_tool_guard(core, &addr, tool, pcwd, &paths);
+                    notice = core.pair.evaluate_post_tool_guard(core, &addr, tool, pcwd, &paths, Some(payload));
                 }
                 if let Some(bound) = notice {
                     return json!({

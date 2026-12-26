@@ -169,6 +169,7 @@ fn reboot_reconcile_clears_dead_kept_cli_sub_and_reviewer_while_preserving_main_
         bound_ms: 1000,
         updated_ms: 1002,
         pending_rollback_notices: Vec::new(),
+        last_slice_snapshot: None,
         history: Vec::new(),
         tasks: std::collections::BTreeMap::new(),
         explorations: Vec::new(),

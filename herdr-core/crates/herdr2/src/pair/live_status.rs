@@ -753,7 +753,10 @@ pub(crate) fn parse_agent_host_usage_file_since(
 
     let mut uncached_in_sum = 0u64;
     let mut cached_sum = 0u64;
+    let mut cache_write_sum = 0u64;
     let mut out_sum = 0u64;
+    let mut cost_sum = 0.0f64;
+    let mut has_cost = false;
     let mut last_raw_in = 0u64;
     let mut model_id = v["session"]["primaryModelId"].as_str().unwrap_or("").to_string();
     let mut matched_any = false;
@@ -766,7 +769,8 @@ pub(crate) fn parse_agent_host_usage_file_since(
         matched_any = true;
         let raw_in = t["inputTokens"].as_u64().unwrap_or(0);
         let out = t["outputTokens"].as_u64().unwrap_or(0);
-        let cached = t["cachedReadTokens"].as_u64().unwrap_or(0) + t["cacheCreationTokens"].as_u64().unwrap_or(0);
+        let cache_write = t["cacheCreationTokens"].as_u64().unwrap_or(0);
+        let cached = t["cachedReadTokens"].as_u64().unwrap_or(0) + cache_write;
         let total = t["totalTokens"].as_u64().unwrap_or(0);
         // In `agent-host`, `totalTokens == inputTokens + outputTokens` (i.e. `inputTokens` includes
         // `cachedReadTokens`). Store uncached input in `input_tokens` so `input_tokens + cached_read_tokens`
@@ -775,7 +779,17 @@ pub(crate) fn parse_agent_host_usage_file_since(
             if total > 0 && raw_in.saturating_add(out) == total && raw_in >= cached { raw_in - cached } else { raw_in };
         uncached_in_sum = uncached_in_sum.saturating_add(uncached_in);
         cached_sum = cached_sum.saturating_add(cached);
+        cache_write_sum = cache_write_sum.saturating_add(cache_write);
         out_sum = out_sum.saturating_add(out);
+        if let Some(c) = t["costUsd"]
+            .as_f64()
+            .or_else(|| t["costUSD"].as_f64())
+            .or_else(|| t["cost"].as_f64())
+            .filter(|n| n.is_finite() && *n > 0.0)
+        {
+            cost_sum += c;
+            has_cost = true;
+        }
         if raw_in > 0 {
             last_raw_in = raw_in;
         }
@@ -789,16 +803,21 @@ pub(crate) fn parse_agent_host_usage_file_since(
     let ctx_size = model_id
         .rsplit_once('@')
         .and_then(|(_, suffix)| has_km_suffix(suffix).then(|| parse_compact_token_num(suffix)).flatten())
+        .or_else(|| super::cli_cost::lookup_model_pricing(&model_id).map(|r| r.default_context_window))
         .unwrap_or(0);
     let ctx_usage = (last_raw_in > 0).then_some(AcpContextUsage { used: last_raw_in, size: ctx_size });
-    let usage = PairTokenUsage {
+    let mut usage = PairTokenUsage {
         input_tokens: uncached_in_sum,
         cached_read_tokens: cached_sum,
+        cache_write_tokens: cache_write_sum,
         output_tokens: out_sum,
         context_used: last_raw_in,
         context_size: ctx_size,
+        cost_usd: has_cost.then_some(cost_sum),
+        model: (!model_id.trim().is_empty()).then_some(model_id),
         ..Default::default()
     };
+    super::cli_cost::populate_estimated_cost(&mut usage, None);
     Some((usage, ctx_usage))
 }
 

@@ -238,6 +238,7 @@ impl PairRuntime {
             b.last_synced_main_turn = 0;
             b.total_usage.context_used = 0;
             b.pending_rollback_notices.clear();
+            b.last_slice_snapshot = None;
             resume::clear_sub_resume(&core.paths.state, b);
             b.status = PairStatus::Ready;
             b.active_dispatch_id = None;

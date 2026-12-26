@@ -87,9 +87,12 @@ pub struct PairTokenUsage {
     /// Output/completion tokens generated (when reported by the ACP adapter).
     #[serde(default)]
     pub output_tokens: u64,
-    /// Prompt/KV cache read tokens hit (when reported by the ACP adapter).
+    /// Prompt/KV cache read tokens hit (when reported by the ACP adapter or CLI session log).
     #[serde(default)]
     pub cached_read_tokens: u64,
+    /// Subset of `cached_read_tokens` billed at cache-creation/write rates (e.g. Claude `cache_creation_input_tokens`).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cache_write_tokens: u64,
     /// Context window tokens currently occupied after the turn (`AcpContextUsage.used`).
     #[serde(default)]
     pub context_used: u64,
@@ -99,9 +102,15 @@ pub struct PairTokenUsage {
     /// Positive context window growth (`post.used.saturating_sub(pre.used)`) in this dispatch.
     #[serde(default)]
     pub delta_context_tokens: u64,
-    /// Estimated USD cost reported by the ACP adapter, if available.
+    /// Provider-reported USD cost (strictly observed from adapter/CLI logs, never guessed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
+    /// Deterministic catalog-rate USD estimate derived from `(model, input, cache_read, cache_write, output)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
+    /// Observed model identifier associated with this turn's token ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 impl PairTokenUsage {
@@ -109,16 +118,19 @@ impl PairTokenUsage {
         self.input_tokens == 0
             && self.output_tokens == 0
             && self.cached_read_tokens == 0
+            && self.cache_write_tokens == 0
             && self.context_used == 0
             && self.context_size == 0
             && self.delta_context_tokens == 0
             && self.cost_usd.is_none()
+            && self.estimated_cost_usd.is_none()
     }
 
     pub fn accumulate(&mut self, turn: &Self) {
         self.input_tokens = self.input_tokens.saturating_add(turn.input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(turn.output_tokens);
         self.cached_read_tokens = self.cached_read_tokens.saturating_add(turn.cached_read_tokens);
+        self.cache_write_tokens = self.cache_write_tokens.saturating_add(turn.cache_write_tokens);
         self.delta_context_tokens = self.delta_context_tokens.saturating_add(turn.delta_context_tokens);
         if turn.context_used > 0 || turn.context_size > 0 {
             self.context_used = turn.context_used;
@@ -129,6 +141,17 @@ impl PairTokenUsage {
             && c > 0.0
         {
             *self.cost_usd.get_or_insert(0.0) += c;
+        }
+        if let Some(ec) = turn.estimated_cost_usd
+            && ec.is_finite()
+            && ec > 0.0
+        {
+            *self.estimated_cost_usd.get_or_insert(0.0) += ec;
+        }
+        if let Some(ref m) = turn.model
+            && !m.trim().is_empty()
+        {
+            self.model = Some(m.clone());
         }
     }
 }
@@ -816,6 +839,9 @@ pub struct PairBinding {
     /// Pending rollback notices to prepend on the next dispatch so a warm sub-agent refreshes its memory of reverted files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_rollback_notices: Vec<String>,
+    /// Bounded exported-symbol contract captured from the most recently merged slice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_slice_snapshot: Option<super::interface_snap::PairSliceInterfaceSnapshot>,
     /// Daemon-owned isolated worktree the active subtask executes in (v2 isolation). The
     /// sub-agent spawns with this cwd while `cwd` above stays the owner checkout.
     #[serde(default, skip_serializing_if = "Option::is_none")]

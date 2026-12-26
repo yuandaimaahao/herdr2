@@ -685,6 +685,7 @@ pub(crate) async fn extract_cli_sub_post_turn(
     let mut transcript_reply: Option<String> = None;
     let mut summary_reply_hint: Option<String> = None;
     let mut post_ctx_usage: Option<crate::acp::proto::AcpContextUsage> = None;
+    let mut meta_model: Option<String> = None;
     let mut turn_entries: Vec<crate::transcript::Entry> = Vec::new();
     let tok_tr_path = pinned_tr_path.clone();
     let tok_kind = pinned_kind.clone();
@@ -738,6 +739,7 @@ pub(crate) async fn extract_cli_sub_post_turn(
         {
             if let Some(m) = meta {
                 post_ctx_usage = m.context_usage;
+                meta_model = m.model;
             }
             // Slice strictly to records appended after `boundary` so neither rapid follow-ups nor
             // timeless prior-task edit entries can bleed into this turn.
@@ -877,9 +879,19 @@ pub(crate) async fn extract_cli_sub_post_turn(
             }
         }
     }
+    if post_ctx_usage.is_none() && outcome.usage.context_used > 0 {
+        post_ctx_usage = Some(crate::acp::proto::AcpContextUsage {
+            used: outcome.usage.context_used,
+            size: outcome.usage.context_size,
+        });
+    }
     if post_ctx_usage.is_none() {
         post_ctx_usage = super::live_status::parse_tui_screen_context_usage(&raw_screen);
     }
+    let fallback_model = meta_model
+        .or_else(|| ctx.cli_boundary.observed_model.clone())
+        .or_else(|| super::live_status::parse_tui_status_bar_model(&raw_screen));
+    super::cli_cost::populate_estimated_cost(&mut outcome.usage, fallback_model.as_deref());
     // Detect external interrupt cancellation (excluding internal `pair steer` interrupts),
     // matched against the exact (main, dispatch, target) stage's interrupt marker.
     if !is_timeout

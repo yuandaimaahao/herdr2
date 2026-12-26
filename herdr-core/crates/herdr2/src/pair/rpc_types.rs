@@ -588,6 +588,9 @@ pub struct PairMergeResult {
     /// Empty for single-repository and provider merges.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<crate::worktree::multi_repo::merge::MultiRepoMergeOutcome>,
+    /// Automatic worker-context governance triggered after merge (`"compacted"` or `"cleared"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_context_action: Option<String>,
 }
 
 /// `pair.merged` — record a manually integrated commit for a pending candidate.

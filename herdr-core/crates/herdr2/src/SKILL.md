@@ -97,18 +97,24 @@ Pair workers are CLI workers. Binding only connects sessions; use `h2 pair` for
 dispatch, waiting, review and integration (every subcommand uses `--id`; the
 older `--dispatch-id` remains a visible alias). Dispatch includes an objective,
 acceptance criteria, constraints, file scope and optional `--verify` prompt
-guidance. `--verify` is prompt-level verification guidance, not a mandatory
-single shell command: Core never executes it, the worker dynamically chooses
-verification methods and reports honestly in `workerCheck`, and Main is the
-final verification backstop before and after integration.
+guidance. Across all workspace modes (including WorkspaceProvider), `--verify`
+is prompt-level verification guidance, never a Core-executed shell command: the
+worker formulates its verification plan dynamically for the actual changes and
+reports honestly in `workerCheck`, while Main acts as the final verification
+backstop before and after integration.
 
 For multi-step or multi-module work, dispatch the first small, independently
 verifiable slice (~1-6 files or one cohesive concern that compiles and passes
-targeted checks), not the entire plan at once. Use `h2 pair explore` to map seams
+targeted checks), not the entire plan at once (trivial single-file micro-edits
+of `<= 20` changed lines with no pending candidate fast-path directly under
+default `confirm_once` guard). Use `h2 pair explore` to map seams
 and slice boundaries, split sequentially, and merge each verified slice before
-dispatching the next. State explicit out-of-scope boundaries (what NOT to touch
-in this slice); keep coupled changes together only as needed for the current
-slice.
+dispatching the next. Core preserves landed exported-symbol contracts across
+slices (`[Previous Slice Interface Snapshot]`), auto-compacts or clears high
+worker context at task/module boundaries, and tracks exact CLI token, cache and
+USD cost ledgers in `h2 pair stats`. State explicit out-of-scope boundaries
+(what NOT to touch in this slice); keep coupled changes together only as needed
+for the current slice.
 
 ```sh
 h2 pair status --compact

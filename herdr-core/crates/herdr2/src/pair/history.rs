@@ -486,6 +486,9 @@ impl PairRuntime {
                         b.pending_rollback_notices.drain(..excess);
                     }
                 }
+                if b.last_slice_snapshot.as_ref().is_some_and(|s| s.dispatch_id == dispatch_id) {
+                    b.last_slice_snapshot = None;
+                }
                 b.status = PairStatus::Ready;
                 b.updated_ms = now_ms();
                 let snap = b.clone();
@@ -634,6 +637,9 @@ impl PairRuntime {
                     }
                     b.consecutive_failures = 0;
                     b.last_error = None;
+                    if b.last_slice_snapshot.as_ref().is_some_and(|s| s.dispatch_id == dispatch_id) {
+                        b.last_slice_snapshot = None;
+                    }
                     b.status = PairStatus::Ready;
                     b.updated_ms = now_ms();
                 })?;
@@ -759,6 +765,9 @@ impl PairRuntime {
                 }
                 if let Some(r) = b.history.iter_mut().rev().find(|r| r.id == dispatch_id) {
                     r.status = "rolled_back".into();
+                }
+                if b.last_slice_snapshot.as_ref().is_some_and(|s| s.dispatch_id == dispatch_id) {
+                    b.last_slice_snapshot = None;
                 }
                 b.takeover = None;
                 b.consecutive_failures = 0;

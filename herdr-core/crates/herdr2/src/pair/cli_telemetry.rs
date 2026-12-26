@@ -7,7 +7,6 @@ use super::types::PairTokenUsage;
 use crate::runtime::Core;
 use crate::transcript::Entry;
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::io::{BufRead, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -20,6 +19,7 @@ pub(crate) struct CliTurnBoundary {
     pub jsonl_path: Option<PathBuf>,
     pub jsonl_byte_offset: u64,
     pub entry_count: usize,
+    pub observed_model: Option<String>,
     pub agent_host_usage_path: Option<PathBuf>,
     pub agent_host_turns_seen: usize,
     pub sent_ms: u64,
@@ -55,12 +55,14 @@ pub(crate) async fn capture_cli_turn_boundary(core: &Core, sub_tid: u32, agent_n
                 .as_deref()
                 .or_else(|| snap_opt.as_ref().and_then(|s| s.agent_hint.as_deref()))
                 .or(Some(agent_fallback.as_str()));
-            let (entries, _) = crate::pty_transcript::extract_transcript_from_path(p, hint);
+            let (entries, meta) = crate::pty_transcript::extract_transcript_from_path(p, hint);
             out.entry_count = entries.len();
+            out.observed_model = meta.and_then(|m| m.model);
             out.jsonl_path = Some(p.clone());
         } else if let Some(ref snap) = snap_opt {
-            let (entries, _) = crate::pty_transcript::extract_transcript(snap);
+            let (entries, meta) = crate::pty_transcript::extract_transcript(snap);
             out.entry_count = entries.len();
+            out.observed_model = meta.and_then(|m| m.model);
         }
         if let Some(ref snap) = snap_opt
             && let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
@@ -156,118 +158,23 @@ pub(crate) fn slice_cli_turn_entries(
 pub(crate) fn parse_cli_turn_token_usage_since(path: &Path, boundary: &CliTurnBoundary) -> PairTokenUsage {
     let same_file = boundary.jsonl_path.as_deref().is_some_and(|p| same_path(p, path));
     let start_offset = if same_file { Some(boundary.jsonl_byte_offset) } else { None };
+    let skip_entries = if same_file { boundary.entry_count } else { 0 };
     let allow_timeless = same_file || boundary.jsonl_path.is_none();
-    parse_cli_turn_token_usage_impl(path, start_offset, second_aligned_floor(boundary.sent_ms), allow_timeless)
+    let mut usage = super::cli_cost::parse_cli_turn_ledger(
+        path,
+        start_offset,
+        skip_entries,
+        second_aligned_floor(boundary.sent_ms),
+        allow_timeless,
+    );
+    super::cli_cost::populate_estimated_cost(&mut usage, boundary.observed_model.as_deref());
+    usage
 }
 
 /// CLI JSONL token telemetry: Claude chunks deduped per `message.id`; Codex `token_count` summed.
 #[cfg(test)]
 pub(crate) fn parse_cli_turn_token_usage(path: &Path, created_floor_ms: u64) -> PairTokenUsage {
-    parse_cli_turn_token_usage_impl(path, None, created_floor_ms, true)
-}
-
-fn parse_cli_turn_token_usage_impl(
-    path: &Path,
-    byte_offset: Option<u64>,
-    created_floor_ms: u64,
-    allow_timeless: bool,
-) -> PairTokenUsage {
-    let tok_triple = |u: &Value| {
-        (
-            u["input_tokens"].as_u64().unwrap_or(0),
-            u["cache_read_input_tokens"].as_u64().unwrap_or(0) + u["cache_creation_input_tokens"].as_u64().unwrap_or(0),
-            u["output_tokens"].as_u64().unwrap_or(0),
-        )
-    };
-    let Ok(file) = std::fs::File::open(path) else {
-        return PairTokenUsage::default();
-    };
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let mut reader = std::io::BufReader::new(file);
-    let using_offset = if let Some(off) = byte_offset
-        && off <= len
-    {
-        if off == len {
-            return PairTokenUsage::default();
-        }
-        reader.seek(SeekFrom::Start(off)).is_ok()
-    } else {
-        if len > 8 * 1024 * 1024 && reader.seek(SeekFrom::Start(len - 8 * 1024 * 1024)).is_ok() {
-            let mut sink = String::new();
-            let _ = reader.read_line(&mut sink);
-        }
-        false
-    };
-    let mut per_msg: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
-    let mut anon = (0u64, 0u64, 0u64);
-    let mut codex_total: Option<u64> = None;
-    let mut codex_sum = (0u64, 0u64, 0u64);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
-            continue;
-        };
-        if !using_offset {
-            let ts = match v.get("timestamp") {
-                Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
-                Some(Value::String(s)) => crate::pty_transcript::parse_ts_ms(s),
-                _ => 0,
-            };
-            if ts == 0 {
-                if !allow_timeless {
-                    continue;
-                }
-            } else if ts < created_floor_ms {
-                continue;
-            }
-        }
-        match v.get("type").and_then(Value::as_str) {
-            Some("assistant") | Some("function_call") | Some("message") => {
-                let Some(msg) = v.get("message") else { continue };
-                let (input, cache, output) = tok_triple(&msg["usage"]);
-                if input == 0 && cache == 0 && output == 0 {
-                    continue;
-                }
-                match msg.get("id").or_else(|| v.get("id")).and_then(Value::as_str) {
-                    Some(id) => {
-                        let e = per_msg.entry(id.to_string()).or_default();
-                        e.0 = e.0.max(input);
-                        e.1 = e.1.max(cache);
-                        e.2 = e.2.max(output);
-                    }
-                    None => anon = (anon.0 + input, anon.1 + cache, anon.2 + output),
-                }
-            }
-            Some("event_msg") if v["payload"]["type"] == "token_count" => {
-                let total = v["payload"]["info"]["total_token_usage"]["total_tokens"]
-                    .as_u64()
-                    .or_else(|| v["payload"]["total_token_usage"]["total_tokens"].as_u64());
-                if total.is_some() && total == codex_total {
-                    continue;
-                }
-                codex_total = total;
-                codex_sum.0 += v["payload"]["info"]["last_token_usage"]["input_tokens"].as_u64().unwrap_or(0);
-                codex_sum.1 += v["payload"]["info"]["last_token_usage"]["cached_input_tokens"].as_u64().unwrap_or(0);
-                codex_sum.2 += v["payload"]["info"]["last_token_usage"]["output_tokens"].as_u64().unwrap_or(0);
-            }
-            _ => {}
-        }
-    }
-    let mut sum = anon;
-    for e in per_msg.values() {
-        sum.0 += e.0;
-        sum.1 += e.1;
-        sum.2 += e.2;
-    }
-    if sum == (0, 0, 0) {
-        sum = codex_sum;
-    }
-    PairTokenUsage { input_tokens: sum.0, cached_read_tokens: sum.1, output_tokens: sum.2, ..Default::default() }
+    super::cli_cost::parse_cli_turn_ledger(path, None, 0, created_floor_ms, true)
 }
 
 pub(crate) fn cli_supports_turn_end_marker(kind: &str) -> bool {
@@ -503,6 +410,7 @@ mod tests {
             jsonl_path: Some(p.clone()),
             jsonl_byte_offset: turn1.len() as u64,
             entry_count: 2,
+            observed_model: None,
             agent_host_usage_path: None,
             agent_host_turns_seen: 0,
             sent_ms: 1_700_000_000_000,

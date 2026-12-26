@@ -606,3 +606,118 @@ fn pair_integration_exemption_prevents_drift_and_resets_per_checkpoint() {
     assert_eq!(stats.expect("stats").local_edit_drift_turns, 1);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn smart_sizing_gate_fast_paths_single_file_micro_edits_and_blocks_second_file_or_large_edits() {
+    let (root, core, id, addr, _) = setup_bound_terminal("claude", 2);
+    let file_a = root.join("bound-repo/src/a.rs").to_string_lossy().into_owned();
+    let file_b = root.join("bound-repo/src/b.rs").to_string_lossy().into_owned();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+
+    let _ = rt.block_on(handle_checkpoint_hook(
+        &core,
+        id,
+        "claude",
+        Some("pre"),
+        None,
+        &json!({ "session_id": "s-micro", "prompt": "fix one-line constant" }),
+    ));
+
+    // 1. Single-file 2-line micro-edit passes ConfirmOnce directly without blocking or drift warning.
+    let micro = rt.block_on(handle_checkpoint_hook(
+        &core,
+        id,
+        "claude",
+        Some("guard"),
+        None,
+        &json!({
+            "tool_name": "Edit",
+            "tool_input": {
+                "file_path": file_a,
+                "old_string": "const TIMEOUT: u64 = 10;\n",
+                "new_string": "const TIMEOUT: u64 = 30;\n",
+            }
+        }),
+    ));
+    assert_eq!(micro, json!({}), "bounded single-file micro-edit should pass: {micro}");
+    core.pair.observe_main_turn_files(&core, &addr, 1);
+    let (drift, stats) = core.pair.guard_awareness_snapshot(&addr);
+    assert_eq!(drift, None, "authorized 1-file micro-edit must not raise drift badge");
+    assert_eq!(stats.expect("stats").micro_edit_passes, 1);
+
+    // 2. Touching a SECOND file in the next turn escalates immediately to the delegation guard.
+    let _ = rt.block_on(handle_checkpoint_hook(
+        &core,
+        id,
+        "claude",
+        Some("pre"),
+        None,
+        &json!({ "session_id": "s-micro", "prompt": "edit two files" }),
+    ));
+    let first_ok = rt.block_on(handle_checkpoint_hook(
+        &core,
+        id,
+        "claude",
+        Some("guard"),
+        None,
+        &json!({
+            "tool_name": "Edit",
+            "tool_input": {
+                "file_path": file_a,
+                "old_string": "let a = 1;",
+                "new_string": "let a = 2;",
+            }
+        }),
+    ));
+    assert_eq!(first_ok, json!({}));
+    let second_file_denied = rt.block_on(handle_checkpoint_hook(
+        &core,
+        id,
+        "claude",
+        Some("guard"),
+        None,
+        &json!({
+            "tool_name": "Edit",
+            "tool_input": {
+                "file_path": file_b,
+                "old_string": "let b = 1;",
+                "new_string": "let b = 2;",
+            }
+        }),
+    ));
+    assert_eq!(
+        second_file_denied["injectSteps"][0]["hookSpecificOutput"]["permissionDecision"], "deny",
+        "touching a 2nd file in the same turn must escalate to Pair dispatch: {second_file_denied}"
+    );
+
+    // 3. Strict mode disables micro-edit fast-path altogether.
+    core.pair
+        .config_set(&core, PairConfigSetParams { guard_mode: Some(PairGuardMode::Strict), ..Default::default() })
+        .unwrap();
+    let _ = rt.block_on(handle_checkpoint_hook(
+        &core,
+        id,
+        "claude",
+        Some("pre"),
+        None,
+        &json!({ "session_id": "s-micro", "prompt": "strict turn" }),
+    ));
+    let strict_denied = rt.block_on(handle_checkpoint_hook(
+        &core,
+        id,
+        "claude",
+        Some("guard"),
+        None,
+        &json!({
+            "tool_name": "Edit",
+            "tool_input": {
+                "file_path": file_a,
+                "old_string": "let a = 2;",
+                "new_string": "let a = 3;",
+            }
+        }),
+    ));
+    assert_eq!(strict_denied["injectSteps"][0]["hookSpecificOutput"]["permissionDecision"], "deny");
+
+    let _ = std::fs::remove_dir_all(root);
+}

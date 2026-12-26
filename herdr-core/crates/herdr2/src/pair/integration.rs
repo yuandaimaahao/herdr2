@@ -237,6 +237,7 @@ impl PairRuntime {
                     } else {
                         "re-dispatch the drift as a new round, or run `h2 pair reject`".into()
                     }),
+                    auto_context_action: None,
                 });
             }
         }
@@ -303,6 +304,7 @@ impl PairRuntime {
                     worktree_applied: false,
                 };
                 self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), &candidate).await?;
+                let auto_context_action = self.auto_govern_context_after_merge(core, &main_addr).await;
                 Ok(PairMergeResult {
                     external_repos: record.external_repos,
                     dispatch_id,
@@ -317,6 +319,7 @@ impl PairRuntime {
                     partial: false,
                     repos: Vec::new(),
                     hint: None,
+                    auto_context_action,
                 })
             }
             MergeOutcome::AppliedToWorktree { commit, target_branch: landed_branch, files } => {
@@ -332,6 +335,7 @@ impl PairRuntime {
                     worktree_applied: true,
                 };
                 self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), &candidate).await?;
+                let auto_context_action = self.auto_govern_context_after_merge(core, &main_addr).await;
                 Ok(PairMergeResult {
                     external_repos: record.external_repos,
                     dispatch_id,
@@ -348,6 +352,7 @@ impl PairRuntime {
                     partial: false,
                     repos: Vec::new(),
                     hint: Some("commit the applied delta when satisfied, or run `h2 pair rollback` to undo it".into()),
+                    auto_context_action,
                 })
             }
             MergeOutcome::ManualRequired { reason, files, preflight } => {
@@ -375,6 +380,7 @@ impl PairRuntime {
                     partial: false,
                     repos: Vec::new(),
                     hint: Some(hint),
+                    auto_context_action: None,
                 })
             }
         }
@@ -436,6 +442,7 @@ impl PairRuntime {
                 partial: false,
                 repos: Vec::new(),
                 hint: Some("re-dispatch the drift as a new round, or run `h2 pair reject`".into()),
+                auto_context_action: None,
             });
         }
         let repos = candidate.multi_repo.as_ref().map(|multi| multi.repos.clone()).unwrap_or_default();
@@ -456,6 +463,7 @@ impl PairRuntime {
                 worktree_applied: false,
             };
             self.conclude_record(core, main_addr, dispatch_id, "merged", Some(landed), candidate).await?;
+            let auto_context_action = self.auto_govern_context_after_merge(core, main_addr).await;
             return Ok(PairMergeResult {
                 external_repos: record.external_repos.clone(),
                 dispatch_id: dispatch_id.to_string(),
@@ -473,6 +481,7 @@ impl PairRuntime {
                     "multi-repository changes merged per repository (see repos for each landed commit); no cross-repository automatic rollback is available"
                         .into(),
                 ),
+                auto_context_action,
             });
         }
         let any_merged = outcomes.iter().any(|outcome| outcome.status == "merged");
@@ -525,6 +534,7 @@ impl PairRuntime {
             partial,
             repos: outcomes,
             hint: Some(hint),
+            auto_context_action: None,
         })
     }
 
@@ -579,6 +589,7 @@ impl PairRuntime {
             manual,
         };
         self.conclude_record(core, &main_addr, &dispatch_id, "merged", Some(landed), &candidate).await?;
+        let _ = self.auto_govern_context_after_merge(core, &main_addr).await;
         self.note_pair_integration(core, &main_addr);
         Ok(result)
     }
@@ -638,8 +649,32 @@ impl PairRuntime {
             .unwrap_or_default();
         let mut repo_root: Option<std::path::PathBuf> = None;
         let mut updated_record = false;
+        let snap_input = (new_status == "merged")
+            .then(|| {
+                let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                inner.state.bindings.get(main_addr).and_then(|b| {
+                    let rec = b.history.iter().rev().find(|r| r.id == dispatch_id)?.clone();
+                    Some((std::path::PathBuf::from(&b.cwd), rec))
+                })
+            })
+            .flatten();
+        let captured_snapshot = if let Some((owner_dir, rec_snap)) = snap_input {
+            let cand_files = candidate.changed_files.clone();
+            let ts = super::now_ms();
+            tokio::task::spawn_blocking(move || {
+                super::interface_snap::capture_from_landed(&owner_dir, &rec_snap, &cand_files, ts)
+            })
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
         let persisted = self
             .try_update_binding_state(core, main_addr, |b| {
+                if let Some(ref snap) = captured_snapshot {
+                    b.last_slice_snapshot = Some(snap.clone());
+                }
                 if let Some(rec) = b.history.iter_mut().rev().find(|r| r.id == dispatch_id) {
                     if rec.by_main {
                         if let Some(m) = &mut rec.meter {

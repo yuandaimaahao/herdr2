@@ -540,9 +540,7 @@ fn build_dispatch_prompt_inner(
     if let Some(ccmd) = p.check_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         body.push_str(&format!("\n\nReference check: `{ccmd}`"));
     }
-    if !matches!(mode, WorkspaceMode::Provider)
-        && let Some(vcmd) = p.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty())
-    {
+    if let Some(vcmd) = p.verify_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         body.push_str(&format!(
             "\n\nVerification guidance (prompt expectation — adapt verification dynamically to your changes; Core never executes this as a fixed command):\n{vcmd}"
         ));

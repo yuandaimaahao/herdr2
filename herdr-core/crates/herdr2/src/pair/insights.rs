@@ -4,7 +4,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 fn role(samples: &[&Value]) -> Value {
     let mut out = json!({"samples":samples.len(),"missing":{},"missingRate":{}});
-    for key in ["inputTokens", "outputTokens", "cachedReadTokens", "deltaContextTokens", "contextUsed", "costUsd"] {
+    for key in [
+        "inputTokens",
+        "outputTokens",
+        "cachedReadTokens",
+        "cacheWriteTokens",
+        "deltaContextTokens",
+        "contextUsed",
+        "costUsd",
+        "estimatedCostUsd",
+    ] {
         let values: Vec<_> = samples
             .iter()
             .filter_map(|v| {
@@ -13,7 +22,8 @@ fn role(samples: &[&Value]) -> Value {
                 // can have a real zero growth. Other zero counts are ambiguous.
                 (n > 0.
                     || (key == "deltaContextTokens" && v["contextUsed"].as_u64().unwrap_or(0) > 0)
-                    || key == "costUsd")
+                    || key == "costUsd"
+                    || key == "estimatedCostUsd")
                     .then_some(n)
             })
             .collect();
@@ -23,7 +33,7 @@ fn role(samples: &[&Value]) -> Value {
             json!((!samples.is_empty()).then(|| (samples.len() - values.len()) as f64 / samples.len() as f64));
         out[name] = if values.is_empty() {
             Value::Null
-        } else if key == "costUsd" {
+        } else if key == "costUsd" || key == "estimatedCostUsd" {
             json!(values.iter().sum::<f64>())
         } else if key == "contextUsed" {
             json!(values.iter().copied().fold(0., f64::max) as u64)
@@ -31,6 +41,18 @@ fn role(samples: &[&Value]) -> Value {
             json!(values.iter().sum::<f64>() as u64)
         };
     }
+    // Effective cost ledger: prefers provider-reported `costUsd` per sample, falling back to
+    // deterministic catalog-rate `estimatedCostUsd` when exact model + tokens were observed.
+    let eff_values: Vec<f64> =
+        samples.iter().filter_map(|v| v["costUsd"].as_f64().or_else(|| v["estimatedCostUsd"].as_f64())).collect();
+    out["missing"]["effectiveCostUsd"] = json!(samples.len() - eff_values.len());
+    out["missingRate"]["effectiveCostUsd"] =
+        json!((!samples.is_empty()).then(|| (samples.len() - eff_values.len()) as f64 / samples.len() as f64));
+    out["effectiveCostUsd"] = if eff_values.is_empty() { Value::Null } else { json!(eff_values.iter().sum::<f64>()) };
+    let inp = out["inputTokens"].as_u64().unwrap_or(0);
+    let cached = out["cachedReadTokens"].as_u64().unwrap_or(0);
+    let total_prompt = inp.saturating_add(cached);
+    out["cacheHitRatio"] = if total_prompt > 0 { json!(cached as f64 / total_prompt as f64) } else { Value::Null };
     out
 }
 
@@ -109,12 +131,24 @@ fn summarize(id: &str, records: &[&Value], shared: &BTreeSet<(u64, Option<u64>)>
     let mut roles = json!({"main":role(&main),"worker":role(&worker),"reviewer":role(&reviewer),"coreAi":role(&ai)});
     roles["coreAi"]["calls"] = json!(calls);
     let mut costs = Vec::new();
+    let mut est_costs = Vec::new();
+    let mut eff_costs = Vec::new();
+    let mut eff_partial = false;
     for v in roles.as_object().unwrap().values() {
         if let Some(n) = v["costUsd"].as_f64() {
             costs.push(n);
         }
+        if let Some(n) = v["estimatedCostUsd"].as_f64() {
+            est_costs.push(n);
+        }
+        if let Some(n) = v["effectiveCostUsd"].as_f64() {
+            eff_costs.push(n);
+        }
         if v["missing"]["costUsd"] != 0 {
             shared_or_partial = true;
+        }
+        if v["missing"]["effectiveCostUsd"] != 0 {
+            eff_partial = true;
         }
     }
     let first = records[0];
@@ -138,7 +172,10 @@ fn summarize(id: &str, records: &[&Value], shared: &BTreeSet<(u64, Option<u64>)>
         "verifiedRounds":checks,"autoRepairs":auto,"workerReworks":worker.len().saturating_sub(usize::from(!incomplete)),
         "mainChecks":main_checks,"takeovers":usize::from(records.iter().any(|r|r["takenOver"]==true || r["byMain"]==true)),"roles":roles,
         "reportedCostUsd":(!costs.is_empty()).then(||costs.iter().sum::<f64>()),
+        "estimatedCostUsd":(!est_costs.is_empty()).then(||est_costs.iter().sum::<f64>()),
+        "effectiveCostUsd":(!eff_costs.is_empty()).then(||eff_costs.iter().sum::<f64>()),
         "costIncomplete":shared_or_partial || incomplete || missing_meters>0,
+        "effectiveCostIncomplete":eff_partial || !shared_turns.is_empty() || incomplete || missing_meters>0,
         "sharedMainTurns":shared_turns,"missingMeters":missing_meters})
 }
 
@@ -274,10 +311,31 @@ fn binding_metrics(binding: &Value, tasks: &[Value], selected: bool, trimmed: bo
             + explorations.iter().filter_map(|s| s["usage"]["costUsd"].as_f64()).sum::<f64>())
             / accepted as f64
     });
+    let eff_measured =
+        tasks.iter().filter(|t| t["effectiveCostIncomplete"] == false && t["effectiveCostUsd"].is_number()).count();
+    let eff_complete = !selected
+        && !trimmed
+        && accepted > 0
+        && eff_measured == tasks.len()
+        && binding["explorationsTrimmed"] != true
+        && explorations.iter().all(|s| s["usage"]["costUsd"].is_number() || s["usage"]["estimatedCostUsd"].is_number())
+        && tasks
+            .iter()
+            .all(|t| t["attempts"].as_array().is_some_and(|a| a.iter().all(|r| r["status"] != "dispatching")));
+    let eff_unit_cost = eff_complete.then(|| {
+        (tasks.iter().filter_map(|t| t["effectiveCostUsd"].as_f64()).sum::<f64>()
+            + explorations
+                .iter()
+                .filter_map(|s| s["usage"]["costUsd"].as_f64().or_else(|| s["usage"]["estimatedCostUsd"].as_f64()))
+                .sum::<f64>())
+            / accepted as f64
+    });
     json!({"awarenessAcrossBinding":awareness_metrics(binding),"acceptedTasks":accepted,"firstRoundDecisions":decisions,"firstRoundAccepted":first,
         "firstRoundAcceptanceRate":(decisions>0).then(||first as f64/decisions as f64),
         "tasksWithCompleteDispatchCost":measured,"taskCostCoverage":(!tasks.is_empty()).then(||measured as f64/tasks.len() as f64),
         "retainedCostPerAcceptedTaskUsd":unit_cost,
+        "tasksWithCompleteEffectiveCost":eff_measured,
+        "effectiveCostPerAcceptedTaskUsd":eff_unit_cost,
         "exploreAcrossBinding":{"attempts":explorations.len(),"trimmed":binding["explorationsTrimmed"]==true,
             "worker":explorations.iter().filter(|s|s["mode"]=="worker").count(),
             "failed":explorations.iter().filter(|s|s["ok"]==false).count(),
@@ -499,5 +557,27 @@ mod tests {
         assert_eq!(m["slicing"]["slicedDispatches"], 1);
         assert_eq!(m["slicing"]["withOutOfScope"], 1);
         assert_eq!(m["slicing"]["oversizedAdvisories"], 1);
+    }
+
+    #[test]
+    fn stats_compute_cache_hit_ratio_and_effective_cost_preserving_reported_cost_separation() {
+        let r = json!({"mainAddr":"t1","totalDispatches":1,"binding":{"totalDispatches":1,"history":[
+            {"id":"t1","taskId":"t1","status":"merged","workerCheck":{"status":"passed"},"elapsedMs":120,
+             "usage":{"inputTokens":20_000,"cachedReadTokens":80_000,"cacheWriteTokens":10_000,"outputTokens":5_000,"estimatedCostUsd":0.165,"model":"claude-sonnet-4-5"},
+             "meter":{"delivery":"merged","mainTurn":1,"mainUsage":{"inputTokens":10_000,"cachedReadTokens":30_000,"outputTokens":2_000,"costUsd":0.069},"coreAiCalls":0}}
+        ],"tasks":{"t1":{"version":0}}}});
+        let out = stats(&r, None).unwrap();
+        let task = &out["tasks"][0];
+        // Provider-reported cost covers only main ($0.069); worker only has estimatedCostUsd ($0.165).
+        assert!((task["reportedCostUsd"].as_f64().unwrap() - 0.069).abs() < 1e-8);
+        assert_eq!(
+            task["costIncomplete"], true,
+            "strict reportedCostUsd stays incomplete when worker has estimate only"
+        );
+        assert!((task["estimatedCostUsd"].as_f64().unwrap() - 0.165).abs() < 1e-8);
+        assert!((task["effectiveCostUsd"].as_f64().unwrap() - 0.234).abs() < 1e-8);
+        assert_eq!(task["effectiveCostIncomplete"], false);
+        assert!((task["roles"]["worker"]["cacheHitRatio"].as_f64().unwrap() - 0.8).abs() < 1e-8);
+        assert!((out["metrics"]["effectiveCostPerAcceptedTaskUsd"].as_f64().unwrap() - 0.234).abs() < 1e-8);
     }
 }

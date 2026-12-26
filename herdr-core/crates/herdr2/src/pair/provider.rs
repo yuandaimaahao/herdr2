@@ -2,7 +2,7 @@
 use super::isolation::{self, IsolationCtx, IsolationDecision};
 use super::types::PairBinding;
 use crate::rpc::RpcError;
-pub(super) use crate::worktree::provider::{action, bound, check_command, diff, live, managed};
+pub(super) use crate::worktree::provider::{action, bound, diff, live, managed};
 use crate::worktree::{
     Candidate,
     provider::{self as backend, create},

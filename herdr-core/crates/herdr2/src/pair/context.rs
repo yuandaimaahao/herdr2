@@ -112,6 +112,7 @@ impl PairRuntime {
             total_usage: PairTokenUsage::default(),
             last_active_ms: now,
             pending_rollback_notices: Vec::new(),
+            last_slice_snapshot: None,
             bound_ms: now,
             updated_ms: now,
             history: Vec::new(),
@@ -605,7 +606,7 @@ impl PairRuntime {
     /// live hooks call [`Self::evaluate_pre_tool_guard`] for full path-aware lifecycle enforcement.
     #[cfg(test)]
     pub fn pre_tool_edit_reminder(&self, core: &Core, main_addr: &str) -> Option<String> {
-        match self.evaluate_pre_tool_guard(core, main_addr, "Edit", None, &[], false) {
+        match self.evaluate_pre_tool_guard(core, main_addr, "Edit", None, &[], None, false) {
             guard::GuardDecision::Deny(msg) | guard::GuardDecision::Nudge(msg) => Some(msg),
             guard::GuardDecision::Allow => None,
         }

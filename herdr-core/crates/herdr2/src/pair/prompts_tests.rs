@@ -29,7 +29,7 @@ fn dispatch_prompt_is_minimal_contract_without_process_micromanagement() {
     assert!(provider.contains("[Workspace] Deliver by git commit"));
     assert!(provider.contains("each isolated repository"));
     assert!(!provider.contains("Do not commit") && !provider.contains("Core records Git commits"));
-    assert!(!provider.contains("Verification guidance"), "{provider}");
+    assert!(provider.contains("Verification guidance (prompt expectation"), "{provider}");
     // Commit-mode (task-branch) shape: commit delivery + head receipt, still no patch protocol.
     let branch_prompt = build_dispatch_prompt(
         "dp_1",
@@ -398,12 +398,13 @@ fn verify_cmd_renders_as_prompt_guidance_for_natural_language_expectations() {
     assert!(!prompt.contains("Requested worker check"), "{prompt}");
     assert!(!prompt.contains("Independent verification"), "{prompt}");
 
+    let provider_guidance = "按实际改动自主制定多仓模块验证方案并在 workerCheck 汇报；由主 Agent 最终验收兜底";
     let provider = build_dispatch_prompt(
         "dp_2",
         "",
         &PairDispatchParams {
             task: "provider task".into(),
-            verify_cmd: Some("provider:check".into()),
+            verify_cmd: Some(provider_guidance.into()),
             ..Default::default()
         },
         None,
@@ -411,5 +412,6 @@ fn verify_cmd_renders_as_prompt_guidance_for_natural_language_expectations() {
         WorkspaceMode::Provider,
         None,
     );
-    assert!(!provider.contains("Verification guidance"), "{provider}");
+    assert!(provider.contains("Verification guidance (prompt expectation"), "{provider}");
+    assert!(provider.contains(provider_guidance), "{provider}");
 }
