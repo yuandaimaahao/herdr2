@@ -1,5 +1,31 @@
 # Changelog
 
+## v2.1.4
+
+### 中文
+
+#### 新增功能
+
+- **PTY 安全门禁、结构化授权校验与 Peek 快照阶段提取**：Core 新增 AI 通信与 PTY 可靠性助手（`ai/comm_assist.rs`），支持投递前输入就绪门禁（拦截裸 Shell、启动弹窗、选择器与全屏编辑器）、超大消息唤醒信标摘要、中断后屏幕状态核验以及通用 TUI 底部 Token/上下文/成本与阶段遥测；新增结构化 PTY 授权/提问合成（`pty_prompt.rs`），通过 TOCTOU 屏幕指纹锁定与安全按键白名单防止误操作；Peek 对话视图新增确定性/AI 快照阶段分段与底部遥测（`snapshot_stages.js`），并在事件卡片上标识 `AI 提取`（`source: "ai_extracted"`）。
+- **Pair 一次性回执催办与口头阻塞提问提升**：新增 `pair.nudge` / `h2 pair nudge --id <id>`（每个任务修订最多一次），在副手已稳定但漏掉 `h2 pair receipt` 时原地催办真实回执且绝不伪造；Core AI 检测到副手终端文本中的口头阻塞提问时自动以 `source: "ai_extracted"` 提升到邮箱供主会话回复并续跑。
+- **CLI Token/缓存/成本账本、跨切片接口快照与自动压缩**：新增 `pair/cli_cost.rs` 精确记录 Claude Code、Codex、Gemini CLI、Pi/OpenCode、CodeBuddy、Qwen 等 Token/缓存与 USD 成本（严格区分上报 `costUsd` 与估算 `estimatedCostUsd`，并在 `h2 pair stats` 暴露 `cacheHitRatio` / `effectiveCostUsd`）；`pair merge` 时确定性采集导出符号契约（`pair/interface_snap.rs`）并向后续切片注入 `[Previous Slice Interface Snapshot]`（回滚时清理）；默认 `confirm_once` 守卫下支持单文件 `<= 20` 行微改动直通（`pair/micro_edit.rs`）；合入后或跨模块/`--new-task` 且上下文占用 `>= 65%` 时自动压缩或清理副手上下文；统一全部工作区模式（含 WorkspaceProvider）的 `--verify` 为提示级验证指引。
+
+#### 问题修复
+
+- **同步接口契约与文档**：同步 OpenRPC schema、`docs/commands.md`、`SKILL.md`、`skills/pair/SKILL.md` 及 QA 目录。
+
+### English
+
+#### New Features
+
+- **PTY Safety Gates, Structured Approval Locking & Peek Snapshot Stages**: Add Core AI communication and PTY reliability assistants (`ai/comm_assist.rs`) covering pre-delivery input readiness gating (blocking bare shells, startup dialogs, modal pickers, and full-screen editors), wakeup beacon summaries for oversized payloads, post-interrupt screen verification, and generalized TUI footer token/context/cost and stage telemetry. Add structured PTY permission/question synthesis (`pty_prompt.rs`) with TOCTOU screen-fingerprint verification and whitelisted keystrokes. Add deterministic/AI snapshot stage segmentation and footer telemetry in Peek (`snapshot_stages.js`) plus an `AI Extracted` badge on event cards.
+- **One-Shot Pair Receipt Nudge & Oral Question Promotion**: Add `pair.nudge` / `h2 pair nudge --id <id>` (allowed at most once per task revision) to prompt a settled worker for its authenticated `h2 pair receipt` without ever fabricating one, and promote oral blocking questions detected on CLI worker screens into the dispatch mailbox with `source: "ai_extracted"`.
+- **CLI Token/Cache/Cost Ledger, Cross-Slice Interface Snapshots & Auto-Compaction**: Add `pair/cli_cost.rs` for deterministic CLI token, prompt-cache, context-window, and USD cost accounting across Claude Code, Codex, Gemini CLI, Pi/OpenCode, CodeBuddy, Qwen, and `agent-host` (keeping reported `costUsd` separate from `estimatedCostUsd` and exposing `cacheHitRatio` / `effectiveCostUsd` in `h2 pair stats`). Capture bounded exported-symbol contracts at `pair merge` time (`pair/interface_snap.rs`) and inject `[Previous Slice Interface Snapshot]` into subsequent slices (cleared on rollback). Add a smart sizing gate (`pair/micro_edit.rs`) allowing localized single-file micro-edits (`<= 20` changed lines with no pending candidate) directly under default `confirm_once`. Auto-compact or clear high worker context (`>= 65%`) after merge or across module / `--new-task` boundaries, and align `--verify` as prompt-level guidance across all workspace modes including WorkspaceProvider.
+
+#### Bug Fixes
+
+- **Contract & Docs Sync**: Update the OpenRPC schema, `docs/commands.md`, `SKILL.md`, `skills/pair/SKILL.md`, and QA contract catalog.
+
 ## v2.1.3
 
 ### 中文
